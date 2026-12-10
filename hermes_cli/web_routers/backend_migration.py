@@ -168,26 +168,14 @@ async def _off_loop(target: Target, fn: Callable[[], Any]) -> Any:
 
 
 def _secret_values(home: Path) -> list[str]:
-    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first).
-
-    Collects BOTH the home's own ``.env`` values and the managed-overlaid values in a single pass
-    over ``home / ".env"`` so an overridden home password still gets scrubbed from migration logs.
+    """Values of ``HERMES_DASHBOARD_*`` in this process, this home's ``.env`` and the managed ``.env``
+    (longest first). Both layers count, so a home password the managed ``.env`` overrides is scrubbed too.
     """
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
-    from hermes_cli import managed_scope
-    from hermes_cli.dotenv_parser import load_dotenv_dict
-    from hermes_cli.env_loader import profile_dotenv_lookup, resolve_profile_dotenv
+    from hermes_cli.env_loader import resolve_home_dotenv_layers  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     try:
-        home_vals = resolve_profile_dotenv(home, include_managed=False)
-        values |= {v for k, v in home_vals.items() if k.startswith(_SECRET_PREFIX) and v}
-        managed_dir = managed_scope.get_managed_dir()
-        if managed_dir is not None:
-            managed_vals = load_dotenv_dict(
-                managed_dir / ".env",
-                lookup_env={**profile_dotenv_lookup(home), **home_vals},
-                override=True,
-            )
-            values |= {v for k, v in managed_vals.items() if k.startswith(_SECRET_PREFIX) and v}
+        for layer in resolve_home_dotenv_layers(home):
+            values |= {v for k, v in layer.items() if k.startswith(_SECRET_PREFIX) and v}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)

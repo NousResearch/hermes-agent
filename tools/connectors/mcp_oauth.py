@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
@@ -239,18 +240,44 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
                 self.send_response(404)
                 self.end_headers()
                 return
-            body = b"<h1>Authorization received</h1><p>You can close this tab and return to Hermes.</p>"
+            server_label = getattr(flow, "server_name", None) or "Connector"
+            parsed_query = _parse_redirect_query(parsed.query)
             status = 200
             try:
-                flow.deliver_callback(**_parse_redirect_query(parsed.query))
+                flow.deliver_callback(**parsed_query)
             except Exception:
-                body = b"<h1>OAuth callback rejected</h1><p>The callback was invalid or already used.</p>"
+                body = render_oauth_callback_page(
+                    heading="Sign-in link rejected.",
+                    subtitle="This callback was invalid or already used.",
+                    status="error",
+                    pill=server_label,
+                )
                 status = 400
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
+            else:
+                err_code = parsed_query.get("error")
+                if err_code == "access_denied":
+                    body = render_oauth_callback_page(
+                        heading="Sign-in canceled.",
+                        subtitle="You can close this tab and try again from Hermes Agent.",
+                        status="canceled",
+                        pill=server_label,
+                    )
+                elif err_code or not parsed_query.get("code"):
+                    body = render_oauth_callback_page(
+                        heading="Authorization failed.",
+                        subtitle="Return to Hermes Agent for details.",
+                        status="error",
+                        pill=server_label,
+                    )
+                else:
+                    body = render_oauth_callback_page(
+                        heading="Authorization received.",
+                        subtitle="You can close this tab and return to Hermes Agent.",
+                        status="success",
+                        pill=server_label,
+                    )
             with suppress(Exception):
-                self.wfile.write(body)
+                send_callback_html(self, body, status=status)
 
         def log_message(self, format, *args):
             return

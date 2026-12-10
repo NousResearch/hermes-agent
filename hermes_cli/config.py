@@ -43,6 +43,7 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
+from hermes_platform.host.runtime import is_container_in
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
@@ -50,13 +51,14 @@ from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_r
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
+    ConfigWriteError, config_cache_version, config_destination, config_exists,
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
-    _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, EmptyConfigRead, FailedConfigRead, _backups_dir_display,
+    _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
+from hermes_cli.config_strict_read import require_readable_strict_config
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -397,13 +399,11 @@ def get_container_exec_info() -> Optional[dict]:
     """Read container mode metadata from HERMES_HOME/.container-mode.
     Written by the NixOS activation script when container.enable = true; tells the host CLI to
     exec into the container instead of running locally. None when container mode is off, when
-    already inside the container, or when HERMES_DEV=1 is set. Only FileNotFoundError is
+    already inside the container, or when HERMES_DEV=1 is set at launch. Only FileNotFoundError is
     swallowed; other errors (permissions, malformed data) propagate."""
-    if os.environ.get("HERMES_DEV") == "1":
-        return None
-
-    from hermes_constants import is_container
-    if is_container():
+    from hermes_cli.env_loader import environ_before_dotenv_all  # the home's .env must not turn routing off
+    launch_env = environ_before_dotenv_all()
+    if launch_env.get("HERMES_DEV") == "1" or is_container_in(launch_env):
         return None
 
     try:
@@ -1729,40 +1729,14 @@ def require_writable_config(config_path: Path) -> dict[str, Any]:
 
 def require_readable_config_before_write(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Refuse to replace an existing config.yaml that cannot be read or parsed; return the mapping.
-    Guards two collapse-to-empty failure modes that would let a read-then-write caller silently
-    wipe user overrides: an unreadable file (permissions / broken mount) and an unparseable or
-    non-mapping root — bare-``except`` loaders treat both as ``{}``, so a subsequent write would
-    replace the recoverable file with only the caller's partial dict. Fails closed."""
+    Fails closed; the parse is cached while the file is unchanged (``config_strict_read``, #141856)."""
     if config_path is None:
         snapshot = _worker_config_snapshot()
         if snapshot is not None:
             # A bypass worker's config IS its frozen snapshot; it never reads the profile file.
             return copy.deepcopy(snapshot)
         config_path = get_config_path()
-    try:
-        config_version(config_path)
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        raise _refuse_overwrite(config_path, "cannot be accessed", exc, _FIX_PERMS) from exc
-
-    try:
-        loaded = read_config_doc(config_path)
-    except OSError as exc:
-        raise _refuse_overwrite(config_path, "cannot be read", exc, _FIX_PERMS) from exc
-    except Exception as exc:
-        _warn_config_parse_failure(config_path, exc, fallback="refuse-write")
-        raise _refuse_overwrite(
-            config_path, "has a formatting error", exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
-    if loaded is None:
-        return {}
-    if not isinstance(loaded, dict):
-        exc = TypeError(f"top-level YAML must be a mapping, got {type(loaded).__name__}")
-        _warn_config_parse_failure(config_path, exc, fallback="refuse-write")
-        raise _refuse_overwrite(
-            config_path, f"must start with settings names, but its top level is a {type(loaded).__name__}",
-            exc, _FIX_YAML.format(backups=_backups_dir_display())) from exc
-    return loaded
+    return require_readable_strict_config(config_path)
 
 
 def _omitted_config_paths(

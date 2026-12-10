@@ -735,6 +735,43 @@ def _chat_image_extension(data: bytes) -> str | None:
     return None
 
 
+# HEIC/AVIF pastes (iPhone photos on macOS arrive as HEIC behind an image/png data URL) are
+# re-encoded to PNG. Dimensions are checked before decoding so a small file cannot claim a huge
+# canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots keep every pixel.
+_HEIF_MAX_DECODE_PIXELS = 100_000_000
+_HEIF_DOWNSCALE_PIXELS = 4_000_000
+_HEIF_MAX_EDGE = 2048
+
+
+def _transcode_heif_to_png(data: bytes) -> bytes | None:
+    from io import BytesIO
+
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except ImportError:  # Pillow still decodes AVIF natively
+        pass
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.width * image.height > _HEIF_MAX_DECODE_PIXELS:
+                return None
+            if image.width * image.height > _HEIF_DOWNSCALE_PIXELS:
+                image.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
+            if image.mode not in {"RGB", "RGBA", "L"}:
+                image = image.convert("RGBA")
+            out = BytesIO()
+            image.save(out, format="PNG")
+            return out.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        logger.info("chat image upload: could not transcode HEIF to PNG: %s", exc)
+        return None
+
+
 def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
     data, mime_type = _decode_data_url(payload.data_url)
     if not mime_type.lower().startswith("image/"):
@@ -744,6 +781,16 @@ def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str
         raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
     ext = _chat_image_extension(data)
     if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
+        from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
+
+        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
+        if heif_mime in {"image/heic", "image/avif"}:
+            png = _transcode_heif_to_png(data)
+            if png is None:
+                raise HTTPException(
+                    status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
+                )
+            return png, "image/png", ".png"
         raise HTTPException(status_code=400, detail="Unsupported image type")
     return data, mime_type, ext
 

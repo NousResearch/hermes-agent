@@ -4,7 +4,6 @@ one-use ticket each browser socket dial mints (``/api/webapp/socket-ticket?socke
 handoffs (child window, auto-opened launch tab) for the private, loopback Webapp session."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
@@ -17,6 +16,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from gateway.platforms._shared import loopback_peer_uid
 from hermes_cli.dashboard_auth.request_utils import _http_origin
 from hermes_cli.web_server_surface import policy, private_launch
 from hermes_cli.web_session_sockets import (
@@ -107,45 +107,6 @@ def mint_printed_launch_ticket(state) -> str:
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=False)
 
 
-def _loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
-    """Owner UID of the client end of a local TCP connection, from Linux ``/proc/net/tcp*``.
-
-    Both ends of a loopback connection are listed with their socket owner; the client's is
-    the row whose local address is *client* and remote address is *server*. None when absent
-    (another network namespace, a closed connection) or unreadable.
-    """
-    def _normal(host: str | bytes, port: int):
-        address = ipaddress.ip_address(host)
-        return getattr(address, "ipv4_mapped", None) or address, port
-
-    def _row_address(field: str):
-        host_hex, port_hex = field.split(":")
-        raw = bytes.fromhex(host_hex)
-        # The kernel prints each 32-bit word of the address in host byte order.
-        packed = b"".join(int.from_bytes(raw[i:i + 4], "big").to_bytes(4, sys.byteorder)
-                          for i in range(0, len(raw), 4))
-        return _normal(packed, int(port_hex, 16))
-
-    try:
-        wanted = (_normal(*client), _normal(*server))
-    except ValueError:
-        return None
-    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(table, encoding="ascii") as stream:
-                rows = stream.read().splitlines()[1:]
-        except OSError:
-            continue
-        for row in rows:
-            fields = row.split()
-            try:
-                if (_row_address(fields[1]), _row_address(fields[2])) == wanted:
-                    return int(fields[7])
-            except (IndexError, ValueError):
-                continue
-    return None
-
-
 def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool:
     """Whether a launch ticket that crossed a browser launcher's argv may be spent over this
     request's connection on *platform* (a ``sys.platform`` value, this host's by default).
@@ -166,7 +127,7 @@ def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool
     client, server = request.client, request.scope.get("server")
     if client is None or not server:
         return False
-    return _loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
+    return loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
 
 
 @router.post("/api/webapp/window-ticket")

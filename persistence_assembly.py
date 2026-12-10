@@ -41,10 +41,18 @@ __all__ = [
     "store_home_key",
     "store_location",
     "store_owner_name",
+    "store_schema_version",
     "transcript_write_patience_s",
 ]
 
 _KNOWN_PROVIDERS = ("sqlite",)
+
+
+def store_schema_version() -> int | None:
+    """Return the active store backend's integer schema version, or None if unavailable."""
+    from persistence.sqlite._schema_ddl import SCHEMA_VERSION
+
+    return int(SCHEMA_VERSION)
 
 
 def transcript_write_patience_s() -> float:

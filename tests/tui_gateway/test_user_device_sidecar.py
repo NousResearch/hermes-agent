@@ -240,3 +240,23 @@ def test_a_device_rebuild_keeps_the_turns_model_including_a_once_pick(monkeypatc
     server._rebuild_for_user_device(sid, {"agent": once, "session_key": sid})
     assert (fresh.model, fresh.provider, fresh.base_url) == ("once-model", "nous", "https://once/v1")
     assert fresh.reasoning_config == {"effort": "high"}
+
+
+def test_a_device_rebuild_inside_a_turn_keeps_the_turns_session_route(monkeypatch):
+    """Turn preparation binds the session key and UI id before the device sync runs; the rebuild must
+    not open and clear its own scope (clearing is not nestable and would empty both for the turn)."""
+    from types import SimpleNamespace
+    from gateway.session_context import get_session_env, reset_session_vars
+    from tui_gateway import server
+
+    agent = SimpleNamespace(model="m", provider="p", base_url="", reasoning_config=None)
+    monkeypatch.setattr(server, "_rebuild_session_agent", lambda *_a, **_kw: agent)
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    session = {"agent": agent, "session_key": "turn-key"}
+    server._set_session_context("turn-key", ui_session_id=sid)
+    try:
+        server._rebuild_for_user_device(sid, session)
+
+        assert (get_session_env("HERMES_SESSION_KEY"), get_session_env("HERMES_UI_SESSION_ID")) == ("turn-key", sid)
+    finally:
+        reset_session_vars()

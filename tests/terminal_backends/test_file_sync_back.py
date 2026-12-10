@@ -652,3 +652,123 @@ class TestSyncBackWindowsHost:
         mgr.sync_back(hermes_home=tmp_path / ".hermes")
         assert host_file.read_bytes() == b"v2"  # relpath key was 'root\\.hermes\\...' → skipped
         assert (tmp_path / "host" / "new.md").read_bytes() == b"new"  # _infer_host_path parent match
+
+
+class TestSyncBackLinkMembers:
+    """Only the bytes of regular files in the remote tar reach host files: a symlink or hardlink
+    member, or a link that ends up in staging, never pulls another file's content into a synced
+    file, and the regular files in the same tar still sync."""
+
+    _MARKER = b"host-only marker"
+
+    @pytest.fixture
+    def setup(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("terminal_backends.file_sync._sleep", lambda _s: None)
+        outside = tmp_path / "outside"
+        marker = outside / "marker.txt"
+        _write_file(marker, self._MARKER)
+        skills = tmp_path / "host" / "skills"
+        a, b = skills / "a.md", skills / "b.md"
+        _write_file(a, b"a-v1")
+        _write_file(b, b"b-v1")
+        mapping = [SyncEntry(str(a), "/root/.hermes/skills/a.md"), SyncEntry(str(b), "/root/.hermes/skills/b.md")]
+        return tmp_path, marker, a, b, mapping
+
+    @staticmethod
+    def _link_tar(kind: bytes, linkname: str):
+        def download(dest: Path):
+            with tarfile.open(dest, "w") as tar:
+                link = tarfile.TarInfo("root/.hermes/skills/a.md")
+                link.type, link.linkname = kind, linkname
+                tar.addfile(link)
+                regular = tarfile.TarInfo("root/.hermes/skills/b.md")
+                regular.size = len(b"b-v2")
+                tar.addfile(regular, io.BytesIO(b"b-v2"))
+        return download
+
+    def _assert_only_regular_bytes_applied(self, tmp_path, marker, a, b):
+        assert a.read_bytes() == b"a-v1"
+        assert b.read_bytes() == b"b-v2"
+        assert marker.read_bytes() == self._MARKER
+        assert sorted(p.name for p in marker.parent.iterdir()) == ["marker.txt"]
+        assert sorted(p.name for p in a.parent.iterdir()) == ["a.md", "b.md"]
+
+    @pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE], ids=["symlink", "hardlink"])
+    def test_link_to_host_file_is_dropped_and_regular_files_sync(self, setup, kind):
+        tmp_path, marker, a, b, mapping = setup
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._link_tar(kind, str(marker)))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+    @pytest.mark.parametrize("kind", [tarfile.SYMTYPE, tarfile.LNKTYPE], ids=["symlink", "hardlink"])
+    def test_link_is_dropped_even_when_the_extract_filter_lets_it_through(self, setup, kind, monkeypatch):
+        """Stands in for a ``data`` filter that misjudges a link: Hermes' own member check still applies."""
+        monkeypatch.setitem(tarfile._NAMED_FILTERS, "data", tarfile.fully_trusted_filter)
+        tmp_path, marker, a, b, mapping = setup
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._link_tar(kind, str(marker)))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+    def test_symlink_between_staged_files_is_not_followed(self, setup):
+        tmp_path, marker, a, b, mapping = setup
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._link_tar(tarfile.SYMTYPE, "b.md"))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+    @pytest.mark.platforms("posix")
+    def test_link_already_in_staging_is_not_hashed_or_copied(self, setup, monkeypatch):
+        """A link that reaches staging by any route is skipped by the walk, not followed."""
+        tmp_path, marker, a, b, mapping = setup
+        extract = tarfile.TarFile.extractall
+
+        def extract_then_link(self, path, *args, **kwargs):
+            extract(self, path, *args, **kwargs)
+            os.symlink(marker, Path(path) / "root" / ".hermes" / "skills" / "a.md")
+
+        monkeypatch.setattr(tarfile.TarFile, "extractall", extract_then_link)
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=_make_download_fn({"root/.hermes/skills/b.md": b"b-v2"}))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
+
+    @staticmethod
+    def _tar_of(*members: tuple[str, bytes, bytes | str]):
+        """GNU-format tar of (name, type, content-or-linkname) members, in order."""
+        def download(dest: Path):
+            with tarfile.open(dest, "w", format=tarfile.GNU_FORMAT) as tar:
+                for name, kind, value in members:
+                    info = tarfile.TarInfo(name)
+                    info.type = kind
+                    if kind == tarfile.REGTYPE:
+                        info.size = len(value)
+                        tar.addfile(info, io.BytesIO(value))
+                    else:
+                        info.linkname = value
+                        tar.addfile(info)
+        return download
+
+    def test_hardlink_to_an_earlier_regular_member_syncs_back(self, setup):
+        """``tar`` stores the second name of a hard-linked remote file as a link to the first."""
+        tmp_path, marker, a, b, mapping = setup
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(
+            ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"shared-v2"),
+            ("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/b.md")))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        assert a.read_bytes() == b.read_bytes() == b"shared-v2"
+        assert not a.is_symlink() and os.stat(a).st_ino != os.stat(b).st_ino
+        assert marker.read_bytes() == self._MARKER
+
+    @pytest.mark.parametrize("members", [
+        # the target is listed after the link, so it was not accepted yet
+        [("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/b.md"),
+         ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"b-v2")],
+        # the target is a symlink member, which is never extracted
+        [("root/.hermes/skills/s", tarfile.SYMTYPE, "MARKER"),
+         ("root/.hermes/skills/a.md", tarfile.LNKTYPE, "root/.hermes/skills/s"),
+         ("root/.hermes/skills/b.md", tarfile.REGTYPE, b"b-v2")],
+    ], ids=["target-listed-later", "target-is-a-symlink"])
+    def test_hardlink_not_to_an_earlier_regular_member_is_dropped(self, setup, members):
+        tmp_path, marker, a, b, mapping = setup
+        members = [(n, k, str(marker) if v == "MARKER" else v) for n, k, v in members]
+        mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(*members))
+        mgr.sync_back(hermes_home=tmp_path / ".hermes")
+        self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)

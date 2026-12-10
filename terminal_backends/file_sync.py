@@ -488,13 +488,17 @@ class FileSyncManager:
                     tar.extractall(staging, filter="data")
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
+                # Directories holding a mapped, writable host file: the only places a write may land.
+                mapped_dirs = frozenset(Path(entry.host_path).parent for entry in file_mapping
+                                        if not self._is_upload_only_host_path(entry.host_path, upload_only))
                 applied = 0
                 for dirpath, _dirnames, filenames in os.walk(staging):
                     for fname in filenames:
                         staged_file = os.path.join(dirpath, fname)
                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
+                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
+                                                           mapped_dirs)
 
                 if applied:
                     logger.info("sync_back: applied %d changed file(s)", applied)
@@ -508,6 +512,7 @@ class FileSyncManager:
 
     def _apply_staged_file(
         self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
+        mapped_dirs: frozenset[Path],
     ) -> int:
         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
@@ -529,6 +534,14 @@ class FileSyncManager:
 
         if self._is_upload_only_host_path(host_path, upload_only_host_paths):
             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+            return 0
+
+        if not self._stays_in_mapped_dir(host_path, mapped_dirs):
+            logger.warning("sync_back: skipping %s (host path %s leaves its mapped directory)", remote_path, host_path)
+            return 0
+        if os.path.isdir(host_path):
+            # copy2 would write a child named after the staged file inside it, a path never checked.
+            logger.warning("sync_back: skipping %s (host path %s is a directory)", remote_path, host_path)
             return 0
 
         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
@@ -566,3 +579,19 @@ class FileSyncManager:
     @staticmethod
     def _is_upload_only_host_path(host_path: str, upload_only_host_paths: set[str]) -> bool:
         return _resolve_host_path_str(host_path) in upload_only_host_paths
+
+    @staticmethod
+    def _stays_in_mapped_dir(host_path: str, mapped_dirs: frozenset[Path]) -> bool:
+        """True when *host_path*, with ``..`` and every symlink resolved (a directory on the way or
+        the file itself), still lies under the *mapped_dirs* entry it sits in.
+
+        The upload walk never descends a symlinked directory or reads a symlinked file, so a link
+        under a mapped directory was never part of the synced tree: ``makedirs``/``copy2`` would
+        follow it and write wherever it points. The deepest mapped directory lexically containing
+        *host_path* is the anchor, resolved too, so a mapped tree that itself lives behind a link
+        still receives writes. Resolving (not ``is_symlink`` per component) also covers Windows
+        junctions.
+        """
+        target = Path(host_path)
+        anchor = next((parent for parent in target.parents if parent in mapped_dirs), None)
+        return anchor is not None and target.resolve().is_relative_to(anchor.resolve())

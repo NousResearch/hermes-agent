@@ -5,22 +5,19 @@ import { SETTINGS_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
-  cancelOAuthSession,
   deleteEnvVar,
   getActionStatus,
   getToolsetConfig,
   getToolsetModels,
-  pollOAuthSession,
   type ProfileScope,
   revealEnvVar,
   runToolsetPostSetup,
   selectToolsetModel,
   selectToolsetProvider,
-  setEnvVar,
-  startOAuthLogin
+  setEnvVar
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Check, Copy, Loader2, Save, Terminal } from '@/lib/icons'
+import { Check, Loader2, Save, Terminal } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { confirm } from '@/store/confirm'
@@ -38,6 +35,7 @@ import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './en
 import { prettyName } from './helpers'
 import { Pill } from './primitives'
 import { type SettingsOwner, useSettingsOwner } from './profile-scope'
+import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 import { VoiceProviderFields } from './voice-provider-fields'
 
 interface ToolsetConfigPanelProps {
@@ -54,59 +52,6 @@ interface ToolsetConfigPanelProps {
 /** Toolsets whose backends expose a selectable model catalog (mirrors the
  *  backend's _MODEL_CATALOG_TOOLSETS map). */
 const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
-
-/** Credential-bootstrap post_setup keys handled in-app via device-code OAuth
- *  instead of spawning an interactive CLI prompt with stdin=DEVNULL. */
-const POST_SETUP_OAUTH_PROVIDERS: Record<string, string> = {
-  openai_codex: 'openai-codex',
-  xai_grok: 'xai-oauth',
-  xai_oauth: 'xai-oauth'
-}
-async function openOAuthUrl(url: string): Promise<void> {
-  if (window.hermesDesktop?.openExternal) {
-    try {
-      await window.hermesDesktop.openExternal(url)
-      return
-    } catch {
-      // Fall through to browser open.
-    }
-  }
-
-  window.open(url, '_blank', 'noopener,noreferrer')
-}
-
-async function pollDeviceCode(opts: {
-  deadlineMs: number
-  intervalMs: number
-  isCurrent: () => boolean
-  oauthProvider: string
-  profile?: ProfileScope
-  sessionId: string
-}): Promise<'approved' | 'cancelled' | 'timeout' | { error: string }> {
-  while (opts.isCurrent() && Date.now() < opts.deadlineMs) {
-    await new Promise(resolve => window.setTimeout(resolve, opts.intervalMs))
-
-    if (!opts.isCurrent()) {
-      return 'cancelled'
-    }
-
-    const polled = await pollOAuthSession(opts.oauthProvider, opts.sessionId, opts.profile)
-
-    if (!opts.isCurrent()) {
-      return 'cancelled'
-    }
-
-    if (polled.status === 'approved') {
-      return 'approved'
-    }
-
-    if (polled.status !== 'pending') {
-      return { error: polled.error_message || `Sign-in ${polled.status}` }
-    }
-  }
-
-  return opts.isCurrent() ? 'timeout' : 'cancelled'
-}
 
 /**
  * `useNavigate` throws when there is no react-router context. Inside Settings
@@ -482,86 +427,6 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   )
 }
 
-interface PostSetupActionProps {
-  copyLabel: string
-  installed: boolean
-  oauthPending: { provider: string; userCode?: string } | null
-  onComplete: () => void
-  onOAuthSignIn: (oauthProvider: string, providerLabel: string) => void
-  postSetupKey: string
-  profile?: ProfileScope
-  providerName: string
-  providerStatus: ToolProviderStatus
-  signInLabel: string
-  toolset: string
-}
-
-function PostSetupAction({
-  copyLabel,
-  installed,
-  oauthPending,
-  onComplete,
-  onOAuthSignIn,
-  postSetupKey,
-  profile,
-  providerName,
-  providerStatus: status,
-  signInLabel,
-  toolset
-}: PostSetupActionProps) {
-  const [copied, setCopied] = useState(false)
-  const oauthProvider = POST_SETUP_OAUTH_PROVIDERS[postSetupKey]
-
-  if (!oauthProvider) {
-    return (
-      <PostSetupRunner
-        installed={installed}
-        onComplete={onComplete}
-        postSetupKey={postSetupKey}
-        profile={profile}
-        toolset={toolset}
-      />
-    )
-  }
-
-  if (status === 'ready') {
-    return null
-  }
-
-  const pendingForRow = oauthPending?.provider === oauthProvider
-  const userCode = pendingForRow ? oauthPending.userCode : undefined
-
-  const handleCopyCode = () => {
-    if (!userCode || !navigator.clipboard?.writeText) {
-      return
-    }
-
-    void navigator.clipboard.writeText(userCode).then(() => {
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
-    })
-  }
-
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-background/55 p-2.5">
-      <Button disabled={oauthPending !== null} onClick={() => onOAuthSignIn(oauthProvider, providerName)} size="sm">
-        {pendingForRow && <Loader2 className="size-3.5 animate-spin" />}
-        {signInLabel}
-      </Button>
-      {userCode && (
-        <span className="inline-flex items-center gap-1.5 rounded-md bg-background px-2 py-1">
-          <code className="font-mono text-xs text-foreground" data-selectable-text="true">
-            {userCode}
-          </code>
-          <Button aria-label={copyLabel} onClick={handleCopyCode} size="xs" variant="text">
-            {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-          </Button>
-        </span>
-      )}
-    </div>
-  )
-}
-
 interface ModelCatalogPickerProps {
   toolset: string
   /** The picker-row name of the provider whose catalog to show. */
@@ -697,7 +562,6 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   const copy = t.settings.toolsets
   const [cfg, setCfg] = useState<ToolsetConfig | null>(null)
   const [loading, setLoading] = useState(true)
-  const [oauthPending, setOauthPending] = useState<{ provider: string; userCode?: string } | null>(null)
   const [selecting, setSelecting] = useState<string | null>(null)
   // Which provider row is EXPANDED in the panel (purely presentational —
   // distinct from the backend-active provider in cfg.active_provider).
@@ -707,25 +571,6 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // Default-provider selection and a user click race just after config arrives:
   // a stale initialization effect must never replace an explicit choice.
   const providerChoiceClaimedRef = useRef(false)
-  // Guard async OAuth sign-in poll loops against unmount, re-entry, and
-  // toolset/profile prop changes (cancels the backend session cleanly).
-  const activeOAuthRef = useRef<{ generation: number; profile?: ProfileScope; sessionId?: string } | null>(null)
-  const oauthGenRef = useRef(0)
-
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- cleanup ref for an async OAuth poll loop, not an atom mirror
-  useEffect(() => {
-    return () => {
-      oauthGenRef.current += 1
-      const prev = activeOAuthRef.current
-      activeOAuthRef.current = null
-      setOauthPending(null)
-
-      if (prev?.sessionId) {
-        void cancelOAuthSession(prev.sessionId, prev.profile).catch(() => undefined)
-      }
-    }
-  }, [toolset, profile])
-
   const refresh = useCallback(async () => {
     setLoading(true)
 
@@ -747,6 +592,18 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
       setLoading(false)
     }
   }, [copy.failedLoad, toolset, profile])
+
+  const handleOAuthApproved = useCallback(async () => {
+    await refresh()
+    onConfiguredChange?.()
+  }, [onConfiguredChange, refresh])
+
+  const { oauthPending, signInWithOAuth } = useToolsetOAuth({
+    copy,
+    onApproved: handleOAuthApproved,
+    profile,
+    toolset
+  })
 
   useEffect(() => {
     void refresh()
@@ -823,101 +680,6 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     } finally {
       setSelecting(null)
     }
-  }
-
-  // Drive a device-code OAuth login (Nous Portal, xAI Grok OAuth, Codex — the
-  // same session machinery onboarding uses: start → open verification URL → poll),
-  // then refetch the toolset config so is_active / status flip once signed in.
-  async function signInWithOAuth(oauthProvider: string, providerLabel?: string) {
-    const prev = activeOAuthRef.current
-    const generation = (oauthGenRef.current += 1)
-    activeOAuthRef.current = { generation, profile }
-    setOauthPending({ provider: oauthProvider })
-
-    if (prev?.sessionId) {
-      void cancelOAuthSession(prev.sessionId, prev.profile).catch(() => undefined)
-    }
-
-    const isCurrent = () => activeOAuthRef.current?.generation === generation
-
-    try {
-      const start = await startOAuthLogin(oauthProvider, profile)
-
-      if (!isCurrent()) {
-        if (start.flow === 'device_code' && start.session_id) {
-          void cancelOAuthSession(start.session_id, profile).catch(() => undefined)
-        }
-
-        return
-      }
-
-      if (start.flow !== 'device_code') {
-        notifyOAuthFailed(oauthProvider, providerLabel, `unexpected flow: ${start.flow}`)
-
-        return
-      }
-
-      activeOAuthRef.current = { generation, profile, sessionId: start.session_id }
-      setOauthPending({ provider: oauthProvider, ...(start.user_code ? { userCode: start.user_code } : {}) })
-      await openOAuthUrl(start.verification_url)
-
-      const outcome = await pollDeviceCode({
-        deadlineMs: Date.now() + Math.max(60, start.expires_in || 600) * 1000,
-        intervalMs: Math.max(1, start.poll_interval || 5) * 1000,
-        isCurrent,
-        oauthProvider,
-        profile,
-        sessionId: start.session_id
-      })
-
-      if (outcome === 'cancelled') {
-        return
-      }
-
-      if (outcome === 'approved') {
-        const isNous = oauthProvider === 'nous'
-        notify({
-          kind: 'success',
-          title: isNous ? copy.nousAuthDoneTitle : copy.oauthAuthDoneTitle(providerLabel || oauthProvider),
-          message: isNous ? copy.nousAuthDoneMessage : copy.oauthAuthDoneMessage
-        })
-        await refresh()
-        onConfiguredChange?.()
-
-        return
-      }
-
-      if (outcome === 'timeout') {
-        void cancelOAuthSession(start.session_id, profile).catch(() => undefined)
-        notifyOAuthFailed(oauthProvider, providerLabel, 'Sign-in timed out')
-
-        return
-      }
-
-      notifyOAuthFailed(oauthProvider, providerLabel, outcome.error)
-    } catch (err) {
-      if (isCurrent()) {
-        notifyOAuthFailed(oauthProvider, providerLabel, err instanceof Error ? err.message : String(err))
-      }
-    } finally {
-      if (isCurrent()) {
-        activeOAuthRef.current = null
-        setOauthPending(null)
-      }
-    }
-  }
-
-  // Plain failure copy with the raw poll status under Details and a one-click
-  // retry of the same sign-in flow (desktop-26).
-  function notifyOAuthFailed(oauthProvider: string, providerLabel: string | undefined, detail: string) {
-    const isNous = oauthProvider === 'nous'
-    notify({
-      kind: 'error',
-      title: isNous ? copy.nousAuthFailed : copy.oauthAuthFailed(providerLabel || oauthProvider),
-      message: copy.nousAuthFailedMessage,
-      detail,
-      action: { label: copy.nousAuthTryAgain, onClick: () => void signInWithOAuth(oauthProvider, providerLabel) }
-    })
   }
 
   function patchEnv(key: string, isSet: boolean) {
@@ -1120,18 +882,22 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                   ))
                 )}
                 {provider.post_setup && (
-                  <PostSetupAction
-                    copyLabel={t.common.copy}
-                    installed={provider.status === 'ready'}
+                  <ToolsetPostSetupAction
+                    fallback={
+                      <PostSetupRunner
+                        installed={provider.status === 'ready'}
+                        onComplete={() => void refresh()}
+                        postSetupKey={provider.post_setup}
+                        profile={profile}
+                        toolset={toolset}
+                      />
+                    }
                     oauthPending={oauthPending}
-                    onComplete={() => void refresh()}
-                    onOAuthSignIn={(oauthProvider, label) => void signInWithOAuth(oauthProvider, label)}
+                    onSignIn={(oauthProvider, label) => void signInWithOAuth(oauthProvider, label)}
                     postSetupKey={provider.post_setup}
-                    profile={profile}
                     providerName={provider.name}
                     providerStatus={status}
                     signInLabel={copy.nousAuthSignIn}
-                    toolset={toolset}
                   />
                 )}
                 {toolset === 'tts' && provider.tts_provider && (

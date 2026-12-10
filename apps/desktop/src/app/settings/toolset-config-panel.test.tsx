@@ -1152,5 +1152,45 @@ describe('ToolsetConfigPanel', () => {
         openSpy.mockRestore()
       }
     })
+
+    it('cancels the backend OAuth session when pollOAuthSession rejects', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-fail',
+        user_code: 'XAI-FAIL',
+        verification_url: 'https://accounts.x.ai/device',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockRejectedValueOnce(new Error('network lost'))
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await waitFor(() => expect(cancelOAuthSession).toHaveBeenCalledWith('xai-sess-fail'), { timeout: 4000 })
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
   })
 })

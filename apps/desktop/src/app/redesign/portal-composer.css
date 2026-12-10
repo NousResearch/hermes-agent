@@ -1568,9 +1568,15 @@
 }
 
 :root[data-shell='portal'] [data-portal-composer] .portal-approvals-off {
+  block-size: 1.75rem;
   color: var(--portal-status-attention);
   background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
   font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-approvals-off:is(:hover, [aria-expanded='true']):not(:disabled) {
+  color: var(--portal-status-attention);
+  background: color-mix(in srgb, var(--portal-status-attention) 20%, transparent);
 }
 
 /* ── The voice-level glow: a sibling RIGHT UNDER the card ─────────────────── */

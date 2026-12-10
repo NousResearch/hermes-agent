@@ -165,16 +165,27 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   if (zoneKind === 'conversation') {
     if (!advanced) {
       // One chat keeps the lone floating toggle: no top bar, no tabs. Stacked chats (session tabs
-      // and Group Chat tabs share this column) need a visible switcher and close ✕ — the same rule
-      // the side panel follows — or the front chat traps every chat behind it.
+      // and Group Chat tabs share this column) use one unified 48px bar with the tab strip and
+      // Simple's two toggles (no double-stacked headers, no Engineer View menu).
       const stacked = options.shown.length > 1
+
+      if (stacked) {
+        return {
+          conversationBar: true,
+          conversationHeader: <PortalSimpleStackedTools paneId={options.active} />,
+          headerLeading: compact ? <PortalCompactNavToggle paneId={options.active} /> : null,
+          hideNewTab: true,
+          stripless: true,
+          stripVisible: true
+        }
+      }
 
       return {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
         hideNewTab: true,
         stripless: true,
-        stripVisible: stacked
+        stripVisible: false
       }
     }
 
@@ -280,6 +291,24 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
           <TitlebarIcon name="layout-sidebar-right" />
         </button>
       </Tip>
+    </div>
+  )
+}
+
+/** Trailing controls for stacked Simple chat tabs inside the single 48px header bar: chats toggle
+ *  and right side-panel toggle (no Engineer View menu). */
+function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  return (
+    <div className="portal-chat-bar-tools" data-slot="portal-simple-stacked-tools">
+      <PortalChatsToggle />
+      <PortalSidePanelToggle />
     </div>
   )
 }

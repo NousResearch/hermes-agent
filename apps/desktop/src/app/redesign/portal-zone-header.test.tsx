@@ -306,7 +306,9 @@ it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Design Team/ })).toBeTruthy()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
     act(() => setInterfaceMode('advanced'))
     rerender(
@@ -342,7 +344,9 @@ it('keeps a visible chat switcher in Simple mode for stacked session tabs and re
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Second chat/ })).toBeTruthy()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
     act(() => setInterfaceMode('advanced'))
     rerender(
@@ -354,8 +358,9 @@ it('keeps a visible chat switcher in Simple mode for stacked session tabs and re
         />
       </MemoryRouter>
     )
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
   } finally {
     disposeSession()
     dispose()

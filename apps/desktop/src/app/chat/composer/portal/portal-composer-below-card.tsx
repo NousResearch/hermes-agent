@@ -3,6 +3,7 @@ import type { ReadableAtom } from 'nanostores'
 
 import { useI18n } from '@/i18n'
 import { $approvalModes } from '@/store/approval-mode'
+import { $hudMode } from '@/store/hud'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 
@@ -51,6 +52,7 @@ export function PortalComposerBelowCard({
 }: PortalComposerBelowCardProps) {
   const { t } = useI18n()
   const advanced = useStore($interfaceMode) === 'advanced'
+  const hudMode = useStore($hudMode)
   const modes = useStore($approvalModes)
   const activeProfile = useStore($activeGatewayProfile)
 
@@ -59,17 +61,11 @@ export function PortalComposerBelowCard({
   }
 
   const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalsOff = !advanced && (modes[targetProfile] ?? 'smart') === 'off'
+  const approvalsOff = !advanced && !hudMode && (modes[targetProfile] ?? 'smart') === 'off'
   const approvalCopy = t.shell.approvalMode
   const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${approvalCopy.off.toLowerCase()}`
-
   return (
     <>
-      {approvalsOff && (
-        <div className="portal-composer-approvals" data-slot="portal-composer-simple-row">
-          <ComposerApprovalPill disabled={disabled} profile={profile} triggerLabel={approvalsOffLabel} warning />
-        </div>
-      )}
       {conversationActive && (
         <PortalVoiceGlow
           active={conversationActive}
@@ -77,6 +73,11 @@ export function PortalComposerBelowCard({
           muted={conversation.muted}
           status={conversation.status}
         />
+      )}
+      {approvalsOff && (
+        <div className="portal-composer-approvals" data-slot="portal-composer-simple-row">
+          <ComposerApprovalPill disabled={disabled} profile={profile} triggerLabel={approvalsOffLabel} warning />
+        </div>
       )}
     </>
   )

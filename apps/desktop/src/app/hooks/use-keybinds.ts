@@ -12,9 +12,11 @@ import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $dismissedPanes,
   $hiddenTreePanes,
+  $layoutTree,
   $narrowViewport,
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
@@ -22,6 +24,7 @@ import {
   restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
@@ -316,8 +319,18 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       togglePaneReveal(id, 'close')
       return
     }
+    if ($routeCollapsedPanes.get().has(OVERVIEW_PANE_ID)) {
+      return
+    }
 
-    if ($dismissedPanes.get().has(OVERVIEW_PANE_ID) || $hiddenTreePanes.get().has(OVERVIEW_PANE_ID)) {
+    const tree = $layoutTree.get()
+
+    if (
+      $dismissedPanes.get().has(OVERVIEW_PANE_ID) ||
+      $hiddenTreePanes.get().has(OVERVIEW_PANE_ID) ||
+      !tree ||
+      !findGroupOfPane(tree, OVERVIEW_PANE_ID)
+    ) {
       restoreTreePane(OVERVIEW_PANE_ID)
     }
 

@@ -74,6 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, render_systemd_unit
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -3061,29 +3062,16 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         _append_node_dir_for_service(_target_node_entries, Path(hermes_home) if hermes_home else None)
         path_entries = [e for e in _target_node_entries if e not in path_entries] + path_entries
         user_home = Path(home_dir)
-        identity_lines = f"User={username}\nGroup={group_name}\n"
-        # Restart-safe cron/Kanban workers cross `systemd-run --user`, which needs this user's manager;
-        # without the ordering the gateway and user@<uid>.service race at boot and the one-shot bus
-        # adoption in run_gateway() can miss (#104893).
-        ordering_lines = f"After=user@{uid}.service\nWants=user@{uid}.service\n"
-        env_lines = (
-            f'Environment="HOME={home_dir}"\n'
-            f'Environment="USER={username}"\n'
-            f'Environment="LOGNAME={username}"\n'
-        ) + _ld_library_path_line(system=True, target_home_dir=home_dir)
-        wanted_by = "multi-user.target"
+        identity = SystemIdentity(username, group_name, home_dir, uid)
+        extra_env = _ld_library_path_line(system=True, target_home_dir=home_dir)
     else:
         hermes_home = str(get_hermes_home().resolve())
         profile_arg = _profile_arg(hermes_home)
         user_home = Path.home()
-        identity_lines = ordering_lines = ""
-        env_lines = _ld_library_path_line(system=False)
-        wanted_by = "default.target"
+        identity = None
+        extra_env = _ld_library_path_line(system=False)
 
     watchdog_seconds = _systemd_watchdog_seconds(hermes_home, uid if system else None)
-    systemd_type, systemd_watchdog_directives = "simple", ""
-    if watchdog_seconds > 0:
-        systemd_type, systemd_watchdog_directives = "notify", f"NotifyAccess=main\nWatchdogSec={watchdog_seconds}s\n"
     path_entries.extend(_build_user_local_paths(user_home, path_entries))
     path_entries.extend(_build_wsl_interop_paths(path_entries))
     path_entries.extend(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"])
@@ -3096,37 +3084,10 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
                                 python=python_path, home=hermes_home)
     from hermes_cli.gateway_bundled_env import systemd_bundled_env_block
     bundled_env_block = systemd_bundled_env_block(get_systemd_unit_path(system=system))  # #85357
-    return f"""[Unit]
-Description={SERVICE_DESCRIPTION}
-After=network-online.target
-Wants=network-online.target
-{ordering_lines}StartLimitIntervalSec=0
-
-[Service]
-Type={systemd_type}
-{systemd_watchdog_directives}{identity_lines}ExecStart={_systemd_command(start)}
-WorkingDirectory={working_dir}
-{env_lines}Environment="PATH={sane_path}"
-
-Environment="HERMES_HOME={hermes_home}"
-Environment="HERMES_SUPERVISED_CHILD=1"
-{bundled_env_block}Restart=always
-RestartSec=5
-RestartForceExitStatus={GATEWAY_SERVICE_RESTART_EXIT_CODE}
-SuccessExitStatus={GATEWAY_SERVICE_RESTART_EXIT_CODE}
-RestartPreventExitStatus={GATEWAY_FATAL_CONFIG_EXIT_CODE}
-KillMode=mixed
-KillSignal=SIGTERM
-ExecReload=/bin/kill -USR1 $MAINPID
-ExecStop=-{_systemd_command(stop_mark)}
-ExecStopPost=-{_systemd_command(cleanup)}
-TimeoutStopSec={restart_timeout}
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy={wanted_by}
-"""
+    return render_systemd_unit(UnitText(
+        SERVICE_DESCRIPTION, identity, watchdog_seconds, _systemd_command(start), working_dir, extra_env, sane_path,
+        hermes_home, bundled_env_block, GATEWAY_SERVICE_RESTART_EXIT_CODE, GATEWAY_FATAL_CONFIG_EXIT_CODE,
+        _systemd_command(stop_mark), _systemd_command(cleanup), restart_timeout))
 
 
 def _normalize_service_definition(text: str) -> str:

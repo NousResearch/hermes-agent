@@ -431,10 +431,9 @@ def _unit_lines(text: str):
         yield pending.strip(), True
 
 
-# [Service] keys that pick the account a system unit runs as (systemd.exec(5)). Group=, SupplementaryGroups=,
-# PAMName= and PrivateUsers= leave the host uid alone; RootDirectory=/RootImage= do not change User=.
 _IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}
 _SYSTEMD_FALSE = ("0", "no", "false", "off")
+_FALSE_ONLY_KEYS = ("DynamicUser", "PrivateUsers")  # accepted without User= only as a clean false
 
 
 def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
@@ -445,16 +444,19 @@ def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
     ``=``, a user line this cannot interpret (another case or spacing of the key, quotes, whitespace,
     escapes or ``%`` specifiers in the value), ``DynamicUser=`` other than a clean false (systemd then
     allocates the account, named by ``User=`` or the unit, or uses a static one of that name if it
-    exists at start: no static account is known here), or no ``User=`` while some ``[Service]`` line
-    ends in a backslash: a continuation could hide one, so the account is unknown rather than root.
-    *hint* is an uninterpretable ``User=`` value without surrounding quotes, or None."""
+    exists at start: no static account is known here), or no ``User=`` in a ``[Service]`` that is not
+    one Hermes writes: a line ending in a backslash (a continuation could hide one), or any key outside
+    ``generated_service_keys()`` other than a clean-false ``DynamicUser=``/``PrivateUsers=`` (hand-added
+    keys such as ``PrivateUsers=managed`` can run it as another host uid). The account is then unknown
+    rather than root. *hint* is an uninterpretable ``User=`` value without surrounding quotes, or None."""
+    from hermes_cli.gateway_systemd_unit_text import generated_service_keys
     if not unit_path.exists():
         return True, None
     try:
         text = unit_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return False, None
-    section, user, dynamic, continued = None, None, None, False
+    section, user, continued, values = None, None, False, {}
     for line, marked in _unit_lines(text):
         if not line or line.startswith("["):
             section = line or section
@@ -470,9 +472,10 @@ def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
             return False, (value.strip("\"'") or None) if ident == "user" else None
         if key == "User":
             user = value or None
-        elif key == "DynamicUser":
-            dynamic = value.lower()
-    if dynamic not in (None, *_SYSTEMD_FALSE) or continued and user is None:
+        values[key] = value.lower()
+    foreign = set(values) - generated_service_keys() - set(_FALSE_ONLY_KEYS)
+    if values.get("DynamicUser", "no") not in _SYSTEMD_FALSE or user is None and (
+            continued or foreign or any(values.get(k, "no") not in _SYSTEMD_FALSE for k in _FALSE_ONLY_KEYS)):
         return False, None
     return True, user
 

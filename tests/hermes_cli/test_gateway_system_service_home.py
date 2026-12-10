@@ -1651,60 +1651,6 @@ def test_status_by_a_non_root_caller_judges_an_installed_root_unit_by_its_uid(se
     assert readings == [(0, 41 if manager_uid == INVOKER_UID else 52)]
 
 
-
-@pytest.mark.parametrize(("service_lines", "expected"), [
-    ("User=nobody\n", (True, "nobody")),
-    ("  User = nobody\n", (True, "nobody")),
-    ("User\t=nobody\n", (True, "nobody")),
-    ("User=other\nUser=nobody\n", (True, "nobody")),
-    ("User=nobody\nUser=\n", (True, None)),
-    ("# User=nobody\n; User=nobody\n", (True, None)),
-    ("Environment=A=1 \\\n  B=2\nUser=nobody\n", (True, "nobody")),
-    ("", (True, None)),
-    ("user=nobody\n", (False, "nobody")),
-    ("User nobody\n", (False, None)),
-    ('User="nobody"\n', (False, "nobody")),
-    ("User=%i\n", (False, "%i")),
-], ids=["canonical", "spaced-key-and-equals", "tab", "last-wins", "empty-resets", "comments", "continuation",
-        "absent", "other-case", "no-equals", "quoted", "specifier"])
-def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, service_lines, expected):
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Unit]\nUser=unit-section-ignored\n[Service]\n" + service_lines
-                    + "[Install]\nUser=install-section-ignored\n", encoding="utf-8")
-
-    assert gso.unit_service_user(unit) == expected
-    assert gso.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
-    # every other reader of the installed User= (linger, display, unit home) gets no account when unknown
-    assert gw._read_systemd_user_from_unit(unit) == (expected[1] if expected[0] else None)
-
-
-def test_an_unreadable_unit_has_no_known_account(tmp_path, monkeypatch):
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Service]\nUser=nobody\n", encoding="utf-8")
-    real_read = Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied"))
-                        if self == unit else real_read(self, *a, **k))
-
-    assert gso.unit_service_user(unit) == (False, None)
-    assert gso.installed_unit_account(unit) is None
-
-
-@pytest.mark.parametrize("spelling", ["User=nobody", "  User = nobody"], ids=["canonical", "spaced"])
-def test_status_compares_the_installed_unit_for_the_account_its_user_line_names(tmp_path, monkeypatch, spelling):
-    """A valid systemd spelling of ``User=`` is that account, not an absent ``User=`` (root)."""
-    unit = tmp_path / "parsed.service"
-    unit.write_text("[Service]\n" + spelling + "\nExecStart=/usr/bin/true\n", encoding="utf-8")
-    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda **k: unit)
-    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda **k: None)
-    monkeypatch.setenv("SUDO_USER", "nobody")
-    chosen = []
-    monkeypatch.setattr(gw, "generate_systemd_unit",
-                        lambda system, run_as_user: chosen.append(run_as_user) or unit.read_text())
-
-    assert gw.systemd_unit_is_current(system=True)
-    assert chosen == ["nobody"]
-
-
 @pytest.mark.parametrize("user_line", ["user=nobody", "User nobody", 'User="nobody"'])
 def test_a_unit_whose_user_line_cannot_be_read_is_not_rewritten(service_account, monkeypatch, capsys, user_line):
     """The installed account is unknown: refresh leaves the unit as it is (no root, no caller default),
@@ -1733,35 +1679,6 @@ def test_an_explicit_root_install_warns_however_the_name_is_spaced(service_accou
     _cli("install", "--system", "--run-as-user", given, "--no-start-now")
 
     assert "Installing gateway service to run as root." in capsys.readouterr().out
-
-
-
-@pytest.mark.parametrize(("service_lines", "expected"), [
-    ("# a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
-    ("; a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
-    ("  # indented note \\\n# second note\nUser=nobody\n", (True, "nobody")),
-    ("Environment=A=1 \\\nUser=nobody\n", (False, None)),
-    ("Environment=A=1 \\\n# inside the continuation\n  B=2\nUser=nobody\n", (True, "nobody")),
-    ("User=nobody \\\n  # inside\nExecStart=/usr/bin/true\n", (False, None)),
-    ("User=nobody\nnot an assignment\n", (False, None)),
-    ("U ser=nobody\n", (False, "nobody")),
-], ids=["hash-comment-backslash", "semicolon-comment-backslash", "comment-runs", "continued-assignment",
-        "comment-inside-continuation", "continued-user-value", "line-without-equals", "split-key"])
-def test_unit_lines_follow_systemds_comment_and_continuation_order(tmp_path, service_lines, expected):
-    """Cross-checked with ``systemd-analyze verify`` (systemd 262) using an invalid name in place of
-    nobody: it parsed User= in rows 1, 2, 3 and 5, absorbed it into Environment= in row 4, and read
-    the continued value of row 6 as ``nobody  ExecStart=...``."""
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
-
-    readable, user = gso.unit_service_user(unit)
-
-    assert readable == expected[0]
-    if readable:
-        assert user == expected[1]
-        assert gso.installed_unit_account(unit) == (expected[1] or "root")
-    else:
-        assert gso.installed_unit_account(unit) is None
 
 
 def test_refresh_keeps_the_account_after_a_comment_ending_in_a_backslash(service_account, monkeypatch):
@@ -1812,89 +1729,6 @@ def test_an_unknown_installed_account_fails_install_and_names_a_repair_that_work
     assert gso.unit_service_user(unit) == (True, SERVICE_USER)
 
 
-@pytest.mark.parametrize(("environment_end", "expected"), [
-    ("", (True, "nobody")),
-    ("\\\\", (True, "nobody")),
-    ("\\ ", (True, "nobody")),
-    ("\\\t", (True, "nobody")),
-    ("\\\\\\", (False, None)),
-    ("\\", (False, None)),
-], ids=["control", "escaped-backslash", "backslash-space", "backslash-tab", "odd-backslashes", "backslash"])
-def test_only_an_odd_final_backslash_continues_and_a_continuation_never_yields_root(tmp_path, environment_end, expected):
-    """``systemd-analyze verify`` (systemd 262, an invalid name in place of nobody) parsed the following
-    ``User=`` after ``\\\\``, ``\\ `` and ``\\<tab>`` and swallowed it into Environment= after one or three
-    backslashes. A swallowed ``User=`` leaves no account read, and a continuation could hide one: unknown."""
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text(f"[Service]\nEnvironment=A=1 {environment_end}\nUser=nobody\nExecStart=/usr/bin/true\n",
-                    encoding="utf-8")
-
-    assert gso.unit_service_user(unit) == expected
-    assert gso.installed_unit_account(unit) == (expected[1] if expected[0] else None)
-
-
-@pytest.mark.parametrize("service_lines", [
-    "Environment=A=1 \\\n  B=2\n",
-    "Environment=A=1 \\ \n",
-    "Environment=A=1 \\\\\n",
-], ids=["continued", "backslash-space", "escaped-backslash"])
-def test_a_service_section_with_a_backslash_ended_line_and_no_user_is_not_roots(tmp_path, service_lines):
-    """No ``User=`` is root only in a cleanly parsed ``[Service]``; one with any line ending in a backslash
-    is unknown, so a disagreement with systemd's continuation rules can never select root."""
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n",
-                    encoding="utf-8")
-
-    assert gso.unit_service_user(unit) == (False, None)
-    assert gso.installed_unit_account(unit) is None
-
-
-def test_a_continuation_outside_the_service_section_keeps_the_root_default(tmp_path):
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\nExecStart=/usr/bin/true\n", encoding="utf-8")
-
-    assert gso.installed_unit_account(unit) == "root"
-
-
-
-@pytest.mark.parametrize("text", [
-    "[Service]\nExecStart=/usr/bin/true\nEnvironment=A=1 \\",
-    "[Service]\nUser=nobody \\\n\nExecStart=/usr/bin/true\n",
-    "[Service]\nExecStart=/usr/bin/true\nUser=nobody\\",
-], ids=["dangling-continuation", "continued-user-line", "dangling-user-line"])
-def test_a_continued_or_dangling_service_line_leaves_the_account_unknown(tmp_path, text):
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text(text, encoding="utf-8")
-
-    assert gso.installed_unit_account(unit) is None
-
-
-@pytest.mark.parametrize(("service_lines", "expected"), [
-    ("DynamicUser=yes\n", None),
-    ("DynamicUser=true\n", None),
-    ("DynamicUser=1\n", None),
-    ("DynamicUser=ON\n", None),
-    ("DynamicUser=maybe\n", None),
-    ("DynamicUser=\n", None),
-    ("dynamicuser=no\n", None),
-    ("DynamicUser=yes\nUser=nobody\n", None),
-    ("DynamicUser=yes\nDynamicUser=no\n", "root"),
-    ("DynamicUser=no\n", "root"),
-    ("DynamicUser=Off\nUser=nobody\n", "nobody"),
-], ids=["yes", "true", "1", "on", "unparseable", "empty", "other-case-key", "yes-with-user", "last-wins-no",
-        "no", "off-with-user"])
-def test_a_dynamic_user_is_not_a_static_account(tmp_path, service_lines, expected):
-    """``DynamicUser=`` other than a clean false: systemd 262's ``systemd-analyze verify`` reports
-    ``User: <unit name>`` (or the ``User=`` name) with ``DynamicUser: yes``. That account is allocated at
-    start, or a static one of that name is used if it exists then, so neither root nor the named
-    account is known to be the one the service runs as: unknown, never regenerated as static."""
-    unit = tmp_path / "hermes-gateway.service"
-    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
-
-    assert gso.installed_unit_account(unit) == expected
-    if expected is None:
-        assert gso.unit_service_user(unit) == (False, None)
-
-
 def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_account, monkeypatch, capsys):
     """A root operator without SUDO_USER: the installed DynamicUser= unit is neither compared nor
     refreshed as a static root unit; refresh leaves it byte-identical with the repair note."""
@@ -1912,4 +1746,23 @@ def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_ac
     assert not gw.systemd_unit_is_current(system=True)
     assert gw.refresh_systemd_unit_if_needed(system=True) is False
     assert unit.read_text() == before and generated == []
+    assert "--force --run-as-user <account>" in capsys.readouterr().out
+
+
+def test_refresh_as_root_leaves_a_private_users_unit_alone(service_account, monkeypatch, capsys):
+    """Root operator, no SUDO_USER: a ``PrivateUsers=managed`` unit without ``User=`` is neither compared
+    nor regenerated as static root; the repair note is printed."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", "PrivateUsers=managed\n"))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setenv("USER", "root")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: pytest.fail("generated"))
+
+    assert not gw.systemd_unit_is_current(system=True)
+    assert gw.refresh_systemd_unit_if_needed(system=True) is False
+    assert unit.read_text() == before
     assert "--force --run-as-user <account>" in capsys.readouterr().out

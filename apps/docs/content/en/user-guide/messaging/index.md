@@ -217,6 +217,12 @@ drop-ins; empty means root), asked once per unit per command. When systemd gives
 than your own. A home whose link points elsewhere than when it was first checked is no longer
 confirmed to be yours, and stays so for the rest of the command.
 
+An installed system unit without `User=` is compared and refreshed as root's only when its
+`[Service]` section holds nothing but keys Hermes writes. A hand-added key (`PrivateUsers=`,
+`ProtectSystem=`, ...), `DynamicUser=` other than `no`, or a `User=` line Hermes cannot read leaves the
+unit untouched: `install --system` exits 1 and prints the repair,
+`sudo hermes gateway install --system --force --run-as-user <account>`.
+
 ### Stack dump on demand (`SIGUSR2`)
 
 On Linux and macOS, `kill -USR2 <gateway pid>` appends a dump of every thread's

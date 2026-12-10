@@ -15,12 +15,12 @@ caller, and so gateway shutdown, forever. A claim that lands after the bound is 
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import logging
-import threading
-from typing import Any, Callable, Iterable
+import time
+from typing import Any, Callable, Iterable, Optional
 
 from agent.daemon_pool import DaemonThreadPoolExecutor
+from gateway.run_shutdown import _log_suppressed
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -85,14 +85,13 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     except asyncio.CancelledError:
         # The callback is registered before any further await, so a second cancel during the wait below
         # cannot skip it. It defers a claim only once this caller has stopped waiting; a claim that lands
-        # while the caller still waits is settled here instead. ctx is the profile scope that picked this
-        # ledger, so the defer reaches the same state.db.
-        ctx, state = contextvars.copy_context(), {"gave_up": False, "deferred": False}
+        # while the caller still waits is settled here instead.
+        state = {"gave_up": False, "deferred": False}
 
         def defer_once(_f=None):
             if state["gave_up"] and future.done() and not state["deferred"]:
                 state["deferred"] = True
-                _defer_late_claim(ctx, settle, future, delegation_id, claim_id)
+                _defer_late_claim(settle, future, delegation_id, claim_id)
 
         future.add_done_callback(defer_once)
         try:
@@ -107,11 +106,94 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
         raise
 
 
-def _defer_late_claim(ctx: contextvars.Context, settle: Settle, future: asyncio.Future, delegation_id: str,
-                      claim_id: str) -> None:
+def _defer_late_claim(settle: Settle, future: asyncio.Future, delegation_id: str, claim_id: str) -> None:
     """Defer a claim that landed after its cancelled caller stopped waiting, off the loop and in the
-    caller's context, so the defer reaches the same profile's ledger as the claim."""
+    caller's context (a done callback runs in the context it was added from), so the defer reaches
+    the same profile's ledger as the claim."""
     if future.cancelled() or future.exception() is not None or not (result := future.result()):
         return
-    threading.Thread(target=ctx.run, args=(settle, "defer", delegation_id, claim_id or str(result)),
-                     name="ledger-late-defer", daemon=True).start()
+    from agent.memory_provider import spawn_context_thread  # health: allow PLC0415 -- keep memory_provider off the gateway import path
+    spawn_context_thread(settle, args=("defer", delegation_id, claim_id or str(result)),
+                         name="ledger-late-defer").start()
+
+
+# Watcher-side delivery, moved here with the off-loop ledger calls they drive.
+
+
+async def claim_async_delegation_siblings(runner, deliverable) -> Optional[list[tuple[dict, str, str]]]:
+    """Claim each sibling row this runner can take, as ``(evt, text, claim_id)``. A ledger error
+    (``database is locked``) or a cancel defers the rows already claimed; an error returns None so
+    the group retries, where a raise would strand them until their lease ends."""
+    from agent.subagents import background as async_delegation
+    claimed: list[tuple[dict, str, str]] = []
+    complete = False
+    try:
+        for evt, synth_text in deliverable:
+            claim_id = await claim(
+                runner._settle_durable_claim,
+                lambda evt=evt: async_delegation.claim_event_delivery(evt, f"gateway-batch:{id(runner)}"),
+                str(evt.get("delegation_id") or ""),
+            )
+            # None: another consumer owns this row, so it never enters our text (no double-inject).
+            if claim_id is not None:
+                claimed.append((evt, synth_text, claim_id))
+        complete = True
+    # health: allow BLE001 -- ledger boundary: defer the claims already taken and retry the group
+    except Exception:
+        logger.warning("Could not claim an async-completion sibling; deferring the group", exc_info=True)
+    finally:
+        if not complete:
+            await settle_claims(runner._settle_durable_claim, [
+                ("defer", str(evt.get("delegation_id") or ""), claim_id) for evt, _text, claim_id in claimed])
+    return claimed if complete else None
+
+
+async def run_orphan_sweep(runner) -> None:
+    from agent.daemon_pool import DaemonThreadPoolExecutor
+    # A stuck best-effort sweep must not hold asyncio.run() open at shutdown.
+    executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
+    try:
+        with _log_suppressed(logging.DEBUG, "Orphaned async completion sweep failed: %s"):
+            await asyncio.get_running_loop().run_in_executor(executor, runner._sweep_orphaned_completion_ledgers)
+    finally:
+        executor.shutdown(wait=False)
+        runner._orphan_sweep_finished_at = time.monotonic()  # Leave time to drain before the next sweep.
+
+
+async def deliver_async_events(runner, async_events: list[dict], _pr) -> None:
+    """Group one drained batch of async completions by route and deliver each group."""
+    groups: dict[tuple[str, ...], list[dict]] = {}
+    # Dequeued but not yet admitted: a restart waiting for idle still counts these.
+    runner._async_notices_in_delivery = list(async_events)
+    try:
+        with _log_suppressed(logging.DEBUG, "Async delegation delivery error: %s"):
+            for evt in async_events:
+                runner._enrich_async_delegation_routing(evt)
+                groups.setdefault(runner._event_route_key(evt, runner._ASYNC_GROUP_KEY_FIELDS), []).append(evt)
+            await deliver_async_delegation_groups(runner, groups, _pr)
+    finally:
+        runner._async_notices_in_delivery = []
+
+async def deliver_async_delegation_groups(runner, groups: dict, _pr) -> None:
+    """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
+    from agent.subagents.background import is_interim_delegation_event
+    sweep = getattr(runner, "_orphan_sweep_task", None)
+    for group in groups.values():
+        # Requeue durable groups without spending a retry while the sweep may hold the ledger lock.
+        wait_for_sweep = sweep is not None and not sweep.done() and any(
+            evt.get("delegation_id") and not is_interim_delegation_event(evt) for evt in group
+        )
+        if wait_for_sweep or any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
+            for evt in group:
+                _pr.completion_queue.put(evt)
+            continue
+        try:
+            delivered = await runner._deliver_async_delegation_group(group)
+            if delivered is False:
+                runner._back_off_refused_completions(group)
+                for evt in group:
+                    _pr.completion_queue.put(evt)
+        except Exception as e:
+            for evt in group:
+                _pr.completion_queue.put(evt)
+            logger.error("Async delegation injection error: %s", e, exc_info=True)

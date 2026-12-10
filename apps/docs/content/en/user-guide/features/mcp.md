@@ -686,6 +686,8 @@ MCP servers can notify Hermes when their available tools change at runtime by se
 
 This is useful for MCP servers whose capabilities change dynamically (e.g. a server that adds tools when a new database schema is loaded, or removes tools when a service goes offline).
 
+A server that cannot send the notification is covered where Hermes already has its tool list at hand: a server without `ping` is probed with `tools/list` on every keepalive (HTTP: every 180 seconds), and Hermes registers that list when it differs from the one it holds. Tools such a server adds, removes or changes arrive within one keepalive, without a restart. This is the case behind a stateless HTTP server or gateway, which has no stream to notify on. A server that answers `ping` is not listed again this way.
+
 The refresh is lock-protected so rapid-fire notifications from the same server don't cause overlapping refreshes. Prompt and resource change notifications (`prompts/list_changed`, `resources/list_changed`) are received but not yet acted on.
 
 ### Reloading

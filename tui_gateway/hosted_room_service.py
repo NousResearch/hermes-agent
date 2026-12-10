@@ -549,6 +549,8 @@ class HostedRoomService:
         if observe_only:
             # A status read may only observe an already-admitted run. It never performs admission
             # recovery, changes the shared client's current observation, or upgrades route status.
+            if not isinstance(identity, HostedTaskIdentity) or identity.room_id != binding.room_id or execution_generation < 1:
+                raise ValueError("peer observation requires an exact room attempt")
             return PeerHostedRoomTransport(binding=binding, route=route, client=client,
                                            source_event_seq=int(payload["source_event_seq"]), task_id=identity.task_id,
                                            execution_generation=execution_generation)

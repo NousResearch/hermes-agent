@@ -1318,18 +1318,20 @@ def _load_owned_run(self, request, *, _api_server, permission: Optional[str], ac
 async def _handle_room_children(self, request, *, _api_server):
     """Read metadata for an exact RoomLink attempt. No durable status write, polling or resolution."""
     from gateway.platforms.api_server_room_dispatch import run_children
+    if web is None:
+        raise RuntimeError("RoomLink status requires aiohttp")
     run_id = request.match_info["run_id"]
     if not self._room_grant_token(request):
         return _run_not_found(_api_server._openai_error, run_id)
     error = self._check_run_auth(request, permission="status")
     if error is not None:
         return error
-    if not self._request_owns_run(request,run_id):
+    if not self._request_owns_run(request, run_id):
         return _run_not_found(_api_server._openai_error, run_id)
-    children = await asyncio.to_thread(run_children,self,run_id,request.headers)
+    children = await asyncio.to_thread(run_children, self, run_id, request.headers)
     if children is None:
         return _run_not_found(_api_server._openai_error, run_id)
-    return web.json_response({"run_id":run_id,"children":children})
+    return web.json_response({"run_id": run_id, "children": children})
 
 
 async def _handle_get_run(self, request: web.Request, *, _api_server) -> web.Response:

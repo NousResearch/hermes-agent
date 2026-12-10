@@ -509,7 +509,7 @@ class PeerRunsHTTPClient:
                 ) from replay_error
         run_id = str(result.get("run_id") or "")
         self._save_receipt(checked, run_id=run_id, session_id=session_id)
-        if checked.room_followup:
+        if followup:
             self._terminal_receipts.add((followup["task_id"], followup["execution_generation"]))
         return self._accepted(
             checked, run_id=run_id, session_id=session_id,

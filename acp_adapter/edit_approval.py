@@ -72,16 +72,16 @@ def _read_text_if_exists(path: str) -> str | None:
     return None
 
 
-def _required_path(arguments: dict[str, Any], task_id: str) -> str:
+def _required_path(arguments: dict[str, Any]) -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path, task_id))
+    return str(_resolve_path_for_task(path))
 
 
-def _proposal_for_write_file(arguments: dict[str, Any], task_id: str, local: bool) -> EditProposal:
-    path = _required_path(arguments, task_id)
+def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
+    path = _required_path(arguments)
     content = arguments.get("content")
     if content is None:
         raise ValueError("content required")
@@ -89,8 +89,8 @@ def _proposal_for_write_file(arguments: dict[str, Any], task_id: str, local: boo
     return EditProposal("write_file", path, old_text, str(content), dict(arguments))
 
 
-def _proposal_for_patch_replace(arguments: dict[str, Any], task_id: str, local: bool) -> EditProposal:
-    path = _required_path(arguments, task_id)
+def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditProposal:
+    path = _required_path(arguments)
     old_string, new_string = arguments.get("old_string"), arguments.get("new_string")
     if old_string is None or new_string is None:
         raise ValueError("old_string and new_string required")
@@ -116,11 +116,11 @@ def _extract_v4a_patch_paths(patch_body: str) -> list[str]:
     return [p for p in paths if p]
 
 
-def _proposal_for_patch_v4a(arguments: dict[str, Any], task_id: str, local: bool) -> EditProposal:
+def _proposal_for_patch_v4a(arguments: dict[str, Any], local: bool) -> EditProposal:
     patch_body = arguments.get("patch")
     if not isinstance(patch_body, str) or not patch_body:
         raise ValueError("patch content required")
-    paths = [_required_path({'path': path}, task_id) for path in _extract_v4a_patch_paths(patch_body)]
+    paths = [_required_path({'path': path}) for path in _extract_v4a_patch_paths(patch_body)]
     if not paths:
         raise ValueError("no file paths found in V4A patch")
     single = len(paths) == 1
@@ -144,7 +144,8 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     """Return an edit proposal for supported file mutation calls.
 
     *task_id* is the key the call's terminal backend resolves by. Unless that backend is
-    positively this host's local one, the proposal carries no host file content."""
+    positively this host's local one, the proposal carries no host file content. Paths
+    resolve as before, so Accept-Edits matching does not depend on *task_id*."""
     shape = None
     if tool_name == "patch" and (shape := patch_shape(arguments)) is None:
         raise ValueError(PATCH_SHAPE_ERROR)
@@ -152,7 +153,7 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     if builder is None:
         return None
     from agent.display import edit_runs_on_local_backend
-    return builder(arguments, task_id, edit_runs_on_local_backend(arguments, task_id))
+    return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
 def _path_is_sensitive(candidate: Path) -> bool:

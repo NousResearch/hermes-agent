@@ -324,3 +324,25 @@ class TestProposalFollowsTheCallsBackend:
         proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
 
         assert proposal.old_text == "host copy\n"
+
+    def test_the_task_id_does_not_change_which_path_auto_approval_checks(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        process, task_cwd = host_file.parent / "process", host_file.parent / "task"
+        process.mkdir()
+        task_cwd.mkdir()
+        scratch = host_file.parent / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(scratch))  # keep pytest's tmp out of the allowance
+        monkeypatch.chdir(process)
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"cwd": str(task_cwd)})
+        args = {"path": "notes.txt", "content": "x", "device": "user"}
+
+        with_task = build_edit_proposal("write_file", args, "edit-task")
+        without_task = build_edit_proposal("write_file", args)
+
+        assert with_task is not None and without_task is not None
+        assert with_task.path == without_task.path == str(process / "notes.txt")
+        assert should_auto_approve_edit(with_task, "workspace_session", str(process))
+        assert not should_auto_approve_edit(with_task, "workspace_session", str(task_cwd))

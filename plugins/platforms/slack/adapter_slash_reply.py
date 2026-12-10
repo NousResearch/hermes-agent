@@ -2,7 +2,8 @@
 
 The owner rides on the invocation's own event (its raw slash command dict, which rewrite copies
 of the event share) and is bound to a ContextVar for every event the adapter handles and every
-turn that starts (its processing hook, also for a follow-up the runner drains in-band). A turn
+turn that starts (its processing hook, also for a follow-up the runner drains in-band, and the
+session drain's per-row ``claim_admission_turn``, from the row's admitting event). A turn
 without that dict (a goal continuation, carry-over text) explicitly has no owner. So a reply
 reaches only the invocation it answers: never one a task inherited from the turn before it, and
 never none (a queued or replayed slash). It is process-local, never persisted.
@@ -62,7 +63,10 @@ def _first_dm_attempt(ctx: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 def _owner_of(event: Any) -> Optional[dict[str, Any]]:
-    raw = getattr(event, "raw_message", None)
+    return _raw_owner(getattr(event, "raw_message", None))
+
+
+def _raw_owner(raw: Any) -> Optional[dict[str, Any]]:
     return raw.get(REPLY_OWNER_KEY) if isinstance(raw, dict) else None
 
 
@@ -72,10 +76,17 @@ def bind_reply_owner(event: Any) -> None:
     _slash_reply_context.set(_owner_of(event))
 
 
-@contextlib.contextmanager
-def reply_owner_bound(event: Any) -> Iterator[None]:
+def reply_owner_bound(event: Any) -> contextlib.AbstractContextManager[None]:
     """Bind *event*'s owner (or none) for the duration of its handling."""
-    token = _slash_reply_context.set(_owner_of(event))
+    return raw_owner_bound(getattr(event, "raw_message", None))
+
+
+@contextlib.contextmanager
+def raw_owner_bound(raw: Any) -> Iterator[None]:
+    """Bind the owner a raw message carries (or none) for the duration of the block: also a row the
+    session drain runs, from its admitting event's raw message (None after a restart), since one drain
+    task runs the queued commands of several invocations."""
+    token = _slash_reply_context.set(_raw_owner(raw))
     try:
         yield
     finally:

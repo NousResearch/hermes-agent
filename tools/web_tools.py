@@ -12,14 +12,14 @@ Debug: ``WEB_TOOLS_DEBUG=true`` writes ``logs/web_tools_debug_<UUID>.json``.
 import json
 import logging
 import os
-from typing import List, Any, Optional
+from typing import Any, List, Optional, overload
 # Per-vendor client cache slots; plugins read/write these via tools.web_tools (tests reset them to None).
 _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_parallel_client = _exa_client = None
 
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
-from tools.url_safety import async_is_safe_url
+from utils.url_safety import async_is_safe_url
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
 from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
 from tools.web_tools_extract import (
@@ -71,7 +71,7 @@ def _registry_call(func_name: str, default, *args):
     try:
         import agent.web_search_registry as registry_mod
         return getattr(registry_mod, func_name)(*args)
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("web provider registry %s%r failed: %s", func_name, args, exc)
         return default
 
@@ -91,7 +91,7 @@ def _probe(provider, method: str, context: str = "") -> Optional[bool]:
     appended to the debug log line, e.g. " during readiness check")."""
     try:
         return bool(getattr(provider, method)())
-    except Exception as exc:  # noqa: BLE001 — a broken provider is "unavailable"
+    except Exception as exc:
         name = getattr(provider, "name", provider)
         logger.debug("web provider %r.%s() raised%s: %s", name, method, context, exc)
         return None
@@ -150,18 +150,20 @@ def _keyless_backend() -> Optional[str]:
                 provider = _registered_web_provider(name)
                 if provider is not None and _probe(provider, "is_keyless_available"):
                     return name
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("keyless fallback walk failed: %s", exc)
     return None
 
 
 def _managed_web_search() -> bool:
-    """True when web_search is on the managed Nous route: the stored ``nous`` selection, or a
-    never-configured install whose autodetect lands on the gateway — the entitled Firecrawl gateway, or
-    free Perplexity fast search for any Nous identity when nothing else is configured (search-only: the
-    extract ladder is untouched). A stored vendor selection never is."""
-    if _configured_backend("search_backend"):
-        return False
+    """True when web_search is on the managed Nous route: the stored ``nous`` selection (a
+    ``web.search_backend: nous`` pin, else the shared one), or a never-configured install whose
+    autodetect lands on the gateway — the entitled Firecrawl gateway, or free Perplexity fast search
+    for any Nous identity when nothing else is configured (search-only: the extract ladder is
+    untouched). A stored vendor selection never is."""
+    search_pin = _configured_backend("search_backend")
+    if search_pin:
+        return search_pin == NOUS_MANAGED_PROVIDER
     selected = read_selection("web")
     if selected is not None:
         return selected == NOUS_MANAGED_PROVIDER
@@ -174,20 +176,25 @@ def _managed_web_search() -> bool:
 
 def _get_search_backend() -> str:
     """Backend for web_search: ``web.search_backend`` (strict, no probe) > ``web.backend`` > autodetect.
-    The managed Nous route serves search from Perplexity (extract stays on Firecrawl); managed Firecrawl
-    is the per-call fallback, see ``_memoized_search``."""
-    return _configured_backend("search_backend") or ("perplexity" if _managed_web_search() else _get_backend())
+    The managed Nous route (a ``nous`` pin or shared selection) serves search from Perplexity (extract
+    stays on Firecrawl); managed Firecrawl is the per-call fallback, see ``_memoized_search``."""
+    pin = _configured_backend("search_backend")
+    if pin and pin != NOUS_MANAGED_PROVIDER:
+        return pin
+    return "perplexity" if _managed_web_search() else _get_backend()
 
 
 def _get_extract_backend() -> str:
-    """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect."""
-    return _configured_backend("extract_backend") or _get_backend()
+    """Backend for web_extract: ``web.extract_backend`` (strict, no probe) > ``web.backend`` > autodetect.
+    A ``nous`` pin is managed Firecrawl; the client picks the gateway route for that capability."""
+    pin = _configured_backend("extract_backend")
+    return "firecrawl" if pin == NOUS_MANAGED_PROVIDER else pin or _get_backend()
 
 
 def _ddgs_package_importable() -> bool:
     """ddgs is the only backend gated on package presence; single symbol so tests can patch it."""
     try:
-        import ddgs  # noqa: F401
+        import ddgs  # ty: ignore[import-not-found]  # optional dependency probed at runtime
         return True
     except ImportError:
         return False
@@ -196,7 +203,7 @@ def _ddgs_package_importable() -> bool:
 def _xai_available() -> bool:
     # Cheap probe only (env var OR auth.json OAuth): resolve_xai_http_credentials() may hit the network.
     try:
-        from tools.xai_http import has_xai_credentials
+        from hermes_cli.auth_xai import has_xai_credentials  # health: allow PLC0415 -- inside the try: an auth failure reads as xAI unavailable
         return has_xai_credentials()
     except Exception:
         return False
@@ -277,9 +284,17 @@ def _ensure_web_plugins_loaded() -> None:
     try:
         from hermes_cli.plugins import _ensure_plugins_discovered
         _ensure_plugins_discovered()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # Warning, not debug: a broken plugin import is otherwise invisible.
         logger.warning("Web plugin discovery failed (non-fatal): %s", exc)
+
+
+@overload
+def _finish_debug(call_name: str, debug_call_data: dict, error_msg: None = None) -> None: ...
+
+
+@overload
+def _finish_debug(call_name: str, debug_call_data: dict, error_msg: str) -> str: ...
 
 
 def _finish_debug(call_name: str, debug_call_data: dict, error_msg: Optional[str] = None) -> Optional[str]:
@@ -307,13 +322,17 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         "original_response_size": 0, "final_response_size": 0,
     }
 
+    if not isinstance(query, str) or not query.strip():
+        # Every backend rejects an empty query; refusing here keeps the model's malformed call from
+        # walking the whole provider fallback chain and gives it an error it can act on.
+        return tool_error("web_search needs a non-empty 'query' string.", success=False)
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         # Sync only — every provider's search() is sync.
         _ensure_web_plugins_loaded()
-        from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider
+        from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
         backend = _get_search_backend()
         provider = _wsp_get_provider(backend) if backend else None
         if provider is None or not provider.supports_search():
@@ -331,13 +350,14 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
             response_data = _memoized_search(provider, query, limit)
 
-        debug_call_data["results_count"] = len(response_data.get("data", {}).get("web", []))
+        data_block = response_data.get("data")
+        debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)
         debug_call_data["final_response_size"] = len(result_json)
         _finish_debug("web_search_tool", debug_call_data)
         return result_json
     except Exception as e:
-        return _finish_debug("web_search_tool", debug_call_data, f"Error searching web: {str(e)}")
+        return _finish_debug("web_search_tool", debug_call_data, f"Error searching web: {e!s}")
 
 
 def _memoized_search(provider, query: str, limit: int) -> dict:
@@ -351,7 +371,7 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
         fetch_limit = bucket_limit(limit)
         try:
             resp = provider.search(query, fetch_limit)
-        except Exception as exc:  # noqa: BLE001 — candidate for fallback / rescue
+        except Exception as exc:
             served = _served_after_failure(str(exc), fetch_limit)
             if served is None:
                 raise
@@ -382,7 +402,7 @@ def _memoized_search(provider, query: str, limit: int) -> dict:
     return slice_search_response(response_data, limit)
 
 
-async def web_extract_tool(urls: List[Any], format: str = None, char_limit: Optional[int] = None) -> str:
+async def web_extract_tool(urls: list[Any], format: str | None = None, char_limit: Optional[int] = None) -> str:
     """Extract clean page content (no LLM) from URLs via the configured backend.
 
     Pages over ``char_limit`` (default web.extract_char_limit or 15000) are head+tail truncated with a footer
@@ -442,7 +462,7 @@ async def web_extract_tool(urls: List[Any], format: str = None, char_limit: Opti
         _finish_debug("web_extract_tool", debug_call_data)
         return cleaned_result
     except Exception as e:
-        return _finish_debug("web_extract_tool", debug_call_data, f"Error extracting content: {str(e)}")
+        return _finish_debug("web_extract_tool", debug_call_data, f"Error extracting content: {e!s}")
 
 
 def _provider_is_ready(provider) -> bool:
@@ -497,7 +517,7 @@ def check_web_api_key() -> bool:
             if _provider_is_ready(provider):
                 return True
         return False
-    except Exception as exc:  # noqa: BLE001 — registry optional; never fatal
+    except Exception as exc:
         logger.debug("web provider registry availability check failed: %s", exc)
         return False
 
@@ -507,7 +527,7 @@ from tools.registry import registry, tool_error
 
 WEB_SEARCH_SCHEMA = {
     "name": "web_search",
-    "description": "Search the web for information. Returns up to 5 results by default with titles, URLs, and descriptions. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
+    "description": "Search the web: returns titles, URLs and snippets. Read pages with web_extract. The query is passed through to the configured backend, so operators such as site:domain, filetype:pdf, intitle:word, -term, and \"exact phrase\" may work when the backend supports them.",
     "parameters": {
         "type": "object",
         "properties": {
@@ -517,7 +537,7 @@ WEB_SEARCH_SCHEMA = {
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum number of results to return. Defaults to 5.",
+                "description": "Maximum number of results to return.",
                 "minimum": 1,
                 "maximum": 100,
                 "default": 5
@@ -529,14 +549,14 @@ WEB_SEARCH_SCHEMA = {
 
 WEB_EXTRACT_SCHEMA = {
     "name": "web_extract",
-    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails or times out, use the browser tool instead.",
+    "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails, times out, or needs JS, login or clicks, use a browser tool instead.",
     "parameters": {
         "type": "object",
         "properties": {
             "urls": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "List of URLs to extract content from (max 5 URLs per call)",
+                "description": "List of URLs to extract content from",
                 "maxItems": 5
             },
             "char_limit": {

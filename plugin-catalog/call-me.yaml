@@ -1,0 +1,20 @@
+name: call-me
+title: /call-me
+repo: https://github.com/radres/hermes-plugin-call-me
+sha: ad39680516e79988735eb71f7d56c0c277045697
+description: "/call-me gateway: your Hermes agent gets a phone line. Text it from the /call-me phone app (iPhone or Android) and its replies arrive as phone notifications; callme_call rings your phone with a real incoming-call screen, speaks the agent's text and returns your spoken answer as a transcript, and the call stays open as a conversation (callme_say for the next line, callme_hang_up to end it). Gateway status lines (restarting, online, progress, retries) stay off the phone unless CALLME_GATEWAY_NOTICES=true. Disclosure: talks only to the /call-me service at https://callmemcp.com/aiphone (run by the plugin author): creates one agent session, sends texts, call requests and the next spoken line, and long-polls for replies while the gateway runs (at most one request every 3 seconds); sends message text, the text to be spoken and the destination numbers, and call audio is transcribed by the service so only the transcript comes back; the agent session token and event cursor are stored at $HERMES_HOME/plugin-data/call-me/session.json (mode 600); only numbers in CALLME_ALLOWED_USERS can message the agent or be called, and inbound messages must come from that number's verified /call-me device; callme_call and callme_say block until the person answers (300 seconds at most) and return missed if nobody does, and the service ends an open call after two idle minutes; no shell commands, telemetry or self-update. The /call-me phone app that receives the messages and calls needs a paid subscription; the plugin itself is free and MIT-licensed."
+maintainer: radres
+tier: community
+category: platform
+requires_hermes: ">=0.21.5"
+version: "0.2.0"
+docs_url: https://github.com/radres/hermes-plugin-call-me#readme
+capabilities:
+  provides_tools:
+  - callme_call
+  - callme_say
+  - callme_hang_up
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - CALLME_ALLOWED_USERS

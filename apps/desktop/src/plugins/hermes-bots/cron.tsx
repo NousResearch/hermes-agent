@@ -39,7 +39,7 @@ import {
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
-import { avatarColor, botAppearance, BotFace } from './avatar'
+import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { $focusedBotOwner, $selectedBot, focusedRosterOwner } from './bot-state'
 import { $botMeta, $lastRoster, botHandle, botRosterKey, botSelectionKey, isActiveRosterBot } from './data'
 import { labeled } from './dialog-parts'
@@ -55,7 +55,7 @@ const ROUTINES_KEY = [ID, 'routines']
 /** Last good cron list, same idea as the roster snapshot. */
 const $lastJobs = atom<RoutineJob[]>([])
 
-function showsHandle(name: string, meta: BotMeta | null | undefined, bot?: RosterRow) {
+function showsHandle(name: string, meta: BotMeta | null | undefined, bot?: RosterRow | null) {
   const display = displayName(
     {
       name
@@ -1259,7 +1259,7 @@ export function RoutinesPane() {
         <ScreenHero bot={owner} meta={meta} />
       </div>
       <div className="flex items-center gap-2 px-3 pt-3 pb-2">
-        <BotFace color={avatarColor(color, bot)} image={image} name={bot} shape={shape} size={22} />
+        <BotBadge color={avatarColor(color, bot)} image={image} name={bot} shape={shape} size={22} />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-1.5 truncate">
             <div className="truncate text-xs font-semibold">
@@ -1270,8 +1270,8 @@ export function RoutinesPane() {
                 meta
               )}
             </div>
-            {showsHandle(bot, meta) ? (
-              <span className="shrink-0 font-mono text-[0.65rem] text-(--ui-text-quaternary)">{`@${botHandle(bot)}`}</span>
+            {showsHandle(bot, meta, owner) ? (
+              <span className="shrink-0 font-mono text-[0.65rem] text-(--ui-text-quaternary)">{`@${botHandle(bot, owner)}`}</span>
             ) : null}
           </div>
           <div className="text-[0.65rem] uppercase tracking-wider text-(--ui-text-quaternary)">{c.title}</div>

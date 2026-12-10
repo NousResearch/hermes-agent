@@ -122,16 +122,22 @@ class GatewayKanbanWatchersMixin:
 
     def _kanban_sub_op(self, board: Optional[str], op: str, sub: dict, **extra: Any) -> None:
         """Sync helper (runs in to_thread): call ``kanban_db_notify.<op>`` for one subscription on its board."""
+        from hermes_cli import kanban_db as _kb
         from hermes_cli import kanban_db_connect as _kbc
         from hermes_cli import kanban_db_notify as _kbn
-        conn = _kbc.connect(board=board)
-        try:
-            getattr(_kbn, op)(
-                conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
-                thread_id=sub.get("thread_id") or "", **extra,
-            )
-        finally:
-            conn.close()
+        # Cursor writes are machine flow: the sub's board slug must resolve
+        # through the env pin on a dispatcher-pinned box (same as the notifier
+        # tick), or advance/rewind land on a per-slug DB the notifier never
+        # reads and cursors silently reset.
+        with _kb.pin_first_board_resolution():
+            conn = _kbc.connect(board=board)
+            try:
+                getattr(_kbn, op)(
+                    conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
+                    thread_id=sub.get("thread_id") or "", **extra,
+                )
+            finally:
+                conn.close()
 
     def _kanban_advance(self, sub: dict, cursor: int, board: Optional[str] = None) -> None:
         self._kanban_sub_op(board, "advance_notify_cursor", sub, new_cursor=cursor)
@@ -204,7 +210,7 @@ class GatewayKanbanWatchersMixin:
         """Resolve config, kanban_db and the singleton lock; None when the dispatcher must not run.
 
         Config is read once at boot (restart to apply), except the auto-decompose
-        toggle which is re-read every tick. The env var is an escape hatch to
+        toggle and the concurrency caps, which are re-read every tick. The env var is an escape hatch to
         disable without editing YAML.
         """
         try:
@@ -296,6 +302,10 @@ class GatewayKanbanWatchersMixin:
                     # Re-read the auto-decompose toggle live so disabling it
                     # takes effect on the next tick, not on restart.
                     _ad_enabled, _ad_per_tick = _resolve_auto_decompose_settings(_load_config)
+                    # Same agreement for the concurrency caps — an edit to
+                    # kanban.max_in_progress must apply without a restart, which
+                    # is what strands in-flight workers.
+                    await _to_thread_process_service(dispatcher.refresh_caps, _load_config)
                     # See #49638.
                     if _ad_enabled:
                         await _to_thread_process_service(dispatcher.auto_decompose_tick, _ad_per_tick)

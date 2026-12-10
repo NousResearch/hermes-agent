@@ -35,7 +35,7 @@ approval:
     command: "command"
     code: "code"
     action: "action"
-  # Approval timeout window (tools/approval_context.py format_approval_window): 300 → "5 minutes".
+  # Approval timeout window (approval/context.py format_approval_window): 300 → "5 minutes".
   window:
     hour_one: "{count} hour"
     hour_other: "{count} hours"
@@ -69,6 +69,9 @@ gateway:
     usage_switch_model: "`/model <name>` — switch model"
     usage_switch_provider: "`/model <name> --provider <slug>` — switch provider"
     usage_persist: "`/model <name> --global` — persist"
+    usage_reset: "`/model reset` — clear this session's override"
+    reset_done: "Session model override cleared — now using `{model}` (the channel/global default). Conversation history kept."
+    reset_none: "No session model override is active — already using `{model}` (the channel/global default)."
     err_skew: "This gateway is running code from {boot_rev} but the checkout on disk is now {disk_rev}. Switching models would risk a stale-module crash — restart the gateway to load the new code: hermes gateway restart"
     err_switch_failed: "Model switch to {model} failed ({error}); staying on {current}."
     err_config_not_updated: "config.yaml not updated ({error})"
@@ -76,6 +79,8 @@ gateway:
     next_turn_only: "    (next turn only — restores after one response)"
     switch_cancelled: "🟡 Model switch cancelled. Current model unchanged ({model})."
     guard_confirm: "⚠️ **{title}**\n\n{message}\n\n_Text fallback: reply `{prefix}approve` to switch or `{prefix}cancel` to keep the current model._"
+    err_once_local: "`--once` is not available in this session; use `/model <name>` and switch back after the turn."
+    local_next_turn: "Applies from your next message."
   agents:
     header: "🤖 **Active Agents & Tasks**"
     active_agents: "**Active agents:** {count}"
@@ -133,13 +138,13 @@ gateway:
     branched_thread_many: "⑂ Branched to **{title}** in a new thread ({count} messages copied)\nThread: {thread}\nOriginal: `{parent}` — this chat stays on it\nBranch: `{new}`\nUse `/branch --here` to branch in this chat instead."
     thread_fallback: "No thread could be created here, so the branch replaced this chat's session."
   commands:
-    usage: "Usage: `/commands [page]`"
+    usage: "Usage: `/help [page]`"
     skill_header: "⚡ **Skill Commands**:"
     default_desc: "Skill command"
     none: "No commands available."
     header: "📚 **Commands** ({total} total, page {page}/{total_pages})"
-    nav_prev: "`/commands {page}` ← prev"
-    nav_next: "next → `/commands {page}`"
+    nav_prev: "`/{command} {page}` ← prev"
+    nav_next: "next → `/{command} {page}`"
     out_of_range: "_(Requested page {requested} was out of range, showing page {page}.)_"
   compress:
     not_enough: "Not enough conversation to compress (need at least 4 messages)."
@@ -162,9 +167,13 @@ gateway:
     upload_failed: "✗ Failed to upload debug report: {error}"
     header: "**Debug report uploaded:**"
     auto_delete: "⏱ Pastes will auto-delete in 6 hours."
-    full_logs_hint: "For full log uploads, use `hermes debug share` from the CLI."
+    full_logs_hint: "This summary has no log lines. If support needs full logs, run `hermes debug share --nous` from the CLI (private storage)."
     share_hint: "Share these links with the Hermes team for support."
     report_label: "Report"
+    local_refused: "`/debug local` keeps the report on the machine running Hermes, so it isn't available from a chat. Send `/debug upload` to upload the summary report."
+    upload_hint: "Nothing was uploaded. Send `/debug upload` to upload the summary report."
+    upload_hint_local: "Nothing was uploaded. Send `/debug upload` to upload the summary report, or `/debug local` to view it here."
+    nous_refused: "Nothing was uploaded. Private Nous uploads aren't available from here: run `hermes debug share --nous` in a terminal, or use Send diagnostics in the desktop app. `/debug upload` uploads the summary to a public paste instead."
   deny:
     stale: "❌ Command denied (approval was stale)."
     no_pending: "No pending command to deny."
@@ -172,6 +181,10 @@ gateway:
     denied_plural: "❌ Commands denied ({count} commands)."
     denied_reason_singular: "❌ Command denied. Reason relayed to the agent: \"{reason}\""
     denied_reason_plural: "❌ Commands denied ({count} commands). Reason relayed to the agent: \"{reason}\""
+
+  usage_limit:
+    picker_title: "Keep going on another model:"
+    switch_choice: "Switch to {model} ({note})"
   fast:
     not_supported: "⚡ /fast is only available for OpenAI models that support Priority Processing."
     status: "⚡ Priority Processing\n\nCurrent mode: `{mode}`\n\n_Usage:_ `/fast <normal|fast|auto|cold|ultrafast|status>`"
@@ -187,8 +200,8 @@ gateway:
     choice_normal: "normal — standard processing"
     choice_auto: "auto — fast for the first seconds of every turn"
     choice_cold: "cold — fast for the first turn of a session only"
-    choice_ultrafast: "ultrafast — OpenAI Ultrafast (GPT-6 Astra, 6x price)"
-    ultrafast_not_supported: "⚡ Ultrafast is only available for GPT-6 Astra (current model: `{model}`)."
+    choice_ultrafast: "ultrafast — OpenAI Ultrafast, 6x price"
+    ultrafast_not_supported: "⚡ Ultrafast isn't available for `{model}` on this account or route."
   footer:
     status: "📎 Runtime footer: **{state}**\nFields: `{fields}`\nPlatform: `{platform}`"
     usage: "Usage: `/footer [on|off|status]`"
@@ -208,7 +221,7 @@ gateway:
   help:
     header: "📖 **Hermes Commands**\n"
     skill_header: "\n⚡ **Skill Commands** ({count} active):"
-    more_use_commands: "\n... and {count} more. Use `/commands` for the full paginated list."
+    more_use_commands: "\n... and {count} more. Use `/help 1` for the full paginated list."
   insights:
     invalid_days: "Invalid --days value: {value}"
     error: "Error generating insights: {error}"
@@ -278,7 +291,7 @@ gateway:
     level_disabled: "none (disabled)"
     scope_session: "session override"
     scope_global: "global config"
-    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Reasoning Settings**\n\n**Effort:** `{level}`\n**Scope:** {scope}\n**Display:** {display}\n\n_Usage:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "on ✓"
     display_off: "off"
     display_set_on: "🧠 ✓ Reasoning display: **ON**\nModel thinking will be shown before each response on **{platform}**."
@@ -299,9 +312,9 @@ gateway:
     more_lines: "\n_... ({count} more lines)_"
     block: "💭 **Reasoning:**\n```\n{reasoning}\n```\n\n{response}"
   reload_mcp:
-    cancelled: "🟡 /reload-mcp cancelled. MCP tools unchanged."
-    always_followup: "ℹ️ Future `/reload-mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
-    confirm_prompt: "⚠️ **Confirm /reload-mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
+    cancelled: "🟡 /reload mcp cancelled. MCP tools unchanged."
+    always_followup: "ℹ️ Future `/reload mcp` calls will run without confirmation. Re-enable via `approvals.mcp_reload_confirm: true` in config.yaml."
+    confirm_prompt: "⚠️ **Confirm /reload mcp**\n\nReloading MCP servers rebuilds the tool set for this session and **invalidates the provider prompt cache** — the next message will re-send full input tokens.  On long-context or high-reasoning models this can be expensive.\n\nChoose:\n• **Approve Once** — reload now\n• **Always Approve** — reload now and silence this prompt permanently\n• **Cancel** — leave MCP tools unchanged\n\n_Text fallback: reply `/approve`, `/always`, or `/cancel`._"
     header: "🔄 **MCP Servers Reloaded**\n"
     reconnected: "♻️ Reconnected: {names}"
     added: "➕ Added: {names}"
@@ -326,6 +339,7 @@ gateway:
     title_error_untitled: "\n⚠️ {error} — session started untitled."
     title_empty_untitled: "\n⚠️ Title is empty after cleanup — session started untitled."
     tip: "\n✦ Tip: {tip}"
+    paused_left: "\n⚠️ {count} message(s) you sent while the previous conversation was paused are still saved on the previous conversation, not answered. To run them: /resume {session_id}, then {discard}."
   restart:
     in_progress: "⏳ Gateway restart already in progress..."
     restarting: "♻ Restarting gateway. If you aren't notified within 60 seconds, restart from the console with `hermes gateway restart`."
@@ -376,6 +390,11 @@ gateway:
     more_untracked: "\n... and {count} more"
     untracked_label: "**Untracked:**"
     truncated_note: "\n... (truncated — {lines} lines total; use /diff --stat for a summary)"
+  mute:
+    unmuted: "🔊 Unmuted — I'm listening to this chat again."
+    usage: "Usage: `/mute [duration]` — e.g. `/mute`, `/mute 30m`, `/mute 2h`."
+    muted_timed: "🔇 Muted for {remaining}. I'll ignore messages in this chat until then — slash commands still work, and `/mute` again lifts it early."
+    muted_indefinite: "🔇 Muted. I'll ignore messages in this chat until you send `/mute` again — slash commands still work."
   set_home:
     save_failed: "Failed to save home channel: {error}"
     success: "✅ Home channel set to **{name}** (ID: {chat_id}).\nCron jobs and cross-platform messages will be delivered here."
@@ -425,6 +444,20 @@ gateway:
       provider_usage_plus_estimate: "provider usage + estimated new messages"
     source_line: "Source: {source}; category counts are local estimates."
     hint_all: "Use /context all for per-skill and per-toolset costs."
+    cache_warm: "Prompt cache: warm until {until} ({remaining} left; {ttl}, {confidence})."
+    cache_expired: "Prompt cache: expired {ago} ago ({ttl}, {confidence}); the next message re-processes the full prompt."
+    cache_maybe_warm: "Prompt cache: may still be warm until {until} (at most {remaining} more; {ttl}, {confidence})."
+    cache_unknown_moved: "Prompt cache: unknown (the route, session or context changed since the last cached request)."
+    cache_unknown_route: "Prompt cache: unknown (this provider does not publish its cache retention)."
+    cache_unknown_runtime: "Prompt cache: unknown (this runtime sets its own cache options, which Hermes cannot observe)."
+    cache_unknown_storage: "Prompt cache: unknown (the session store could not be read)."
+    cache_warming_off: "Keep-alives: off (missed twice)."
+    cache_tier_pending: "Tier: 5m until the 5-minute cache first expires, then 1h."
+    cache_learned: "Learned: {rule}."
+    cache_confidence:
+      proven: "proven"
+      declared: "declared"
+      assumed: "assumed"
   status:
     header: "📊 **Hermes Gateway Status**"
     matrix_scope_header: "**Matrix scope:**"
@@ -439,7 +472,6 @@ gateway:
     last_activity: "**Last Activity:** {timestamp}"
     model: "**Model:** `{model}`"
     model_provider: "**Model:** `{model}` ({provider})"
-    free_tier: "Nous · free tier · nous/welcome · /login to sign in"
     context: "**Context:** {used} / {total} ({pct}%)"
     context_used: "**Context:** ~{used} tokens"
     tokens: "**Lifetime tokens billed:** {tokens} _(not your current context size; use `/context`)_"
@@ -448,11 +480,15 @@ gateway:
     state_no: "No"
     queued: "**Queued follow-ups:** {count}"
     platforms: "**Connected Platforms:** {platforms}"
+  discard:
+    nothing: "Nothing to discard: this chat has no turn lost in a restart."
+    done: "🗑️ Discarded {count} lost turn(s); they were not re-run. Your saved messages will be answered now."
   stop:
     stopped_pending: "⚡ Stopped. The agent hadn't started yet — you can continue this session."
     stopped: "⚡ Stopped. You can continue this session."
     no_active: "No active task to stop."
     force_stopped_pending: "⚡ Force-stopped. The agent was still starting — session unlocked."
+    processes_stopped: "Also stopped {count} background process(es) this chat started."
   title:
     db_unavailable: "Session database not available."
     warn_prefix: "⚠️ {error}"
@@ -479,8 +515,6 @@ gateway:
     root_new: "To start a new parallel Hermes chat, open the All Messages topic at the top of this bot interface and send any message there. Telegram will create a new topic for it.\n\nEach topic is an independent Hermes session. Use /new inside an existing topic only if you want to replace that topic's current session."
     new_header: "Started a new Hermes session in this topic.\n\nTip: for parallel work, open All Messages and send a message there to create a separate topic instead of using /new here. /new replaces the session attached to the current topic."
     help: "/topic — enable multi-session DM mode (one bot, many parallel chats)\n\nUsage:\n  /topic             Enable topic mode, or show status if already on\n  /topic help        Show this message\n  /topic off         Disable topic mode and clear topic bindings\n  /topic <id>        Inside a topic: restore a previous session by ID\n\nHow it works:\n1. Run /topic once in this DM — Hermes checks BotFather Threads\n   Settings are enabled and flips on multi-session mode.\n2. Tap All Messages at the top of the bot and send any message.\n   Telegram creates a new topic for that message; each topic is\n   an independent Hermes session (fresh history, fresh context).\n3. The root DM becomes a system lobby — send /topic, /status,\n   /help, /usage there. Normal prompts go in a topic.\n4. /new inside a topic resets just that topic's session.\n5. /topic <id> inside a topic restores an old session into it."
-    system_topic_name: "System"
-    system_topic_intro: "System topic for Hermes commands and status."
     setup_image_caption: "BotFather → Bot Settings → Threads Settings"
     no_chat_id: "Could not determine chat ID."
     mode_not_enabled: "Multi-session topic mode is not currently enabled for this chat."
@@ -508,6 +542,7 @@ gateway:
     not_git_repo: "✗ Not a git repository — cannot update."
     hermes_cmd_not_found: "✗ Could not locate the `hermes` command. Hermes is running, but the update command could not find the executable on PATH or via the current Python interpreter. Try running `hermes update` manually in your terminal."
     start_failed: "✗ Failed to start update: {error}"
+    already_running: "⏳ An update is already running; its prompts answer only to whoever started it. Wait for it to finish, then try /update again."
     starting: "☤ Starting Hermes update… I'll stream progress here."
     reply_failed: "✗ Failed to send response to update process: {error}"
     reply_sent: "✓ Sent `{label}` to the update process."
@@ -534,6 +569,9 @@ gateway:
     label_cost_included: "Cost: included"
     label_context: "Context: {used} / {total} ({pct}%)"
     label_compressions: "Compressions: {count}"
+    label_prompt_cache: "Prompt cache: {state}"
+    cache_live: "live, {remaining} left (until {until})"
+    cache_cold: "cold (the next message re-processes the full prompt)"
     breakdown_header: "🧩 **Context breakdown** _(estimated)_"
     breakdown_line: "• {label}: ~{count} ({pct}%)"
     breakdown_cat_system_prompt: "System prompt"
@@ -562,6 +600,7 @@ gateway:
     mode_log: "⚙️ Tool progress: **LOG** — silent in chat; tool calls written to ~/.hermes/logs/tool_calls.log."
     saved_suffix: "_(saved for **{platform}** — takes effect on next message)_"
     save_failed: "_(could not save to config: {error})_"
+    usage: "Usage: `/verbose` cycles tool progress; `/verbose {modes}` sets it."
   voice:
     enabled_voice_only: "Voice mode enabled.\nI'll reply with voice when you send voice messages.\nUse /voice tts to get voice replies for all messages."
     disabled_text: "Voice mode disabled. Text-only replies."
@@ -592,7 +631,10 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO mode **OFF** for this session — dangerous commands will require approval."
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
+    admin_only: "Only gateway admins can turn on YOLO mode."
+    shared_refused: "YOLO mode can't be turned on in a shared chat or thread — other members would inherit it. Use a DM."
   shared:
+    fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."
     session_db_unavailable_prefix: "Session database not available"
     session_not_found: "Session not found in database."
@@ -617,6 +659,8 @@ gateway:
     action_always: "Always Allow"
     action_deny: "Deny"
     deadline: "If you don't answer within {window} it will NOT run."
+    not_requester: "Only {requester} can answer this approval."
+    not_requester_admins_only: "Only an admin or a listed approver can answer this approval."
     text_choice_once: "Reply `{prefix}approve` to run it once"
     text_choice_session: "`{prefix}approve session` to allow this pattern for the rest of this session"
     text_choice_always: "`{prefix}approve always` to allow it permanently"
@@ -624,6 +668,9 @@ gateway:
     text_choice_joiner: ", "
     text_choice_last: ", or {choice}.\n"
     text_body: "{heading}\n```\n{command}\n```\n{reason_label}: {reason}\n\n"
+    truncated_full_above: "Preview shortened: the full command ({total} characters) is in the message above."
+    truncated_deny_only: "Preview shortened ({total} characters) and the full command could not be shown here, so only Deny is offered. Review it in the CLI or Desktop app."
+    text_prompt_deny_only: "The full approval prompt is too long for this platform, so only Deny is offered. Review it in the CLI or Desktop app."
   notify:
     media_kind:
       audio: "audio"
@@ -634,8 +681,6 @@ gateway:
     media_delivery_failed_with_name: "⚠️ Couldn't deliver the {kind} attachment ({file_name})."
     delivery_failed_retry: "⚠️ Message delivery failed after multiple attempts. Please try again — your request was processed but the response could not be sent."
     plain_fallback_prefix: "(Response formatting failed, plain text:)\n\n{content}"
-    turn_error_no_details: "no details available"
-    turn_error_detailed: "Sorry, I encountered an error ({error_type}).\n{error_detail}\nTry again or use /reset to start a fresh session."
     turn_error: "Sorry, I encountered an error."
     context_injection_refused: "Context injection refused."
     no_home_channel: "📬 No home channel is set for {platform}. A home channel is where Hermes delivers cron job results and cross-platform messages.\n\nType {sethome_cmd} to make this chat your home channel, or ignore to skip."
@@ -694,6 +739,10 @@ gateway:
     generic_failed_with_hint: "⚠️ Something went wrong and I couldn't finish this reply.{hint}\nUse /retry to try again, or /new to start a fresh conversation. Technical details are in the gateway log (`hermes logs`)."
     history_unavailable: "⚠️ This session's history is temporarily unavailable, so this message was not processed. Ask the operator to inspect state.db, then resend after it is healthy. Use /reset only if you intentionally want to start a new conversation."
     no_credentials: "⚠️ I couldn't connect to the AI model service, so this message wasn't processed. Use /login to sign in again, or /model to pick a different model. If it keeps failing, run `hermes doctor` on the host."
+    cron_session_read_only: "⚠️ This chat belongs to a scheduled job and only runs that job, so your message was not run. Start a new chat to send it."
+    workspace_unavailable: "⚠️ This chat's working folder no longer exists ({path}), so your message was not run. Recreate the folder, or move the chat to another one (`/worktree new` in the CLI, Move to project in the desktop app), then send your message again."
+    workspace_recreated: "⚠️ This chat's worktree was gone, so Hermes made a new one at {path}. Uncommitted changes from the old one are not in it."
+    launch_credentials_unavailable: "⚠️ This chat can't use the API key it was started with any more{detail}, so nothing can run in it. An open chat never switches to a different key on its own, so /retry fails the same way. Use /new to start a new chat on your current key."
 
   skills:
     disabled: "The **{name}** skill is installed but disabled.\nEnable it with: `hermes skills config`"
@@ -736,6 +785,8 @@ gateway:
     reject_loop: "Agent is running — use /loop status / pause / stop mid-run, or /stop before setting a new loop."
     draining_maintenance: "⏳ This agent is draining for a maintenance action and isn't accepting new turns right now. It'll be back in a moment — please resend shortly."
     another_turn_running: "⏳ Another turn is still running on this session. To protect the transcript, this message was not processed. Wait for the active turn to finish, then resend it."
+    setup_timeout: "⏳ Turn setup stalled with no agent activity and was cancelled. Please resend your message."
+    setup_waiting: "⏳ Still starting this turn ({minutes} min, no agent activity yet). Your message is queued. Use /stop to cancel it and everything queued."
     behavior_queue_short: "queues for next turn"
     behavior_queue_long: "Messages will be queued for the next turn while Hermes is busy."
     behavior_steer_short: "steers into current run (after next tool call)"
@@ -805,6 +856,7 @@ gateway:
 
   moa:
     prepare_failed: "Failed to prepare MoA turn."
+    managed_session: "/moa isn't available in this session: safe-mode, config-free, kanban and managed-worker sessions run every turn on their own model. Send the prompt without /moa."
 
   quick_command:
     no_output: "Command returned no output."
@@ -813,7 +865,7 @@ gateway:
     no_command: "Quick command '/{command}' has no command defined."
     unsupported_type: "Quick command '/{command}' has unsupported type (supported: 'exec', 'alias')."
     no_target: "Quick command '/{command}' has no target defined."
-  unknown_command: "Unknown command `/{command}`. Type /commands to see what's available, or resend without the leading slash to send as a regular message."
+  unknown_command: "Unknown command `/{command}`. Type /help to see what's available, or resend without the leading slash to send as a regular message."
   session:
     auto_reset_notice: "◐ Session reset after being stopped. Conversation history cleared.\nUse /resume to browse and restore a previous session.\n"
     auto_reset_context_exhausted: "\n\n🔄 Session auto-reset — the conversation exceeded the maximum context size and could not be compressed further. Your next message will start a fresh session."
@@ -867,12 +919,16 @@ gateway:
   startup:
     handoff_thread_title: "Hermes — {title}"
     restarted: "♻ Gateway restarted successfully. Your session continues."
-    free_tier_line: "Inference: Nous free tier (nous/welcome). Sign in for more: /login"
     online: "♻️ Gateway online — Hermes is back and ready."
     db_corrupt: "⚠️ Session database corruption detected. Messages may not be persisted. Recovery options:\n1. Run `hermes {profile_arg}doctor --fix`\n2. Stop the gateway, then recover with:\n   hermes {profile_arg}sessions recover --source {db_path} --inspect-only\n   (if it reports recoverable) hermes {profile_arg}sessions recover --source {db_path} --output recovered-state.db\n   — recovery snapshots the damaged file first; do NOT run `sqlite3 ... \".recover\"` against the live state.db, a vulnerable sqlite3 CLI can corrupt it further\n3. Restore from a backup in {backups_dir}/\nRun `hermes {profile_arg}doctor` for sanitized diagnostics."
     db_fts_corrupt: "⚠️ Session database reported a corruption error confined to the search index (FTS5); the message tables are not damaged. Messages may not be persisted until it is repaired: run `hermes {profile_arg}doctor --fix`, then restart the gateway. Do not run recovery tools or restore a backup unless `hermes {profile_arg}doctor` confirms damage."
     db_then_restart: "{action} Then `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Session database unavailable — messages may not be saved and /resume will be empty. Cause: {cause}. {action}"
+  nous_grant:
+    expiring: "⚠️ This gateway's Nous Portal sign-in expires {when} (about {days} day(s) from now). After that, Nous models and Tool Gateway tools stop working here. To renew it, send /login to me in a direct message, or run `hermes auth add nous --type oauth` on the host."
+  cron_store:
+    unwritable: "⚠️ Cron store {store} is not writable ({error}) since {since}. Scheduled jobs are being skipped until it accepts writes again. Fix: {fix}."
+    recovered: "✅ Cron store {store} is writable again; {skipped} skipped run(s), catching up once per job."
 
   whoami:
     scope_dm: "DM"
@@ -883,19 +939,19 @@ gateway:
     tier_user: "Tier: user\nSlash commands you can run: {commands}"
 
   platform:
-    usage: "Usage: /platform <list|pause|resume> [name]\n  /platform list — show platform status\n  /platform pause <name> — stop retrying a failing platform\n  /platform resume <name> — re-queue a paused platform"
+    usage: "Usage: /platforms <list|pause|resume> [name]\n  /platforms list — show platform status\n  /platforms pause <name> — stop retrying a failing platform\n  /platforms resume <name> — re-queue a paused platform"
     header: "**Gateway platforms**"
     connected: "Connected: {platforms}"
     reason_default: "paused"
-    reason_manual: "paused via /platform pause"
-    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platform resume {name}`."
+    reason_manual: "paused via /platforms pause"
+    item_paused: "  · {name} — PAUSED ({reason}). Resume with `/platforms resume {name}`."
     item_retrying: "  · {name} — retrying (attempt {attempts})"
     none_failed: "Failed/paused: (none)"
-    usage_action: "Usage: /platform {action} <name>"
+    usage_action: "Usage: /platforms {action} <name>"
     unknown: "Unknown platform: {name}"
     not_queued_pause: "{name} is not in the retry queue (it's either connected or not enabled)."
     already_paused: "{name} is already paused."
-    paused: "✓ {name} paused. Resume with `/platform resume {name}` or `hermes gateway restart` to reset."
+    paused: "✓ {name} paused. Resume with `/platforms resume {name}` or `hermes gateway restart` to reset."
     not_queued_resume: "{name} is not in the retry queue — nothing to resume."
     already_retrying: "{name} is already retrying — no resume needed."
     resumed: "✓ {name} resumed — retrying on next watcher tick."
@@ -920,19 +976,6 @@ gateway:
   approvals:
     admin_only: "Only gateway admins can change the persistent approval mode."
 
-  heartbeat:
-    unavailable: "Heartbeats unavailable (no session)."
-    paused: "⏸ Heartbeat paused: {prompt}"
-    none_set: "No heartbeat set."
-    no_resume: "No heartbeat to resume."
-    resumed: "▶ Heartbeat resumed (every {interval}): {prompt}"
-    cleared: "✓ Heartbeat cleared."
-    usage: "Usage: /heartbeat every <interval> <prompt>  (e.g. /heartbeat every 10m Check CI)\nAlso: /heartbeat status | pause | resume | clear"
-    interval_too_small: "Interval too small — minimum is {min_seconds}s."
-    prompt_required: "Usage: /heartbeat every <interval> <prompt> — the prompt is required."
-    invalid_prefix: "Invalid heartbeat"
-    set: "♥ Heartbeat set (every {interval}): {prompt}\nFires as a normal turn whenever this session is idle and the interval has elapsed. Lives while the gateway runs — use `hermes cron` for durable schedules."
-
   refine:
     unavailable: "Refine unavailable (no session)."
     nothing_yet: "Nothing to refine yet — send a message first."
@@ -948,8 +991,8 @@ gateway:
 
   subgoal:
     no_goal: "No active goal. Set one with /goal <text>."
-    usage_remove: "Usage: /subgoal remove <n>"
-    remove_not_int: "/subgoal remove: <n> must be an integer (1-based index)."
+    usage_remove: "Usage: /goal remove <n>"
+    remove_not_int: "/goal remove: <n> must be an integer (1-based index)."
     removed: "✓ Removed subgoal {index}: {text}"
     cleared_one: "✓ Cleared {count} subgoal."
     cleared_other: "✓ Cleared {count} subgoals."
@@ -969,7 +1012,12 @@ gateway:
     failed: "Error exporting session: {error}"
 
   sessions:
-    usage_search: "Usage: `/sessions search <query>`"
+    usage_search: "Usage: `/resume search <query>`"
+    listing_empty: "No sessions found.\nUse `/title My Session` to name this chat, or `/resume full` to include unnamed sessions."
+    listing_current: "(current)"
+    listing_footer_pick: "Resume: `{command} 1` (a number above), `/resume <title>` or `/resume <session id>`."
+    listing_footer_ids: "Resume: `/resume <title>` or `/resume <session id>`."
+    listing_footer_more: "More: `/resume all`, `/resume full`, `/resume search <query>`."
     all_requires_admin: "_Note: `all` (cross-chat listing) requires a configured admin; showing this chat's sessions only._"
     title_matching: "Sessions matching “{query}”"
     title_all: "Sessions"
@@ -979,6 +1027,10 @@ gateway:
     config_load_failed: "❌ Could not load config: {error}"
 
   topup:
+    billing_usage: "Usage: /billing [topup|upgrade]"
+    upgrade_link: "Change your plan on the portal: {url}"
+    billing_unreachable: "Could not reach the billing service — check your connection, then retry."
+    team_account: "This account is on {org}. Teams share one balance · use /billing topup to add funds."
     header: "💳 **Nous balance**"
     portal_link: "Manage billing on the portal: {url}"
     hint: "Top up and manage billing in the browser — your balance updates here after."
@@ -1001,10 +1053,19 @@ platform:
     approved: "✅ Approved."
     denied: "❌ Denied."
     approval_expired: "⌛ Approval expired — command was not run (already timed out or resolved elsewhere)."
-  yuanbao:
-    slow_response_notice: "This task is a bit involved — still working on it, please hang on..."
-    owner_command_denied: "⚠️ {command} is only available to the creator in private chat mode"
   shared:
+    # browser_vault one-time-code card (Discord, Slack): modal title / input label ≤ 45 chars (Slack modal title ≤ 24), button ≤ 75.
+    vault_code:
+      title: "🔐 Verification code for {site}"
+      body: "{site} is asking for a one-time code (text message or email). Press the button and type it in the form that opens: it goes straight into the page and is never posted here."
+      button: "Enter code"
+      modal_title: "Code for {site}"
+      input_label: "One-time code"
+      submitted: "Code submitted; entering it into the page."
+      ended: "This code request has ended; nothing was entered."
+      not_author: "Only the person who started this request can enter the code."
+      submitted_footer: "✓ Code submitted"
+    response_as_file: "📎 Long reply: the full text is attached."
     truncated_suffix: "\n...(truncated)"
     unknown: "unknown"
     approval_expired: "⌛ Approval expired — the command was not run (it already timed out or was resolved elsewhere)."
@@ -1018,8 +1079,6 @@ platform:
       file_failed: "⚠️ Couldn't deliver the file attachment ({name})."
       attachment_failed: "⚠️ Couldn't deliver the attachment."
 
-  weixin:
-    voice_as_attachment: "[voice message as attachment]"
   signal:
     batch_pacing_notice: "(More images coming — pausing ~{wait} for Signal rate limit, batch {batch}/{total}.)"
     wait_seconds: "{count}s"
@@ -1037,6 +1096,8 @@ platform:
       confirm_title: "Confirm"
       already_resolved: "This approval has already been resolved~"
       expired: "⌛ Approval expired — command was not run (already timed out or resolved elsewhere)"
+      no_longer_pending: "⌛ This approval is no longer pending (it timed out or was answered elsewhere)"
+      click_failed: "⚠️ Couldn't record your choice. Click again, or answer with /approve or /deny."
       by_user: "{label} by {user}"
       resolved_once: "Approved once"
       resolved_session: "Approved for session"
@@ -1145,6 +1206,8 @@ platform:
         description: "Show available commands"
       insights:
         arg_days: "Number of days to analyze (default: 7)"
+      reload:
+        arg_target: "What to reload"
       reload_skills:
         description: "Re-scan ~/.hermes/skills/ for new or removed skills"
       voice:
@@ -1199,8 +1262,6 @@ platform:
         unknown: "Unknown skill: `{name}`. Start typing for autocomplete suggestions."
       auto_args_description: "Arguments: {args_hint}"
       auto_description_fallback: "Run /{name}"
-    limits:
-      response_truncated: "⚠️ **Response truncated** — this reply exceeded the delivery limit ({max_messages} messages). {dropped_chars} characters were not delivered; the full response is in the session logs."
     forum:
       default_title: "New Post"
     voice:
@@ -1223,6 +1284,9 @@ platform:
       image_skipped_too_large: "⚠️ Skipped `{filename}` — {size_mb} MB exceeds Discord's {limit_mb} MB upload limit."
 
   telegram:
+    vault_code:
+      body: "Reply to this message with the code. Hermes deletes your reply right away and enters the code into the page; the model never sees it."
+      delete_failed: "Couldn't delete your reply here. Please delete it yourself."
     # Inline-keyboard labels: keep short (2-per-row layout truncates around ~20 chars on mobile).
     # Every toast (answerCallbackQuery) is cut at 200 chars by the adapter.
     approval:
@@ -1284,6 +1348,11 @@ platform:
       affirm: "✓ Yes"
       negate: "✗ No"
       other: "✏️ Other (type answer)"
+      multi_hint: "Select one or more, then tap Send."
+      send: "✅ Send"
+      selected_count: "Selected: {count}"
+      select_one: "Select at least one option first."
+      toggle_failed: "Couldn't update the selection — tap again."
       expired_toast: "⚠️ This prompt expired — please /retry."
       expired_body: "⚠️ This question expired or the session reset — please /retry."
       type_answer: "✏️ Type your answer in the chat."
@@ -1411,29 +1480,6 @@ platform:
       unauthorized: "Only an authorized Matrix user can use these controls."
       not_requester: "Only the user who requested this action can use these controls."
 
-  feishu:
-    approval:
-      # Feishu keeps shorter button words than the shared card (emoji prefixes are added in code).
-      action_session: "Session"
-      action_always: "Always"
-      resolved_once: "Approved once"
-      resolved_session: "Approved for session"
-      resolved_always: "Approved permanently"
-      resolved_deny: "Denied"
-      resolved_fallback: "Resolved"
-      resolved_by_user: "{icon} **{label}** by {user}"
-    update_prompt:
-      title: "☤ Update Needs Your Input"
-      default_hint: "\n\nDefault: `{default}`"
-      answer_yes: "✓ Yes"
-      answer_no: "✗ No"
-      word_yes: "Yes"
-      word_no: "No"
-      answered_title: "{icon} Update prompt answered: {answer}"
-      answered_by: "Answered by **{user}**"
-    media:
-      gif_downgraded: "[GIF downgraded to file]"
-      gif_downgraded_caption: "[GIF downgraded to file]\n{caption}"
 
   google_chat:
     clarify:
@@ -1496,31 +1542,14 @@ platform:
     standalone:
       attachments_not_deliverable: "[{count} attachment(s) generated; not deliverable from cron]"
 
-  wecom:
-    media:
-      # Shipped in Chinese before i18n; zh.yaml keeps that original text.
-      kind_image: "Image"
-      kind_video: "Video"
-      kind_voice: "Voice message"
-      file_too_large: "File size {size_mb}MB exceeds WeCom's 20MB limit and cannot be sent. Try compressing the file or reducing its size."
-      voice_format_downgraded: "Voice format {content_type} is not supported (WeCom only accepts AMR); sent as a file instead."
-      size_downgraded: "{label} size {size_mb}MB exceeds the {cap} limit; sent as a file instead."
-
   email:
     image_line: "Image: {url}"
     standalone_subject: "Hermes Agent"
-
-  dingtalk:
-    emotion:
-      thinking: "🤔Thinking"
-      done: "🥳Done"
 
   irc:
     quit_message: "Hermes Agent shutting down"
     standalone_quit: "delivered"
 
-  homeassistant:
-    notification_title: "Hermes Agent"
   relay:
     confirm_approve_once: "Approve Once"
     confirm_always_approve: "Always Approve"
@@ -1528,6 +1557,13 @@ platform:
     prompt_other: "✏️ Other (type answer)"
     prompt_expired: "⌛ That prompt is no longer waiting for an answer. Send your reply as a normal message."
 slash:
+  folded:
+    goal-add: "Add or manage extra criteria on the active goal"
+    model-runtime: "Toggle codex app-server runtime for OpenAI/Codex models"
+    status-egress: "Show Docker egress proxy status"
+    help-pages: "Browse all commands and skills (paginated)"
+  rewind:
+    description: "Rewind to an earlier prompt to edit & resend it, or fork from there (Esc Esc)"
   approve:
     description: "Approve a pending dangerous command"
   bg:
@@ -1592,14 +1628,10 @@ slash:
     description: "Compress conversation context (add 'here [N]' to keep recent N turns; --preview shows what would happen)"
   rollback:
     description: "List or restore filesystem checkpoints (restores keep your hand-edits; --all overrides)"
-  snapshot:
-    description: "Create or restore state snapshots of Hermes config/state"
-  export:
-    description: "Export a profile (config, skills, theme) to a shareable archive"
-  import:
-    description: "Import a shared profile archive as a new profile"
   stop:
-    description: "Kill all running background processes"
+    description: "Interrupt the running turn and stop this session's background subagents and processes"
+  discard:
+    description: "Drop a turn lost when Hermes restarted so this chat's queue runs again"
   pause:
     description: "Pause new work globally (emergency stop); '/pause off' resumes"
   deny:
@@ -1616,8 +1648,6 @@ slash:
     description: "Inject a message after the next tool call without interrupting"
   goal:
     description: "Set a standing goal Hermes works on across turns until achieved"
-  heartbeat:
-    description: "Set a recurring prompt that re-enters this session when idle"
   refine:
     description: "Review this conversation now and save lessons to memory/skills"
   review:
@@ -1628,12 +1658,8 @@ slash:
     description: "Write a markdown implementation plan to .hermes/plans/ without executing anything"
   moa:
     description: "Run one prompt through the default Mixture of Agents preset, then restore your model"
-  subgoal:
-    description: "Add or manage extra criteria on the active goal"
   status:
     description: "Show session, model, token, and context info"
-  egress:
-    description: "Show Docker egress proxy status"
   context:
     description: "Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput"
   whoami:
@@ -1646,22 +1672,16 @@ slash:
     description: "Show current configuration"
   model:
     description: "Switch model (session-scoped; --global to persist)"
-  codex-runtime:
-    description: "Toggle codex app-server runtime for OpenAI/Codex models"
   personality:
     description: "Set a predefined personality"
   statusbar:
     description: "Toggle the context/model status bar"
-  battery:
-    description: "Toggle a color-coded battery indicator in the status bar"
   timestamps:
     description: "Toggle [HH:MM] timestamps on messages and /history"
   diff:
     description: "Show git changes in the working directory"
   verbose:
     description: "Cycle tool progress display: off -> new -> all -> verbose"
-  focus:
-    description: "Toggle focus view — show only your prompt and the final response"
   footer:
     description: "Toggle gateway runtime-metadata footer on final replies"
   yolo:
@@ -1674,8 +1694,6 @@ slash:
     description: "Fast mode — OpenAI Priority Processing / Anthropic Fast Mode (normal/fast/auto/cold/ultrafast)"
   skin:
     description: "Show or change the display skin/theme"
-  indicator:
-    description: "Pick the TUI busy-indicator style"
   voice:
     description: "Toggle voice mode"
   wake:
@@ -1694,8 +1712,6 @@ slash:
     description: "List skill bundles (aliases /<name> for multiple skills)"
   pet:
     description: "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)"
-  hatch:
-    description: "Generate a new petdex pet from a description"
   learn:
     description: "Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)"
   init:
@@ -1711,17 +1727,11 @@ slash:
   kanban:
     description: "Multi-profile collaboration board (tasks, links, comments)"
   reload:
-    description: "Reload .env variables into the running session"
-  reload-mcp:
-    description: "Reload MCP servers from config"
-  reload-skills:
-    description: "Re-scan ~/.hermes/skills/ for newly installed or removed skills"
+    description: "Reload .env, MCP servers (mcp) or skills (skills)"
   browser:
-    description: "Connect browser tools to your live Chromium-family browser via CDP, or switch to Browser Use mode"
+    description: "Connect browser tools to your live Chromium-family browser via CDP"
   plugins:
     description: "List installed plugins and their status"
-  commands:
-    description: "Browse all commands and skills (paginated)"
   help:
     description: "Show available commands (/help skills lists skill commands, /help <text> filters)"
   palette:
@@ -1730,16 +1740,14 @@ slash:
     description: "Gracefully restart the gateway after draining active runs"
   usage:
     description: "Show token usage and rate limits; `reset` redeems a banked Codex limit reset"
-  subscription:
-    description: "View your Nous plan and change it in the browser"
   login:
     description: "Sign in with a Nous account (keeps your connectors)"
-  topup:
-    description: "Show your Nous balance and manage billing on the portal"
+  backup:
+    description: "State snapshots and shareable profile archives (snapshot, export, import)"
+  billing:
+    description: "Your Nous balance and plan; `topup` adds credits, `upgrade` changes your plan"
   platforms:
-    description: "Show gateway/messaging platform status"
-  platform:
-    description: "Pause, resume, or list a failing gateway platform"
+    description: "Show messaging platform status; pause or resume a failing platform's reconnects"
   copy:
     description: "Copy the last assistant response to clipboard"
   paste:
@@ -1749,12 +1757,42 @@ slash:
   version:
     description: "Show Hermes Agent version"
   debug:
-    description: "Upload debug report (system info + logs) and get shareable links"
+    description: "Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links"
   quit:
     description: "Exit the CLI (use --delete to also remove session history)"
 cli:
+  backtrack:
+    title: "↺ Transcript — pick a prompt to edit"
+    keys_hint: "Browsing transcript · ↑↓/jk scroll · ←→/hl prompts · ↵ edit · f fork · esc back"
+    prime_hint: "esc again to edit previous message"
+    no_previous: "No previous message to edit."
+    editing_hint: "↺ Editing prompt {number} — Enter rewinds here and sends · Esc Esc cancels"
+    edit_cancelled: "↺ Rewind cancelled; nothing was removed."
+    rewound: "↺ Rewound to prompt {number} ({count} message(s) archived); sending the edit."
+    forked: "⑂ Forked before prompt {number}; the original session {parent} is unchanged. Edit the prompt below and press Enter to send."
+    nothing: "(._.) No earlier prompts to rewind to."
+    target_changed: "(x_x) The session changed since you picked prompt {number}; nothing was removed. Your edit is back in the composer."
+    invalid: "(._.) No prompt {value} — pick 1 to {total}."
+    usage: "Usage: /rewind [N | fork N]"
+    rewind_failed: "(x_x) Rewind failed; history was not changed: {error}"
+  modern:
+    thought_for: "Thought for {seconds}s"
+    thought: "Thought"
+    working: "Working…"
+    preparing: "Preparing {what}…"
+    hint_steer: "steer"
+    hint_queue: "queue"
+    hint_interrupt: "interrupt"
+    hint_stop: "stop"
+    hint_commands: "commands"
+    hint_files: "files"
+    hint_shell: "shell"
+    placeholder_busy_steer: "type to steer this turn · Tab queues it for after"
+    placeholder_busy_interrupt: "type to redirect this turn · Tab queues it for after"
+    placeholder_busy_queue: "type to queue a message for after this turn"
   billing:
-    # shared helpers (/topup + /subscription)
+    subcommand_usage: "Usage: /billing [topup|upgrade]"
+    # shared helpers (/billing topup + /billing upgrade)
     load_failed: "{label}: {error}"
     load_failed_label: "Couldn't load billing"
     not_logged_in: "Not logged into Nous Portal."
@@ -1788,9 +1826,9 @@ cli:
     # /usage balance block
     renews_suffix: " · renews {date}"
     plan_line: "Plan: {plan}{renews}"
-    free_models_only_hint: "> Free · free models only. Run /subscription to reach paid models."
-    low_balance_usage: "! Low balance · {amount} left. Run /topup or /subscription."
-    usage_cta: "Run /subscription to change plan · /topup to add to your balance"
+    free_models_only_hint: "> Free · free models only. Run /billing upgrade to reach paid models."
+    low_balance_usage: "! Low balance · {amount} left. Run /billing topup or /billing upgrade."
+    usage_cta: "Run /billing upgrade to change plan · /billing topup to add to your balance"
     # shared modal rows
     choice_cancel: "Cancel"
     choice_back: "Back"
@@ -1800,7 +1838,7 @@ cli:
     desc_do_not_charge: "do not charge"
     choice_manage_on_portal: "Manage on portal"
     desc_open_billing_page: "open the billing page in your browser"
-    # /topup overview (screen 1)
+    # /billing topup overview (screen 1)
     topup_header: "Top up · balance {balance}"
     topup_title: "Top up your balance"
     auto_reload_on_line: "Auto-reload: on — below {threshold} → reload to {reload_to}"
@@ -1820,6 +1858,21 @@ cli:
     desc_auto_reload: "refill automatically when your balance runs low"
     choice_monthly_limit: "Monthly limit"
     desc_monthly_limit: "show the monthly spend cap (read-only)"
+    # Keep going on credits (window plans only; the portal sends the setting only there)
+    keep_going_choice: "Keep going on credits"
+    keep_going_desc: "use your credits when included usage runs out"
+    keep_going_on_line: "Keep going on credits: on (uses your credits when included usage runs out)"
+    keep_going_off_line: "Keep going on credits: off (Hermes waits for the reset)"
+    keep_going_confirm_title: "Keep going on credits?"
+    keep_going_confirm_body: "Use your credits when included usage runs out. Off: Hermes waits for the reset."
+    keep_going_turn_on: "Turn on"
+    keep_going_keep_off_desc: "keep it off: Hermes waits for the reset"
+    keep_going_is_on_title: "Keep going on credits is on"
+    keep_going_turn_off: "Turn it off"
+    keep_going_turn_off_desc: "Hermes waits for the reset"
+    keep_going_leave_on: "Leave it on"
+    keep_going_turned_on: "✅ Keep going on credits: on. Uses your credits when included usage runs out."
+    keep_going_turned_off: "✅ Keep going on credits: off. Hermes waits for the reset."
     cancelled: "Cancelled."
     cancelled_yellow: "🟡 Cancelled."
     cancelled_no_funds: "Cancelled. No funds added."
@@ -1880,17 +1933,17 @@ cli:
     monthly_cap_reached: "🔴 Monthly spend cap reached."
     try_again_in_min: " (try again in ~{minutes} min)"
     too_many_charges: "🟡 Too many charges right now{mins}. This isn't a payment failure."
-    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /topup to allow it, then retry."
+    remote_spending_needs_approval: "🔴 Remote Spending needs approval — run /billing topup to allow it, then retry."
     # step-up (Remote Spending) during a charge
     your_topup: "your top-up"
     charge_stepup_explain: "To charge from this terminal, allow Remote Spending once. It opens your browser to authorize, then {amount} picks up right here."
     charge_stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then retry."
-    charge_stepup_declined: "No charge made. Run /topup when you want to allow Remote Spending."
+    charge_stepup_declined: "No charge made. Run /billing topup when you want to allow Remote Spending."
     charge_stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it. Your card was not charged."
-    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /topup again."
+    allowed_but_org_off: "Remote Spending is allowed for this terminal, but it's still off for this org. A billing admin can turn it on from the portal's Hermes Agent page, then run /billing topup again."
     allowed_no_card: "Remote Spending allowed — but there's no card on file yet."
     topup_on_portal_to_continue: "Top up and manage billing on the portal to continue."
-    allowed_run_topup: "Remote Spending allowed. Run /topup to continue."
+    allowed_run_topup: "Remote Spending allowed. Run /billing topup to continue."
     choice_resume_topup: "Resume {amount} top-up"
     desc_resume_topup: "finish the held purchase"
     resume_topup_title: "Resume your top-up"
@@ -1931,7 +1984,7 @@ cli:
     load_failed_label: "Could not load subscription"
     team_header: "Team subscription"
     a_team_org: "a team org"
-    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /topup to add funds."
+    team_connected: "This terminal is connected to {org}. Teams run on a shared balance · use /billing topup to add funds."
     personal_note: "Personal subscriptions live on your personal account."
     # overview status line
     your_plan: "your plan"
@@ -1953,7 +2006,7 @@ cli:
     low_balance: "! Low balance · {amount} left. Top up or upgrade before a mid-run cutoff."
     plan_changes_need_admin: "Plan changes need an org admin/owner."
     manage_url_line: "Manage your subscription: {url}"
-    open_then_rerun: "Open it in your browser, then re-run /subscription."
+    open_then_rerun: "Open it in your browser, then re-run /billing upgrade."
     # free catalog
     start_subscription: "Start a subscription"
     choose_plan: "Choose a plan"
@@ -1963,7 +2016,7 @@ cli:
     cancelled_no_plan_started: "🟡 Cancelled. No plan started."
     opening_portal_to_start: "Opening the portal to start {plan}…"
     open_url_to_start: "Open this URL to start {plan}: {url}"
-    finish_in_browser: "Finish in your browser, then re-run /subscription."
+    finish_in_browser: "Finish in your browser, then re-run /billing upgrade."
     # portal hand-off
     manage_your_subscription: "Manage your subscription"
     desc_open_subscription_page: "open the subscription page in your browser"
@@ -2025,14 +2078,14 @@ cli:
     pending_scheduled: "Scheduled — your plan doesn't change today. You keep it until the end of the billing period, then it switches."
     pending_cancel_scheduled: "Scheduled — your plan stays active until the end of the billing period, then it cancels. Nothing changes today."
     pending_resumed: "Undone — you stay on your current plan."
-    rerun_to_review: "Re-run /subscription anytime to review it."
+    rerun_to_review: "Re-run /billing upgrade anytime to review it."
     stepup_explain: "To change your plan from the terminal, allow Remote Spending once. It opens your browser to authorize, then your change picks up right here."
-    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /subscription."
+    stepup_noninteractive: "Run `hermes portal` and allow Remote Spending, then re-run /billing upgrade."
     stepup_declined: "No change made. Allow Remote Spending when you're ready."
     stepup_not_granted: "Couldn't allow Remote Spending — an org admin or owner has to approve it for this org."
     remote_spending_not_allowed_yet: "🟡 Remote Spending isn't allowed yet. Allow it, then retry."
     upgrade_ambiguous: "🟡 Couldn't confirm the upgrade — your card may or may not have been charged."
-    rerun_to_check_plan: "Re-run /subscription to check your plan before trying again."
+    rerun_to_check_plan: "Re-run /billing upgrade to check your plan before trying again."
 
   model:
     # /model switch summary (labels shared with the gateway live under gateway.model.*)
@@ -2056,10 +2109,13 @@ cli:
     usage_switch_reasoning: "switch and set reasoning effort"
     usage_switch_provider: "switch provider"
     usage_refresh: "re-fetch live model lists"
+    reset_none: "Already on the configured default ({model}) — nothing to reset."
+    reset_no_default: "No model.default in config.yaml — nothing to reset to."
     choice_switch_anyway: "Switch anyway"
     desc_switch_anyway: "Use this model for the current Hermes session."
     choice_cancel: "Cancel"
     desc_keep_current_model: "Keep the current model."
+    confirm_choice_prompt: "Choice [1/2]: "
     switch_cancelled: "Model switch cancelled."
     selection_failed: "✗ Model selection failed: {error}"
     switch_failed: "⚠ Model switch to {model} failed ({error}); staying on {old_model}."
@@ -2067,7 +2123,6 @@ cli:
     moa_one_shot_queued: "MoA one-shot queued with preset {preset}; previous model will be restored after this turn."
     # model-id normalization notices (yellow)
     normalized_model: "Normalized model '{old}' to '{new}' for {provider}."
-    normalized_copilot_model: "Normalized Copilot model '{old}' to '{new}'."
     stripped_provider_prefix: "Stripped provider prefix from '{old}'; using '{new}' for {provider}."
     restored_from_session: "Model restored from session: {model}"
     # openai_runtime sub-command
@@ -2209,6 +2264,7 @@ cli:
     images_attached_other: "📎 {count} images attached"
     command_interrupted: "Command interrupted."
     welcome: "Welcome to Hermes Agent! Type your message or /help for commands."
+    vscode_images_hint: "VS Code can show full-resolution images here: turn on terminal.integrated.enableImages in settings."
     activated_skills_label: "Activated skills:"
     redaction_disabled_title: "⚠  Secret redaction is DISABLED"
     redaction_disabled_body: "(HERMES_REDACT_SECRETS={value}). API keys and tokens may appear verbatim in chat output, session JSONs, and logs. Set {setting} in config.yaml to re-enable."
@@ -2323,6 +2379,7 @@ cli:
     queue_heading: "Queue · {count} queued · /queue list{controls}"
     more_queued: "+{count} more"
     transcript_unavailable: "Live transcript not available yet."
+    control_pending: "Sending…"
     steer_prompt: "Steer: "
     roster_empty: "No live subagents or background processes. Results arrive in the conversation."
     entry_gone: "This entry is no longer live."
@@ -2374,6 +2431,7 @@ cli:
     failed: "Connection failed"
     authorized_no_tools: "Authorized. Tools unavailable."
     connected: "Connected"
+    named_account: "Hermes named this {name} account {alias}. Rename it anytime."
     waiting: "Waiting…"
   editor:
     only_interactive: "External editor is only available inside the interactive CLI."
@@ -2408,7 +2466,7 @@ cli:
   secret:
     bell_sudo: "sudo password"
     sudo_timeout: "⏱ Timeout — continuing without sudo"
-    sudo_received: "✓ Password received (cached for session)"
+    sudo_received: "✓ Password received (kept in memory, passed to sudo for this session, not to the model; command output still goes to the model)"
     sudo_skipped: "⏭ Skipped"
     bell_unlock: "unlock {name}"
     stays_locked: "⏭ {name} stays locked"
@@ -2455,11 +2513,20 @@ cli:
     removed: "Removed queue item {index}: {preview}"
     item_not_found: "Queue item {index} not found. Current size: {size}"
     usage_edit: "Usage: /queue edit <number> <new prompt>"
+    usage_remove: "Usage: /queue rm <number>"
     updated: "Updated queue item {index}: {preview}"
     usage_move: "Usage: /queue move <from> <to>"
     move_out_of_range: "Queue move out of range. Current size: {size}"
     moved: "Moved queue item {source} to {destination}."
     usage_add: "Usage: /queue add <prompt>"
+    gateway_refused: "The gateway did not queue it: {error}. Nothing was queued; send it again when the turn ends."
+    submit_unknown: "The gateway did not answer ({error}), so the prompt may already be queued. Check /queue list before sending it again."
+    move_gateway_fifo: "The gateway runs queued prompts in the order they were sent; edit or remove one instead."
+    remove_refused: "Could not remove queue item {index}: {error}"
+    edit_refused: "Could not edit queue item {index}: {error}"
+    already_started: "Queue item {index} already started; it runs as it was sent."
+    started_stopped: "Queue item {index} had already started; the gateway stopped it."
+    change_unknown: "The gateway did not answer about queue item {index} ({error}); check /queue list before trying again."
   reload:
     env_reloaded: "Reloaded .env ({count} var(s) updated)"
   steer:
@@ -2482,6 +2549,9 @@ cli:
     invalid_count: "(._.) Invalid count {value} — use /undo or /undo N."
     removes_last_exchange: "This removes the last user/assistant exchange from history."
     removes_last_turns: "This removes the last {count} user turns from history."
+  viewer_turn:
+    continued_on: "── continued on {surface} ──"
+    continued_elsewhere: "── continued elsewhere ──"
   resume:
     tool_calls_one: "[{count} tool call: {names}]"
     tool_calls_other: "[{count} tool calls: {names}]"
@@ -2494,6 +2564,7 @@ cli:
     compressed_into: "Session {session_id} was compressed into {descendant}; resuming the descendant with your transcript."
     cannot_resume: "Cannot resume session: {error}"
     cannot_resume_prefix: "Cannot resume session:"
+    kanban_owned: "⛔ Session {session_id} is a Kanban worker transcript. Resuming it here would create a writer the Kanban board cannot observe or supervise — retry or unblock the card on the board instead, so the dispatcher owns the next run."
     resumed_session: "↻ Resumed session"
     counts_one: "({count} user message, {total} total messages)"
     counts_other: "({count} user messages, {total} total messages)"
@@ -2527,7 +2598,6 @@ cli:
     run_model_to_retry: "Run 'hermes model' to try again."
     provider_configured: "✓ Provider configured — you're ready to chat."
     provider_setup_incomplete: "Provider setup didn't complete. Run 'hermes model' to retry."
-    tirith_unavailable: "⚠ tirith security scanner enabled but not available — command scanning will use pattern matching only"
     unknown_toolsets: "Warning: Unknown toolsets: {names}"
     stdin_unusable: "\nError: stdin is not usable ({error}).\nThis can happen with certain Python installations (e.g. uv-managed cPython on macOS)\nwhere kqueue cannot register fd 0.\nTry reinstalling Python via pyenv or Homebrew, then re-run: hermes setup"
     warning: "Warning: {warning}"
@@ -2547,7 +2617,7 @@ cli:
     delivering_leftover_steer: "⏩ Delivering leftover /steer as next turn: '{preview}'"
     reasoning_label: "Reasoning"
     reasoning_more_lines: "... ({count} more lines — /reasoning full to show)"
-    billing_cta_nous: "Run [bold]/topup[/] to add credits, or [bold]/subscription[/] to change plan."
+    billing_cta_nous: "Run [bold]/billing topup[/] to add credits, or [bold]/billing upgrade[/] to change plan."
     billing_cta_provider: "Add credits with {provider}"
     your_provider: "your provider"
     billing_cta_switch: "Or switch providers with [bold]/model <model> --provider <provider>[/]."
@@ -2641,7 +2711,7 @@ cli:
     battery_none_nothing_shown: "no battery detected, so nothing will show here"
     battery_currently: " — currently {reading}"
     battery_state: "Battery indicator {state}{detail}"
-    battery_usage: "Usage: /battery [on|off|status]"
+    battery_usage: "Usage: /statusbar battery [on|off|status]"
     battery_on: "Battery indicator on{detail}"
     battery_off: "Battery indicator off"
     latency_label: "{value}s"
@@ -2656,8 +2726,11 @@ cli:
     goal_turns: "⊙ goal {used}/{max}"
     goal: "⊙ goal"
     ctx_pinned: " pinned"
+    ctx_fallback: " fallback"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
+    cache_live: "● live"
+    cache_cold: "○ cold"
     stash_header_one: "📌 Stash ({count} item)"
     stash_header_other: "📌 Stash ({count} items)"
     stash_footer: "↑↓ Enter=restore  D=delete  Esc"
@@ -2735,15 +2808,15 @@ cli:
       full_state_clamped: "clamped to 10 lines"
       effort_line: "Reasoning effort:  {level}"
       display_line: "Reasoning display: {display} ({full})"
-      usage: "Usage: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Usage: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Reasoning display: {headline} (saved)"
       display_off_note: "Note: reasoning display is OFF — run /reasoning show to see it."
-      valid_levels: "Valid levels: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Valid levels: {levels}"
       valid_display: "Display:      show, hide"
       valid_scope: "Scope:        session-scoped by default, --global to persist"
       effort_set: "✓ Reasoning effort set to '{effort}' {scope}"
     indicator:
-      usage: "Usage: /indicator [{styles}]"
+      usage: "Usage: /statusbar indicator [{styles}]"
       status: "Busy-indicator style: {style}"
       unknown_style: "(._.) Unknown indicator style: {arg}"
       label: "Busy-indicator style"
@@ -2754,7 +2827,7 @@ cli:
       feature_anthropic: "Anthropic Fast Mode"
       feature_openai: "Priority Processing"
       feature_ultrafast: "OpenAI Ultrafast"
-      ultrafast_not_supported: "(._.) Ultrafast is only available for GPT-6 Astra (current model: {model})."
+      ultrafast_not_supported: "(._.) Ultrafast isn't available for {model} on this account or route."
       usage: "Usage: /fast [normal|fast|auto|cold|ultrafast|status] [--global]"
       status: "{feature}: {status}"
       set_to: "✓ {feature} set to {value} {scope}"
@@ -2763,7 +2836,7 @@ cli:
       progress_save: "┊ saving…"
       progress_drawing: "┊ drawing {state}…"
       describe_prompt: "(o_o) Describe your pet: "
-      usage: "(o_o) Usage: /hatch <description>  (e.g. /hatch a tiny cyber fox)"
+      usage: "(o_o) Usage: /pet hatch <description>  (e.g. /pet hatch a tiny cyber fox)"
       default_name: "Pet"
       designing: "(o_o) Designing '{concept}'… (a minute of image-model calls)"
       base_failed: "(x_x) Couldn't generate a base look: {error}"
@@ -2803,9 +2876,9 @@ cli:
       chat_turn_undone: "Chat turn undone to match restored file state."
     snapshot:
       unknown_subcommand: "Unknown subcommand: {subcommand}"
-      usage: "Usage: /snapshot [list|create [label]|restore <id>|prune [N]]"
+      usage: "Usage: /backup snapshot [list|create [label]|restore <id>|prune [N]]"
       none_yet: "No state snapshots yet."
-      create_hint: "Create one: /snapshot create [label]"
+      create_hint: "Create one: /backup snapshot create [label]"
       list_header: "State snapshots ({dir}/state-snapshots/):"
       col_num: "#"
       col_id: "ID"
@@ -2814,20 +2887,21 @@ cli:
       col_label: "Label"
       created: "Snapshot created: {snapshot_id}"
       nothing_to_snapshot: "No state files found to snapshot."
-      usage_restore: "Usage: /snapshot restore <snapshot-id>"
+      usage_restore: "Usage: /backup snapshot restore <snapshot-id>"
       most_recent: "Most recent: {snapshot_id}"
       invalid_number: "Invalid snapshot number. Use 1-{max}."
       restored: "Restored state from: {snapshot_id}"
       restart_recommended: "Restart recommended for gateway/dashboard processes to pick up state.db changes."
       not_found: "Snapshot not found: {snapshot_id}"
-      usage_prune: "Usage: /snapshot prune [keep-count]"
+      restore_incomplete: "Snapshot {snapshot_id} was not fully restored; some files were refused (see logs)"
+      usage_prune: "Usage: /backup snapshot prune [keep-count]"
       pruned: "Pruned {deleted} old snapshot(s) (keeping {keep})."
     export:
-      usage: "Usage: /export [profile] [-o output.tar.gz]"
+      usage: "Usage: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Exported '{name}' to {path}"
-      share_hint: "Share it: the other user runs /import or `hermes profile import <archive>`."
+      share_hint: "Share it: the other user runs /backup import or `hermes profile import <archive>`."
     import:
-      usage: "Usage: /import <archive.tar.gz> [--name <name>]"
+      usage: "Usage: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Imported profile '{name}' at {path}"
       wrapper_created: "Wrapper created: {path}"
       use_it: "Use it: hermes -p {name}"
@@ -2913,7 +2987,7 @@ cli:
       resumed_other: "↻ Resumed session {session_id}{title} ({count} user messages, {total} total)"
       resumed_empty: "↻ Resumed session {session_id}{title} — no messages, starting fresh."
       not_found: "Session not found: {target}"
-      not_found_hint: "Use /sessions or `hermes sessions list` to see available sessions."
+      not_found_hint: "Use /resume or `hermes sessions list` to see available sessions."
       compressed_redirect: "Session {session_id} was compressed into {resolved_id}; resuming the descendant with your transcript."
     sessions:
       none_yet: "(._.) No previous sessions yet."
@@ -3053,12 +3127,6 @@ cli:
       engine_lightpanda: "Engine: Lightpanda — {reason} (no screenshots)"
       binary: "Binary: {path}"
       binary_not_found: "⚠ lightpanda binary not found — {hint}"
-      use_usage: "Usage: /browser use [off]"
-      use_on_hint: "/browser use       — switch to Browser Use mode (browser_exec via CLI 3.0)"
-      use_off_hint: "/browser use off   — revert to the built-in browser tools"
-      use_enabled: "🌐 Browser Use mode enabled — browser_exec via the Browser Use CLI 3.0"
-      use_disabled: "🌐 Browser Use mode disabled — built-in browser tools restored"
-      session_reset: "Session reset. New tool configuration is active."
       scheme_missing: "(missing)"
       unsupported_scheme: "⚠ Unsupported browser url scheme: {scheme} (expected one of: http, https, ws, wss)"
       invalid_port: "⚠ Invalid port in browser url: {url}"
@@ -3080,39 +3148,22 @@ cli:
       already_default: "Browser is not connected to a live Chromium-family browser (already using default mode)"
       disconnected: "🌐 Browser disconnected from live Chromium-family browser"
       reverted: "Browser tools reverted to default mode (local headless or cloud provider)"
-      status_lightpanda: "🌐 Browser: local Lightpanda (agent-browser --engine lightpanda)"
+      status_lightpanda: "🌐 Browser: local Lightpanda (lightpanda serve)"
       status_lightpanda_note: "⚡ Lightpanda: faster navigation, no screenshot support"
-      status_lightpanda_fallback: "Automatic Chromium fallback for screenshots and failed commands"
-      status_chrome: "🌐 Browser: local headless Chromium (agent-browser --engine chrome)"
-      status_auto: "🌐 Browser: local headless Chromium (agent-browser)"
-      status_browser_use: "🌐 Browser: Browser Use mode (browser_exec via the Browser Use CLI 3.0)"
-      status_browser_use_note: "Local Chrome via CDP, or Browser Use cloud browsers"
-      status_use_off_hint: "/browser use off      — revert to the built-in browser tools"
+      status_auto: "🌐 Browser: local headless Chromium"
       status_connected: "🌐 Browser: connected to live Chromium-family browser via CDP"
       status_reachable: "Status: ✓ reachable"
       status_unreachable: "Status: ⚠ not reachable (browser may not be running)"
       status_cloud: "🌐 Browser: {provider} (cloud)"
       status_connect_hint: "/browser connect      — connect to your live Chromium-family browser"
       status_disconnect_hint: "/browser disconnect   — revert to default"
-      usage: "Usage: /browser connect|disconnect|status|use"
+      usage: "Usage: /browser connect|disconnect|status"
       usage_connect: "connect      Connect browser tools to your live Chromium-family browser session"
       usage_disconnect: "disconnect   Revert to default browser backend"
       usage_status: "status       Show current browser mode"
-      usage_use: "use [off]    Switch to Browser Use mode (CLI 3.0) / back to built-in tools"
-    heartbeat:
-      label: "Heartbeats"
-      paused: "⏸ Heartbeat paused: {prompt}"
-      none_set: "No heartbeat set."
-      none_to_resume: "No heartbeat to resume."
-      resumed: "▶ Heartbeat resumed (every {interval}): {prompt}"
-      cleared: "✓ Heartbeat cleared."
-      usage: "Usage: /heartbeat every <interval> <prompt>   (e.g. /heartbeat every 10m Check CI)"
-      usage_also: "Also: /heartbeat status | pause | resume | clear"
-      interval_too_small: "Interval too small — minimum is {min_seconds}s."
-      prompt_required: "Usage: /heartbeat every <interval> <prompt> — the prompt is required."
-      invalid_label: "Invalid heartbeat"
-      set: "♥ Heartbeat set (every {interval}): {prompt}"
-      set_note: "Fires as a normal turn whenever the session is idle and the interval has elapsed. /heartbeat pause | resume | clear to manage; lives only while this Hermes process runs — use `hermes cron` for durable schedules."
+      remote_gateway: "/browser connect and /browser disconnect manage a Chromium-family browser on the gateway host — only available when connected to a local gateway."
+      checking: "Checking Chromium-family browser remote debugging at {url}..."
+      status_gateway_default: "🌐 Browser: the gateway's default browser backend (no live CDP connection)"
     refine:
       nothing_yet: "Nothing to refine yet — send a message first."
       empty: "Nothing to refine yet — the conversation is empty."
@@ -3131,8 +3182,8 @@ cli:
       goal_defers_note: "Note: an active /goal is driving this session — loop wakeups defer until the goal finishes, pauses, or parks."
     subgoal:
       no_goal: "No active goal. Set one with /goal <text>."
-      usage_remove: "Usage: /subgoal remove <n>"
-      remove_needs_int: "/subgoal remove: <n> must be an integer (1-based index)."
+      usage_remove: "Usage: /goal remove <n>"
+      remove_needs_int: "/goal remove: <n> must be an integer (1-based index)."
       removed: "✓ Removed subgoal {index}: {text}"
       cleared_one: "✓ Cleared {count} subgoal."
       cleared_other: "✓ Cleared {count} subgoals."
@@ -3155,7 +3206,7 @@ cli:
       editor_failed: "(>_<) Could not open editor: {error}"
       empty: "(._.) Empty prompt — nothing sent."
     focus:
-      usage: "Usage: /focus [on|off|status]"
+      usage: "Usage: /verbose focus [on|off|status]"
     toggle:
       save_failed: "Failed to save {setting} setting to config.yaml"
     footer:
@@ -3202,11 +3253,16 @@ cli:
     type_help: "Type /help for the full list."
     ambiguous: "Ambiguous command: {command}"
     did_you_mean_many: "Did you mean: {candidates}?"
+    messaging_only: "{command} runs in messaging chats (Telegram, Discord, Slack, …), not in the CLI — nothing was sent."
   config:
     title: "(^_^) Configuration"
     loaded: "(loaded)"
     not_found: "(not found)"
     microsoft_entra_id: "Microsoft Entra ID"
+    google_vertex_oauth: "Google OAuth (Vertex AI)"
+    key_cmd_token: "key_cmd token (command)"
+    minimax_oauth: "MiniMax OAuth"
+    token_provider: "Token provider"
     api_key_not_set: "Not set!"
     value_not_set: "not set"
     section_model: "Model"
@@ -3289,7 +3345,7 @@ cli:
   mcp_watch:
     changed_reload_skipped: "🔄 MCP server config changed — reload skipped (auto-reload disabled)."
     not_applied_run: "New settings are NOT applied yet. To apply them now, run:"
-    cache_note: "⚠️  Note: /reload-mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
+    cache_note: "⚠️  Note: /reload mcp rebuilds the tool set and invalidates the provider prompt cache (next message re-sends full input tokens)."
     changed_reloading: "🔄 MCP server config changed — reloading connections..."
   plugin:
     command_error: "Plugin command error: {error}"
@@ -3301,7 +3357,7 @@ cli:
     timed_out: "Quick command timed out (30s)"
     error: "Quick command error: {error}"
   reload_mcp:
-    title: "⚠️  /reload-mcp — Prompt cache invalidation warning"
+    title: "⚠️  /reload mcp — Prompt cache invalidation warning"
     detail: "Reloading MCP servers rebuilds the tool set for this session and\ninvalidates the provider prompt cache. The next message will\nre-send full input tokens (can be expensive on long-context or\nhigh-reasoning models)."
     choice_once: "Approve Once"
     choice_once_hint: "reload now"
@@ -3310,7 +3366,7 @@ cli:
     choice_cancel: "Cancel"
     choice_cancel_hint: "leave MCP tools unchanged"
     unchanged: "MCP tools unchanged."
-    always_msg: "🔒 Future /reload-mcp calls will run without confirmation."
+    always_msg: "🔒 Future /reload mcp calls will run without confirmation."
     once_verb: "reloading"
     reloading: "🔄 Reloading MCP servers..."
     reconnected: "♻️  Reconnected: {names}"
@@ -3323,6 +3379,10 @@ cli:
     total: "📚 {count} skill(s) available"
     added_header: "➕ Added Skills:"
     removed_header: "➖ Removed Skills:"
+  gateway_restart:
+    waiting: "Hermes is restarting to finish an update or restart; waiting for it to come back…"
+    timed_out: "Hermes did not come back from its restart in time. Check `hermes gateway status`, then start `hermes` again."
+    stopped: "Stopped waiting for Hermes to restart; nothing was started."
   session_store:
     unavailable_rich: "[bold yellow]⚠ Session store unavailable[/bold yellow] — this conversation will [bold]NOT be saved[/bold] and cannot be resumed later. Searching past sessions is also disabled.\n  Reason: {reason}.\n  {action}\n  [dim]Details: {details}[/dim]"
     unavailable_plain: "WARNING: Session store unavailable — this conversation will NOT be saved and cannot be resumed later. Reason: {reason}. {action}"
@@ -3367,6 +3427,7 @@ cli:
     label_current_context: "Current context:"
     label_messages: "Messages:"
     label_compressions: "Compressions:"
+    label_prompt_cache: "Prompt cache:"
   verbose:
     label_off: "Tool progress: OFF"
     detail_off: "silent mode, just the final response."
@@ -3376,6 +3437,7 @@ cli:
     detail_all: "show every tool call."
     label_verbose: "Tool progress: VERBOSE"
     detail_verbose: "full args, results, and think blocks."
+    usage: "Usage: /verbose [off|new|all|verbose] · /verbose focus [on|off|status]"
   whoami:
     you_label: "You:"
     you_value: "cli (local terminal)"
@@ -3389,8 +3451,22 @@ cli:
     next_session_deepens: "The next `hermes -w` session deepens the clone and prunes merged worktrees automatically."
     unpushed_keeping: "⚠ Worktree has unpushed commits, keeping: {path}"
     uncommitted_keeping: "⚠ Worktree has uncommitted changes, keeping: {path}"
+    kept_reason: "⚠ Keeping worktree ({reason}): {path}"
     clean_up_manually: "To clean up manually: git worktree remove --force {path}"
     cleaned_up: "✓ Worktree cleaned up: {path}"
+    exit_question_dirty: "This worktree has uncommitted changes: {path}"
+    exit_question_unpushed: "This worktree has commits that are not pushed: {path}"
+    exit_choice_keep: "Keep the worktree (default)"
+    exit_choice_archive: "Archive and remove it (restorable)"
+    exit_choice_discard: "Remove it and discard the changes"
+    archiving: "Archiving {path} … (this can take a while for a large tree)"
+    archived: "✓ Worktree archived to {ref} and removed: {path}"
+    restore_hint: "Restore it with: hermes worktree restore {name}"
+    archive_failed: "✗ Could not archive {path}, keeping it: {error}"
+    archived_kept: "✓ Worktree archived to {ref} but kept ({reason}): {path}"
+    sweep_archived_removed: "archived + removed → {ref}"
+    sweep_archived_kept: "archived, kept ({reason}) → {ref}"
+    discarded: "Worktree removed and its changes discarded: {path}"
 
 display:
   # Tool verbs, spinner/progress text, completion rows and failure suffixes (agent/display.py).
@@ -3613,7 +3689,7 @@ tips:
   t022: "/browser connect attaches browser tools to your running Chromium-family browser via CDP."
   t023: "/plugins lists installed plugins and their status."
   t024: "/cron manages scheduled tasks — set up recurring prompts with delivery to any platform."
-  t025: "/reload-mcp hot-reloads MCP server configuration without restarting."
+  t025: "/reload mcp hot-reloads MCP server configuration without restarting."
   t026: "/usage shows token usage, cost breakdown, and session duration."
   t027: "/insights shows usage analytics for the last 30 days."
   t028: "/paste checks your clipboard for an image and attaches it to your next message."
@@ -3660,7 +3736,7 @@ tips:
   t069: "hermes skills tap add myorg/skills-repo adds a custom GitHub skill source."
   t070: "hermes skills snapshot export setup.json exports your skill configuration for backup or sharing."
   t071: "hermes mcp add github --command npx adds MCP servers from the command line."
-  t072: "hermes mcp serve runs Hermes itself as an MCP server for other agents."
+  t072: "hermes mcp-serve runs Hermes itself as an MCP server for other agents."
   t073: "hermes auth add lets you add multiple API keys for credential pool rotation."
   t074: "hermes completion bash >> ~/.bashrc enables tab completion for all commands and profiles."
   t075: "hermes logs -f follows agent.log in real time. --level WARNING --since 1h filters output."
@@ -3686,7 +3762,7 @@ tips:
   t095: "Set approvals.mode: smart to let an LLM auto-approve safe commands and auto-deny dangerous ones."
   t096: "Set fallback_model in config.yaml to automatically fail over to a backup provider."
   t097: "Set privacy.redact_pii: true to hash user IDs and phone numbers before sending to the LLM."
-  t098: "Set browser.record_sessions: true to auto-record browser sessions as WebM videos."
+  t098: "Set browser.headed: true to watch the local Chromium window while the agent browses."
   t099: "Set worktree: true in config.yaml to always create a git worktree (same as hermes -w)."
   t100: "Set security.website_blocklist.enabled: true to block specific domains from web tools."
   t101: "Set cron.wrap_response: false to deliver raw agent output without the cron header/footer."
@@ -3703,8 +3779,8 @@ tips:
   t112: "patch supports V4A format for bulk multi-file edits in a single call."
   t113: "read_file suggests similar filenames when a file isn't found."
   t114: "read_file auto-deduplicates — re-reading an unchanged file returns a lightweight stub."
-  t115: "browser_vision takes a screenshot and analyzes it with AI — works for CAPTCHAs and visual content."
-  t116: "browser_console can evaluate JavaScript expressions in the page context."
+  t115: "Set browser.user_data_dir to a folder to keep one persistent Chromium profile, so site logins survive between sessions."
+  t116: "browser.chromium_args adds extra Chromium flags to local browser sessions, for example --lang=de."
   t117: "image_generate creates images with FLUX 2 Pro and automatic 2x upscaling."
   t118: "text_to_speech converts text to audio — plays as voice bubbles on Telegram."
   t119: "send_message can reach any connected messaging platform from within a session."
@@ -3758,7 +3834,7 @@ tips:
   t167: "Dangerous command approval has 4 tiers: once, session, always (permanent allowlist), deny."
   t168: "Smart approval mode uses an LLM to auto-approve safe commands and flag dangerous ones."
   t169: "SSRF protection blocks private networks, loopback, link-local, and cloud metadata addresses."
-  t170: "Tirith pre-exec scanning detects homograph URL spoofing and pipe-to-interpreter patterns."
+  t170: "Session IDs are timestamp-prefixed (20250305_091523_abcd) so sorting works naturally in ls and jq."
   t171: "MCP subprocesses receive a filtered environment — only safe system vars pass through."
   t172: "Context files (.hermes.md, AGENTS.md) are security-scanned for prompt injection before loading."
   t173: "command_allowlist in config.yaml permanently approves specific shell command patterns."
@@ -3768,13 +3844,13 @@ tips:
   t177: "Hermes loads project context from .hermes.md, AGENTS.md, CLAUDE.md, or .cursorrules (first match)."
   t178: "Subdirectory AGENTS.md files are discovered progressively as the agent navigates into folders."
   t179: "Context files are capped at 20,000 characters with smart head/tail truncation."
-  t180: "Five browser providers: local Chromium, Browserbase, Browser Use, Camofox, and Firecrawl."
-  t181: "Camofox is an anti-detection browser — Firefox fork with C++ fingerprint spoofing."
-  t182: "browser_navigate returns a page snapshot automatically — no need to call browser_snapshot after."
-  t183: "browser_vision with annotate=true overlays numbered labels on interactive elements."
-  t184: "hermes mcp opens an interactive picker of Nous-approved MCPs you can install in one keystroke."
-  t185: "hermes mcp catalog lists Nous-approved MCP servers shipped with the repo."
-  t186: "hermes mcp install <name> installs a catalog entry, prompts for credentials, and lets you pick which of its tools to enable."
+  t180: "Browser backends: local Chromium, Lightpanda, Browserbase, Browser Use and Firecrawl — plus Camofox as a plugin."
+  t181: "Camofox (anti-detection Firefox) is a plugin now: hermes plugins install camofox."
+  t182: "browser_exec runs several browser steps in one Python call — navigate, extract and click together."
+  t183: "browser.dialog_policy sets how native page dialogs are handled: must_respond (the agent answers with browser_dialog), auto_dismiss or auto_accept."
+  t184: "hermes mcp add <name> --url <url> --auth oauth connects a remote MCP server and signs you in with OAuth."
+  t185: "hermes mcp configure <name> opens a checklist to choose which of a server's tools the agent sees."
+  t186: "hermes mcp test <name> connects to a configured MCP server and lists its tools. Run it right after adding one."
   t187: "MCP servers are configured in config.yaml — both stdio and HTTP transports supported."
   t188: "Per-server tool filtering: tools.include whitelists and tools.exclude blacklists specific tools."
   t189: "MCP servers auto-generate toolsets at runtime — hermes tools can toggle them per platform."
@@ -3788,7 +3864,7 @@ tips:
   t197: "Trajectory saving (--save-trajectories) captures full tool-use traces for model training."
   t198: "Three plugin types: general (tools/hooks), memory providers, and context engines."
   t199: "hermes plugins install owner/repo installs plugins directly from GitHub."
-  t200: "External memory providers: Honcho, OpenViking, Mem0 bundled; Hindsight and more via hermes plugins install."
+  t200: "External memory providers: Honcho, Hindsight, Mem0, OpenViking and more via hermes plugins install."
   t201: "Plugin hooks include pre/post_tool_call, pre/post_llm_call, and transform_terminal_output for output canonicalization."
   t202: "Prompt caching (Anthropic) reduces costs by reusing cached system prompt prefixes."
   t203: "The agent auto-generates session titles in a background thread — zero latency impact."
@@ -3832,12 +3908,12 @@ tips:
   t241: "The gateway caches AIAgent instances per session — destroying this cache breaks Anthropic prompt caching."
   t242: "Any website can expose skills via /.well-known/skills/index.json — the skills hub discovers them automatically."
   t243: "The skills audit log at ~/.hermes/skills/.hub/audit.log tracks every install and removal operation."
-  t244: "Stale git worktrees are auto-cleaned on startup: clean, fully-merged trees get pruned; dirty or unpushed work is always preserved."
+  t244: "Stale git worktrees are auto-cleaned: clean merged trees are removed; idle dirty or unpushed trees are archived first and restorable with hermes worktree restore."
   t245: "Profiles scope Hermes state via HERMES_HOME; host tool subprocesses keep your real HOME unless terminal.home_mode is profile."
   t246: "HERMES_HOME_MODE env var (octal, e.g. 0701) sets custom directory permissions for web server traversal."
   t247: "Container mode: place .container-mode in HERMES_HOME and the host CLI auto-execs into the container."
   t248: "Ctrl+C has 5 priority tiers: cancel recording → cancel prompts → cancel picker → interrupt agent → exit."
-  t249: "Every interrupt during an agent run is logged to ~/.hermes/interrupt_debug.log with timestamps."
+  t249: "Interrupts during an agent run are logged to agent.log (view with `hermes logs`); set HERMES_DEBUG_INTERRUPT=1 for a detailed trace."
   t250: "BROWSER_CDP_URL connects browser tools to any running Chromium-family browser — accepts WebSocket, HTTP, or host:port."
   t251: "BROWSERBASE_ADVANCED_STEALTH=true enables advanced anti-detection with custom Chromium (Scale Plan)."
   t252: "The CLI auto-switches to compact mode in terminals narrower than 80 columns."
@@ -3850,7 +3926,7 @@ tips:
   t259: "GPT and Codex models get special system prompt guidance for tool discipline and mandatory tool use."
   t260: "Gemini models get tailored directives for absolute paths, parallel tool calls, and non-interactive commands."
   t261: "context.engine in config.yaml can be set to a plugin name for alternative context management strategies."
-  t262: "Browser page snapshots over 15,000 characters are truncated or auto-summarized; the full snapshot is saved to cache/web for read_file paging."
+  t262: "With a cloud browser, localhost and LAN URLs open in a local Chromium instead (browser.auto_local_for_private_urls, on by default)."
   t263: "The compressor does a cheap pre-pass: tool outputs over 200 chars are replaced with placeholders before the LLM runs."
   t264: "When compression fails, further attempts are paused for 10 minutes to avoid API hammering."
   t265: "Long dangerous commands (>70 chars) get a 'view' option in the approval prompt to see the full text first."
@@ -3863,7 +3939,7 @@ tips:
   t272: "GPT-5 and Codex use 'developer' role instead of 'system' in the message format."
   t273: "Per-task auxiliary overrides: auxiliary.vision.provider, auxiliary.compression.model, etc. in config.yaml."
   t274: "The auxiliary client treats 'main' as a provider alias — resolves to your actual primary provider + model."
-  t275: "hermes claw migrate --dry-run previews OpenClaw migration without writing anything."
+  t275: "hermes import-agent openclaw --dry-run previews OpenClaw migration without writing anything."
   t276: "File paths pasted with quotes or escaped spaces are handled automatically — no manual cleanup needed."
   t277: "Slash commands never trigger the large-paste collapse — /command with big arguments works correctly."
   t278: "In interrupt mode, slash commands typed during agent execution bypass interrupt logic and run immediately."
@@ -3874,7 +3950,7 @@ tips:
   t283: "The skills quarantine at ~/.hermes/skills/.hub/quarantine/ holds skills pending security review."
   t284: "/steer <prompt> injects a note after the next tool call — nudge direction mid-task without interrupting."
   t285: "/goal <text> sets a standing Ralph-loop objective — Hermes auto-continues turn after turn until a judge says done."
-  t286: "/snapshot create [label] saves a full state snapshot of Hermes config; /snapshot restore <id> reverts later."
+  t286: "/backup snapshot create [label] saves a full state snapshot of Hermes config; /backup snapshot restore <id> reverts later."
   t287: "/copy [N] copies the last assistant response to your clipboard, or the Nth-from-last with a number."
   t288: "/redraw forces a full UI repaint, fixing terminal drift after tmux resize or mouse selection artifacts."
   t289: "/agents (alias /tasks) shows active agents and running background tasks across the current session."
@@ -3929,12 +4005,12 @@ tips:
   t338: "/status shows session info at a glance: ID, title, model, token usage, and elapsed time."
   t339: "/image <path> attaches a local image file for your next prompt without pasting or drag-and-drop."
   t340: "/platforms shows gateway and messaging-platform connection status right from inside chat."
-  t341: "/commands paginates the full slash-command + installed-skill list — useful on platforms without tab completion."
+  t341: "/help paginates the full slash-command + installed-skill list — useful on platforms without tab completion."
   t342: "/toolsets lists every available toolset so you know what -t/--toolsets accepts."
   t343: "/voice tts toggles TTS-only mode — agent replies out loud but you still type your prompts."
-  t344: "/reload-skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
-  t345: "/indicator kaomoji|emoji|unicode|ascii picks the TUI busy-indicator style shown during agent runs."
-  t346: "/debug uploads a support bundle (system info + logs) and returns shareable links — works in chat too."
+  t344: "/reload skills re-scans ~/.hermes/skills/ so drop-in skills appear without restarting the session."
+  t345: "/statusbar indicator kaomoji|emoji|unicode|ascii picks the TUI busy-indicator style shown during agent runs."
+  t346: "/debug upload uploads a summary (versions, config keys, error counts; no log text) and returns a shareable link — works in chat too."
   t347: "hermes -z \"<prompt>\" is the purest one-shot: final answer on stdout, nothing else — ideal for piping in scripts."
   t348: "hermes chat --pass-session-id injects the session ID into the system prompt so the agent can self-reference it."
   t349: "hermes chat --image path/to/pic.png attaches a local image to a single -q query without a separate upload step."
@@ -3963,12 +4039,9 @@ tips:
   t372: "image_gen.model in config.yaml picks the FAL model: flux-2/klein, gpt-image-2, nano-banana-pro, and more."
   t373: "image_gen.provider routes image generation through a plugin (OpenAI Images, Codex, FAL) instead of the default."
   t374: "AUXILIARY_VISION_BASE_URL + AUXILIARY_VISION_API_KEY point vision analysis at any OpenAI-compatible endpoint."
-  t375: "security.tirith_fail_open: false makes Hermes block commands when the tirith scanner itself errors out."
-  t376: "TIRITH_FAIL_OPEN env var overrides the tirith_fail_open config — a quick toggle without editing config.yaml."
+  t375: "API_SERVER_MODEL_NAME customizes the model name on /v1/models — essential for multi-profile Open WebUI setups."
+  t376: "Dashboard plugins are served from /dashboard-plugins/<name>/ — drop files into ~/.hermes/dashboard-plugins/."
   t377: "--source tool chats are excluded from hermes sessions list by default — set --source explicitly to see them."
-  t378: "Session IDs are timestamp-prefixed (20250305_091523_abcd) so sorting works naturally in ls and jq."
-  t379: "API_SERVER_MODEL_NAME customizes the model name on /v1/models — essential for multi-profile Open WebUI setups."
-  t380: "Dashboard plugins are served from /dashboard-plugins/<name>/ — drop files into ~/.hermes/dashboard-plugins/."
   # Empty-composer example prompts (TUI). Generic on purpose: Hermes is not coding-only.
   placeholder:
     p01: "Ask anything, or type / for commands…"
@@ -3982,3 +4055,32 @@ tips:
     p09: "Explain this error and how to fix it"
     p10: "Set a reminder or schedule a recurring task"
     p11: "Type / to browse commands, or Ctrl+P for the palette"
+
+# Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+plan_usage:
+  level_free: "Free"
+  basis_line: "1× = {model} price"
+  resets_in: "resets in {duration}"
+  resets_soon: "resets soon"
+  limit_reached: "{name} limit reached · {resets}"
+  limit_day: "daily"
+  limit_week: "weekly"
+  limit_month: "monthly"
+  limit_top_tier: "monthly large-model"
+  then_credits: "paid models now use your credits (pay as you go)"
+  then_credits_large: "Large models now use your credits (pay as you go)"
+  then_wait: "only Free models until then"
+  then_wait_large: "Large models paused until then"
+shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Profile '{profile}' has no model provider set. Provider selection is per profile: run `hermes -p {profile} model` or set model.provider in {config_path}."
+  # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
+  undo_rollback:
+    list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."
+    more: "+{count} more"
+commands:
+  retired: "`/{old}` is now `/{new}`."
+  platforms_messaging_only: "`/platforms {action}` acts on a running gateway's adapter: send it from a messaging chat."
+  backup_usage: "Usage: /backup <subcommand>\n/backup snapshot [list|create [label]|restore <id>|prune [N]] — state snapshots of Hermes config/state\n/backup export [profile] [-o output.tar.gz] — export a profile to a shareable archive\n/backup import <archive.tar.gz> [--name <name>] — import a shared profile archive as a new profile"
+  reload_usage: "Usage: /reload <mcp|skills>\n/reload mcp — Reload MCP servers from config\n/reload skills — Re-scan ~/.hermes/skills/ for newly installed or removed skills"

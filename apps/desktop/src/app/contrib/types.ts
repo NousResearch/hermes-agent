@@ -40,6 +40,7 @@ export type ChatActions = Pick<
   | 'onEdit'
   | 'onPasteClipboardImage'
   | 'onPickFiles'
+  | 'onPickFilesOrPhotos'
   | 'onPickFolders'
   | 'onPickImages'
   | 'onReload'
@@ -61,6 +62,8 @@ export type ChatActions = Pick<
  * the latest closure.
  */
 export interface WiringActions extends SidebarActions, ChatActions {
+  /** Re-home a chat's workspace: the primary's, or `sessionId` (a focused tile's runtime id). */
+  changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>
   followDefaultModel: () => void
   /** Imperative access to the live gateway for controller-owned callbacks.
    *  Rendered surfaces subscribe to the active `$gateway` atom directly. */
@@ -72,11 +75,15 @@ export interface WiringActions extends SidebarActions, ChatActions {
   toggleCommandCenter: () => void
 }
 
-/** The four wired surfaces the controller publishes; `WiredPane` renders one by
+/** The wired surfaces the controller publishes; `WiredPane` renders one by
  *  key inside a registered pane / chrome slot. */
 export interface WiringApi {
+  globalNav: ReactNode
   sidebar: ReactNode
   chatRoutes: ReactNode
   terminal: ReactNode
+  /** The persistent xterm host — a SURFACE, not shell chrome: the shell mounts it inside the
+   *  workspace frame so the frame's own drop veils (z-40) paint above it (see workspace-frame.tsx). */
+  terminalHost: ReactNode
   statusbar: ReactNode
 }

@@ -14,7 +14,9 @@ import time
 from unittest.mock import MagicMock, patch
 
 from cli import HermesCLI
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from agent.i18n import t
+from tests.waiting import wait_until
 
 
 def _make_cli_stub():
@@ -24,6 +26,7 @@ def _make_cli_stub():
     cli._clarify_multi_base = None
     cli._clarify_prefill = ""
     cli._clarify_deadline = None
+    cli._clarify_line = ClarifyLine()
     cli._paint_now = MagicMock()
     cli._persist_prompt_summary = MagicMock()
     return cli
@@ -148,7 +151,7 @@ class TestClarifyBatchPanel:
             _q(1, "Never answered?", ["x", "y"]),
         ]
         with patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=1
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=1
         ):
             thread, result = _start_batch(cli, questions)
             state = cli._clarify_state
@@ -205,7 +208,7 @@ class TestClarifyBatchPanel:
             _q(0, "Color?", ["red", "blue"]),
             _q(1, "Size?", ["small", "large"]),
         ]
-        thread, result = _start_batch(cli, questions)
+        thread, _result = _start_batch(cli, questions)
         state = cli._clarify_state
 
         cli._clarify_batch_enter(state)
@@ -223,10 +226,12 @@ class TestClarifyBatchPanel:
         cli._capture_modal_input_snapshot = MagicMock()
         cli._restore_modal_input_snapshot = MagicMock()
         cli._ring_bell = MagicMock()
-        cli.session_id = "session"
-        operation = MagicMock(op_id="op")
+        sent = threading.Event()
+        cli.agent = MagicMock()
+        cli.agent.connection_respond.side_effect = lambda *a: sent.set()
         payload = {
             "op_id": "op",
+            "seq": 1,
             "targets": [{
                 "name": "asana",
                 "state": "pending",
@@ -237,30 +242,48 @@ class TestClarifyBatchPanel:
                 ],
             }],
         }
-        connection_result = {}
-        with patch.object(cli, "_connection_operation", return_value=operation), patch(
-            "tools.connectors.mcp.apply_answer"
-        ) as apply_answer:
-            connection_thread = threading.Thread(
-                target=lambda: connection_result.setdefault("value", cli._connection_callback(payload)), daemon=True
-            )
-            connection_thread.start()
-            connection_thread.join(timeout=2)
-            assert not connection_thread.is_alive()
-            assert connection_result["value"] is None
-            state = cli._connection_state
-            state["drafts"]["asana"]["CLIENT_SECRET"] = "never-render-this"
-            assert "never-render-this" not in "\n".join(cli._connection_render_lines())
-            assert f"Client secret*: {t('cli.connect.secret_set')}" in cli._connection_render_lines()
-            cli._connection_answer(approve=True)
+        cli._connection_callback(payload)
+        state = cli._connection_state
+        state["drafts"]["asana"]["CLIENT_SECRET"] = "never-render-this"
+        assert "never-render-this" not in "\n".join(cli._connection_render_lines())
+        assert f"Client secret*: {t('cli.connect.secret_set')}" in cli._connection_render_lines()
+        cli._connection_answer(approve=True)
+        assert sent.wait(2)
 
-        sent = json.loads(apply_answer.call_args.args[1])
-        assert sent == {"targets": [{
+        # The answer goes to the gateway's operation, not an in-process one.
+        assert cli.agent.connection_respond.call_args.args == ("op", {"targets": [{
             "name": "asana",
             "status": "approved",
             "env": {"CLIENT_ID": "default-id", "CLIENT_SECRET": "never-render-this"},
-        }]}
-        cli._connection_close()
+        }]})
+        # The gateway's settling connection.update closes the card.
+        cli._connection_on_change({"op_id": "op", "seq": 2, "settled": True, "targets": []})
+        assert cli._connection_state is None
+
+
+    def test_connection_card_opens_on_the_unfinished_app_and_a_reopen_keeps_its_draft(self):
+        cli = _make_cli_stub()
+        cli._connection_state = None
+        cli._capture_modal_input_snapshot = MagicMock()
+        cli._restore_modal_input_snapshot = MagicMock()
+        cli._ring_bell = MagicMock()
+        form = [{"name": "TOKEN", "prompt": "Token", "required": True}]
+        payload = {"op_id": "op", "seq": 4, "targets": [
+            {"name": "linear", "state": "connected"},
+            {"name": "asana", "state": "pending", "required_env": form},
+        ]}
+        cli._connection_callback(payload)
+        assert cli._connection_state["target"]["name"] == "asana"
+        cli._connection_state["drafts"]["asana"]["TOKEN"] = "typed-not-sent"
+        cli._connection_callback(dict(payload))  # a replay-gap recovery re-sends the same snapshot
+        assert cli._connection_state["target"]["name"] == "asana"
+        assert cli._connection_state["drafts"]["asana"]["TOKEN"] == "typed-not-sent"
+        cli._connection_sync_input_buffer = MagicMock()
+        cli._connection_callback({**payload, "seq": 5})  # ...or a newer one, the form still open
+        assert cli._connection_state["phase"] == "form"
+        assert cli._connection_state["drafts"]["asana"]["TOKEN"] == "typed-not-sent"
+        cli._connection_sync_input_buffer.assert_not_called()
+        assert cli._capture_modal_input_snapshot.call_count == 1
 
 
 class TestClarifyBatchNavigation:
@@ -273,7 +296,7 @@ class TestClarifyBatchNavigation:
             _q(1, "Size?", ["small", "large"]),
             _q(2, "Speed?", ["slow", "fast"]),
         ]
-        thread, result = _start_batch(cli, questions)
+        thread, _result = _start_batch(cli, questions)
         state = cli._clarify_state
 
         # Shift-Tab from question 0 wraps to the last question.
@@ -291,7 +314,7 @@ class TestClarifyBatchNavigation:
             _q(0, "Color?", ["red", "blue"]),
             _q(1, "Size?", ["small", "large"]),
         ]
-        thread, result = _start_batch(cli, questions)
+        thread, _result = _start_batch(cli, questions)
         state = cli._clarify_state
 
         # Lock "blue" (index 1) on q0; the cursor advances to q1.
@@ -312,7 +335,7 @@ class TestClarifyBatchNavigation:
             _q(0, "Color?", ["red", "blue"]),
             _q(1, "Size?", ["small", "large"]),
         ]
-        thread, result = _start_batch(cli, questions)
+        thread, _result = _start_batch(cli, questions)
         state = cli._clarify_state
 
         # Answer q0 via Other: select the Other row, then the freetext
@@ -379,7 +402,7 @@ class TestClarifyBellOnPrompt:
         cli.bell_on_prompt = bell_on_prompt
         out = io.StringIO()
         with patch("cli.sys.stdout", out), patch(
-            "tools.clarify_gateway.resolve_clarify_timeout", return_value=60
+            "approval.clarify_gateway.resolve_clarify_timeout", return_value=60
         ):
             thread = threading.Thread(
                 target=cli._clarify_callback, args=([_q(0, "Color?", ["red", "blue"])],), daemon=True
@@ -396,3 +419,80 @@ class TestClarifyBellOnPrompt:
     def test_bell_on_prompt_rings_and_off_is_silent(self):
         assert "\a" in self._run_clarify(True)
         assert "\a" not in self._run_clarify(False)
+
+
+
+def _ask_on_thread(cli, questions):
+    result = {}
+    thread = threading.Thread(target=lambda: result.update(cli._clarify_callback(questions)), daemon=True)
+    thread.start()
+    return thread, result
+
+
+def _second_asked(cli):
+    """The second asker reached the panel: queued behind the first, or (the bug) painted over it."""
+    return len(cli._clarify_line._line) == 2 or cli._clarify_state["question"] != "Plugin pick?"
+
+
+class TestConcurrentAskers:
+    """A plugin command running beside the turn (``ctx.ask_choice``) and the turn's clarify tool can ask at
+    once: the panel shows them one at a time, in the order they asked, and each gets its own answer."""
+
+    def test_two_askers_are_answered_in_order(self):
+        cli = _make_cli_stub()
+        first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
+        wait_until(lambda: cli._clarify_state is not None)
+        second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
+        wait_until(lambda: _second_asked(cli))
+        assert cli._clarify_state["question"] == "Plugin pick?"
+        cli._clarify_batch_enter(cli._clarify_state)
+        first.join(2)
+        wait_until(lambda: cli._clarify_state is not None and cli._clarify_state["question"] == "Turn pick?")
+        cli._clarify_state["selected"] = 1
+        cli._clarify_batch_enter(cli._clarify_state)
+        second.join(2)
+        assert first_result == {"answers": {"q0": "a"}, "outcome": "submitted"}
+        assert second_result == {"answers": {"q0": "y"}, "outcome": "submitted"}
+
+    def test_withdrawing_the_waiting_question_leaves_the_shown_one_open(self):
+        cli = _make_cli_stub()
+        first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
+        wait_until(lambda: cli._clarify_state is not None)
+        second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
+        wait_until(lambda: _second_asked(cli))
+        cli._withdraw_gateway_modal("clarify", owner=second.ident)  # another viewer answered the turn's
+        second.join(2)
+        assert second_result == {"answers": {}, "outcome": "cancelled"}
+        assert cli._clarify_state["question"] == "Plugin pick?"
+        cli._clarify_batch_enter(cli._clarify_state)
+        first.join(2)
+        assert first_result == {"answers": {"q0": "a"}, "outcome": "submitted"}
+
+    def test_a_question_withdrawn_at_the_handoff_never_opens(self, monkeypatch):
+        """The plugin's question is answered, the turn's becomes first in line, and the withdrawal lands
+        before the turn's thread puts its panel up: the question returns cancelled and never opens."""
+        from approval import clarify_gateway
+        handed, go = threading.Event(), threading.Event()
+        timeouts = iter([60, 3])
+
+        def _timeout(_cfg):
+            value = next(timeouts)
+            if value == 3:  # the turn's thread: past enter(), before its panel is up
+                handed.set()
+                go.wait(10)
+            return value
+        monkeypatch.setattr(clarify_gateway, "resolve_clarify_timeout", _timeout)
+        cli = _make_cli_stub()
+        first, first_result = _ask_on_thread(cli, [_q(0, "Plugin pick?", ["a", "b"])])
+        wait_until(lambda: cli._clarify_state is not None)
+        second, second_result = _ask_on_thread(cli, [_q(0, "Turn pick?", ["x", "y"])])
+        wait_until(lambda: _second_asked(cli))
+        cli._clarify_batch_enter(cli._clarify_state)
+        first.join(2)
+        assert first_result == {"answers": {"q0": "a"}, "outcome": "submitted"}
+        assert handed.wait(5)
+        cli._withdraw_gateway_modal("clarify", owner=second.ident)  # another viewer answered the turn's
+        go.set()
+        second.join(10)
+        assert second_result == {"answers": {}, "outcome": "cancelled"}
+        assert cli._clarify_state is None

@@ -16,6 +16,11 @@ carrying JSON lines.
                     between 100 ms event-loop ticks since the previous report (a sync call
                     blocking the gateway loop shows up here, not in the test's own timing)
                     {"ev": "disconnect"} from the real shutdown path
+                    {"ev": "audit", "opens": [...]} answering {"op": "audit"}: every profile
+                    ``.env`` / ``config.yaml`` opened ON the event-loop thread since
+                    {"op": "audit_reset"} (recorded only with ``CHAOS_FAKE_LOOP_AUDIT=1``;
+                    ``CHAOS_FAKE_LOOP_AUDIT_SLOW_MS`` stretches each such open the way per-file
+                    antivirus scanning does on Windows)
 """
 
 from __future__ import annotations
@@ -23,7 +28,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
+import threading
 import time
+import traceback
 import uuid
 from typing import Any, Dict, Optional
 
@@ -37,6 +45,31 @@ ALLOW_ALL_ENV = "CHAOS_FAKE_ALLOW_ALL_USERS"
 PORT_ENV = "CHAOS_GW_PORT"
 HEARTBEAT_TICK_S = 0.1
 HEARTBEAT_REPORT_S = 0.5
+LOOP_AUDIT_ENV = "CHAOS_FAKE_LOOP_AUDIT"
+LOOP_AUDIT_SLOW_ENV = "CHAOS_FAKE_LOOP_AUDIT_SLOW_MS"
+_PROFILE_FILES = (".env", "config.yaml")
+_loop_audit: dict[str, Any] = {"thread": None, "opens": [], "installed": False}
+
+
+def _loop_audit_hook(event: str, args: tuple) -> None:
+    if event != "open" or threading.get_ident() != _loop_audit["thread"] or not args:
+        return
+    path = args[0]
+    if not isinstance(path, (str, bytes, os.PathLike)) or os.path.basename(os.fsdecode(path)) not in _PROFILE_FILES:
+        return
+    stack = [f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_stack()[-14:-1]]
+    _loop_audit["opens"].append({"path": os.fsdecode(path), "stack": stack})
+    slow_ms = float(os.environ.get(LOOP_AUDIT_SLOW_ENV) or 0)
+    if slow_ms:
+        time.sleep(slow_ms / 1000.0)  # health: allow HX013 -- the stall IS the fixture: a per-open AV scan
+
+
+def _install_loop_audit() -> None:
+    """Record profile-file opens on the calling (event-loop) thread; audit hooks cannot be removed."""
+    _loop_audit["thread"] = threading.get_ident()
+    if not _loop_audit["installed"]:
+        sys.addaudithook(_loop_audit_hook)
+        _loop_audit["installed"] = True
 
 
 class ChaosFakeAdapter(BasePlatformAdapter):
@@ -49,7 +82,7 @@ class ChaosFakeAdapter(BasePlatformAdapter):
 
     # -- wire ----------------------------------------------------------------
 
-    def _emit(self, payload: Dict[str, Any]) -> None:
+    def _emit(self, payload: dict[str, Any]) -> None:
         writer = self._writer
         if writer is None or writer.is_closing():
             return
@@ -85,8 +118,13 @@ class ChaosFakeAdapter(BasePlatformAdapter):
                 continue
             if cmd.get("op") == "msg":
                 await self._inbound(cmd)
+            elif cmd.get("op") == "audit_reset":
+                _loop_audit["opens"] = []
+                self._emit({"ev": "audit_reset"})
+            elif cmd.get("op") == "audit":
+                self._emit({"ev": "audit", "opens": list(_loop_audit["opens"])})
 
-    async def _inbound(self, cmd: Dict[str, Any]) -> None:
+    async def _inbound(self, cmd: dict[str, Any]) -> None:
         chat = str(cmd.get("chat") or "chaos-chat")
         msg_id = str(cmd.get("id") or uuid.uuid4().hex)
         source = self.build_source(
@@ -106,6 +144,8 @@ class ChaosFakeAdapter(BasePlatformAdapter):
             asyncio.create_task(self._heartbeat(), name="chaos-heartbeat"),
             asyncio.create_task(self._read_commands(), name="chaos-inbound"),
         ]
+        if os.environ.get(LOOP_AUDIT_ENV) == "1":
+            _install_loop_audit()
         self._mark_connected()
         self._emit({"ev": "ready", "pid": os.getpid()})
         return True
@@ -130,7 +170,7 @@ class ChaosFakeAdapter(BasePlatformAdapter):
             self._writer = None
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
-                   metadata: Optional[Dict[str, Any]] = None) -> SendResult:
+                   metadata: Optional[dict[str, Any]] = None) -> SendResult:
         self._seq += 1
         message_id = f"chaos-out-{self._seq}"
         self._emit({"ev": "send", "chat": str(chat_id), "text": content, "id": message_id})
@@ -146,7 +186,7 @@ class ChaosFakeAdapter(BasePlatformAdapter):
     async def on_processing_complete(self, event: MessageEvent, outcome: Any) -> None:
         self._emit({"ev": "complete", "id": event.message_id, "outcome": str(outcome)})
 
-    async def get_chat_info(self, chat_id: str) -> Dict[str, Any]:
+    async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "dm"}
 
 

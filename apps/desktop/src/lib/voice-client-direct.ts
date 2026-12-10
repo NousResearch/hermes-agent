@@ -8,7 +8,7 @@ import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/herm
  * The gateway stays the single source of truth for WHICH provider and WHICH
  * credentials to use — `GET /api/audio/voice-config` returns the same
  * resolution the gateway's own relay endpoints would apply (see
- * `tools/voice_client_config.py`). This module only executes the provider
+ * `speech/voice/client_config.py`). This module only executes the provider
  * call locally. Direction of travel:
  *
  *   mic → provider (audio up, once) → text → gateway   (STT)
@@ -55,7 +55,8 @@ interface RelayConfig {
 }
 
 export interface VoiceClientConfig {
-  stt: DirectSttConfig | RelayConfig
+  /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming). */
+  stt: (DirectSttConfig | RelayConfig) & { streaming?: boolean }
   tts: DirectTtsConfig | RelayConfig
 }
 
@@ -209,7 +210,7 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
- * tools/voice_mode_transcript.py): empty, an exact known hallucination
+ * speech/voice_mode_transcript.py): empty, an exact known hallucination
  * (lowercased, trailing `.!` stripped), or repetitive filler like
  * "Thank you. Thank you." A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
@@ -266,6 +267,24 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
   }
 }
 
+/** Multipart body for xAI `POST /v1/stt`. */
+function xaiSttForm(audio: Blob, stt: DirectSttConfig): FormData {
+  const form = new FormData()
+  form.set('file', audio, sttFileName(audio))
+
+  if (stt.model) {
+    form.set('model', stt.model)
+  }
+
+  // xAI rejects format=true without a language (HTTP 400), so auto-detect drops the flag.
+  if (stt.language) {
+    form.set('language', stt.language)
+    form.set('format', 'true')
+  }
+
+  return form
+}
+
 /**
  * Transcribe provider-direct. Returns the transcript ('' = silence), or null
  * when the profile's provider isn't client-callable — the caller relays.
@@ -315,18 +334,10 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
   }
 
   if (stt.wire === 'xai-stt') {
-    const form = new FormData()
-    form.set('file', audio, sttFileName(audio))
-    form.set('format', 'true')
-
-    if (stt.language) {
-      form.set('language', stt.language)
-    }
-
     const response = await sttFetch(stt, `${stt.base_url.replace(/\/+$/, '')}/stt`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${stt.api_key}` },
-      body: form,
+      body: xaiSttForm(audio, stt),
       signal: AbortSignal.timeout(STT_REQUEST_TIMEOUT_MS)
     })
 

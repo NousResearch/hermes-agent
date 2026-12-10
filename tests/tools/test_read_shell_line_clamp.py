@@ -22,9 +22,9 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_operations import ShellFileOperations
-from tools.tool_output_limits import get_max_line_length
+from tools.results import get_max_line_length
 
 
 @pytest.fixture
@@ -54,8 +54,7 @@ def test_offset_past_monster_returns_normal_lines(tmp_path, ops):
     monster = tmp_path / "monster.txt"
     with open(monster, "w") as f:
         f.write("y" * 1_000_000 + "\n")
-        for i in range(5):
-            f.write(f"normal line {i}\n")
+        f.writelines(f"normal line {i}\n" for i in range(5))
 
     result = ops.read_file(str(monster), offset=2)
     assert result.error is None

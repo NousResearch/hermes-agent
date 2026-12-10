@@ -8,6 +8,7 @@ Contributed by @PeterFile (PR #593), reimplemented on current main.
 """
 
 import asyncio
+import contextlib
 import queue
 import threading
 from types import SimpleNamespace
@@ -130,7 +131,7 @@ async def test_consumed_completion_skips_raw_notification(monkeypatch, tmp_path)
     skip fell through to the text-notification branch, double-delivering the
     same output to the chat (observed on Slack with
     background_process_notifications: all)."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="sleep 1; echo done",
@@ -164,7 +165,7 @@ async def test_agent_notify_receipt_only_while_launching_turn_is_busy(
     """#112033: with notify_on_complete the agent reports the result itself, so the chat gets no
     separate receipt — except while the launching turn is still running, when the injection only
     queues a follow-up and the concise receipt is the only thing the user would see."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=None,
@@ -219,7 +220,7 @@ async def test_consumed_completion_skips_raw_notification_without_agent_notify(
     """#65379 variant: same double-delivery guard for plain watchers
     (notify_on_complete=False) — wait/log consumption suppresses the raw
     completion message in every mode."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     sessions = [SimpleNamespace(
         output_buffer="done\n", exited=True, exit_code=0, command="echo done",
@@ -496,9 +497,62 @@ class TestConciseFormatter:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("committed", [False, True, "recheck_fails"])
+async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice(monkeypatch, tmp_path, committed):
+    """A refused completion injection must not poll an exited process forever, and must not be
+    dropped either: bounded backoff, then the plain completion notice (#138940). A last refusal
+    whose admission actually committed (lost ACK) must not add a second notice."""
+    import terminal_backends.process_registry as pr_module
+    from gateway import session_automation
+    from gateway import run_notifications as rn
+
+    exited = SimpleNamespace(
+        output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=1.0,
+    )
+    monkeypatch.setattr(pr_module, "process_registry", _FakeRegistry([exited] * 20, consumed=False))
+    sleeps = []
+
+    async def _record_sleep(delay, *_a, **_kw):
+        sleeps.append(delay)
+    monkeypatch.setattr(asyncio, "sleep", _record_sleep)
+
+    runner = _build_runner(monkeypatch, tmp_path, "concise")
+    runner._enqueue_process_completion_notification = AsyncMock(return_value=False)
+    runner.session_authority = object()
+    inside = []
+
+    @contextlib.asynccontextmanager
+    async def _scope(evt):
+        inside.append(evt)
+        try:
+            yield
+        finally:
+            inside.pop()
+    monkeypatch.setattr(runner, "_completion_event_scope", _scope)
+
+    def _admission(_runner, _evt):
+        assert inside and inside[-1] is _evt, "recheck ran outside the owning profile scope"
+        if committed == "recheck_fails":
+            raise RuntimeError("store closed")
+        return {"admission_id": "committed"} if committed else None
+    monkeypatch.setattr(session_automation, "completion_admission", _admission)
+
+    await runner._run_process_watcher({**_watcher_dict(), "check_interval": 5, "notify_on_complete": True})
+
+    assert runner._enqueue_process_completion_notification.await_count == rn._MAX_COMPLETION_INJECTION_ATTEMPTS
+    assert sleeps == [5, 10, 20, 40, 60, 60, 60, 60]
+    adapter = runner.adapters[Platform.TELEGRAM]
+    if committed is True:
+        adapter.send.assert_not_awaited()
+    else:
+        adapter.send.assert_awaited_once()
+        assert adapter.send.await_args.args[1].startswith("✅ Background task finished")
+
+
+@pytest.mark.asyncio
 async def test_concise_mode_no_interim_output_updates(monkeypatch, tmp_path):
     """concise never pushes 'is still running~ New output' interim updates."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     running = SimpleNamespace(
         output_buffer="chunk one\n", exited=False, exit_code=None,
@@ -800,7 +854,7 @@ async def test_raw_output_modes_are_human_facing(monkeypatch, tmp_path):
     """#54266: the chat-facing watcher messages (final in all/result/error, interim in all) carry a
     status header and the (ANSI-stripped) output, never the internal ``proc_*`` id or the bracketed
     ``[Background process …~ …]`` debug wrapper. Full output stays available via the process tool."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     running = SimpleNamespace(output_buffer="\x1b[32mstep 1 ok\x1b[0m\n", exited=False, exit_code=None,
                               command="make -j8 all", started_at=None)

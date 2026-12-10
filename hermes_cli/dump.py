@@ -8,9 +8,12 @@ import sys
 from pathlib import Path
 
 from hermes_cli.config import get_hermes_home, get_env_path, get_project_root, load_config
+from hermes_cli.credential_presence import pool_holds_credential_for
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_constants import display_hermes_home
+from hermes_platform.resolver.git import inspect_git
 from agent.skill_utils import is_excluded_skill_path
+from datetime import UTC
 
 
 def _dotenv_key_names() -> set[str]:
@@ -42,9 +45,11 @@ def _dotenv_key_names() -> set[str]:
 
 def _git_output(project_root: Path, *args: str) -> str:
     """Stripped stdout of ``git <args>`` run in *project_root*, or '' on any failure."""
+    if not inspect_git(cwd=project_root).usable:
+        return ""
     try:
         result = subprocess.run(["git", *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
-                                timeout=5, cwd=str(project_root))
+                                timeout=5, cwd=str(project_root), check=False)
         return result.stdout.strip() if result.returncode == 0 else ""
     except Exception:
         return ""
@@ -87,7 +92,7 @@ def _get_git_commit_date(project_root: Path) -> str:
 
         from hermes_cli.version_info import get_version_info  # deferred: keeps dump cheap on non-dump paths
         commit_date = get_version_info().commit_date
-        return datetime.fromtimestamp(commit_date, tz=timezone.utc).strftime("%Y-%m-%d") if commit_date else ""
+        return datetime.fromtimestamp(commit_date, tz=UTC).strftime("%Y-%m-%d") if commit_date else ""
     except Exception:
         return ""
 
@@ -138,9 +143,6 @@ _PLATFORM_ENV_VARS = {
     "telegram": "TELEGRAM_BOT_TOKEN", "discord": "DISCORD_BOT_TOKEN", "slack": "SLACK_BOT_TOKEN",
     "whatsapp": "WHATSAPP_ENABLED", "signal": "SIGNAL_HTTP_URL", "email": "EMAIL_ADDRESS",
     "sms": "TWILIO_ACCOUNT_SID", "matrix": "MATRIX_HOMESERVER_URL", "mattermost": "MATTERMOST_URL",
-    "homeassistant": "HASS_TOKEN", "dingtalk": "DINGTALK_CLIENT_ID", "feishu": "FEISHU_APP_ID",
-    "wecom": "WECOM_BOT_ID", "wecom_callback": "WECOM_CALLBACK_CORP_ID", "weixin": "WEIXIN_ACCOUNT_ID",
-    "qqbot": "QQ_APP_ID",
 }
 
 
@@ -180,25 +182,50 @@ def _config_overrides(config: dict) -> dict[str, str]:
         overrides["toolsets"] = str(user_toolsets)
     fallbacks = config.get("fallback_providers", [])
     if fallbacks:
-        # Entries carry api_key; the dump is made to be pasted, so it never prints a secret.
-        from agent.redact import redact_sensitive_text
-        overrides["fallback_providers"] = redact_sensitive_text(
-            str(_mask_fallback_keys(fallbacks)), force=True, redact_url_credentials=True
+        from hermes_cli.debug_redaction import redact_debug_support_text
+
+        overrides["fallback_providers"] = redact_debug_support_text(
+            str(_fallback_debug_projection(fallbacks))
         )
     return overrides
 
 
-def _mask_fallback_keys(value):
-    """Mask secret fields (``api_key``, ``token``, ``password``, ... per ``agent.redact``) by field, not
-    by text: the runtime ``str()``s whatever value is there (a YAML int, a mapping, a key containing
-    ``***``), and text redaction only masks quoted strings that don't already look masked."""
-    from agent.redact import is_secret_field_name
+_FALLBACK_DEBUG_FIELDS = (
+    "provider",
+    "model",
+    "base_url",
+    "api_mode",
+    "key_env",
+    "api_key_env",
+    "max_tokens",
+)
 
-    if isinstance(value, dict):
-        return {k: "***" if v and is_secret_field_name(k) else _mask_fallback_keys(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_mask_fallback_keys(v) for v in value]
-    return value
+
+def _fallback_debug_projection(value) -> list[dict]:
+    """Render only route metadata useful to support; omit arbitrary containers.
+
+    Fallback entries are open mappings consumed by provider-specific code, so a
+    denylist cannot make their ``headers``, ``env``, command/argv, or future
+    fields safe to serialize. Credential pointer names remain useful and carry
+    no values; an inline key is represented only as a source status.
+    """
+    entries = [value] if isinstance(value, dict) else value if isinstance(value, list) else []
+    projected: list[dict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        item: dict = {}
+        for key in _FALLBACK_DEBUG_FIELDS:
+            child = entry.get(key)
+            if key == "max_tokens":
+                if isinstance(child, (int, float)) and not isinstance(child, bool):
+                    item[key] = child
+            elif isinstance(child, str):
+                item[key] = child
+        if entry.get("api_key"):
+            item["credential_source"] = "inline"
+        projected.append(item)
+    return projected
 
 
 # (env var, dump label) in display order.
@@ -250,17 +277,9 @@ def _api_key_lines(show_keys: bool) -> list[str]:
         # shell, so it likely can't see this key — flag it so support doesn't chase a phantom "configured".
         if val and env_var not in dotenv_keys:
             display += " (shell only — not in .env; managed/desktop backend may not see it)"
-        # `hermes auth add openrouter` credentials live in the pool, not env — don't read "not set".
-        # A credential added via `hermes auth add openrouter` lives in the credential pool, not as an env
-        # var — surface it so the dump doesn't misleadingly read "not set" while `hermes auth list` shows it
-        # (#42130).
-        if not val and label == "openrouter":
-            try:
-                from agent.credential_pool import load_pool as _load_pool
-                if _load_pool("openrouter").has_credentials():
-                    display = "set (auth pool)"
-            except Exception:
-                pass
+        # `hermes auth add` keys and OAuth logins live in the credential pool, not env (#42130, #20675).
+        if not val and pool_holds_credential_for(env_var):
+            display = "set (auth pool)"
         lines.append(f"  {label:<20} {display}")
     return lines
 

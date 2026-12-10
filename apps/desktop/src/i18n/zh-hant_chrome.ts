@@ -50,6 +50,9 @@ export const zhHantChrome = {
       profile: '設定檔',
       project: '專案',
       archived: '已封存',
+      source: '來源',
+      hideMessagingChats: '隱藏訊息應用對話',
+      messagingChatsHidden: '已隱藏訊息應用對話',
       resetToDefaults: '重設為預設值',
       expandAll: '全部展開',
       collapseAll: '全部收合',
@@ -87,7 +90,8 @@ export const zhHantChrome = {
       capabilities: '技能與工具',
       messaging: '訊息平台',
       artifacts: '成品',
-      cron: '排程工作'
+      cron: '排程工作',
+      inbox: '收件匣'
     },
     searchAria: '搜尋工作階段',
     searchPlaceholder: '搜尋工作階段…',
@@ -148,6 +152,8 @@ export const zhHantChrome = {
       copyPath: '複製路徑',
       removeFromSidebar: '從側邊欄移除',
       createdInPreviousContext: '專案已在先前的連線或設定檔中建立。請切換回去；IDEA.md 尚未寫入。',
+      hiddenFromSidebar: '已從側邊欄移除',
+      undoHide: '復原',
       createFailed: '無法建立專案',
       staleBackend: '請更新 Hermes 後端以建立專案——目前後端比桌面應用舊（設定 → 更新 → 後端）。',
       deleteConfirm: '這會從 Hermes 中移除已儲存的專案。檔案、git 儲存庫和工作樹維持不變。',
@@ -186,6 +192,7 @@ export const zhHantChrome = {
     showMoreIn: (count, label) => `在 ${label} 中再顯示 ${count} 個`,
     loading: '載入中…',
     loadMore: '載入更多',
+    loadOlder: '載入較早對話',
     loadCount: step => `再載入 ${step} 個`,
     messageCount: count => `${count} 條訊息`,
     toolCallCount: count => `${count} 次工具調用`,
@@ -198,11 +205,14 @@ export const zhHantChrome = {
       copyId: '複製 ID',
       export: '匯出',
       branchFrom: '分支',
+      branchTag: branch => `分支 ${branch}`,
       rename: '重新命名…',
       archive: '封存',
       unarchive: '取消封存',
       newWindow: '新視窗',
       openInTerminal: '在終端機中開啟',
+      alreadyOpen: '已開啟',
+      openInNewTabAlreadyOpen: '在新分頁中開啟，無法使用，已開啟',
       copyIdFailed: '無法複製工作階段 ID',
 
       sessionActions: '工作階段動作',
@@ -212,6 +222,26 @@ export const zhHantChrome = {
       finishedUnread: '已完成 — 未讀',
       backgroundRunning: '背景任務執行中',
       draftSession: '草稿 — 尚未傳送',
+      statusWorking: '處理中',
+      statusNeedsYou: '需要你',
+      statusNeedsInput: '需要輸入',
+      statusDelegatingSimple: count => `${count} 個執行中`,
+      statusDelegatingAdvanced: count => `${count} 個子代理`,
+      statusBackgroundSimple: '執行中',
+      statusBackgroundAdvanced: '背景工作',
+      popoverWorkingSimple: count => `正在撰寫回覆 · ${count} 個任務執行中`,
+      popoverWorkingAdvanced: count => `正在撰寫回覆 · ${count} 個子代理執行中`,
+      popoverDelegatingSimple: count => `正在收尾 · 剩餘 ${count} 個任務`,
+      popoverDelegatingAdvanced: count => `${count} 個子代理執行中`,
+      taskStatusRunning: '執行中',
+      taskStatusDone: '已完成',
+      srDelegatingSimple: count => `回覆已就緒，仍有 ${count} 個任務執行中`,
+      srDelegatingAdvanced: count => `回覆已就緒，仍有 ${count} 個子代理執行中`,
+      srAllTasksDoneSimple: '所有任務已完成',
+      srAllTasksDoneAdvanced: '所有子代理已完成',
+      rollupNeedsYou: count => `${count} 個需要你`,
+      rollupWorking: count => `${count} 個處理中`,
+      rollupRunning: count => `${count} 個執行中`,
       handoffOrigin: platform => `從 ${platform} 轉接`,
       ownedByProfile: profile => `設定檔：${profile}`,
       renamed: '已重新命名',
@@ -247,6 +277,7 @@ export const zhHantChrome = {
     paneControls: '窗格控制項',
     appControls: '應用程式控制項',
     modelMenu: {
+      pickDeferred: (model: string) => `${model} 將從你的下一則訊息開始生效`,
       search: '搜尋模型',
       noModels: '找不到模型',
       editModels: '編輯模型…',
@@ -260,13 +291,38 @@ export const zhHantChrome = {
       free: '免費',
       cacheRead: '快取讀取',
       priceTitle: (input: string, output: string, cache: string) =>
-        `輸入 ${input}/Mtok · 輸出 ${output}/Mtok` + (cache ? ` · 快取讀取 ${cache}/Mtok` : '')
+        `輸入 ${input}/Mtok · 輸出 ${output}/Mtok` + (cache ? ` · 快取讀取 ${cache}/Mtok` : ''),
+      localSetup: {
+        title: '本機執行 · 免費、私密',
+        text: (model: string, size: string) => `${model} 適合這台電腦 · 下載 ${size}`,
+        action: '設定'
+      },
+      limited: '已限額',
+      limitedUntil: (time: string) => `限額至 ${time}`,
+      limitedTip: (provider: string, time: null | string) =>
+        time
+          ? `${provider} 已達到用量上限，將於 ${time} 重設；現在就可以先選好之後要用的模型。`
+          : `${provider} 已達到用量上限；現在就可以先選好重設後要用的模型。`,
+      modelResets: (time: string) => `${time} 恢復`,
+      modelLimitedTip: (time: string) => `此模型已達到自身上限，將於 ${time} 恢復。這裡的其他模型仍可使用。`,
+      usageLeft: (percent: number, time: null | string) =>
+        time ? `剩餘 ${percent}% · ${time} 重設` : `剩餘 ${percent}%`,
+      poolAccounts: (count: number) => `${count} 個帳戶`,
+      poolLimited: (limited: number, total: number) => `${limited}/${total} 個帳戶已限額`,
+      poolAccount: (number: number) => `帳戶 ${number}`,
+      poolUnknown: '用量暫時無法取得',
+      poolUnavailable: '請重新登入',
+      usageTip: (provider: string) => `${provider} 即將達到用量上限。`,
+      usageWindow: (label: string, percent: number, time: null | string) =>
+        time ? `${label}：剩餘 ${percent}%，${time} 重設` : `${label}：剩餘 ${percent}%`
     },
     modelOptions: {
       noOptions: '此模型沒有可用選項',
       options: '選項',
       thinking: '思考',
       fast: '快速',
+      ultrafast: '極速',
+      useStandardSpeed: '使用標準速度',
       effort: '推理強度',
       minimal: '最小',
       low: '低',
@@ -277,9 +333,14 @@ export const zhHantChrome = {
       ultra: '超高',
       sendsOnRoute: (level: string) => `此路由實際傳送 ${level}`,
       updateFailed: '模型選項更新失敗',
-      fastFailed: '快速模式更新失敗'
+      fastFailed: '快速模式更新失敗',
+      daybreak: 'Daybreak',
+      daybreakFailed: 'Daybreak 更新失敗',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
+      connectionLabel: '連線',
+      inferenceLabel: '推論',
       gateway: '閘道',
       connected: '已連線',
       connecting: '連線中',
@@ -293,9 +354,27 @@ export const zhHantChrome = {
       connection: label => `連線：${label}`,
       recentActivity: '最近活動',
       viewAllLogs: '查看全部記錄 →',
-      messagingPlatforms: '訊息平台'
+      messagingPlatforms: '訊息平台',
+      machineStatus: (machine, status) => `${machine} 狀態：${status}`,
+
+      address: '位址',
+      deviceActions: device => `${device} 的裝置詳細資料與操作`,
+      expandAgentsFor: device => `展開 ${device} 的代理程式`,
+      collapseAgentsFor: device => `收合 ${device} 的代理程式`,
+      openInSettings: '在設定中開啟',
+      ordering: '排序',
+      troubleshootConnection: '疑難排解連線',
+      viewActivity: '查看活動',
+      reconnectDevice: '重新連線此裝置',
+      checkAgain: '重新檢查',
+      switchToMachine: '切換到這個閘道',
+      machineSettings: '閘道',
+      restartTitle: '重新啟動閘道？',
+      restartBody: '這個閘道上正在執行的回覆會停止。幾秒後它會恢復並自動重新連線。'
     },
     approvalMode: {
+      perProfile: '依設定檔',
+      perProfileDescription: '核准模式依設定檔分別設定。開啟對應的機器人或設定檔以變更其模式。',
       title: '核准模式',
       ariaLabel: mode => `核准模式：${mode}`,
       manual: '手動',
@@ -326,8 +405,17 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
+      promptCacheLive: '快取有效',
+      promptCacheCold: '快取失效',
+      promptCacheLiveTitle: until =>
+        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
+      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
+      togglePromptCache: '提示快取',
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
+      backend: '後端',
+      messagingStopped: '訊息閘道已停止',
+      messagingDegraded: name => `${name} 異常`,
       gatewayReady: '就緒',
       gatewayNeedsSetup: '需要設定',
       gatewayUnavailable: '推論不可用',
@@ -369,6 +457,15 @@ export const zhHantChrome = {
           system_prompt: '系統提示詞',
           tool_definitions: '工具定義'
         },
+        compact: {
+          action: '壓縮對話',
+          busyHint: '請先完成或停止目前的回覆',
+          confirm: '壓縮',
+          hint: '摘要較早的上下文以騰出空間，繼續目前的對話。',
+          question: '將此對話壓縮為摘要？',
+          questionNamed: title => `將「${title}」壓縮為摘要？`,
+          working: '正在壓縮…'
+        },
         empty: '尚無上下文資料',
         loading: '正在載入明細…',
         percentFull: percent => `已用 ${percent}%`,
@@ -390,6 +487,7 @@ export const zhHantChrome = {
   },
 
   rightSidebar: {
+    terminalDropUnquotable: (shell, paths) => `無法在 ${shell} 中安全地輸入這些名稱：${paths}`,
     terminalReadOnly: '唯讀輸出',
     terminalReadOnlyHelp:
       '如需回應提示，請停止背景命令，再於新終端機中執行。新終端機會開啟獨立的 shell，不會連線至此程序。',
@@ -434,6 +532,11 @@ export const zhHantChrome = {
     terminalNew: '新增終端機',
     terminalCloseOthers: '關閉其他',
     terminalCloseAll: '全部關閉',
+    terminalNewOn: '新增終端機於…',
+    terminalGatewayRemoved: '已移除的閘道',
+    terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
+    terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
     addToChat: '新增至聊天'
   },
 
@@ -443,6 +546,7 @@ export const zhHantChrome = {
     showStripTab: title => `顯示 ${title}`,
     hideStripTab: title => `隱藏 ${title}`,
     lastTabKeptTitle: '保留最後一個分頁',
+    resizePanes: '調整窗格大小',
     lastTabKeptBody: '此區域至少需要一個可見分頁。請先顯示另一個分頁，或收合整個側邊欄。',
     toggleStripTab: title => `切換 ${title} 分頁`,
     minimize: '最小化',
@@ -479,7 +583,8 @@ export const zhHantChrome = {
     saveApply: '儲存並套用',
     notExpressible: '此排列互相咬合（風車形）——暫時無法表示為巢狀分割',
     zoneCount: count => `${count} 個區域`,
-    tabCount: count => `${count} 個分頁`
+    tabCount: count => `${count} 個分頁`,
+    tabActions: title => `${title} 的動作`
   },
 
   contextMenu: {

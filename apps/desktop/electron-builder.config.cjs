@@ -51,8 +51,32 @@ function mustStoreMsix(value) {
 // The out-of-store MSIX publisher (ATS cert subject) — single source, shared
 // with the .appinstaller generator so the manifest and the App Installer can
 // never drift (see scripts/msix-shared.mjs).
-const { OUT_OF_STORE_PUBLISHER, channelBuildRequest, stageChannelManifest } = require('../../scripts/msix-shared.mjs')
+const {
+  OUT_OF_STORE_PUBLISHER,
+  artifactFileVersion,
+  channelBuildRequest,
+  releaseVersion,
+  sideloadAutoUpdateFeed,
+  stageChannelManifest
+} = require('../../scripts/msix-shared.mjs')
+const { macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
+
+// SemVer build metadata (`+canary.<stamp>`, `+commit.<stamp>`) stays intact in
+// package/feed `version`, while emitted filenames replace `+` with `_` so R2
+// object keys never carry `+` through CDN layers.
+const payloadTagVersion = releaseVersion(process.env.HERMES_PAYLOAD_TAG || '')
+const payloadEnvVersion =
+  !channelRequest &&
+  typeof process.env.HERMES_PAYLOAD_VERSION === 'string' &&
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\+[0-9A-Za-z.-]+$/.test(process.env.HERMES_PAYLOAD_VERSION)
+    ? process.env.HERMES_PAYLOAD_VERSION
+    : null
+const artifactVersionSource = payloadTagVersion ?? payloadEnvVersion
+const artifactVersionPattern =
+  artifactVersionSource && artifactVersionSource.includes('+')
+    ? artifactFileVersion(artifactVersionSource)
+    : '${version}'
 
 /** @typedef {import("app-builder-lib").Configuration} Configuration */
 
@@ -65,8 +89,18 @@ if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) {
   throw new Error(`invalid electron version ${electronVersion} in package.json`)
 }
 
-const macFeed = channelRequest ? null : feedContract.darwinFeed(channel === 'canary' || channel === 'light-canary' ? 'canary' : 'stable', light)
+const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary' : 'stable'
+const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
+const linuxFeed = channelRequest || light ? null : feedContract.linuxFeed(feedChannel, 'x64')
+const autoUpdateFeed = sideloadAutoUpdateFeed({
+  tag: process.env.HERMES_PAYLOAD_TAG,
+  store,
+  light,
+  channelRequest,
+  publicUrl,
+  variant: process.env.HERMES_DESKTOP_VARIANT || ''
+})
 
 /** @satisfies {Configuration} */
 module.exports = {
@@ -83,7 +117,7 @@ module.exports = {
   // A store build is archived, never served to a feed — prefix its artifact
   // so it can't collide with the out-of-store MSIX of the same tag/arch, and
   // the release pipeline can keep the two apart.
-  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-\${version}-\${os}-\${arch}.\${ext}`,
+  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-${artifactVersionPattern}-\${os}-\${arch}.\${ext}`,
   icon: 'assets/icon',
   // The electron-updater feed. CI builds set CLOUDFLARE_R2_PUBLIC_URL (the R2
   // public bucket / custom domain) and publish there — the feed yml, blockmaps
@@ -110,7 +144,10 @@ module.exports = {
   directories: {
     output: 'release'
   },
-  files: ['dist/**', 'assets/**', 'public/**', 'package.json'],
+  // Vite copies public/** into dist/** during the renderer build, extraResources
+  // ships assets/icon.ico to resources/icon.ico, and all other assets/ files
+  // are read from the source tree at packaging time, never from app.asar.
+  files: ['dist/**', 'package.json'],
   beforeBuild: channelRequest ? async () => {
     await require(path.join(__dirname, 'scripts/before-build.mjs')).default()
     stageChannelManifest(__dirname, channelRequest)
@@ -122,7 +159,10 @@ module.exports = {
   // rewritten file (#105629). afterPack keeps the signing/payload work.
   afterExtract: 'scripts/after-extract.mjs',
   afterPack: 'scripts/after-pack.mjs',
-  ...(process.platform === 'darwin' ? { afterSign: 'scripts/notarize.mjs' } : {}),
+  // dmg-builder's dmg.sign omits --timestamp and pre-dates stapling; artifactBuildCompleted signs, notarizes, staples, and refreshes blockmap/feed bytes before artifactCreated fires.
+  ...(process.platform === 'darwin'
+    ? { afterSign: 'scripts/notarize.mjs', artifactBuildCompleted: 'scripts/notarize-dmg.mjs' }
+    : {}),
   extraResources: [
     {
       from: 'build/install-stamp.json',
@@ -140,8 +180,17 @@ module.exports = {
     unpack: ['**/*.node', '**/prebuilds/**', 'dist/**']
   },
   mac: {
+    // macOS 26 masks every icon into its own squircle: the layered Icon
+    // Composer package lets the system do that with the ring following the
+    // outline, while `assets/icon.icns` stays the artwork for macOS <= 15.
+    // electron-builder compiles `.icon` with actool >= 26 only, so hosts
+    // without Xcode 26 fall back to the .icns alone (see scripts/mac-icon.cjs);
+    // after-pack.mjs restores our full-resolution .icns either way.
+    icon: macIconResource(__dirname),
     // The afterSign hook owns notarization, including keychain-profile builds.
     notarize: false,
+    // Electron 44 no longer supports macOS 11 or 12.
+    minimumSystemVersion: '13.0',
     // The packaged client reads this generated app-update.yml by default.
     publish: channelRequest?.receiverCandidate
       ? [{ provider: 'generic', url: `${channelRequest.publicBase}/releases/darwin/stable/`, channel: 'stable' }]
@@ -189,6 +238,12 @@ module.exports = {
   dmg: {
     // Avoid the failing optional APFS shrink pass; keep compressed conversion.
     shrink: false,
+    // The volume icon defaults to the packager's icns, which is actool's 256px
+    // fallback whenever `mac.icon` is the Icon Composer package. Ship our own
+    // drive-with-the-girl artwork instead (dmgbuild's badge option can only
+    // paste onto the stock removable-drive icon). It lives in packaging/ with
+    // the background so the `files` whitelist keeps it out of the app bundle.
+    icon: 'packaging/dmg-volume.icns',
     title: 'Hermes Agent Installer',
     // A prebuilt .tiff on purpose, not a PNG plus a @2x sibling: dmg-builder's
     // PNG path runs `tiffutil -cathidpicheck`, which on macOS 26 rewrites both
@@ -220,6 +275,14 @@ module.exports = {
     executableName: windowsExecutableName,
     legalTrademarks: displayName,
     target: ['msix'],
+    // The updaters' relaunch waiter is PowerShell run outside the package. The
+    // sealed payload's snapshot omits scripts/, so it ships as a resource
+    // (RELAUNCH_WAITER_SCRIPT in electron/updater/relaunch-waiter.ts).
+    extraResources: [
+      { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
+      { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+    ],
     ...windowsSigning()
   },
   msix: {
@@ -264,7 +327,20 @@ module.exports = {
     synopsis: light
       ? 'Remote-only desktop client for Hermes Agent.'
       : 'Native desktop shell for Hermes Agent.',
-    target: ['AppImage']
+    target: ['AppImage'],
+    // The packaged AppImage updater reads the app-update.yml generated from this.
+    // Cloudflare R2 rejects multipart Range requests with HTTP 400, which otherwise
+    // forces electron-updater to fall back from ~10–25 MiB deltas to full 1.8+ GiB downloads.
+    publish: publicUrl && channel && linuxFeed
+      ? [
+          {
+            provider: 'generic',
+            url: `${publicUrl}/${linuxFeed.directory}/`,
+            channel: linuxFeed.channel,
+            useMultipleRangeRequest: false
+          }
+        ]
+      : null
   }
 }
 
@@ -317,6 +393,7 @@ function isMachO(file) {
   return MACHO_MAGICS.has(buf.readUInt32BE(0))
 }
 
+/** @returns {Pick<import("app-builder-lib").WindowsConfiguration, 'sign'>} */
 function windowsSigning() {
   if (!process.env.AZURE_SIGN_ENDPOINT || !process.env.AZURE_CLIENT_ID) {
     return {}

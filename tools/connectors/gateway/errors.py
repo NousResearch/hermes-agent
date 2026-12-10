@@ -10,10 +10,10 @@ from typing import Any, Mapping, Optional
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
+    "SIDE_AGENT_HINT",
     "GatewayAuthError",
     "GatewayUnavailable",
     "IdempotencyConflict",
-    "SIDE_AGENT_HINT",
     "ToolGatewayError",
     "parse_gateway_error",
     "render_connection_required",
@@ -88,22 +88,17 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
     if not message:
         message = f"tool gateway request failed with status {status}"
 
-    kwargs = {
-        "code": code,
-        "status": status,
-        "request_id": request_id,
-    }
     if status in (401, 403):
-        return GatewayAuthError(message, **kwargs)
+        return GatewayAuthError(message, code=code, status=status, request_id=request_id)
     if status == 404:
-        return GatewayUnavailable(message, **kwargs)
+        return GatewayUnavailable(message, code=code, status=status, request_id=request_id)
     if status == 409:
-        return IdempotencyConflict(message, **kwargs)
+        return IdempotencyConflict(message, code=code, status=status, request_id=request_id)
     if status == 429:
         header = (headers or {}).get("Retry-After") if headers else None
         retry_after = float(header) if header not in (None, "") else (retry_after_ms or 1000.0) / 1000.0
-        return RateLimited(message, retry_after=retry_after, **kwargs)
-    return ToolGatewayError(message, retryable=status >= 500, **kwargs)
+        return RateLimited(message, retry_after=retry_after, code=code, status=status, request_id=request_id)
+    return ToolGatewayError(message, retryable=status >= 500, code=code, status=status, request_id=request_id)
 
 
 SIDE_AGENT_HINT = (
@@ -116,6 +111,24 @@ CARD_HINT = (
     "there is no link to show the user."
 )
 
+# CONNECTION_EXPIRED: the account exists but the vendor no longer accepts it.
+EXPIRED_SIDE_AGENT_HINT = (
+    "This app's connection expired. Only the main agent can reconnect it, so report that back "
+    "instead of trying to reconnect it here."
+)
+
+EXPIRED_CARD_HINT = (
+    "This app's connection expired. Call manage_connections with action 'reconnect' to open a "
+    "connection card for it; there is no link to show the user."
+)
+
+EXPIRED_LINK_HINT = "The connection expired. Show the user the connect_url to reconnect, then retry the call."
+
+_HINTS = {
+    "CONNECTION_REQUIRED": {SIDE: SIDE_AGENT_HINT, CARD: CARD_HINT},
+    "CONNECTION_EXPIRED": {SIDE: EXPIRED_SIDE_AGENT_HINT, CARD: EXPIRED_CARD_HINT, LINK: EXPIRED_LINK_HINT},
+}
+
 
 def render_connection_required(
     *,
@@ -124,27 +137,36 @@ def render_connection_required(
     connect_url: Optional[str] = None,
     hint: Optional[str] = None,
     surface: str = LINK,
+    code: str = "CONNECTION_REQUIRED",
 ) -> dict[str, Any]:
+    """The model-facing shape for an app the call cannot use until the user connects it.
+
+    ``code`` is CONNECTION_REQUIRED or CONNECTION_EXPIRED; both keep the card and link behaviour,
+    the expired one with reconnect wording."""
+    hints = _HINTS.get(code, _HINTS["CONNECTION_REQUIRED"])
     payload: dict[str, Any] = {
-        "code": "CONNECTION_REQUIRED",
-        "message": message
-        or (
-            f"The {connector} connector is not connected for this account."
-            if connector
-            else "This connector is not connected for this account."
-        ),
+        "code": code,
+        "message": message or _default_message(code, connector),
     }
     if connector:
         payload["connector"] = connector
     if surface == SIDE:
-        payload["hint"] = SIDE_AGENT_HINT
+        payload["hint"] = hints[SIDE]
         return payload
     if surface == CARD:
         payload["connect_card_available"] = True
-        payload["hint"] = CARD_HINT
+        payload["hint"] = hints[CARD]
         return payload
     if connect_url:
         payload["connect_url"] = connect_url
+        hint = hint or hints.get(LINK)
     if hint:
         payload["hint"] = hint
     return payload
+
+
+def _default_message(code: str, connector: Optional[str]) -> str:
+    app = f"The {connector} connector" if connector else "This connector"
+    if code == "CONNECTION_EXPIRED":
+        return f"{app} connection for this account has expired and must be reconnected."
+    return f"{app} is not connected for this account."

@@ -13,8 +13,14 @@ from typing import Any
 
 from agent.i18n import t
 
-__all__ = ["CommandContext", "CommandReply", "EXECUTORS", "execute_command", "resolve_executor",
-           "run_execute"]
+__all__ = [
+    "EXECUTORS",
+    "CommandContext",
+    "CommandReply",
+    "execute_command",
+    "resolve_executor",
+    "run_execute",
+]
 
 
 @dataclass(frozen=True)
@@ -42,12 +48,6 @@ def _exec_version(ctx: CommandContext) -> CommandReply:
     return CommandReply(format_banner_version_label())
 
 
-def _exec_egress(ctx: CommandContext) -> CommandReply:
-    """Core /egress text — Docker egress proxy status."""
-    from hermes_cli.proxy_cli import format_status_text
-    return CommandReply(format_status_text())
-
-
 def _exec_profile(ctx: CommandContext) -> CommandReply:
     """Core /profile data — active profile name + home directory.
 
@@ -68,6 +68,12 @@ def _exec_profile(ctx: CommandContext) -> CommandReply:
         pass
     return CommandReply(t("gateway.profile.plain", profile=label, home=home_display),
                         data={"profile": profile_name, "home": home_display})
+
+
+def _exec_autoprune(ctx: CommandContext) -> CommandReply:
+    """Core /autoprune text — record the auto-prune decision or show its state."""
+    from hermes_cli.prune_advisor import run_command
+    return CommandReply(run_command(ctx.args))
 
 
 def _exec_bundles(ctx: CommandContext) -> CommandReply:
@@ -100,8 +106,11 @@ def _skill_commands() -> dict:
 
 
 def _exec_help(ctx: CommandContext) -> CommandReply:
-    """Core gateway /help body (pre platform mention decoration)."""
+    """Core gateway /help body (pre platform mention decoration); ``/help <page>`` is one page of
+    every command and skill, ``ctx.options["page_size"]`` long (a surface parameter)."""
     from hermes_cli.commands import gateway_help_lines
+    if (ctx.args or "").strip().isdigit():
+        return _exec_commands(ctx)
     # ``allowed_commands`` (gateway, non-admin caller): only the commands the slash-access
     # policy lets this user run; skill commands are hidden too since the gate refuses them.
     allowed = ctx.options.get("allowed_commands")
@@ -110,7 +119,7 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
     try:
         if skill_cmds:
             lines.append(t("gateway.help.skill_header", count=len(skill_cmds)))
-            sorted_cmds = sorted(skill_cmds)  # first 10, then point to /commands for the rest
+            sorted_cmds = sorted(skill_cmds)  # first 10, then point to the /help pages for the rest
             lines.extend(f"`{cmd}` — {skill_cmds[cmd]['description']}"
                          for cmd in sorted_cmds[:10])
             if len(sorted_cmds) > 10:
@@ -121,10 +130,7 @@ def _exec_help(ctx: CommandContext) -> CommandReply:
 
 
 def _exec_commands(ctx: CommandContext) -> CommandReply:
-    """Core gateway /commands body — paginated command + skill listing.
-
-    ``ctx.options["page_size"]`` is a surface parameter (Telegram uses 15, everything else 20).
-    """
+    """``/help <page>``: the paginated command + skill listing (``ctx.options["page_size"]``, default 20)."""
     from hermes_cli.commands import gateway_help_lines
     try:
         requested_page = int((ctx.args or "").strip() or 1)
@@ -142,9 +148,9 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
                 entries.append(f"`{cmd}` — {desc}")
         # Skills kept off the menu because a built-in owns the name (agent.skill_commands guard).
         from agent.skill_commands import skill_command_collision_note
-        from tools.skills_tool import _find_all_skills
+        from tools.skills_tool import find_all_skills
         entries.extend(f"⚠ {note}" for note in filter(None, map(
-            skill_command_collision_note, sorted(s["name"] for s in _find_all_skills()))))
+            skill_command_collision_note, sorted(s["name"] for s in find_all_skills()))))
     except Exception:
         pass
 
@@ -161,8 +167,8 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     lines = [t("gateway.commands.header", total=len(entries), page=page, total_pages=total_pages),
              "", *entries[start:start + page_size]]
     if total_pages > 1:
-        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1)] if page > 1 else []) + (
-            [t("gateway.commands.nav_next", page=page + 1)] if page < total_pages else [])
+        nav_parts = ([t("gateway.commands.nav_prev", page=page - 1, command="help")] if page > 1 else []) + (
+            [t("gateway.commands.nav_next", page=page + 1, command="help")] if page < total_pages else [])
         lines.extend(["", " | ".join(nav_parts)])
     if page != requested_page:
         lines.append(t("gateway.commands.out_of_range", requested=requested_page, page=page))
@@ -171,11 +177,10 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
 
 EXECUTORS: dict[str, Callable[[CommandContext], CommandReply]] = {
     "version": _exec_version,
-    "egress": _exec_egress,
     "profile": _exec_profile,
     "bundles": _exec_bundles,
-    "gateway_help": _exec_help,
-    "gateway_commands": _exec_commands}
+    "autoprune": _exec_autoprune,
+    "gateway_help": _exec_help}
 
 
 def resolve_executor(cmd_def: Any) -> Callable[[CommandContext], CommandReply] | None:

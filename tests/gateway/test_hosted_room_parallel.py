@@ -1,8 +1,10 @@
 """The user's command owns the membership and the shared input cutoff."""
 from gateway import hosted_room_discussion as policy
 from tests.gateway.test_hosted_room_discussion import (
-    LOCAL_PROFILES, _append_publication, _append_user, _events, room_db, store_fixture,
+    LOCAL_PROFILES, _append_publication, _append_user, _events, room_db as _room_db, store_fixture,
 )
+
+room_db = _room_db
 
 
 def test_independent_assignment_ignores_member_mentions_and_finishes_after_selected_reports(room_db):

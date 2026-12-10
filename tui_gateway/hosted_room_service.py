@@ -807,6 +807,27 @@ class HostedRoomService:
                 "discussion_event_id": decision.discussion_event_id},
             authority_gateway_id=gateway_id, authority_epoch=epoch, expected_latest_seq=expected_latest_seq)
 
+    def _cancel_superseded_assignments(self, binding, live, snapshot) -> bool:
+        """Cancel only queued host work fenced by Stop or by a newer request on the same thread."""
+        queued = [task for task in live if task["status"] == "queued" and task["payload"].get("host_assignment")]
+        if not queued:
+            return False
+        first = queued[0]
+        key = first["identity"]
+        source = first["payload"]["source_event_seq"]
+        events = self.policy_checkpoint.events_for_task(
+            room_id=binding.room_id, source_event_seq=source,
+            input_context=first["payload"]["input_context"], task_id=key.task_id)
+        if snapshot.stopped_through_seq <= source and not any(
+                event["kind"] == "message.user" and event["seq"] > source
+                and event["payload"]["thread_id"] == key.thread_id for event in events):
+            return False
+        for task in queued:
+            identity = task["identity"]
+            if identity.thread_id == key.thread_id and task["payload"]["source_event_seq"] == source:
+                self.runtime.cancel(identity, cancel_id="superseded:" + identity.task_id, acknowledge=False)
+        return True
+
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
             room = self._room(binding.room_id)
@@ -830,19 +851,8 @@ class HostedRoomService:
             repairing = None
             if live:
                 first = live[0]
-                pending_host = next((t for t in live if t["status"]=="queued" and t["payload"].get("host_assignment")),None)
-                if pending_host:
-                    key = pending_host["identity"]
-                    src = pending_host["payload"]["source_event_seq"]
-                    events = self.policy_checkpoint.events_for_task(room_id=binding.room_id,source_event_seq=src,
-                        input_context=pending_host["payload"]["input_context"],task_id=key.task_id)
-                    if snapshot.stopped_through_seq>src or any(e["kind"]=="message.user" and e["seq"]>src
-                            and e["payload"]["thread_id"]==key.thread_id for e in events):
-                        for t in live:
-                            if (t["status"]=="queued" and t["payload"].get("host_assignment")
-                                    and t["identity"].thread_id==key.thread_id and t["payload"]["source_event_seq"]==src):
-                                self.runtime.cancel(t["identity"], cancel_id="superseded:"+t["identity"].task_id,acknowledge=False)
-                        return
+                if self._cancel_superseded_assignments(binding, live, snapshot):
+                    return
                 # A crash between durable sibling admissions leaves just part of a batch queued.
                 # The executor refuses to start it. Rebuild the missing seats from the same source.
                 repairable = (first["status"] == "queued" and first["payload"].get("parallel_members")

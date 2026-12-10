@@ -7,7 +7,9 @@ import time
 import pytest
 
 from gateway import hosted_room_driver as state
-from tests.tui_gateway.test_hosted_room_driver_runtime import BINDING, FakeSessionRPC, _identity, _runtime, _wait_for, db, store_fixture
+from tests.tui_gateway.test_hosted_room_driver_runtime import BINDING, FakeSessionRPC, _identity, _runtime, _wait_for, db as _db, store_fixture
+
+db = _db
 
 store = store_fixture
 
@@ -76,7 +78,7 @@ def test_reopened_owner_finishes_admitting_a_partial_assignment(tmp_path, monkey
             {"member_id":"b","profile":"other","handle":"b"}])
         persist = hosted_room_driver.admit_task
         def interrupt_after_first(*args, **kwargs):
-            task = persist(*args, **kwargs)
+            persist(*args, **kwargs)
             raise RuntimeError("owner interrupted after a durable admission")
         with monkeypatch.context() as patch:
             patch.setattr(hosted_room_driver, "admit_task", interrupt_after_first)

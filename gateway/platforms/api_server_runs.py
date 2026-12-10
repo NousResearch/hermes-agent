@@ -320,11 +320,11 @@ def _initialize_run_state(self, *, store_factory) -> None:
     ) = ({} for _ in range(7))
 
 
-def _http_routes(self) -> list[tuple[str, str, Any]]:
+def _http_routes(self, *, _api_server) -> list[tuple[str, str, Any]]:
     return [
         ("POST", "/v1/runs", self._handle_runs), ("GET", "/v1/runs/{run_id}", self._handle_get_run),
         ("GET", "/v1/runs/{run_id}/events", self._handle_run_events),
-        ("GET", "/v1/runs/{run_id}/room-children", self._handle_room_children),
+        ("GET", "/v1/runs/{run_id}/room-children", functools.partial(_handle_room_children, self, _api_server=_api_server)),
         ("POST", "/v1/runs/{run_id}/approval", self._handle_run_approval),
         ("POST", "/v1/runs/{run_id}/clarify", self._handle_run_clarify),
         ("POST", "/v1/runs/{run_id}/steer", self._handle_steer_run),

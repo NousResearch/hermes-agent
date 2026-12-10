@@ -17,9 +17,11 @@ from tests.gateway.test_hosted_room_discussion import (
     _events,
     _next_task,
     _settle_next,
-    room_db,
+    room_db as _room_db,
     store_fixture,
 )
+
+room_db = _room_db
 
 
 def _report(room, source, parent):

@@ -9,7 +9,7 @@ import threading
 import time
 
 from gateway.room_delegations import checked_children
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, PersistenceError
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 
 _FINAL = {"completed", "failed", "cancelled"}
@@ -17,6 +17,8 @@ _MAX_CHILDREN = 128
 _MAX_ROOMS = 16
 _INTEREST_SECONDS = 90
 _POLL_SECONDS = 5
+# The store translates its own failures. Peer reads can also fail at the transport or validation boundary.
+_READ_FAILURES = (PersistenceError, OSError, RuntimeError, ValueError, TypeError, LookupError)
 
 
 @dataclass
@@ -103,10 +105,16 @@ class RoomChildActivity:
         with self.lock:
             if self.rooms.get(room_id) is not room:
                 return
+        attempts = None
         try:
             attempts = self.candidates(room_id, room.scope)
-        except Exception:  # A read failure never changes room execution; previously live children become unknown.
-            attempts = None
+        except _READ_FAILURES:
+            return
+        finally:
+            # Even an unexpected callback error must release the scan and invalidate stale live rows.
+            self._finish_refresh(room_id, room, attempts)
+
+    def _finish_refresh(self, room_id, room, attempts):
         with self.lock:
             if self.rooms.get(room_id) is not room:
                 return
@@ -130,20 +138,22 @@ class RoomChildActivity:
             if self.rooms.get(room_id) is not room or key not in room.attempts:
                 room.busy.discard(key)
                 return
+        rows = None
         try:
             rows = checked_children(self.observe(room_id, room.scope, attempt))
         except AuthorityRefusal as exc:
             rows = [] if exc.reason in {"permission_denied", "not_found", "stale_epoch", "stale_generation"} else None
         except PeerRunsHTTPError as exc:
             rows = [] if exc.needs_reauthorization or exc.error_code == "run_not_found" else None
-        except Exception:
-            rows = None
-        with self.lock:
-            room.busy.discard(key)
-            if self.rooms.get(room_id) is room and key in room.attempts:
-                self._record(room, key, rows)
-                final = rows is not None and all(r["status"] in _FINAL for r in rows) and attempt["status"] != "running"
-                room.due[key] = self.clock() + (60 if final else _POLL_SECONDS)
+        except _READ_FAILURES:
+            return
+        finally:
+            with self.lock:
+                room.busy.discard(key)
+                if self.rooms.get(room_id) is room and key in room.attempts:
+                    self._record(room, key, rows)
+                    final = rows is not None and all(r["status"] in _FINAL for r in rows) and attempt["status"] != "running"
+                    room.due[key] = self.clock() + (60 if final else _POLL_SECONDS)
 
     @staticmethod
     def _record(room, key, rows):

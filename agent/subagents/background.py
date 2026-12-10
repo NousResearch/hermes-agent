@@ -20,6 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from gateway import room_delegations
+from persistence.core.errors import AuthorityRefusal
 from hermes_constants import get_hermes_home, hermes_home_key
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
@@ -197,8 +199,7 @@ def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delive
         return remote.complete(event, result, delivery)
     extra = {}
     if room_owned:
-        from gateway.room_delegations import result_summary
-        extra['room_result'] = result_summary(event)
+        extra['room_result'] = room_delegations.result_summary(event)
     with _DB_LOCK, _ledger() as store:
         store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
@@ -207,8 +208,7 @@ def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delive
 
 def room_child_started(unit_id, index):
     """The executor reached this child. Record its actual start only for a room-owned unit."""
-    from gateway.room_delegations import owns_child
-    if not owns_child(unit_id):
+    if not room_delegations.owns_child(unit_id):
         return
     try:
         with _DB_LOCK, _ledger() as store:
@@ -341,8 +341,7 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         event, result = redact_completion_event(event), redact_child_result(result)
         room_result = None
         if task.get('room_delegation_owned'):
-            from gateway.room_delegations import result_summary
-            room_result = result_summary(event)
+            room_result = room_delegations.result_summary(event)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
             completed_at=now, event=event, result=result,
@@ -845,7 +844,6 @@ def _dispatch_admitted(
     (default: its own id); the units of one delegate_task call share the first unit's id so
     splitting a call into per-group completions never consumes more capacity than the call did."""
     worker_ledger()  # refuse unbound workers before publishing a live record
-    from gateway.room_delegations import child_scope, current_origin
     is_batch = goals is not None
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
@@ -869,7 +867,7 @@ def _dispatch_admitted(
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
-    if (room_parent := current_origin()) is not None:
+    if (room_parent := room_delegations.current_origin()) is not None:
         record['_room_parent'] = room_parent
     with _records_lock:
         if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
@@ -884,7 +882,6 @@ def _dispatch_admitted(
     except Exception as exc:
         with _records_lock:
             _records.pop(delegation_id, None)
-        from persistence import AuthorityRefusal
         if record.get('_room_parent') is not None and isinstance(exc, AuthorityRefusal):
             if exc.reason == 'queue_full':
                 return {"status": "rejected", "error": "This room turn has reached its background delegation limit."}
@@ -909,7 +906,7 @@ def _dispatch_admitted(
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
                 rec.update(_started=True, _progress_ts=time.time())
         try:
-            with child_scope(delegation_id if record.get('_room_parent') is not None else None):
+            with room_delegations.child_scope(delegation_id if record.get('_room_parent') is not None else None):
                 if not is_batch and record.get('_room_parent') is not None:
                     room_child_started(delegation_id, 0)
                 result = run_with_notify_lease(lease, runner) or {}

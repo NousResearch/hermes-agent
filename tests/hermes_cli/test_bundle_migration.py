@@ -1451,6 +1451,62 @@ def test_write_ahead_pending_reregister_persists_before_removal_and_aborts_on_wr
     assert saw_wal_before_delete is True
     assert not pending_reregister_path(hermes_home).exists()
 
+    # 3. If removal refuses without deleting the unit (e.g. non-root systemd_system), roll back the fresh WAL entry.
+    sys_unit = tmp_path / "hermes-gateway-system.service"
+    sys_unit.write_text(f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\n", encoding="utf-8")
+    sys_ref = handoff_mod.SourceServiceRef(
+        kind="systemd_system",
+        profile="default",
+        identifier="hermes-gateway",
+        path=str(sys_unit),
+        hermes_home=str(hermes_home),
+    )
+    if hasattr(handoff_mod.os, "geteuid"):
+        monkeypatch.setattr(handoff_mod.os, "geteuid", lambda: 1000)
+    warnings_sys: list[str] = []
+    removed_sys, to_rereg_sys = handoff_mod._remove_source_services(
+        (sys_ref,),
+        home=hermes_home,
+        platform="linux",
+        re_register_service=True,
+        remove_service_fn=None,
+        warnings=warnings_sys,
+    )
+    assert removed_sys == []
+    assert to_rereg_sys == []
+    assert sys_unit.exists()
+    assert not pending_reregister_path(hermes_home).exists()
+
+    # 4. If a Windows Scheduled Task is foreign-owned or unreadable, refusal must NOT leave an orphaned WAL entry.
+    win_vbs = hermes_home / "gateway-service" / "Hermes_Gateway.vbs"
+    win_vbs.parent.mkdir(parents=True, exist_ok=True)
+    win_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{hermes_home}"\r\n'.encode("utf-16"))
+    win_ref = handoff_mod.SourceServiceRef(
+        kind="windows_task",
+        profile="default",
+        identifier="Hermes_Gateway",
+        path=str(win_vbs),
+        hermes_home=str(hermes_home),
+    )
+    monkeypatch.setattr(
+        handoff_mod,
+        "check_windows_task_ownership",
+        lambda _name, _h: (Path("schtasks:Hermes_Gateway"), Path("<unreadable>")),
+    )
+    warnings_win: list[str] = []
+    removed_win, to_rereg_win = handoff_mod._remove_source_services(
+        (win_ref,),
+        home=hermes_home,
+        platform="win32",
+        re_register_service=True,
+        remove_service_fn=None,
+        warnings=warnings_win,
+    )
+    assert removed_win == []
+    assert to_rereg_win == []
+    assert win_vbs.exists()
+    assert not pending_reregister_path(hermes_home).exists()
+
 
 def test_windows_service_removal_fails_honestly_and_retains_launcher_on_task_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

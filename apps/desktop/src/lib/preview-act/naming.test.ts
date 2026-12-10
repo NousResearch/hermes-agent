@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { secretKit } from '../preview-secret'
+
 import { identityKit } from './identity'
 import { namingKit } from './naming'
 import type { PreviewActBinding } from './types'
 
-const naming = () => namingKit(document)
+const naming = () => namingKit(document, secretKit())
 
 function el(html: string): Element {
   document.body.innerHTML = html
@@ -101,6 +103,26 @@ describe('labelOf', () => {
   it('flattens the whitespace a formatted template leaves behind', () => {
     expect(naming().labelOf(el('<button>\n  Save\n  changes\n</button>'))).toBe('Save changes')
   })
+
+  // Some frameworks mirror what was typed into the `value` attribute, and the
+  // label is what an unlabelled element is named and handled after.
+  it('never names a password box after a value attribute that mirrors what was typed', () => {
+    const box = el('<input type="password" />') as HTMLInputElement
+
+    box.value = 'Made-Up-Secret-123'
+    box.setAttribute('value', 'Made-Up-Secret-123')
+
+    expect(naming().labelOf(box)).toBe('')
+  })
+
+  it('names a secret-named field by its name, never by its contents', () => {
+    expect(naming().labelOf(el('<input name="api_token" value="Made-Up-Secret-123" />'))).toBe('api_token')
+    expect(naming().labelOf(el('<textarea name="secret">Made-Up-Secret-123</textarea>'))).toBe('secret')
+  })
+
+  it('still names an ordinary control after its value attribute', () => {
+    expect(naming().labelOf(el('<input type="submit" value="Send" />'))).toBe('Send')
+  })
 })
 
 describe('selectorFor', () => {
@@ -132,6 +154,24 @@ describe('valueOf', () => {
     box.value = 'Made-Up-Secret-123'
 
     expect(naming().valueOf(box)).toBe('filled')
+  })
+
+  it('reports hidden and secret-named fields as filled, never as their contents', () => {
+    const { valueOf } = naming()
+
+    expect(valueOf(el('<input type="hidden" value="Made-Up-Secret-123" />'))).toBe('filled')
+    expect(valueOf(el('<input name="session_key" value="Made-Up-Secret-123" />'))).toBe('filled')
+    expect(valueOf(el('<input autocomplete="current-password" value="Made-Up-Secret-123" />'))).toBe('filled')
+    expect(valueOf(el('<textarea id="client-secret">Made-Up-Secret-123</textarea>'))).toBe('filled')
+    expect(valueOf(el('<input name="api_token" />'))).toBe('')
+  })
+
+  it('still reports the state of a tickable control whose name reads like a secret', () => {
+    const box = el('<input type="checkbox" name="remember_session" />') as HTMLInputElement
+
+    box.checked = true
+
+    expect(naming().valueOf(box)).toBe('checked')
   })
 
   // The DOM hands back "on" for an unset checkbox value, so reading the value

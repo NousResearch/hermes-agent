@@ -1,12 +1,17 @@
 /**
  * Guest-page comment overlay. Injected as source into the preview webview —
  * no imports, no module constants, every value the body needs lives inside
- * `annotateInPage`. Same contract as `watchInPage`.
+ * `annotateInPageCore` or arrives as its argument: the secret-control rule is
+ * `secretKit`, shared with the act engine and injected next to it. Same
+ * contract as `watchInPage`.
  *
  * pointer-events on the host capture clicks while mode is on; hit-testing
  * briefly disables them so elementFromPoint sees the real page. Teardown
  * removes the host entirely so nothing can stick over the page.
  */
+
+import { secretKit } from '../preview-secret'
+import type { SecretKit } from '../preview-secret'
 
 export const ANNOTATE_HOST_TAG = 'hermes-annotate'
 
@@ -54,7 +59,12 @@ export interface AnnotateInPage {
   wait: () => Promise<AnnotatePageEvent>
 }
 
+/** In-process entry point (tests, the host). Not stringified, free to import. */
 export function annotateInPage(doc: Document): AnnotateInPage {
+  return annotateInPageCore(doc, secretKit())
+}
+
+function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
   const win = doc.defaultView
   // Literals, not imports: this function is stringified into the guest page.
   const blue = '#2F80ED'
@@ -267,28 +277,7 @@ export function annotateInPage(doc: Document): AnnotateInPage {
    * not always show up as attributes. Target text is taken from this same
    * clone so a textarea body cannot leak after the HTML is clean.
    */
-  const secretName = /key|token|secret|password|auth|session|credential/
-
-  const looksSecret = (value: string): boolean => secretName.test(value.toLowerCase())
-
-  const isSecretControl = (node: Element): boolean => {
-    const tag = node.tagName.toLowerCase()
-    const type = (node.getAttribute('type') || '').toLowerCase()
-
-    if (tag === 'input' && (type === 'password' || type === 'hidden')) {
-      return true
-    }
-
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      return (
-        looksSecret(node.getAttribute('name') || '') ||
-        looksSecret(node.id || '') ||
-        looksSecret(node.getAttribute('autocomplete') || '')
-      )
-    }
-
-    return node.hasAttribute('data-secret')
-  }
+  const { isSecretControl, looksSecret } = secrets
 
   const clearControlValue = (node: Element): void => {
     const tag = node.tagName.toLowerCase()
@@ -889,5 +878,5 @@ export function annotateInPage(doc: Document): AnnotateInPage {
 
 /** Source for `executeJavaScript` — the guest page has no module graph. */
 export function annotateInPageSource(): string {
-  return `(${annotateInPage.toString()})(document)`
+  return `(${annotateInPageCore.toString()})(document, (${secretKit.toString()})())`
 }

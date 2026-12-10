@@ -78,6 +78,46 @@ describe('self-containment', () => {
   })
 })
 
+describe('secret-shaped fields', () => {
+  // An unlabelled control is named after its value and its ref is slugged from
+  // that name. Nothing the agent receives may carry what such a field holds,
+  // in any spelling — the slug is a lowercased, re-punctuated copy.
+  const leaks = (result: unknown) => /made-?up-?secret/i.test(JSON.stringify(result))
+
+  const fill = () => {
+    page(`
+      <input id="pw" type="password" />
+      <input name="api_token" />
+      <button>Sign in</button>
+    `)
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    pw.setAttribute('value', 'Made-Up-Secret-123')
+    ;(document.querySelector('[name="api_token"]') as HTMLInputElement).value = 'Made-Up-Secret-456'
+  }
+
+  it('lists a filled password box and a secret-named field without their contents', () => {
+    fill()
+    const holder: PreviewActHolder = {}
+    const result = inventory(holder)
+
+    expect(leaks(result)).toBe(false)
+    expect(result.elements?.map(e => [e.ref, e.value])).toEqual([
+      ['inp-filled', 'filled'],
+      ['inp-api-token', 'filled'],
+      ['btn-sign-in', undefined]
+    ])
+    expect(leaks(actInPage(document, holder, { kind: 'click', ref: 'inp-filled' }))).toBe(false)
+  })
+
+  it('applies the same rule in the injected engine', () => {
+    fill()
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+
+    expect(leaks(injected(document, {}, { kind: 'elements' }))).toBe(false)
+  })
+})
+
 describe('elements', () => {
   // The handle says what the thing is and which one it is, so a delta line the
   // agent reads ten turns later needs no lookup to make sense of.

@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
   liveAudioSupport: vi.fn(),
   primeLiveAudio: vi.fn(),
   resumeWakeAfterVoice: vi.fn(async () => undefined),
-  scopedStatus: vi.fn((_scope: unknown, _enabled?: boolean) => ({
+  scopedStatus: vi.fn((_owner: unknown) => ({
     status: null as null | VoiceLiveStatus
   })),
   scope: {} as { connectionId?: string; profile?: string },
@@ -87,8 +87,21 @@ vi.mock('@/i18n', () => {
 })
 
 vi.mock('@/app/settings/use-scoped-voice-live-status', () => ({
-  useScopedVoiceLiveStatus: (scope: unknown, enabled?: boolean) => mocks.scopedStatus(scope, enabled)
+  useScopedVoiceLiveStatus: (owner: unknown) => mocks.scopedStatus(owner)
 }))
+
+// The owner-keyed source is the only one Start may read; it answers for whichever owner the hook asks.
+vi.mock('@/store/connections', async () => {
+  const { atom: makeAtom } = await import('nanostores')
+
+  return { $activeConnectionId: makeAtom<null | string>('conn-a') }
+})
+
+vi.mock('@/store/profile', async () => {
+  const { atom: makeAtom } = await import('nanostores')
+
+  return { $activeGatewayProfile: makeAtom('venture') }
+})
 
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
 
@@ -278,7 +291,7 @@ beforeEach(() => {
   mocks.wake.listening = false
   mocks.wake.pending = false
   mocks.scope = {}
-  mocks.scopedStatus.mockImplementation(() => ({ status: null }))
+  mocks.scopedStatus.mockImplementation(() => ({ status: $voiceLiveStatus.get() }))
   mocks.wakeStartPending = false
   mocks.isTouch.mockReturnValue(false)
   mocks.primeLiveAudio.mockReset()
@@ -569,7 +582,7 @@ describe('useComposerVoice with the other engines', () => {
 
     click()
 
-    expect(mocks.scopedStatus).toHaveBeenCalledWith({ connectionId: 'bot-host', profile: 'bot' }, true)
+    expect(mocks.scopedStatus).toHaveBeenCalledWith({ connectionId: 'bot-host', profile: 'bot' })
     expect(mocks.primeLiveAudio).not.toHaveBeenCalled()
     expect(mocks.liveOptions.at(-1)?.engine).not.toBe('gemini-live')
   })
@@ -655,10 +668,20 @@ describe('useComposerVoice with the other engines', () => {
       expect(mocks.calls.indexOf('wake.pause')).toBeLessThan(mocks.calls.indexOf('getUserMedia'))
     })
 
-    it('a pinned composer reads its owner-keyed status, the unpinned one the global status', () => {
-      setStatus('chained', {})
+    it('the unpinned composer decides by the displayed agent and a status read for another owner is not used', () => {
+      mocks.scopedStatus.mockImplementation(owner => ({
+        status:
+          (owner as { profile: string }).profile === 'venture'
+            ? { available: true, engines: {}, model: '', mode: 'chained', reason: null, voice: '' }
+            : { available: true, engines: { 'gemini-live': engine(true) }, model: '', mode: 'gemini-live', reason: null, voice: '' }
+      }))
+      primedHandle()
       render(<Harness />)
-      expect(mocks.scopedStatus).toHaveBeenLastCalledWith({ connectionId: undefined, profile: undefined }, false)
+
+      click()
+
+      expect(mocks.scopedStatus).toHaveBeenLastCalledWith({ connectionId: 'conn-a', profile: 'venture' })
+      expect(mocks.primeLiveAudio).not.toHaveBeenCalled()
     })
 
     it('a wake start on a touch browser waits for a Start tap instead of unlocking audio without a gesture', async () => {

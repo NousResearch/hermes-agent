@@ -402,7 +402,7 @@ export function useVoiceLiveConversation({
       if (supersededUnackedRef.current === delegationId) {
         supersededUnackedRef.current = null
 
-        if (!session.streamsReplies) {
+        if (accepted && !session.streamsReplies) {
           deliverOnce(session, delegationId, SUPERSEDED_RESULT)
         }
       }
@@ -586,10 +586,12 @@ export function useVoiceLiveConversation({
 
           const previous = delegationRef.current
 
+          // Only an accepted call is ever answered; one still queued is
+          // withdrawn (acked false) by its own queue slot, never delivered to.
           if (previous && previous !== delegationId && !session.streamsReplies) {
             if (submittingRef.current === previous) {
               supersededUnackedRef.current = previous
-            } else {
+            } else if (ackedDelegationRef.current === previous) {
               deliverOnce(session, previous, SUPERSEDED_RESULT)
             }
           }
@@ -608,9 +610,19 @@ export function useVoiceLiveConversation({
           // it before submitting, so the answer the voice speaks is for what the
           // user asked last.
           const chatEpoch = chatEpochRef.current
-          submitQueueRef.current = submitQueueRef.current.then(() =>
-            runDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
-          )
+          // Every link settles: a transport that throws must not wedge the
+          // queue and silence all later delegations.
+          submitQueueRef.current = submitQueueRef.current
+            .then(() => {
+              // Re-read the transcript now that this submit really starts: words spoken while it
+              // waited in the queue belong to it, and a refused predecessor's slice is back.
+              const fresh = delegationPrompt(session.beginDelegation?.(delegationId) ?? [])
+
+              return fresh.context
+                ? runDelegation(session, delegationId, fresh.prompt || prompt, fresh.context, chatEpoch)
+                : runDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
+            })
+            .catch(error => void notifyError(error, voiceCopy.liveDelegationFailed))
         },
         onError: (message, fatal) => {
           notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
@@ -808,7 +820,10 @@ export function useVoiceLiveConversation({
   }, [activeDelegation, busy, deliverOnce, refreshStatus, setDelegation, status])
 
   // Leaving the chat the call was serving ends its ownership of the turns it
-  // submitted. A brand-new chat getting its first id is the same chat.
+  // submitted. A brand-new chat getting its first id is the same chat; whether
+  // an accepted turn really landed there is the submit path's verdict (the
+  // chat guard reports a turn admitted elsewhere as not accepted).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for chat-change edge, not an atom mirror
   useEffect(() => {
     const previous = chatRef.current
     const next = { connectionId: ownerConnectionId, profile: ownerProfile, sessionId }

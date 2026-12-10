@@ -49,7 +49,8 @@ export function useScopedVoiceLiveStatus(scope: ProfileScope | undefined, enable
   const { data, isPending } = useQuery(
     {
       enabled: enabled && provided !== undefined,
-      queryFn: () => fetchVoiceLiveStatus(owner),
+      // Past epoch 0 a write happened: a GET already in flight read the state before it.
+      queryFn: () => fetchVoiceLiveStatus(owner, { fresh: epoch > 0 }),
       queryKey: [...VOICE_LIVE_STATUS_QUERY_KEY, owner.connectionId ?? '', owner.profile ?? '', epoch],
       staleTime: 30_000
     },

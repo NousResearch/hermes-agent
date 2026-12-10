@@ -219,6 +219,24 @@ export class GeminiDelegationBridge {
   }
 
   /**
+   * Re-reads the transcript context at the moment the owner's serialized submit actually starts (the
+   * context handed to `onDelegation` was read at hand-over, possibly many seconds earlier while a prior
+   * submit held the queue). Gives back that earlier reservation first, so the new read sees the words
+   * spoken since. Empty for a call that is not awaiting its verdict.
+   */
+  beginSubmit(callId: string): LiveTranscriptFragment[] {
+    const record = this.records.get(callId)
+
+    if (!record || record.submit !== 'submitting') {
+      return []
+    }
+
+    this.restoreTranscript(record)
+
+    return this.takeContext(record)
+  }
+
+  /**
    * The owner dropped a handed-over call without submitting a turn (superseded or ended while queued).
    * Terminal: never `running`, its text goes back to the next delegation, and it is failed-acked only
    * when its wire id is still answerable.
@@ -260,13 +278,9 @@ export class GeminiDelegationBridge {
   deliver(callId: string, text: string) {
     const record = this.records.get(callId)
 
-    if (this.disposed || this.everQueued.has(callId) || record?.submit === 'rejected') {
+    // Only a call the owner accepted has a Hermes turn; a result never promotes one to `running`.
+    if (this.disposed || this.everQueued.has(callId) || record?.submit !== 'accepted') {
       return
-    }
-
-    // A result means Hermes took the turn, whatever order the owner's verdict arrived in.
-    if (record?.submit === 'submitting') {
-      this.accept(callId, true)
     }
 
     this.everQueued.add(callId)
@@ -298,7 +312,7 @@ export class GeminiDelegationBridge {
     const index = this.queue.findIndex(entry => !this.records.get(entry.callId)?.pendingAck)
     const next = this.queue[index]
 
-    if (!next || !this.io.canDeliver() || !this.io.sendControl(next.message)) {
+    if (!next || !this.io.canDeliver() || !this.send(next.message)) {
       return
     }
 
@@ -475,6 +489,15 @@ export class GeminiDelegationBridge {
     record.taken = []
   }
 
+  /** A throwing socket send is an unsent message (retried on `pump`), never an error for the owner's queue. */
+  private send(message: string): boolean {
+    try {
+      return this.io.sendControl(message)
+    } catch {
+      return false
+    }
+  }
+
   private ack(callId: string, record: CallRecord, outcome: AckOutcome) {
     record.pendingAck = outcome
     this.flushAck(callId, record)
@@ -490,7 +513,7 @@ export class GeminiDelegationBridge {
 
     const stale = record.withdrawn || record.socketGeneration !== this.io.socketGeneration()
 
-    if (!stale && !this.io.sendControl(toolAckMessage({ id: record.wireId, name: record.name }, outcome))) {
+    if (!stale && !this.send(toolAckMessage({ id: record.wireId, name: record.name }, outcome))) {
       return
     }
 
@@ -538,7 +561,7 @@ export class GeminiDelegationBridge {
       return
     }
 
-    if (!this.io.canDeliver() || !this.io.sendControl(awaiting.message)) {
+    if (!this.io.canDeliver() || !this.send(awaiting.message)) {
       return
     }
 

@@ -325,10 +325,16 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   }
 
   async function runChecks() {
-    do {
-      recheck = false
-      await runCheck()
-    } while (recheck && !disposed)
+    try {
+      do {
+        recheck = false
+        await runCheck()
+      } while (recheck && !disposed)
+    } finally {
+      // Cleared in the same continuation as the last `recheck` read: clearing it a microtask
+      // later (a `.finally` on the caller) lets an event queue against a finished loop.
+      checking = null
+    }
   }
 
   function check(): Promise<void> {
@@ -346,11 +352,11 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
       return checking
     }
 
-    checking = runChecks().finally(() => {
-      checking = null
-    })
+    const running = runChecks()
 
-    return checking
+    checking = running
+
+    return running
   }
 
   async function settleGesture(wasDown: boolean): Promise<boolean> {

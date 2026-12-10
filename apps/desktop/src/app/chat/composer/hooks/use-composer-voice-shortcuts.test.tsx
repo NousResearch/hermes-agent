@@ -43,6 +43,10 @@ vi.mock('@/app/settings/use-scoped-voice-live-status', () => ({
   useScopedVoiceLiveStatus: () => ({ owner: { connectionId: null, profile: undefined }, pending: false, status: null })
 }))
 
+vi.mock('../voice-owner', () => ({
+  useOwnerVoiceStatus: () => ({ owner: { connectionId: null, profile: undefined }, status: null })
+}))
+
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {

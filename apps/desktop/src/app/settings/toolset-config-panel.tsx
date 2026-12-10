@@ -148,7 +148,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
     const written = resolveVoiceLiveOwner(profile)
 
     try {
-      await setEnvVar(envVar.key, value, profile)
+      await setEnvVar(envVar.key, value, written)
       setEditing(false)
       setValue('')
       onSaved(envVar.key)
@@ -162,16 +162,16 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
   }
 
   async function handleClear() {
-    const written = resolveVoiceLiveOwner(profile)
-
     if (!(await confirm({ destructive: true, title: copy.removeConfirm(envVar.key) }))) {
       return
     }
 
+    const written = resolveVoiceLiveOwner(profile)
+
     setBusy(true)
 
     try {
-      await deleteEnvVar(envVar.key, profile)
+      await deleteEnvVar(envVar.key, written)
       setRevealed(null)
       onCleared(envVar.key)
       void noteVoiceLiveKeyWritten(envVar.key, written)

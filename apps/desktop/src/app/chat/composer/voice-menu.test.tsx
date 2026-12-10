@@ -7,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
 import { fetchVoiceLiveStatus, type VoiceChatMode, type VoiceLiveEngineStatus, type VoiceLiveStatus } from '@/lib/voice-live'
+import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayRoute } from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $routeRequest } from '@/store/recovery-requests'
-import { $speakerBargeIn, $voiceLiveStatus } from '@/store/voice-live'
+import { $speakerBargeIn } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from './scope'
@@ -44,7 +46,7 @@ beforeEach(() => {
   vi.mocked(fetchVoiceLiveStatus).mockReset()
   $speakerBargeIn.set(null)
   $routeRequest.set(null)
-  $voiceLiveStatus.set(null)
+  seeds.clear()
   $wakeWord.set(BASE_WAKE)
 })
 
@@ -52,7 +54,7 @@ afterEach(() => {
   cleanup()
   $speakerBargeIn.set(null)
   $routeRequest.set(null)
-  $voiceLiveStatus.set(null)
+  seeds.clear()
   $wakeWord.set(BASE_WAKE)
 })
 
@@ -64,6 +66,12 @@ const GEMINI_ENGINE: VoiceLiveEngineStatus = {
   voice: 'Kore'
 }
 
+const noGeminiKey = {
+  ...GEMINI_ENGINE,
+  available: false,
+  reason: 'no Gemini API key (add GEMINI_LIVE_API_KEY in Tools & Keys)'
+}
+
 function liveStatus(mode: VoiceChatMode, engines: VoiceLiveStatus['engines']): VoiceLiveStatus {
   return { available: true, engines, mode, model: 'gpt-realtime', reason: null, voice: 'alloy' }
 }
@@ -73,8 +81,23 @@ function routeParams(): Record<string, string> {
   return Object.fromEntries(new URL($routeRequest.get()?.path ?? '', 'http://hermes.test').searchParams)
 }
 
+// What each owner's backend answers, by profile; the rows read it through the owner-keyed status
+// query, so a snapshot seeded for one owner can only ever be seen by that owner.
+const seeds = new Map<string, VoiceLiveStatus>()
+
+const seedStatus = (profile: string, status: VoiceLiveStatus) => void seeds.set(profile, status)
+const seedActiveStatus = (status: VoiceLiveStatus) => seedStatus($activeGatewayProfile.get(), status)
+
 function Providers({ children }: { children: ReactNode }) {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
+  const [client] = useState(() => {
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    for (const [profile, status] of seeds) {
+      queries.setQueryData(['voice-live-status', $activeConnectionId.get() ?? '', profile, 0], status)
+    }
+
+    return queries
+  })
 
   return (
     <QueryClientProvider client={client}>
@@ -143,7 +166,7 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
   it('offers an enabled menu item opening Voice settings when live voice is unavailable', () => {
-    $voiceLiveStatus.set(
+    seedActiveStatus(
       liveStatus('chained', {
         'gpt-live': { ...GPT_ENGINE, available: false, reason: 'Add OPENAI_API_KEY in settings' }
       })
@@ -170,7 +193,7 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
 
 describe('VoiceEngineRows Gemini Live', () => {
   it('lists no Gemini Live row when the backend reports no gemini engine', () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gpt-live': GPT_ENGINE }))
+    seedActiveStatus(liveStatus('chained', { 'gpt-live': GPT_ENGINE }))
     renderRows()
 
     expect(screen.getByRole('menuitemradio', { name: /^GPT-Live/ })).toBeTruthy()
@@ -178,7 +201,7 @@ describe('VoiceEngineRows Gemini Live', () => {
   })
 
   it('offers an enabled Gemini Live radio that selects the gemini-live mode', () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
     renderRows()
 
     expect(geminiRadio().getAttribute('aria-disabled')).not.toBe('true')
@@ -186,11 +209,11 @@ describe('VoiceEngineRows Gemini Live', () => {
     fireEvent.click(geminiRadio())
 
     expect(setMode).toHaveBeenCalledTimes(1)
-    expect(setMode).toHaveBeenCalledWith('gemini-live', expect.objectContaining({ profile: $activeGatewayRoute.get() }))
+    expect(setMode).toHaveBeenCalledWith('gemini-live', expect.objectContaining({ profile: $activeGatewayProfile.get() }))
   })
 
   it('checks the radio of the mode the backend resolved', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
     renderRows()
 
     expect(geminiRadio().getAttribute('aria-checked')).toBe('true')
@@ -198,7 +221,7 @@ describe('VoiceEngineRows Gemini Live', () => {
   })
 
   it('disables an unavailable Gemini Live radio and routes its reason row to Voice settings', () => {
-    $voiceLiveStatus.set(
+    seedActiveStatus(
       liveStatus('chained', {
         'gpt-live': GPT_ENGINE,
         'gemini-live': { ...GEMINI_ENGINE, available: false, reason: 'Add a Gemini key' }
@@ -220,7 +243,7 @@ describe('VoiceEngineRows Gemini Live', () => {
   })
 
   it('falls back to the needs-key copy when an unavailable engine gives no reason', () => {
-    $voiceLiveStatus.set(
+    seedActiveStatus(
       liveStatus('chained', {
         'gpt-live': GPT_ENGINE,
         'gemini-live': { ...GEMINI_ENGINE, available: false, reason: null }
@@ -232,14 +255,14 @@ describe('VoiceEngineRows Gemini Live', () => {
   })
 
   it('adds no settings rows when every listed engine is available', () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
     renderRows()
 
     expect(screen.queryByRole('menuitem')).toBeNull()
   })
 
   it('disables every radio, chained included, while the menu is disabled', () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
     renderRows(true)
 
     for (const radio of screen.getAllByRole('menuitemradio')) {
@@ -251,12 +274,12 @@ describe('VoiceEngineRows Gemini Live', () => {
   })
 
   it('selects chained from a live mode', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
     renderRows()
 
     fireEvent.click(screen.getByRole('menuitemradio', { name: /^Speech-to-text/ }))
 
-    expect(setMode).toHaveBeenCalledWith('chained', expect.objectContaining({ profile: $activeGatewayRoute.get() }))
+    expect(setMode).toHaveBeenCalledWith('chained', expect.objectContaining({ profile: $activeGatewayProfile.get() }))
   })
 })
 
@@ -277,14 +300,8 @@ describe('VoiceEngineRows owner scope', () => {
     )
   }
 
-  const noGeminiKey = {
-    ...GEMINI_ENGINE,
-    available: false,
-    reason: 'no Gemini API key (add GEMINI_LIVE_API_KEY in Tools & Keys)'
-  }
-
   it("lists a Bot tile's own backend engines, not the active agent's", async () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gpt-live': GPT_ENGINE }))
+    seedActiveStatus(liveStatus('chained', { 'gpt-live': GPT_ENGINE }))
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(
       liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE })
     )
@@ -321,14 +338,14 @@ describe('VoiceEngineRows owner scope', () => {
   })
 
   it("opens the active agent's keys page when the composer has no pinned owner", () => {
-    $voiceLiveStatus.set(liveStatus('chained', { 'gemini-live': noGeminiKey }))
+    seedActiveStatus(liveStatus('chained', { 'gemini-live': noGeminiKey }))
     renderRows()
 
     fireEvent.click(screen.getByText(/no Gemini API key/).closest('[role="menuitem"]')!)
 
     // The link names the active owner even though the composer has no pin.
     expect(routeParams()).toMatchObject({
-      agentProfile: $activeGatewayRoute.get(),
+      agentProfile: $activeGatewayProfile.get(),
       key: 'GEMINI_LIVE_API_KEY',
       panel: 'settings',
       tab: 'keys'
@@ -336,25 +353,52 @@ describe('VoiceEngineRows owner scope', () => {
   })
 })
 
+describe('VoiceEngineRows on a shared-primary route', () => {
+  const launch = $activeGatewayRoute.get()
+  const shown = $activeGatewayProfile.get()
+
+  afterEach(() => {
+    $activeGatewayProfile.set(shown)
+    $activeGatewayRoute.set(launch)
+  })
+
+  it('names the displayed agent for the key link and the mode write, and ignores another owner status', () => {
+    $activeGatewayRoute.set('default')
+    $activeGatewayProfile.set('venture')
+    seedStatus('default', liveStatus('chained', { 'gemini-live': GEMINI_ENGINE }))
+    seedStatus('venture', liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': noGeminiKey }))
+    renderRows()
+
+    // The launch profile's ready Gemini engine must not enable the radio for the displayed agent.
+    expect(geminiRadio().getAttribute('aria-disabled')).toBe('true')
+
+    fireEvent.click(screen.getByText(/no Gemini API key/).closest('[role="menuitem"]')!)
+    expect(routeParams()).toMatchObject({ agentProfile: 'venture', key: 'GEMINI_LIVE_API_KEY', tab: 'keys' })
+
+    fireEvent.click(screen.getByRole('menuitemradio', { name: /^Speech-to-text/ }))
+    expect(setMode).toHaveBeenCalledWith('chained', expect.objectContaining({ profile: 'venture' }))
+  })
+})
+
 describe('VoiceEngineRows speaker barge-in', () => {
   const engines = { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }
 
   it.each(['chained', 'gpt-live'] as const)('is not offered while %s is selected', mode => {
-    $voiceLiveStatus.set(liveStatus(mode, engines))
+    seedActiveStatus(liveStatus(mode, engines))
     renderRows()
 
     expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
   })
 
   it('is not offered when gemini-live is requested but the backend does not report the engine', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE }))
+    seedActiveStatus(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE }))
     renderRows()
 
     expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
   })
 
   it('shows the checkbox with its hint while gemini-live is selected', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', engines))
+    seedActiveStatus(liveStatus('gemini-live', engines))
     renderRows()
 
     expect(screen.getByRole('menuitemcheckbox', { name: /Allow speaker barge-in/ })).toBeTruthy()
@@ -362,7 +406,7 @@ describe('VoiceEngineRows speaker barge-in', () => {
   })
 
   it('reflects an explicit choice and writes the opposite on click, keeping the menu open', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', engines))
+    seedActiveStatus(liveStatus('gemini-live', engines))
     $speakerBargeIn.set(false)
     renderRows()
 
@@ -395,13 +439,13 @@ describe('useVoiceEngineName', () => {
     ['gpt-live', 'GPT-Live'],
     ['gemini-live', 'Gemini Live']
   ] as const)('names the %s engine', (mode, name) => {
-    $voiceLiveStatus.set(liveStatus(mode, { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
+    seedActiveStatus(liveStatus(mode, { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE }))
 
     expect(engineName()).toBe(name)
   })
 
   it('names the chained engine when gemini-live is requested but the backend does not offer it', () => {
-    $voiceLiveStatus.set(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE }))
+    seedActiveStatus(liveStatus('gemini-live', { 'gpt-live': GPT_ENGINE }))
 
     expect(engineName()).toBe('speech-to-text')
   })

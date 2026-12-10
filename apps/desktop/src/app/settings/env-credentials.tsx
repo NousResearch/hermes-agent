@@ -161,7 +161,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     const owner = resolveVoiceLiveOwner(profile)
 
     try {
-      await setEnvVar(key, value, profile)
+      await setEnvVar(key, value, owner)
 
       // The write landed in the profile it was typed for; a switch since then owns the rows.
       if (!requested.closed) {
@@ -196,7 +196,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     const owner = resolveVoiceLiveOwner(profile)
 
     try {
-      await setEnvVar(key, trimmed, profile)
+      await setEnvVar(key, trimmed, owner)
 
       if (!requested.closed) {
         patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
@@ -253,18 +253,18 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   }
 
   async function handleClear(key: string, editKey = key) {
-    const owner = resolveVoiceLiveOwner(profile)
-
     if (!(await confirm({ destructive: true, title: toolsets.removeConfirm(key) }))) {
       return
     }
+
+    const owner = resolveVoiceLiveOwner(profile)
 
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
 
     try {
-      await deleteEnvVar(key, profile)
+      await deleteEnvVar(key, owner)
 
       if (!requested.closed) {
         patchVar(key, { is_set: false, redacted_value: null })

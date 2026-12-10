@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { useScopedVoiceLiveStatus } from '@/app/settings/use-scoped-voice-live-status'
 import { type Translations, useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -22,7 +21,7 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
-import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
+import { selectedVoiceChatMode } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { $wakeWord, reserveVoiceHandoff, resumeWakeAfterVoice } from '@/store/wake-word'
@@ -32,6 +31,7 @@ import type { ComposerTarget } from '../focus'
 import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
+import { useOwnerVoiceStatus } from '../voice-owner'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -104,18 +104,9 @@ export function useComposerVoice({
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
-  const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
-  // The same owner-keyed source the engine rows read: a pinned tile's engines are its own backend's,
-  // keyed by owner so a changed owner never reuses the previous one's snapshot; only the unpinned
-  // main composer follows the active route's global status.
-  const hasOwner = Boolean(ownerConnectionId || ownerProfile)
-  const globalVoiceStatus = useStore($voiceLiveStatus)
-
-  const scopedVoiceStatus = useScopedVoiceLiveStatus(
-    { connectionId: ownerConnectionId, profile: ownerProfile },
-    hasOwner
-  )
-  const voiceLiveStatus = hasOwner ? scopedVoiceStatus.status : globalVoiceStatus
+  const { $messages } = useComposerScope()
+  // The owner-keyed status the engine rows read, so Start decides by the same agent the radio shows.
+  const { status: voiceLiveStatus } = useOwnerVoiceStatus()
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -498,15 +489,8 @@ export function useComposerVoice({
     if (!voiceConversationActive) {
       cancelPrimedAudio()
       setAwaitingTap(false)
-
-      // Prefetch so the first press picks the right engine without a round trip.
-      if (hasOwner) {
-        return
-      }
-
-      void refreshVoiceLiveStatus().catch(() => undefined)
     }
-  }, [cancelPrimedAudio, hasOwner, voiceConversationActive])
+  }, [cancelPrimedAudio, voiceConversationActive])
 
   useEffect(() => cancelPrimedAudio, [cancelPrimedAudio])
 

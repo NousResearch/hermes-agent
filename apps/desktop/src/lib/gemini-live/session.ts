@@ -268,6 +268,10 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     this.bridge.accept(delegationId, accepted)
   }
 
+  beginDelegation(delegationId: string): LiveTranscriptFragment[] {
+    return this.bridge.beginSubmit(delegationId)
+  }
+
   deliverResult(delegationId: string, text: string): void {
     this.bridge.deliver(delegationId, text)
   }

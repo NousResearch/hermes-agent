@@ -246,6 +246,12 @@ export function applyWakeStartResult(
 ): void {
   const current = $wakeWord.get()
 
+  if (generation !== handoffGeneration) {
+    $wakeWord.set({ ...current, pending: false })
+
+    return
+  }
+
   if (result?.started) {
     $wakeWord.set({
       ...current,
@@ -274,6 +280,22 @@ export function applyWakeStartResult(
     notice: noticeFrom(result),
     pending: false
   })
+}
+
+/**
+ * The one way to arm the listener: the handoff generation is captured BEFORE the RPC is
+ * dispatched (or taken from the caller when it started earlier), so a reply that lands after
+ * a voice engine reserved the microphone is dropped before it touches state or opens capture.
+ */
+export async function startWakeWord(
+  dispatch: () => Promise<WakeStartResponse>,
+  generation: number = handoffGeneration
+): Promise<WakeStartResponse> {
+  const result = await dispatch()
+
+  applyWakeStartResult(result, generation)
+
+  return result
 }
 
 /** Sync the atom from a `wake.stop` response. `{stopped:false, reason:'not_owner'}`
@@ -325,12 +347,10 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
       return
     }
 
-    const result = await request<WakeStartResponse>('wake.start', {
-      surface: 'gui',
-      client_capture: true
-    })
-
-    applyWakeStartResult(result, generation)
+    await startWakeWord(
+      () => request<WakeStartResponse>('wake.start', { surface: 'gui', client_capture: true }),
+      generation
+    )
   } catch {
     // Older backends / transient failures — keep whatever we last knew.
   }
@@ -360,12 +380,8 @@ export async function toggleWakeWord(request: WakeRequester = gatewayRequester):
       // persist: true — a deliberate click is consent, so the backend flips
       // wake_word.enabled in config.yaml (on/off) and the choice sticks for
       // future sessions. Auto-arm (armWakeWord) never passes it.
-      applyWakeStartResult(
-        await request<WakeStartResponse>('wake.start', {
-          persist: true,
-          surface: 'gui',
-          client_capture: true
-        }),
+      await startWakeWord(
+        () => request<WakeStartResponse>('wake.start', { persist: true, surface: 'gui', client_capture: true }),
         generation
       )
     }
@@ -438,12 +454,10 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
         return
       }
 
-      const started = await request<WakeStartResponse>('wake.start', {
-        surface: 'gui',
-        client_capture: true
-      })
-
-      applyWakeStartResult(started, generation)
+      const started = await startWakeWord(
+        () => request<WakeStartResponse>('wake.start', { surface: 'gui', client_capture: true }),
+        generation
+      )
 
       if (started?.started) {
         return

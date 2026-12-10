@@ -71,7 +71,7 @@ describe('GeminiUplink.sendAudio', () => {
     expect(uplink.sendAudio(socket, frame(), ctx())).toBe('sent')
 
     socket.bufferedAmount = UPLINK_BUFFER_BUDGET + 1
-    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('dropped')
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('congested')
     expect(socket.sent).toHaveLength(1)
     expect(uplink.droppedFrames).toBe(1)
   })

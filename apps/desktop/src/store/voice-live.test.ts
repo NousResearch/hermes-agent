@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 
@@ -31,12 +31,15 @@ vi.mock('@/lib/voice-live', () => ({
     })
 }))
 
+const { setApiRequestConnection, setApiRequestProfile } = await import('@/api/client')
+
 const {
   $speakerBargeIn,
   $voiceLiveCredentialEpochs,
   $voiceLiveStatus,
   noteVoiceLiveKeyWritten,
   refreshVoiceLiveStatus,
+  resolveVoiceLiveOwner,
   selectedVoiceChatMode,
   setVoiceChatMode,
   speakerBargeInAllowed,
@@ -299,5 +302,28 @@ describe('refreshVoiceLiveStatus', () => {
 
     expect(await first).toEqual(await second)
     expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+  })
+})
+
+describe('resolveVoiceLiveOwner', () => {
+  afterEach(() => {
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+  })
+
+  it('names the effective REST target (ambient request scope), not the socket launch route', () => {
+    setApiRequestConnection('conn-rest')
+    setApiRequestProfile('venture')
+
+    expect(resolveVoiceLiveOwner()).toEqual({ connectionId: 'conn-rest', profile: 'venture' })
+    expect(resolveVoiceLiveOwner('ops')).toEqual({ connectionId: 'conn-rest', profile: 'ops' })
+    expect(resolveVoiceLiveOwner({ connectionId: 'conn-x', profile: 'ops' })).toEqual({
+      connectionId: 'conn-x',
+      profile: 'ops'
+    })
+  })
+
+  it('falls back to the active route only when no request scope is set', () => {
+    expect(resolveVoiceLiveOwner()).toEqual(ACTIVE)
   })
 })

@@ -255,7 +255,32 @@ describe('PcmStreamPlayer', () => {
         expect(Math.max(...ends())).toBeLessThanOrEqual(context.currentTime + 0.3 + 1e-9)
       }
 
-      expect(context.buffers.reduce((sum, buffer) => sum + buffer.length, 0)).toBe(24_000 * 1.1)
+      expect(context.buffers.reduce((sum, buffer) => sum + buffer.length, 0)).toBe(Math.round(24_000 * 1.1))
+    })
+
+    it('never overshoots the cap when the clock advances between reads', () => {
+      const { context, player } = setup({ maxAheadMs: 300 })
+      let time = 0
+
+      Object.defineProperty(context, 'currentTime', {
+        get: () => {
+          time += 0.01
+
+          return time
+        },
+        set: (value: number) => {
+          time = value
+        }
+      })
+
+      player.enqueue(chunk(100), 24_000, 0)
+      time = 10
+      player.enqueue(chunk(1_000), 24_000, 0)
+
+      const ends = context.sources.map((source, i) => source.startedAt! + context.buffers[i]!.duration)
+
+      // Every read inside the pump saw a later clock than the first one; only a single reading may bound the cap (at most one 10 ms step above 10.3).
+      expect(Math.max(...ends)).toBeLessThanOrEqual(10.3 + 0.011)
     })
 
     it('keeps every sample, in order, and the schedule contiguous across splits and mixed rates', () => {

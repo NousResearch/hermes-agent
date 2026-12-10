@@ -291,6 +291,24 @@ describe('watchLiveAudioLifecycle', () => {
       expect(h.onResumed).not.toHaveBeenCalled()
     })
 
+    it('reports a context that closes at any microtask of an in-flight check', async () => {
+      for (let ticks = 0; ticks < 12; ticks += 1) {
+        const h = setup()
+
+        h.track.fire('ended')
+
+        for (let tick = 0; tick < ticks; tick += 1) {
+          await Promise.resolve()
+        }
+
+        h.ctx.moveTo('closed')
+        await flush()
+        await flush()
+
+        expect(h.onContextClosed, `closed after ${ticks} microtasks`).toHaveBeenCalledTimes(1)
+      }
+    })
+
     it('settles inherited pause state on the first healthy check of a replacement watcher', async () => {
       const ctx = new FakeContext()
       const onNeedsResume = vi.fn()

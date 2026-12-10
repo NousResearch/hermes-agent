@@ -1,7 +1,7 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import type { OwnerScope, ProfileScope } from '@/api/client'
+import { $apiRequestScope, type OwnerScope, type ProfileScope } from '@/api/client'
 import { isTouchAudioDevice } from '@/lib/live-audio/secure-context'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import {
@@ -52,16 +52,18 @@ export function voiceLiveOwnerKey(owner: OwnerScope): string {
 }
 
 /**
- * Resolve a settings/chat scope into a complete (connection, profile) owner. Call it BEFORE the
- * first `await` of a write: a gateway switch while the write is in flight must not move its
- * post-write refresh (and the status it publishes) to the agent the user switched to.
+ * The exact (connection, profile) a REST write for `scope` lands on: the scope's own halves, else
+ * the ambient request scope every `hermesApi` call fills them from, else the active route. Resolve
+ * once BEFORE the first `await` (after the confirm of a destructive write) and pass the result to
+ * both the dispatch and the refresh: a gateway switch in flight must move neither.
  */
 export function resolveVoiceLiveOwner(scope?: null | ProfileScope): OwnerScope {
-  const owner: OwnerScope = typeof scope === 'object' && scope ? scope : { profile: scope }
+  const given: OwnerScope = typeof scope === 'object' && scope ? scope : { profile: scope }
+  const ambient = $apiRequestScope.get()
 
   return {
-    connectionId: owner.connectionId?.trim() || activeGatewayConnectionId(),
-    profile: owner.profile || activeGatewayProfileKey()
+    connectionId: given.connectionId?.trim() || ambient.connectionId || activeGatewayConnectionId(),
+    profile: given.profile || ambient.profile || activeGatewayProfileKey()
   }
 }
 

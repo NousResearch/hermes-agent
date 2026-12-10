@@ -74,7 +74,7 @@ function harness() {
     transcripts: () => state.transcripts
   }
 
-  return { bridge: new GeminiDelegationBridge(io), delegations, sends, state }
+  return { bridge: new GeminiDelegationBridge(io), delegations, io, sends, state }
 }
 
 const delegate = (id: string, request = 'check the build') => ({
@@ -91,6 +91,19 @@ interface WireMessage {
 const parse = (message: string) => JSON.parse(message) as WireMessage
 
 const ackStatus = (message: string) => parse(message).toolResponse.functionResponses[0]!.response.status
+
+/** A call handed over and accepted, so its result may be delivered. */
+const acceptedCall = (h: ReturnType<typeof harness>, wireId: string) => {
+  h.bridge.onToolCall([delegate(wireId)])
+  vi.advanceTimersByTime(250)
+
+  const id = h.delegations.at(-1)!.callId
+
+  h.bridge.accept(id, true)
+  h.sends.length = 0
+
+  return id
+}
 
 describe('GeminiDelegationBridge', () => {
   beforeEach(() => {
@@ -529,14 +542,72 @@ describe('GeminiDelegationBridge', () => {
       expect(h.sends.map(message => ('toolResponse' in parse(message) ? 'ack' : 'result'))).toEqual(['ack', 'result'])
     })
 
-    it('treats a result that beats the verdict as an acceptance and acks once', () => {
+    it('ignores a result for a call the owner has not accepted and never acks it running', () => {
       const h = harness()
       const id = start(h, 'c1')
 
       h.bridge.deliver(id, 'Fast')
+      h.bridge.pump()
+
+      expect(h.sends).toHaveLength(0)
+
+      h.bridge.skip(id)
+      h.bridge.deliver(id, 'Later')
+
+      expect(h.sends.map(ackStatus)).toEqual(['failed'])
+    })
+
+    it('re-reads the context when the serialized submit starts', () => {
+      const h = harness()
+
+      h.state.transcripts = [fragment('user', 'first words', 1)]
+
+      const id = start(h, 'c1')
+
+      expect(h.delegations[0]!.context.map(f => f.text)).toEqual(['first words'])
+
+      h.state.transcripts = [fragment('user', 'first words more words', 1)]
+
+      expect(h.bridge.beginSubmit(id).map(f => f.text)).toEqual(['first words more words'])
+
       h.bridge.accept(id, true)
 
+      expect(h.bridge.beginSubmit(id)).toEqual([])
+    })
+
+    it('survives an ack send that throws once and sends the result as a text turn', () => {
+      const h = harness()
+      const id = start(h, 'c1')
+      const send = h.io.sendControl
+      let thrown = false
+
+      h.io.sendControl = message => {
+        if (!thrown) {
+          thrown = true
+
+          throw new Error('socket send failed')
+        }
+
+        return send(message)
+      }
+
+      expect(() => h.bridge.accept(id, true)).not.toThrow()
+
+      h.bridge.deliver(id, 'Done.')
+      h.bridge.pump()
+
       expect(h.sends.map(message => ('toolResponse' in parse(message) ? 'ack' : 'result'))).toEqual(['ack', 'result'])
+    })
+
+    it('does not throw out of skip when the failed ack send throws', () => {
+      const h = harness()
+      const id = start(h, 'c1')
+
+      h.io.sendControl = () => {
+        throw new Error('socket send failed')
+      }
+
+      expect(() => h.bridge.skip(id)).not.toThrow()
     })
 
     it('does not deliver a result for a refused call', () => {
@@ -568,10 +639,12 @@ describe('GeminiDelegationBridge', () => {
 
   describe('deliver', () => {
     it('queues until the model is idle, then sends one fenced text turn', () => {
-      const { bridge, sends, state } = harness()
+      const h = harness()
+      const { bridge, sends, state } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
       state.canDeliver = false
-      bridge.deliver('c1', 'The build passed.')
+      bridge.deliver(ids['c1'], 'The build passed.')
       bridge.pump()
 
       expect(sends).toHaveLength(0)
@@ -591,12 +664,14 @@ describe('GeminiDelegationBridge', () => {
     })
 
     it('sends one result per id however often it is delivered', () => {
-      const { bridge, sends } = harness()
+      const h = harness()
+      const { bridge, sends } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
-      bridge.deliver('c1', 'first')
-      bridge.deliver('c1', 'second')
+      bridge.deliver(ids['c1'], 'first')
+      bridge.deliver(ids['c1'], 'second')
       bridge.noteModelOutput()
-      bridge.deliver('c1', 'third')
+      bridge.deliver(ids['c1'], 'third')
       bridge.pump()
 
       expect(sends).toHaveLength(1)
@@ -604,10 +679,12 @@ describe('GeminiDelegationBridge', () => {
     })
 
     it('holds the next queued result until the model has voiced the previous one', () => {
-      const { bridge, sends } = harness()
+      const h = harness()
+      const { bridge, sends } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
-      bridge.deliver('c1', 'one')
-      bridge.deliver('c2', 'two')
+      bridge.deliver(ids['c1'], 'one')
+      bridge.deliver(ids['c2'], 'two')
       bridge.pump()
 
       expect(sends).toHaveLength(1)
@@ -620,10 +697,12 @@ describe('GeminiDelegationBridge', () => {
     })
 
     it('keeps the result queued while the socket is not ready', () => {
-      const { bridge, sends, state } = harness()
+      const h = harness()
+      const { bridge, sends, state } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
       state.ready = false
-      bridge.deliver('c1', 'later')
+      bridge.deliver(ids['c1'], 'later')
 
       expect(sends).toHaveLength(0)
 
@@ -636,9 +715,11 @@ describe('GeminiDelegationBridge', () => {
 
   describe('outcome speech grace', () => {
     it('resends the result exactly once when the model stays silent', () => {
-      const { bridge, sends } = harness()
+      const h = harness()
+      const { bridge, sends } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
-      bridge.deliver('c1', 'Quiet result')
+      bridge.deliver(ids['c1'], 'Quiet result')
       vi.advanceTimersByTime(OUTCOME_SPEECH_GRACE_MS - 1)
 
       expect(sends).toHaveLength(1)
@@ -654,9 +735,11 @@ describe('GeminiDelegationBridge', () => {
     })
 
     it('does not resend once the model produced output', () => {
-      const { bridge, sends } = harness()
+      const h = harness()
+      const { bridge, sends } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
-      bridge.deliver('c1', 'Spoken result')
+      bridge.deliver(ids['c1'], 'Spoken result')
       vi.advanceTimersByTime(2000)
       bridge.noteModelOutput()
       vi.advanceTimersByTime(10 * OUTCOME_SPEECH_GRACE_MS)
@@ -665,9 +748,11 @@ describe('GeminiDelegationBridge', () => {
     })
 
     it('waits for idle before resending', () => {
-      const { bridge, sends, state } = harness()
+      const h = harness()
+      const { bridge, sends, state } = h
+      const ids = { c1: acceptedCall(h, 'c1'), c2: acceptedCall(h, 'c2') }
 
-      bridge.deliver('c1', 'Busy result')
+      bridge.deliver(ids['c1'], 'Busy result')
       state.canDeliver = false
       vi.advanceTimersByTime(OUTCOME_SPEECH_GRACE_MS)
 
@@ -682,12 +767,16 @@ describe('GeminiDelegationBridge', () => {
 
   describe('dispose', () => {
     it('stops pending polls, resends and deliveries', () => {
-      const { bridge, delegations, sends } = harness()
+      const h = harness()
+      const { bridge, delegations, sends } = h
+      const early = acceptedCall(h, 'c0')
+      const late = acceptedCall(h, 'c2')
 
+      delegations.length = 0
       bridge.onToolCall([delegate('c1')])
-      bridge.deliver('c0', 'result')
+      bridge.deliver(early, 'result')
       bridge.dispose()
-      bridge.deliver('c2', 'late')
+      bridge.deliver(late, 'late')
       vi.advanceTimersByTime(10 * OUTCOME_SPEECH_GRACE_MS)
 
       expect(delegations).toHaveLength(0)

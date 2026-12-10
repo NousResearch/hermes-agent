@@ -127,6 +127,8 @@ export interface LiveVoiceTransport {
   speak(delegationId: null | string, content: string): void
   /** GPT-Live: no-op. Gemini: the one ack of its function call (running | failed). */
   acceptDelegation(delegationId: string, accepted: boolean): void
+  /** Gemini only: the recent transcript re-read when a queued submit actually starts (empty if none). */
+  beginDelegation?(delegationId: string): LiveTranscriptFragment[]
   /** GPT-Live: no-op, the reply was already streamed. Gemini: the result as one
    *  text turn, delivered once per id when the model is idle. */
   deliverResult(delegationId: string, text: string): void

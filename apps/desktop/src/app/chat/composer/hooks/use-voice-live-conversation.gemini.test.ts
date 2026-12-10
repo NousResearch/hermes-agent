@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
+import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { PrimedLiveAudio } from '@/lib/live-audio'
 import type { LiveTransportDeps } from '@/lib/live-voice-transport'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
@@ -13,6 +15,7 @@ import type {
 } from '@/lib/voice-live'
 import { notifyError } from '@/store/notifications'
 
+import { useVoiceLiveChatGuard } from './use-voice-live-chat-guard'
 import { DELEGATION_TIMEOUT_MS, useVoiceLiveConversation } from './use-voice-live-conversation'
 
 // The hook drives any LiveVoiceTransport, and the only thing that differs
@@ -144,7 +147,7 @@ async function mountStarted(options: MountOptions = {}) {
         busy: props.busy,
         consumePendingResponse,
         enabled: true,
-        engine: 'gemini-live',
+        engine: live.streams ? 'gpt-live' : 'gemini-live',
         onInterrupt,
         onSubmit,
         pendingResponse: () => turn.response,
@@ -306,6 +309,8 @@ describe('Gemini Live conversation: delegation', () => {
     await delegate(mounted, 'd1')
     mounted.setBusy(true)
     await delegate(mounted, 'd2', 'Actually, check the build status')
+    // The cancel lands on the next idle poll.
+    await advance(100)
 
     const { deliverResult } = mounted.session.transport
 
@@ -340,6 +345,7 @@ describe('Gemini Live conversation: delegation', () => {
     mounted.setBusy(true)
     first.resolve(true)
     await settle()
+    await advance(100)
 
     // d1's turn is owned and running: it is cancelled before d2 submits.
     expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
@@ -465,6 +471,7 @@ describe('Gemini Live conversation: delegation', () => {
     mounted.setBusy(true)
     mounted.switchChat('chat-b')
     await delegate(mounted, 'd2', 'Actually, check the build status')
+    await advance(100)
 
     // d1 (chat A) is already settled and owns nothing; d2 is its own call.
     expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
@@ -476,6 +483,7 @@ describe('Gemini Live conversation: delegation', () => {
 
     mounted.setBusy(true)
     await delegate(mounted, 'd1')
+    await advance(100)
 
     expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
     expect(mounted.onSubmit).toHaveBeenCalledTimes(1)
@@ -824,5 +832,120 @@ describe('streaming transport (GPT-Live) through the same hook', () => {
     expect(mounted.session.transport.speak).toHaveBeenCalledWith('d1', expect.stringMatching(/\S/))
     expect(mounted.session.transport.deliverResult).not.toHaveBeenCalled()
     expect(mounted.hook.result.current.status).toBe('listening')
+  })
+})
+
+describe('Gemini Live conversation: queue integrity', () => {
+  it('never delivers a result for a queued call that was never accepted', async () => {
+    const first = deferredSubmit()
+    const onSubmit = vi
+      .fn<(text: string, voiceContext: string) => Promise<boolean> | boolean>()
+      .mockImplementationOnce(first.onSubmit)
+      .mockResolvedValue(true)
+
+    const mounted = await mountStarted({ onSubmit })
+
+    await delegate(mounted, 'd1')
+    await delegate(mounted, 'd2', 'second')
+    await delegate(mounted, 'd3', 'third')
+    first.resolve(true)
+    await settle()
+    await advance(100)
+
+    const { deliverResult } = mounted.session.transport
+
+    expect(deliverResult).not.toHaveBeenCalledWith('d2', expect.anything())
+    expect(mounted.session.order.indexOf('accept:d2:false')).toBeGreaterThan(-1)
+    expect(mounted.session.order).not.toContain('accept:d2:true')
+  })
+
+  it('keeps running later delegations after the transport threw while acking one', async () => {
+    const mounted = await mountStarted()
+
+    mounted.session.transport.acceptDelegation.mockImplementationOnce(() => {
+      throw new Error('socket closed')
+    })
+
+    await delegate(mounted, 'd1')
+    await delegate(mounted, 'd2', 'second')
+    await advance(100)
+
+    expect(notifyError).toHaveBeenCalled()
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(2)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d2', true)
+  })
+})
+
+describe('Gemini Live conversation: fresh chat switched mid-submit', () => {
+  it("drops an existing chat's reply and never stops it when the composer left the unallocated chat", async () => {
+    live.streams = false
+    live.interruptible = true
+    const haltRun = vi.fn()
+    let admit: (accepted: boolean) => void = () => {}
+    let admittedOptions: SubmitTextOptions | undefined
+    const turn = { response: null as null | TurnResponse }
+
+    const rawSubmit = vi.fn(
+      (_text: string, options?: SubmitTextOptions) =>
+        new Promise<boolean>(done => {
+          admittedOptions = options
+          admit = done
+        })
+    )
+
+    const hook = renderHook(
+      (props: { busy: boolean; sessionId: null | string }) => {
+        const sessionIdRef = useRef<null | string>(props.sessionId)
+        sessionIdRef.current = props.sessionId
+        const guard = useVoiceLiveChatGuard({ haltRun, onSubmit: rawSubmit, sessionIdRef })
+
+        return useVoiceLiveConversation({
+          busy: props.busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          engine: 'gemini-live',
+          onInterrupt: guard.interruptFromVoice,
+          onSubmit: (text, voiceContext) => guard.submitFromVoice(text, { surface: 'voice-live', voiceContext }),
+          pendingResponse: () => turn.response,
+          seedHistory: () => [],
+          sessionId: props.sessionId
+        })
+      },
+      { initialProps: { busy: false, sessionId: null as null | string } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const session = live.created.at(-1) as CreatedTransport
+
+    await act(async () => {
+      session.handlers.onDelegation('d1', fragments(WEATHER))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // The user opens existing chat B while the fresh chat's submit is in flight.
+    hook.rerender({ busy: false, sessionId: 'chat-b' })
+
+    await act(async () => {
+      admittedOptions?.onAccepted?.({ runtimeSessionId: 'chat-new', storedSessionId: null })
+      admit(true)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(session.transport.acceptDelegation).toHaveBeenCalledWith('d1', false)
+
+    // Chat B answers something of its own; a later request must not stop B.
+    turn.response = { id: 'b1', pending: false, text: 'Reply from chat B.' }
+    hook.rerender({ busy: true, sessionId: 'chat-b' })
+
+    await act(async () => {
+      session.handlers.onDelegation('d2', fragments('second'))
+      await vi.advanceTimersByTimeAsync(6_000)
+    })
+
+    expect(session.transport.deliverResult).not.toHaveBeenCalledWith(expect.anything(), 'Reply from chat B.')
+    expect(haltRun).not.toHaveBeenCalled()
   })
 })

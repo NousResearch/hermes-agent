@@ -20,7 +20,7 @@ vi.mock('@/lib/wake-client-capture', () => ({
 
 import { startClientWakeCapture } from '@/lib/wake-client-capture'
 
-import { $wakeWord, applyWakeStartResult, armWakeWord, reserveVoiceHandoff, resetWakeWordState } from './wake-word'
+import { $wakeWord, applyWakeStartResult, armWakeWord, reserveVoiceHandoff, resetWakeWordState, startWakeWord } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -72,6 +72,25 @@ describe('voice handoff fence', () => {
     await flush()
 
     expect(startClientWakeCapture).not.toHaveBeenCalled()
+  })
+
+  it('a /wake on style start whose reply lands after the reservation never opens a browser capture', async () => {
+    let reply: (value: typeof startReply) => void = () => undefined
+
+    const starting = startWakeWord(
+      () =>
+        new Promise<typeof startReply>(resolve => {
+          reply = resolve
+        })
+    )
+
+    reserveVoiceHandoff()
+    reply(startReply)
+    await starting
+    await flush()
+
+    expect(startClientWakeCapture).not.toHaveBeenCalled()
+    expect($wakeWord.get().listening).toBe(false)
   })
 
   it('a start issued after the reservation opens its capture normally', async () => {

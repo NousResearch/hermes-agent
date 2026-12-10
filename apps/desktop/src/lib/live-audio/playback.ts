@@ -160,8 +160,11 @@ export class PcmStreamPlayer {
     while (this.pending.length > 0) {
       // One start timestamp feeds both the cap check and the schedule, so a re-prime after an
       // underrun can never push a fitted run past the cap.
-      const start = this.projectedStart()
-      const room = this.context.currentTime + this.maxAheadSec - start
+      // The clock is read once per iteration: a getter that advances between reads must not
+      // let the start and the cap disagree.
+      const now = this.context.currentTime
+      const start = this.projectedStart(now)
+      const room = now + this.maxAheadSec - start
 
       if (room < MIN_BUFFER_SEC) {
         this.armPump(Math.max(AHEAD_POLL_MIN_MS, (MIN_BUFFER_SEC - room) * 1000), false)
@@ -179,7 +182,7 @@ export class PcmStreamPlayer {
 
       const run = this.fitRun(taken, room)
 
-      this.schedule(run, start)
+      this.schedule(run, start, now)
     }
   }
 
@@ -230,7 +233,7 @@ export class PcmStreamPlayer {
     return { pcm: run.pcm.subarray(0, keepBytes), rate: run.rate }
   }
 
-  private schedule(run: PendingChunk, startAt: number): void {
+  private schedule(run: PendingChunk, startAt: number, now: number): void {
     const samples = pcm16leToFloat(run.pcm)
     const buffer = this.context.createBuffer(1, samples.length, run.rate)
 
@@ -242,7 +245,7 @@ export class PcmStreamPlayer {
     source.connect(this.destination)
     source.onended = () => this.handleEnded(source)
 
-    if (this.playheadEnd !== 0 && this.playheadEnd < this.context.currentTime) {
+    if (this.playheadEnd !== 0 && this.playheadEnd < now) {
       this.underrunCount += 1
     }
 
@@ -255,9 +258,7 @@ export class PcmStreamPlayer {
   }
 
   // Where the next buffer would start; pure, so the cap can be checked before committing.
-  private projectedStart(): number {
-    const now = this.context.currentTime
-
+  private projectedStart(now: number): number {
     return this.playheadEnd === 0 || this.playheadEnd < now ? now + this.primeSec : this.playheadEnd
   }
 

@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 
 import type { OwnerScope } from '@/api/client'
 import { apiKeysTarget, isMissingKeyReason, settingsOwnerFor, voiceSettingsTarget } from '@/app/settings/helpers'
-import { useScopedVoiceLiveStatus } from '@/app/settings/use-scoped-voice-live-status'
 import {
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
@@ -14,19 +13,11 @@ import {
 import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { liveEngineStatus, type LiveVoiceEngine, type VoiceChatMode, type VoiceLiveStatus } from '@/lib/voice-live'
-import { $activeConnectionId } from '@/store/connections'
-import { $activeGatewayRoute } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
-import {
-  $speakerBargeIn,
-  $voiceLiveStatus,
-  selectedVoiceChatMode,
-  setVoiceChatMode,
-  speakerBargeInAllowed
-} from '@/store/voice-live'
+import { $speakerBargeIn, selectedVoiceChatMode, setVoiceChatMode, speakerBargeInAllowed } from '@/store/voice-live'
 
-import { useComposerScope } from './scope'
+import { useOwnerVoiceStatus } from './voice-owner'
 
 const GEMINI_KEY = 'GEMINI_LIVE_API_KEY'
 
@@ -78,26 +69,6 @@ const isLiveRow = (row: EngineRow): row is LiveEngineRow => row.mode !== 'chaine
 
 function isEngineAvailable(status: VoiceLiveStatus, mode: VoiceChatMode): boolean {
   return mode === 'chained' || Boolean(liveEngineStatus(status, mode)?.available)
-}
-
-/**
- * The engine list of the composer's own session owner. A Bot tile pins its own (connection, profile)
- * and reads that backend's status; only the main composer, which has no pin, reads the shared status
- * of the active agent.
- */
-function useOwnerVoiceStatus(): { owner: OwnerScope; status: null | VoiceLiveStatus } {
-  const { connectionId, profile } = useComposerScope()
-  const active = useStore($voiceLiveStatus)
-  const activeConnectionId = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayRoute)
-  const pinned = Boolean(connectionId || profile)
-  const scoped = useScopedVoiceLiveStatus({ connectionId, profile }, pinned)
-
-  // The unpinned composer is the active agent's: name that owner so links and writes never fall back
-  // to whichever agent happens to be active by the time they land.
-  return pinned
-    ? { owner: scoped.owner, status: scoped.status }
-    : { owner: { connectionId: activeConnectionId, profile: activeProfile }, status: active }
 }
 
 // A missing Gemini key is fixed on the owner's keys page; every other reason is a Voice setting.

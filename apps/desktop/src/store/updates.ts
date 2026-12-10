@@ -21,6 +21,7 @@ import type {
 } from '@/global'
 import { checkHermesUpdate, getActionStatus, updateHermes } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { errorMessageText } from '@/lib/error-page-text'
 import { persistString, storedString } from '@/lib/storage'
 import {
   $backendUpdateWait,
@@ -31,6 +32,7 @@ import {
   bumpBackendWaitCancelGeneration,
   clearBackendCancelPendingExit,
   clearBackendUpdatePreflight,
+  connectionKey,
   hasObservedBackendCancel,
   ingestBackendWaitStatus,
   invalidateBackendInstallIntent,
@@ -793,7 +795,7 @@ export async function checkBackendUpdates({
     const fallback: DesktopUpdateStatus = {
       supported: $backendUpdateStatus.get()?.supported ?? true,
       error: 'check-failed',
-      message: error instanceof Error ? error.message : String(error),
+      message: errorMessageText(error),
       fetchedAt: Date.now()
     }
 
@@ -846,7 +848,7 @@ export async function checkUpdates({ force = false }: UpdateCheckOptions = {}): 
       supported: previous?.supported ?? true,
       branch: previous?.branch,
       error: 'check-failed',
-      message: error instanceof Error ? error.message : String(error),
+      message: errorMessageText(error),
       fetchedAt: Date.now()
     }
 
@@ -1035,7 +1037,7 @@ export async function applyUpdates(opts: DesktopUpdateApplyOptions = {}): Promis
 
     return result
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessageText(error)
     $updateApply.set({ ...$updateApply.get(), applying: false, stage: 'error', error: 'apply-failed', message })
 
     return { ok: false, error: 'apply-failed', message }
@@ -1470,7 +1472,7 @@ async function runBackendUpdate(
       return CANCELLED_RESULT
     }
 
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessageText(error)
     $backendUpdateApply.set({
       ...$backendUpdateApply.get(),
       applying: false,
@@ -1586,7 +1588,7 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
     } catch (error) {
       if (isStillCaptured()) {
         setBackendUpdateForcing(false)
-        setBackendUpdateWaitError(error instanceof Error ? error.message : String(error))
+        setBackendUpdateWaitError(errorMessageText(error))
       }
     }
 
@@ -1821,7 +1823,7 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
         notify({
           kind: 'warning',
           title: translateNow('updates.everythingFanoutFailedTitle'),
-          message: error instanceof Error ? error.message : String(error)
+          message: errorMessageText(error)
         })
       }
     }
@@ -1879,20 +1881,6 @@ let connectionUnsub: (() => void) | null = null
 let lastConnectionKey: string | undefined
 let versionScopeUnsub: (() => void) | null = null
 let lastVersionScopeKey: string | undefined
-
-// mode alone can't tell two remote backends apart — switching directly from
-// remote profile A to remote profile B leaves mode === 'remote' both times.
-// Key on the actual backend target so a target change re-checks even when
-// the mode doesn't. Pooled profiles share a baseUrl, so the profile joins
-// the key: backend requests carry the active profile for gateway routing
-// and its own update-check cache.
-function connectionKey(conn: HermesConnection | null): string {
-  if (conn?.mode !== 'remote') {
-    return String(conn?.mode)
-  }
-
-  return conn.profile ? `remote:${conn.baseUrl}:${conn.profile}` : `remote:${conn.baseUrl}`
-}
 
 export const BACKGROUND_UPDATE_CHECK_MS = 24 * 60 * 60 * 1000
 const FOCUS_RECHECK_KEY = 'hermes.updates.last-passive-check'

@@ -9,7 +9,9 @@
 import { atom } from 'nanostores'
 
 import { type ResolvedOwner, resolveOwnerNow } from '@/api/client'
+import type { HermesConnection } from '@/global'
 import { cancelHermesUpdate, getUpdateActiveWork } from '@/hermes'
+import { errorMessageText } from '@/lib/error-page-text'
 import { isMissingRestEndpoint } from '@/lib/gateway-rpc'
 import { $connection } from '@/store/session'
 import type { ActionStatusResponse, UpdateActiveWorkUnit } from '@/types/hermes'
@@ -33,6 +35,20 @@ export interface BackendUpdateWaitState {
   preflightInstallPending: boolean
   preflightOwner: ResolvedOwner | null
   preflightOwnerMode: BackendUpdateOwnerMode
+}
+
+// mode alone can't tell two remote backends apart — switching directly from
+// remote profile A to remote profile B leaves mode === 'remote' both times.
+// Key on the actual backend target so a target change re-checks even when
+// the mode doesn't. Pooled profiles share a baseUrl, so the profile joins
+// the key: backend requests carry the active profile for gateway routing
+// and its own update-check cache.
+export function connectionKey(conn: HermesConnection | null): string {
+  if (conn?.mode !== 'remote') {
+    return String(conn?.mode)
+  }
+
+  return conn.profile ? `remote:${conn.baseUrl}:${conn.profile}` : `remote:${conn.baseUrl}`
 }
 
 const INITIAL_WAIT: BackendUpdateWaitState = {
@@ -294,7 +310,7 @@ export async function refreshBackendUpdatePreflight(
       return { status: 'unsupported', items: [] }
     }
 
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessageText(error)
 
     if (seq === preflightRequestSeq) {
       $backendUpdateWait.set({
@@ -429,7 +445,9 @@ export function requestCancelBackendUpdate(
         return { ok: false, stale: true }
       }
 
-      const message = error instanceof Error ? error.message : String(error)
+      // A proxy in front of the gateway (Cloudflare, a load balancer, a tunnel that is
+      // mid-restart) answers with its own HTML page: show the status, never the markup.
+      const message = errorMessageText(error)
       $backendUpdateWait.set({
         ...$backendUpdateWait.get(),
         cancelling: false,

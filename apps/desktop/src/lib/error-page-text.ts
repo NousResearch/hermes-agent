@@ -23,3 +23,11 @@ export function errorPageText(error: unknown): null | string {
 
   return translateNow('notifications.errors.errorPage', status ? Number(status[1]) : null)
 }
+
+/**
+ * The display message for a failed request: the one-line proxy sentence when the transport
+ * answered with an HTML page, otherwise the error's own message. Never the raw markup.
+ */
+export function errorMessageText(error: unknown): string {
+  return errorPageText(error) ?? (error instanceof Error ? error.message : String(error))
+}

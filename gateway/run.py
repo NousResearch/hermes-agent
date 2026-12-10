@@ -1572,7 +1572,7 @@ def _enable_multiplex_log_routing(config: object) -> bool:
     if not getattr(config, "multiplex_profiles", False):
         return False
     from gateway.run_log_routing import enable_multiplex_log_routing
-    return enable_multiplex_log_routing([home for _name, home in _multiplex_profile_homes(config)])
+    return enable_multiplex_log_routing(config, _multiplex_profile_homes)
 
 
 def _handoff_watch_scopes(runner: object) -> list:

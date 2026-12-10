@@ -55,6 +55,8 @@ def test_multiplex_gateway_routes_profile_records_to_their_own_logs(
     # Single-profile gateway: wiring is inert and handlers stay static.
     assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=False)) is False
     assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is True
+    assert hermes_logging._queue_listener is not None
+    assert hermes_logging._queue_listener._thread is not None and hermes_logging._queue_listener._thread.is_alive()
 
     _emit_under(beta_home, "gateway.run", logging.WARNING, "BETA-GATEWAY-WARN")
     _emit_under(default_home, "gateway.run", logging.INFO, "DEFAULT-GATEWAY-INFO")
@@ -94,7 +96,9 @@ def test_router_constructor_failure_keeps_gateway_file_sink(
     assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
     assert len(constructed) == 2
     assert list(hermes_logging._queued_file_handlers) == original_handlers
-    assert hermes_logging._queue_listener is not None
+    listener = hermes_logging._queue_listener
+    assert listener is not None
+    assert listener._thread is not None and listener._thread.is_alive()
 
     logging.getLogger("gateway.run").warning("POST-CONSTRUCTOR-FAILURE")
     hermes_logging.flush_log_queue()
@@ -138,3 +142,22 @@ def test_listener_restart_failure_restores_launch_profile_sink(
     for filename in ("agent.log", "errors.log", "gateway.log"):
         assert _contains(default_home, filename, "POST-LISTENER-FAILURE"), filename
     assert "per-profile log routing" in capsys.readouterr().err
+
+
+def test_profile_resolution_failure_reports_loudly_without_propagating(
+    tmp_path, monkeypatch, clean_logging, capsys
+):
+    """Resolver/import-phase failures stay inside the loud failure boundary."""
+    default_home = tmp_path / "default"
+    hermes_logging.setup_logging(hermes_home=default_home, mode="gateway")
+
+    def fail_resolution(_cfg):
+        raise OSError("synthetic profiles-root failure")
+
+    monkeypatch.setattr(run, "_multiplex_profile_homes", fail_resolution)
+
+    assert run._enable_multiplex_log_routing(types.SimpleNamespace(multiplex_profiles=True)) is False
+    err = capsys.readouterr().err
+    assert "could not enable per-profile log routing" in err
+    assert "OSError" in err
+    assert "synthetic profiles-root failure" in err

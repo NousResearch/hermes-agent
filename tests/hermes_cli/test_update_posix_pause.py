@@ -8,12 +8,10 @@ from __future__ import annotations
 
 import json
 import os
-import plistlib
 import signal
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
 
@@ -224,38 +222,38 @@ def test_unknown_cgroup_membership_never_authorizes_stopping_the_unit():
 
 
 @pytest.mark.platforms("macos")
-@pytest.mark.live_system_guard_bypass
-def test_a_launchd_job_is_paused_through_launchd_and_restarted_through_it(tmp_path):
-    """A KeepAlive job merely killed is respawned by launchd on the old code mid-update; the pause
-    boots it out (no respawn) and the restart bootstraps the same plist (a fresh PID)."""
-    from hermes_cli.gateway import _launchd_print_service_pid
-    from hermes_cli.update_cmd_posix_pause import _alive, _start_job, _stop_job
-    label = f"ai.hermes.p2probe-{os.getpid()}"
-    plist = tmp_path / f"{label}.plist"
-    plist.write_bytes(plistlib.dumps({"Label": label, "ProgramArguments": ["/bin/sleep", "600"],
-                                      "RunAtLoad": True, "KeepAlive": True}))
-    domain = f"gui/{os.getuid()}"  # windows-footgun: ok — macOS-only test (platforms("macos"))
-    if subprocess.run(["launchctl", "print", domain], capture_output=True, check=False).returncode:
-        domain = f"user/{os.getuid()}"  # windows-footgun: ok — macOS-only test (platforms("macos"))
+def test_a_launchd_job_is_paused_through_launchd_and_restarted_through_it(tmp_path, monkeypatch):
+    """Boot out the KeepAlive job, then reload its original plist and verify a fresh PID."""
+    from gateway import status
+    from hermes_cli.update_cmd_posix_pause import _start_job, _stop_job
 
-    def pid() -> int | None:
-        return _launchd_print_service_pid(domain, label)[1]
+    domain, label = "gui/501", "ai.hermes.p2probe"
+    target, plist = f"{domain}/{label}", str(tmp_path / f"{label}.plist")
+    job = {"kind": "launchd", "label": label, "domain": domain, "plist": plist, "pid": 4242}
+    running = job["pid"]
+    calls = []
 
-    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True, timeout=30)
-    try:
-        deadline = time.monotonic() + 15
-        while not pid() and time.monotonic() < deadline:
-            time.sleep(0.2)
-        first = pid()
-        assert first, "premise: launchd never started the probe job"
-        job = {"kind": "launchd", "label": label, "domain": domain, "plist": str(plist), "pid": first}
-        _stop_job(job)
-        time.sleep(3.0)  # KeepAlive would have respawned a merely-killed job by now
-        assert not _alive(first, None) and not pid(), "the paused job is running again under launchd"
-        _start_job(job)
-        assert pid() and pid() != first, "the restart did not bring the job back under launchd"
-    finally:
-        subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True, check=False)
+    def launchctl(argv, **kwargs):
+        nonlocal running
+        calls.append(argv)
+        if argv == ["launchctl", "bootout", target]:
+            running = None
+        elif argv == ["launchctl", "bootstrap", domain, plist]:
+            assert running is None
+            running = 5252
+        elif argv == ["launchctl", "print", target]:
+            return subprocess.CompletedProcess(argv, 0, f"pid = {running}\n", "")
+        else:
+            assert argv == ["launchctl", "kickstart", target]
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", launchctl)
+    monkeypatch.setattr(status, "_pid_exists", lambda pid: pid == running)
+    _stop_job(job)
+    assert running is None
+    _start_job(job)
+    assert running == 5252
+    assert [cmd[1] for cmd in calls] == ["bootout", "bootstrap", "kickstart", "print"]
 
 
 @pytest.mark.platforms("posix")

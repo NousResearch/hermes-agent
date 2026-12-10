@@ -25,6 +25,7 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
+from gateway.media_drop_notice import append_media_drop_notice
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
@@ -4177,11 +4178,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # bare-path validator infer the sandbox from the ACTIVE profile (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_dropped: list[dict] = []
+            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key, dropped=media_dropped)
             images, text_content = self.extract_images(response)
-            # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
-            # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
-            # the body for extract_local_files below to pick up rather than silently dropped (#34517).
+            # Strip remaining internal directives from the body (#1561). A MEDIA: tag with an unknown extension
+            # stays in the body for extract_local_files below to pick up, not silently dropped (#34517).
             text_content = _strip_media_directives(text_content).strip()
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
@@ -4201,9 +4202,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 local_files = [p for p in local_files if p not in history]
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
-        # A2 (#29346): extraction can reduce a non-empty response to empty text with no attachment, and the
-        # `if text_content` guard below then drops it silently. Recover on every platform (#33842 was
-        # Discord-only); the guard avoids duplicating an attachment.
+        # A2 (#29346): extraction can reduce a non-empty response to empty text with no attachment, so the
+        # `if text_content` guard below would drop it silently. Recover on every platform (#33842).
         if not (text_content or images or local_files or media_files):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
@@ -4212,7 +4212,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                "no attachment; delivering recovered original to %s", self.name,
                                len(pre_extract), event.source.chat_id)
                 text_content = _recovered
-        return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
+        return footer_onto_photo_caption(self, _ExtractedResponse(text_content=append_media_drop_notice(text_content, media_dropped), images=images, media_files=media_files,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:

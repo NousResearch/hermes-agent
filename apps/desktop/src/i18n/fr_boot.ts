@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const frBoot = {
   boot: {
     ready: 'Hermes Desktop est prêt',
+    loadingDesktopHeadline: 'Chargement de l’app de bureau…',
+    loadingSubtitle: 'Elle s’ouvre ici dès que votre agent est prêt. Cela peut prendre un moment.',
     desktopBootFailedWithMessage: message => `Échec du démarrage : ${message}`,
     steps: {
       connectingGateway: 'Connexion au gateway desktop',
@@ -12,6 +14,15 @@ export const frBoot = {
       retryingRemoteBackend: 'Reconnexion au backend Hermes distant…',
       startingDesktopConnection: 'Démarrage de la connexion desktop',
       startingHermesDesktop: 'Démarrage de Hermes Desktop…'
+    },
+    // Les textes de démarrage de la Webapp : un onglet de navigateur ne nomme pas l’app de bureau (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes est prêt',
+      loadingHeadline: 'Chargement de l’app web…',
+      steps: {
+        startingConnection: 'Démarrage de la connexion',
+        startingHermes: 'Démarrage de Hermes…'
+      }
     },
     errors: {
       backgroundExited: "Le processus en arrière-plan de Hermes s'est arrêté.",
@@ -73,6 +84,7 @@ export const frBoot = {
       signedInMessage: 'Reconnexion au gateway distante…',
       signInIncompleteTitle: 'Connexion incomplète',
       signInIncompleteMessage: "La fenêtre de connexion s'est fermée avant la fin de l'authentification.",
+      browserSignInIncompleteMessage: "La connexion n'a pas été terminée dans le navigateur.",
       signInFailed: 'Échec de la connexion',
       signInToRemoteGateway: 'Se connecter au gateway distante',
       signInWithProvider: provider => `Se connecter avec ${provider}`,

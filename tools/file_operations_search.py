@@ -4,6 +4,7 @@
 (no I/O).
 """
 
+import base64
 import os
 import posixpath
 import re
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
@@ -60,8 +61,8 @@ _FILENAME_SEARCH_WAIT_SECONDS = 0.05
 
 def _normalized_filename_search_root(env: Any, root: str, fallback_cwd: str) -> str:
     """Normalize a filename-walk root without resolving remote paths locally."""
-    from tools.environments.base import env_uses_host_filesystem
-    from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+    from terminal_backends.environment import env_uses_host_filesystem
+    from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
     cwd = getattr(env, "cwd", None) or fallback_cwd
     if env_uses_host_filesystem(env):
@@ -117,6 +118,14 @@ def _search_stdout_and_limit(result: ExecuteResult) -> tuple[str, Optional[str]]
     if result.exit_code == 124:
         return _SEARCH_TIMEOUT_MARKER_RE.sub("", result.stdout), "search_timeout"
     return result.stdout, None
+
+
+def _missing_session_cwd_error(cwd: str, path: str) -> str:
+    """Refusal for a search that needs a session directory that is gone (same family as
+    ``ShellFileOperations._exec``'s ``cwd_error``): names the directory and the way out."""
+    return (f"working directory {cwd!r} does not exist or is not accessible on the active terminal "
+            f"backend (check terminal.cwd or the session cwd); {path!r} is resolved against it and "
+            "was not searched. Pass an absolute path, or cd to an existing directory first.")
 
 
 def _bundled_rg() -> Optional[str]:
@@ -429,6 +438,34 @@ _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
 
 # Output-mode → engine flag (identical for rg and grep).
 _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
+# A match row shows at most this many characters of its line (see _parse_search_output).
+_PREVIEW_CHARS = 500
+# Long rows re-read per search so each previews the text around its match, not the line's start.
+_MATCH_WINDOW_ROWS = 20
+
+
+def _match_window(segment: str, half: int, span: int) -> Optional[str]:
+    """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
+    window's bytes in base64, starting ``span`` bytes before the match unless the file starts
+    sooner): the matched line only, ``half`` characters either side of the match start, partial
+    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
+    that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
+    rel, _, b64 = segment.strip().partition("\n")
+    try:
+        raw = base64.b64decode("".join(b64.split()), validate=True)
+    except ValueError:
+        return None
+    if not rel.isdigit() or int(rel) > len(raw):
+        return None
+    pre, post = raw[:int(rel)], raw[int(rel):]
+    line_start, line_end = pre.rfind(b"\n") + 1, post.find(b"\n")
+    before = pre[line_start:].decode("utf-8", "ignore")
+    after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
+    whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
+    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+        return None
+    lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
+    return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -500,14 +537,14 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         m = _MATCH_LINE_RE.match(line)
         if m:
             matches.append(SearchMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:500],
+                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
             ))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:500]))
+                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -539,6 +576,21 @@ class SearchMixin:
     ``_escape_native_tool_arg``, ``env``, ``cwd``, ``_command_cache``,
     ``_rg_resolution_cache`` and ``_rg_modified_capability`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+        _rg_resolution_cache: dict[str, str]
+        _rg_modified_capability: dict[str, Optional[str]]
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str, cwd: Optional[str] = None) -> bool: ...
+        def _expand_path(self, path: str) -> str: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+        def _native_read_enabled(self) -> bool: ...
+        def _fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]: ...
+
     # --- rg resolution --------------------------------------------------------
 
     def _resolve_command(self, cmd: str) -> Optional[str]:
@@ -551,8 +603,8 @@ class SearchMixin:
         cached = self._rg_resolution_cache.get(cmd)
         if cached:
             return cached
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS
 
         # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
         # first rg on the terminal PATH, where the user's tools come first.
@@ -561,12 +613,17 @@ class SearchMixin:
         if bundled:
             self._rg_resolution_cache[cmd] = bundled
             return bundled
-        result = self._exec("command -v rg 2>/dev/null")
+        lookup_cwd = self._lookup_cwd()
+        result = self._exec("command -v rg 2>/dev/null", cwd=lookup_cwd)
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
                 resolved = "rg"
-            self._rg_resolution_cache[cmd] = resolved
+            # Looked up from "/" because the session directory is gone, a relative PATH entry
+            # answers relative to "/": right for this search, which also starts there, and wrong
+            # for every later one once the session has a directory again. Do not remember it.
+            if not lookup_cwd or os.path.isabs(resolved):
+                self._rg_resolution_cache[cmd] = resolved
             return resolved
 
         if _IS_WINDOWS and on_host:
@@ -599,7 +656,7 @@ class SearchMixin:
         """Cached actionable error unless rg can sort exactly (full SemVer, >= 14)."""
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
-        result = self._exec(f"{self._quote_executable(executable)} --version", timeout=10)
+        result = self._exec(f"{self._quote_executable(executable)} --version", cwd=self._lookup_cwd(), timeout=10)
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -610,6 +667,40 @@ class SearchMixin:
         return error
 
     # --- native rg transport (local POSIX) --------------------------------------
+
+    def _session_cwd_usable(self) -> tuple[str, bool]:
+        """The session's working directory, and whether a child can be started in it: it exists
+        and is enterable. A removed worktree or an ``rm -rf`` of the cwd leaves it remembered."""
+        from terminal_backends.local import _cwd_usable  # health: allow PLC0415 -- measured: at module top it adds ~175 ms to importing tools.file_operations
+        cwd = getattr(self.env, "cwd", None) or self.cwd
+        return cwd, _cwd_usable(cwd)
+
+    def _lookup_cwd(self) -> Optional[str]:
+        """Where a command whose answer does not depend on the session directory runs (``echo
+        $HOME``, ``command -v``, ``rg --version``, ``find``/``stat`` over absolute paths): None,
+        the session directory, while it can be entered, so nothing changes for a live session;
+        ``/`` once it is gone on a host backend, where the search itself needs no shell and the
+        wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
+        run the search through the wrapper, which reports the missing directory itself."""
+        if not self._native_read_enabled():
+            return None
+        _cwd, usable = self._session_cwd_usable()
+        return None if usable else "/"
+
+    def _rg_spawn_cwd(self, args: list[str]) -> tuple[str, Optional[str]]:
+        """Where a native rg starts, and the refusal when there is no right place: the session
+        directory while it can be entered (Popen would fail in a missing one before rg starts).
+        Once it is gone, roots (they follow the last ``--``) decide: absolute ones do not need it
+        and run from "/"; a relative one is refused here as well as in ``_path_exists_probe``,
+        because the directory can vanish between that probe and this spawn (a filename search
+        waits for its root in between), and it must never be searched under "/" or an ancestor,
+        where it would find a namesake."""
+        cwd, usable = self._session_cwd_usable()
+        if usable:
+            return cwd, None
+        roots = args[len(args) - args[::-1].index("--"):] if "--" in args else []
+        relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
+        return "/", (_missing_session_cwd_error(cwd, relative[0]) if relative else None)
 
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
                        merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
@@ -626,9 +717,11 @@ class SearchMixin:
         stderr is drained on its own pipe so diagnostics never use up the
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
-        from tools.environments.local import _kill_process_group_posix, _make_run_env
-        cwd = getattr(self.env, "cwd", None) or self.cwd
+        from terminal_backends.local import _kill_process_group_posix, _make_run_env
         args = shlex.split(" ".join(argv))
+        cwd, refusal = self._rg_spawn_cwd(args)
+        if refusal:
+            return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
         try:
             proc = subprocess.Popen(
                 args, cwd=cwd, env=_make_run_env(self.env.env), stdin=subprocess.DEVNULL,
@@ -641,16 +734,21 @@ class SearchMixin:
         # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
         # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
         from gateway.status import get_process_start_time
-        proc._hermes_pgid = proc.pid
-        proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
+        proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
         # Drain on a thread so a silent rg (huge tree, no hits yet) cannot pin the
         # caller past the deadline or past a /stop; the waiter below owns both.
+        stdout_pipe = proc.stdout
+        if stdout_pipe is None:
+            _kill_process_group_posix(proc)
+            proc.wait(timeout=5)
+            return ExecuteResult(stdout="rg: stdout pipe unavailable", exit_code=2)
         lines: list[bytes] = []
         bounded = threading.Event()
 
         def _drain() -> None:
-            for raw in proc.stdout:
+            for raw in stdout_pipe:
                 lines.append(raw)
                 if len(lines) >= fetch_limit:
                     bounded.set()
@@ -682,7 +780,7 @@ class SearchMixin:
             _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
         proc.wait()
         drainer.join()
-        proc.stdout.close()
+        stdout_pipe.close()
         stdout = "".join(row_mark + raw.decode("utf-8", errors="replace") for raw in lines)
         if err_drainer is not None:
             err_drainer.join()
@@ -717,7 +815,7 @@ class SearchMixin:
         """Quote an executable without leaking controller path semantics."""
         if re.fullmatch(r"[A-Za-z0-9_.-]+", executable):
             return executable
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         if env_uses_host_filesystem(self.env):
             return self._escape_native_tool_arg(executable)
@@ -804,8 +902,14 @@ class SearchMixin:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""
         if self._native_read_enabled():
-            full = path if os.path.isabs(path) else os.path.join(getattr(self.env, "cwd", None) or self.cwd, path)
-            return ExecuteResult(stdout="exists" if os.path.exists(full) else "not_found")
+            if os.path.isabs(path):
+                return ExecuteResult(stdout="exists" if os.path.exists(path) else "not_found")
+            cwd, usable = self._session_cwd_usable()
+            if not usable:
+                # The shell transport reports this through ``_exec``; without it "." reads as
+                # "Path not found" and the model goes looking for a path that was never the fault.
+                return ExecuteResult(exit_code=126, cwd_error=_missing_session_cwd_error(cwd, path))
+            return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
         return self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
 
     def _dispatch_search(self, pattern: str, path: str, target: str,
@@ -820,9 +924,10 @@ class SearchMixin:
         parent = os.path.dirname(path) or "."
         basename_query = os.path.basename(path)
         hint_parts = [f"Path not found: {path}"]
-        parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no")
+        lookup_cwd = self._lookup_cwd()  # a missing absolute root: its parent listing needs no session directory
+        parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no", cwd=lookup_cwd)
         if "yes" in parent_check.stdout and basename_query:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20")
+            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20", cwd=lookup_cwd)
             if ls_result.exit_code == 0 and ls_result.stdout.strip():
                 lq = basename_query.lower()
                 candidates = [
@@ -846,10 +951,12 @@ class SearchMixin:
             parts = path.split()
         if len(parts) < 2:
             return None
-        existing, missing = [], []
+        existing, missing, unresolved = [], [], []
         for p in parts:
             expanded = self._expand_path(p)
-            (existing if "exists" in self._path_exists_probe(expanded).stdout else missing).append(expanded)
+            probe = self._path_exists_probe(expanded)
+            # With the session directory gone a part that needs it is not "missing": it was never looked up.
+            (unresolved if probe.cwd_error else existing if "exists" in probe.stdout else missing).append(expanded)
         if not existing:
             return None
         if target == "files":
@@ -876,6 +983,9 @@ class SearchMixin:
             note += "; skipped missing: " + ", ".join(missing[:3])
             if len(missing) > 3:
                 note += f" (+{len(missing) - 3} more)"
+        if unresolved:
+            note += ("; not looked up, the session's working directory no longer exists: "
+                     + ", ".join(unresolved[:3]))
         has_results = bool(merged.total_count or merged.matches or merged.files or merged.counts)
         warning_parts = [*_merge_child_warnings(children, has_results), note]
         if not merged.error:
@@ -971,8 +1081,8 @@ class SearchMixin:
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
         unsafe for recursive find. Controller paths never classify remotes."""
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
         if not env_uses_host_filesystem(self.env):
             return False
@@ -1025,16 +1135,17 @@ class SearchMixin:
             return paths
 
         escaped_root = self._escape_shell_arg(root)
+        lookup_cwd = self._lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self._exec(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
-            timeout=10,
+            cwd=lookup_cwd, timeout=10,
         )
         if probe.exit_code != 0:
             return paths
 
         result = self._exec(
             f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
-            timeout=10,
+            cwd=lookup_cwd, timeout=10,
             stdin_data="\n".join(paths),
         )
         ignored = set(result.stdout.splitlines())
@@ -1052,7 +1163,7 @@ class SearchMixin:
             "printf '%s\\n' \"${mtime:-0}\"; "
             "done"
         )
-        result = self._exec(script, timeout=60, stdin_data="\n".join(paths))
+        result = self._exec(script, cwd=self._lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
 
         mtimes = []
         for line in result.stdout.splitlines()[:len(paths)]:
@@ -1081,7 +1192,12 @@ class SearchMixin:
         the matching directory entries so the tool honours its documented
         ls-replacement contract.
         """
-        if fetch_limit <= 0 or not self._has_command("find"):
+        lookup_cwd = self._lookup_cwd()
+        if lookup_cwd and not os.path.isabs(path):
+            return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
+        # A live session keeps the plain lookup; only a deleted directory needs it run from "/".
+        has_find = self._has_command("find", cwd=lookup_cwd) if lookup_cwd else self._has_command("find")
+        if fetch_limit <= 0 or not has_find:
             return [], None
 
         escaped_path = self._escape_shell_arg(path)
@@ -1093,16 +1209,18 @@ class SearchMixin:
             f"! -name '.*' -name {escaped_pattern} -printf '%T@ %p\\n' "
             f"2>/dev/null | sort -rn"
         )
-        result = self._exec(cmd, timeout=30)
+        result = self._exec(cmd, cwd=lookup_cwd, timeout=30)
+        if result.cwd_error:  # find never ran: the wrapper's message is not a list of directories
+            return [], None
         stdout, limit_reason = _search_stdout_and_limit(result)
 
         if not stdout.strip() and not limit_reason:
             # Try without -printf (BSD find compatibility -- macOS)
             cmd_simple = (
                 f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
-                f"! -name '.*' -name {escaped_pattern} 2>/dev/null"
+                f"! -name '.*' -name {escaped_pattern} -print 2>/dev/null"
             )
-            result = self._exec(cmd_simple, timeout=30)
+            result = self._exec(cmd_simple, cwd=lookup_cwd, timeout=30)
             stdout, limit_reason = _search_stdout_and_limit(result)
 
         dirs = []
@@ -1216,8 +1334,8 @@ class SearchMixin:
         if failure is not None:
             return failure
 
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and env_uses_host_filesystem(self.env):
             raw_files = [_msys_to_windows_path(file_path) for file_path in raw_files]
         return SearchResult(
@@ -1315,7 +1433,7 @@ class SearchMixin:
         # when rg already timed out — partial file results must not be presented
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
-        if limit_reason != "search_timeout" and isinstance(path, str) and self._has_command("find"):
+        if limit_reason != "search_timeout" and isinstance(path, str):
             dirs, directory_limit_reason = self._search_directories_with_find(glob_pattern, path, fetch_limit)
             if dirs:
                 existing = set(all_files)
@@ -1416,7 +1534,38 @@ class SearchMixin:
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
         ) if multiline else None
-        return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
+            self._window_long_matches(result, pattern, rg_executable)
+        return result
+
+    def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
+        """A long matched line previewed its first 500 characters, which in a minified bundle or a
+        JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
+        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
+        match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
+        the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
+        around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
+        into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
+        whose window does not come back keep their head preview."""
+        long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
+        if not long_rows:
+            return
+        half = (_PREVIEW_CHARS - 6) // 2
+        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        rg, pat = self._quote_executable(rg_executable), self._escape_shell_arg(pattern, translate_path=False)
+        reads = []
+        for m in long_rows:
+            path, rg_path = self._escape_shell_arg(m.path), self._escape_native_tool_arg(m.path)  # rg is native
+            reads.append(
+                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
+                f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
+        segments, _, _ = self._fenced_read(*reads)
+        for m, out in zip(long_rows, segments or ()):
+            window = _match_window(out, half, span)
+            if window:
+                m.content = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

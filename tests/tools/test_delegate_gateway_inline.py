@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.session_context import set_session_vars
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 LIVE_CONTROL = {"action", "subagent_id", "message"}
 
@@ -51,12 +51,12 @@ def _delegate(agent) -> dict:
 
 
 def test_the_build_scope_picks_the_schema_and_the_agent_keeps_it():
-    import model_tools
+    from tools import schemas as tool_schemas
     from tools.delegate_task_tool import oneshot_delegate_function
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
 
     background = _built(inline=False)
-    registry = next(t["function"] for t in model_tools.get_tool_definitions(
+    registry = next(t["function"] for t in tool_schemas.get_tool_definitions(
         enabled_toolsets=["hermes-cli"], disabled_toolsets=background.disabled_toolsets, quiet_mode=True)
         if t["function"]["name"] == "delegate_task")
     assert _delegate(background) == registry  # byte-identical to main
@@ -77,7 +77,7 @@ def test_a_session_keeps_its_mode_until_a_new_session():
     for background, but the session pin restores the joined schema the model has been seeing, and dispatch
     follows the pin. A new session (no pin) takes the new setting."""
     from tools.delegate_task_tool import session_joins_delegation
-    from tools.mcp_tool_agent import restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import restore_agent_tool_prefix, tool_pin_version
 
     first = _built(inline=True)
     fresh = _built(inline=False)
@@ -103,7 +103,7 @@ def test_a_restored_mode_survives_a_later_tools_refresh(refresh, pinned_inline):
     rebuild from fresh definitions (which reads the agent's frozen decision) keeps it instead of flipping the chat
     mid-conversation to whatever the current config says."""
     from tools.delegate_task_tool import session_joins_delegation
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
+    from agent.tool_snapshot import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
 
     first = _built(inline=pinned_inline)
     fresh = _built(inline=not pinned_inline)

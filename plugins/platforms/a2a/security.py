@@ -10,13 +10,16 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 from agent.proxy_bypass import is_loopback_host
 from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
+from gateway.platforms._shared import loopback_peer_uid
 from gateway.platforms._shared import profile_scoped as _profile_scoped
 from gateway.platforms._shared import secrets_match
 
@@ -104,6 +107,11 @@ class A2ASecurityContext:
     def localhost_only(self) -> bool:
         return not (self.bearer_token or self.peer_tokens or self.unusable_peer_tokens)
 
+    def owner_key(self, identity: str) -> str:
+        """Who owns the tasks and contexts ``identity`` creates: a named-token peer owns its own;
+        shared-token and localhost callers (``ip:<addr>`` identities) form one shared pool ``""``."""
+        return identity if any(identity == name for _token, name in self.peer_tokens) else ""
+
     def resolve_bind_host(self) -> str:
         """Localhost unless a token is configured AND a wider host was asked for."""
         if self.requested_host in {"127.0.0.1", "localhost", "::1"}:
@@ -170,6 +178,23 @@ def browser_post_refusal(headers) -> Optional[str]:
     return None
 
 
+def other_user_refusal(client: Any, server: Any) -> Optional[str]:
+    """Why a no-token connection must be refused as coming from another OS account, or None.
+
+    No-token mode trusts the loopback interface, which every account on the host can reach. On
+    Linux the connection's owner is read from ``/proc/net/tcp*``; only the gateway's own user and
+    root (which already holds that user's authority; WSL's localhost relay and docker-proxy run as
+    root) pass, and an owner that cannot be found is refused. macOS and Windows expose no
+    unprivileged owner lookup, so nothing changes there."""
+    if sys.platform != "linux":
+        return None
+    uid = loopback_peer_uid((client[0], client[1]), (server[0], server[1]))
+    if uid in (os.getuid(), 0):  # windows-footgun: ok — Linux-only branch
+        return None
+    return ("caller runs as another OS user (no A2A token configured); "
+            "configure A2A_BEARER_TOKEN or A2A_PEER_TOKENS to accept it")
+
+
 def localhost_only() -> bool:
     """Fresh-context convenience for callers outside the adapter."""
     return A2ASecurityContext.capture().localhost_only()
@@ -231,7 +256,7 @@ def is_loopback_host_header(host_header: Optional[str], public_url: str = "") ->
         return False
     try:
         parts = urllib.parse.urlsplit("//" + value)
-        parts.port  # raises ValueError on a malformed port
+        _ = parts.port  # raises ValueError on a malformed port
         public_host = (urllib.parse.urlsplit(public_url or "").hostname or "").lower().rstrip(".")
     except ValueError:
         return False

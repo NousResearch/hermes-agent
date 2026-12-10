@@ -30,6 +30,7 @@ _IDLE_TTL_S = 30 * 60
 
 _callback_tls = threading.local()
 
+# Every prompt below raises VaultPromptUnavailable when no one answered it (see the class).
 UnlockPrompt = Callable[[str, str], str]  # (backend_name, display_name) -> master password ("" = cancelled)
 # (origin, site label) -> {"identifier": str, "password": str} or None when the user declines. The
 # surface owns the masked fields; the tool stores the answer in the local vault and fills at once.
@@ -56,6 +57,12 @@ def set_code_prompt_callback(cb: Optional[CodePrompt]) -> None:
 
 def get_code_prompt_callback() -> Optional[CodePrompt]:
     return getattr(_callback_tls, "code", None)
+
+
+class VaultPromptUnavailable(Exception):
+    """Any vault prompt (unlock, save login, one-time code) raises this when nobody answered it: no
+    client attached, a client without the card (an error response), a timeout. An answered decline stays
+    ``""`` / ``None``, so the tool never blames the user for a prompt they never saw or never answered."""
 
 
 def set_save_login_prompt_callback(cb: Optional[SaveLoginPrompt]) -> None:
@@ -249,7 +256,7 @@ def can_prompt_here(prompt: Optional[Callable] = None) -> bool:
     """False in contexts where no human can answer (cron, webhook, api_server, -q). ``prompt`` is the
     callback the caller is about to use (default: the unlock prompt): a chat surface installs only the
     one-time-code prompt, and keying off the unlock prompt would report that nobody can answer."""
-    from tools.approval_context import _no_user_can_answer
+    from approval.context import _no_user_can_answer
     if _no_user_can_answer():
         return False
     return (prompt if prompt is not None else get_unlock_prompt_callback()) is not None

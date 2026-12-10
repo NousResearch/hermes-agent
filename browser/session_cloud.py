@@ -263,7 +263,7 @@ def is_local_backend() -> bool:
     if get_cdp_override_raw() or get_cloud_provider() is not None:
         return False
     # Scope-aware: under multiplexing the routed profile's terminal backend lives in the per-turn scope (#68559).
-    from tools.terminal_scope import terminal_env
+    from terminal_backends.terminal_scope import terminal_env
     return terminal_env("TERMINAL_ENV", "local").strip().lower() in ("local", "")
 
 

@@ -14,7 +14,7 @@ from tests.tools.test_delegate_continue import _parent, _ScriptedModel
 from tests.tools.test_delegate_resumable import _db_rows
 from tests.tools.test_delegate_resumable_pins import _store_path
 from tests.waiting import wait_until
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 def _events(delegation_id):
@@ -200,8 +200,8 @@ def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_wait
     with patch("run_agent.AIAgent", side_effect=_LimitedWhenSlow()):
         out = json.loads(delegate_task(tasks=[{"goal": "write the parser"}, {"goal": "slow: write the tests"}],
                                        background=True, parent_agent=parent))
-        wait_until(lambda: (_ledger(parent, out["delegation_id"]) or ("running",))[0] != "running", what="the unit")
-    first = _events(out["delegation_id"])
+        # The unit's row is written before its event is queued, so wait for the event itself.
+        first = wait_until(lambda: _events(out["delegation_id"]), what="the batch's completion event")
     assert [e.get("task_failure_notice") for e in first] == [None], first  # the batch result only, no early notice
     _deadline(1)
     for _ in range(3):

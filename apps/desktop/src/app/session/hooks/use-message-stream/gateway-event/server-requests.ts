@@ -46,6 +46,7 @@ import { requestScrollToBottom } from '@/store/thread-scroll'
 import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
+import { DEVICE_REQUEST_HANDLERS } from './device-requests'
 import {
   declineIfSessionStopped,
   type Handler,
@@ -829,6 +830,7 @@ const setupBeat: Handler = ctx => {
 
 /** Method → handler. Every `ServerRequestMap` key the desktop answers. */
 export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
+  ...DEVICE_REQUEST_HANDLERS,
   approval,
   clarify,
   'display.install.sudo': displayInstallSudo,

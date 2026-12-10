@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -6,9 +7,15 @@ import type { PresenceSnapshot } from '../../electron/presence'
 
 import { $browserNotificationPermission } from './browser-notification-permission'
 import { $gateway } from './gateway'
-import { $nativeNotifyPrefs, setNativeNotifyEnabled, setNativeNotifyKind } from './native-notifications'
+import {
+  $nativeNotifyPrefs,
+  __resetTrackedDesktopChatSessionsForTests,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from './native-notifications'
 import {
   createPresenceReporter,
+  PRESENCE_REPORT_MS,
   presenceEvidence,
   type PresenceInputs,
   type PresenceReporterDeps,
@@ -19,12 +26,13 @@ import { $sessionStates } from './session-states'
 
 const NOW = Date.UTC(2026, 10, 20, 12)
 
-function fakeChannel(clientActivity = true) {
+function fakeChannel(clientActivity = true, clientActivityConnection = true) {
   const calls: Record<string, unknown>[] = []
 
   return {
     calls,
     clientActivity,
+    clientActivityConnection,
     connectionState: 'open',
     request: vi.fn(async (method: string, params: Record<string, unknown>) => {
       if (method === 'client.activity') {
@@ -169,13 +177,212 @@ describe('createPresenceReporter', () => {
     expect(channel.request).not.toHaveBeenCalled()
   })
 
-  it('reports nothing without a session in view', async () => {
+  it('reports connection-level activity without a session in view when primary channel is usable', async () => {
     const { channel, input, settle } = harness({ view: { sessionId: null } })
 
     input()
     await settle(60_000)
 
-    expect(channel.calls).toEqual([])
+    expect(channel.calls).toEqual([
+      { basis: 'page', can_alert: true, idle_seconds: 0, sessions: [] },
+      { basis: 'page', can_alert: true, idle_seconds: 45, sessions: [] }
+    ])
+  })
+
+  it('reports nothing when no usable channel is present', async () => {
+    const target = new EventTarget()
+    const reporter = createPresenceReporter({
+      canAlert: () => true,
+      focused: () => true,
+      inputTarget: target,
+      view: () => ({ channel: null, kind: 'none' }),
+      visible: () => true
+    })
+
+    target.dispatchEvent(new Event('keydown'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    reporter.stop()
+  })
+
+  it('reports connection-level activity on an unroutable view when backed by the shared primary channel', async () => {
+    const channel = fakeChannel()
+    const system = fakeSystem({ system: true, idleSeconds: 4, locked: false, suspended: false })
+    const target = new EventTarget()
+    let canAlert = true
+
+    const reporter = createPresenceReporter({
+      canAlert: sessionId => {
+        expect(sessionId).toBeNull()
+
+        return canAlert
+      },
+      focused: () => false,
+      inputTarget: target,
+      system,
+      view: () => ({ channel, kind: 'unroutable' }),
+      visible: () => false
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    canAlert = false
+    reporter.refresh()
+    await vi.advanceTimersByTimeAsync(0)
+    reporter.stop()
+
+    expect(channel.calls).toEqual([
+      { basis: 'system', can_alert: true, idle_seconds: 4, sessions: [] },
+      { basis: 'system', can_alert: false, idle_seconds: 4, sessions: [] }
+    ])
+  })
+
+  describe('a session-only backend (client_activity without client_activity_connection)', () => {
+    it('gets no periodic empty claims on Settings or a draft, only the one-time leave withdrawal', async () => {
+      const channel = fakeChannel(true, false)
+      const system = fakeSystem({ system: true, idleSeconds: 1, locked: false, suspended: false })
+      const { reporter, settle, view } = harness({ channel, system })
+
+      await settle()
+      view.sessionId = null
+      reporter.refresh()
+      await settle()
+      const afterLeave = channel.calls.length
+
+      // Repeated ticks on a non-chat view, user still active: nothing more, so input the backend
+      // saw (a submit) is never erased by a frame it would read as a withdrawal.
+      for (let tick = 0; tick < 5; tick += 1) {
+        reporter.refresh()
+        await settle(PRESENCE_REPORT_MS)
+      }
+
+      reporter.stop()
+
+      expect(channel.calls.slice(0, afterLeave)).toEqual([
+        { basis: 'system', can_alert: true, idle_seconds: 1, sessions: ['s1'] },
+        expect.objectContaining({ can_alert: false, sessions: [] })
+      ])
+      expect(channel.calls).toHaveLength(afterLeave)
+      expect(channel.calls.filter(call => call.can_alert === true && (call.sessions as string[]).length === 0)).toEqual([])
+    })
+
+    it('never sends an empty claim on a shared-primary unroutable view', async () => {
+      const channel = fakeChannel(true, false)
+      const system = fakeSystem({ system: true, idleSeconds: 4, locked: false, suspended: false })
+
+      const reporter = createPresenceReporter({
+        canAlert: () => true,
+        focused: () => true,
+        inputTarget: new EventTarget(),
+        system,
+        view: () => ({ channel, kind: 'unroutable' }),
+        visible: () => true
+      })
+
+      await vi.advanceTimersByTimeAsync(PRESENCE_REPORT_MS * 3)
+      reporter.stop()
+
+      expect(channel.calls).toEqual([])
+    })
+
+    it('still gets named claims and away on lock', async () => {
+      const channel = fakeChannel(true, false)
+      const system = fakeSystem({ system: true, idleSeconds: 2, locked: false, suspended: false })
+      const { reporter, settle } = harness({ channel, system })
+
+      await settle()
+      system.push({ locked: true })
+      await settle()
+      reporter.stop()
+
+      expect(channel.calls).toEqual([
+        { basis: 'system', can_alert: true, idle_seconds: 2, sessions: ['s1'] },
+        expect.objectContaining({ away: true, sessions: [] })
+      ])
+    })
+
+    it('away on lock still reaches it from a non-chat view', async () => {
+      const channel = fakeChannel(true, false)
+      const system = fakeSystem({ system: true, idleSeconds: 2, locked: false, suspended: false })
+      const { reporter, settle } = harness({ channel, system, view: { sessionId: null } })
+
+      await settle()
+      system.push({ locked: true })
+      await settle()
+      reporter.stop()
+
+      expect(channel.calls).toEqual([expect.objectContaining({ away: true, sessions: [] })])
+    })
+  })
+
+  it('stops connection-level claims when the connection reopens on a session-only backend', async () => {
+    const channel = { ...fakeChannel(true, true) }
+    const system = fakeSystem({ system: true, idleSeconds: 1, locked: false, suspended: false })
+    const { reporter, settle } = harness({ channel, system, view: { sessionId: null } })
+
+    await settle()
+    expect(channel.calls).toEqual([{ basis: 'system', can_alert: true, idle_seconds: 1, sessions: [] }])
+
+    // Reconnected to an older backend: the shared channel resets the flag for the new connection.
+    channel.clientActivityConnection = false
+    reporter.reconnected()
+
+    for (let tick = 0; tick < 4; tick += 1) {
+      reporter.refresh()
+      await settle(PRESENCE_REPORT_MS)
+    }
+
+    reporter.stop()
+
+    expect(channel.calls.filter(call => call.can_alert === true)).toHaveLength(1)
+  })
+
+  it('sends away on both told channel and primary channel when locked', async () => {
+    const primary = fakeChannel()
+    const remote = fakeChannel()
+    const system = fakeSystem({ system: true, idleSeconds: 2, locked: false, suspended: false })
+    const target = new EventTarget()
+
+    const reporter = createPresenceReporter({
+      canAlert: () => true,
+      focused: () => true,
+      inputTarget: target,
+      primaryChannel: () => primary,
+      system,
+      view: () => ({ channel: remote, kind: 'session', sessionId: 's1' }),
+      visible: () => true
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+    system.push({ locked: true })
+    await vi.advanceTimersByTimeAsync(0)
+    reporter.stop()
+
+    expect(remote.calls).toEqual([
+      { basis: 'system', can_alert: true, idle_seconds: 2, sessions: ['s1'] },
+      expect.objectContaining({ away: true, basis: 'system', sessions: [] })
+    ])
+    expect(primary.calls).toEqual([expect.objectContaining({ away: true, basis: 'system', sessions: [] })])
+  })
+
+  it('stops sending active claims when idle on a non-chat view, and withdraws if can_alert flips false', async () => {
+    const system = fakeSystem({ system: true, idleSeconds: 5, locked: false, suspended: false })
+    const { channel, settle, view } = harness({ system, view: { sessionId: null } })
+
+    await settle()
+    expect(channel.calls).toEqual([{ basis: 'system', can_alert: true, idle_seconds: 5, sessions: [] }])
+
+    // Idle >= 60s with can_alert unchanged: no extra calls (lets gateway timer expire naturally).
+    system.push({ idleSeconds: 90 })
+    await settle(60_000)
+    expect(channel.calls).toHaveLength(1)
+
+    // While idle, can_alert turns false: withdraws explicitly with can_alert: false.
+    view.canAlert = false
+    system.push({ idleSeconds: 160 })
+    await settle()
+    expect(channel.calls).toEqual([
+      { basis: 'system', can_alert: true, idle_seconds: 5, sessions: [] },
+      { basis: 'system', can_alert: false, idle_seconds: 160, sessions: [] }
+    ])
   })
 
   it('page tier ignores input while the document is hidden', async () => {
@@ -499,6 +706,7 @@ describe('can_alert from this window', () => {
     $sessionStates.set({})
     setNativeNotifyEnabled(true)
     setNativeNotifyKind('turnDone', true)
+    __resetTrackedDesktopChatSessionsForTests()
   })
 
   it.each(cases)('%s, focused %s, turn-done %s, permission %s -> %s', async (host, focused, turnDone, permission, expected) => {
@@ -532,4 +740,33 @@ describe('can_alert from this window', () => {
 
     expect(channel.calls).toEqual([{ basis: 'page', can_alert: expected, idle_seconds: 0, sessions: ['s1'] }])
   })
+
+  it.each(cases)(
+    'non-chat view (Settings): %s, focused %s, turn-done %s, permission %s -> %s',
+    async (host, focused, turnDone, permission, expected) => {
+      if (host === 'webapp') {
+        document.documentElement.dataset.hermesDesktopHost = 'browser'
+        vi.stubGlobal('isSecureContext', true)
+        vi.stubGlobal('Notification', { permission })
+      }
+
+      vi.spyOn(document, 'hasFocus').mockReturnValue(focused)
+      setNativeNotifyKind('turnDone', turnDone)
+      $browserNotificationPermission.set(permission)
+
+      const channel = fakeChannel()
+      $gateway.set(channel as never)
+      window.location.hash = '#/settings/notifications'
+      const supported = Promise.resolve(true)
+      window.hermesDesktop = { notify: vi.fn(async () => true), notifySupported: () => supported } as never
+      const stop = startPresenceReporter()
+      await supported
+
+      document.dispatchEvent(new Event('pointerdown'))
+      await vi.advanceTimersByTimeAsync(0)
+      stop()
+
+      expect(channel.calls).toEqual([{ basis: 'page', can_alert: expected, idle_seconds: 0, sessions: [] }])
+    }
+  )
 })

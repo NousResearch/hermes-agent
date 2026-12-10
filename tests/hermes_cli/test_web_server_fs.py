@@ -913,6 +913,41 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     assert (saved.status_code, saved.content) == (200, pasted)
     assert not_host_owned.status_code == 404
 
+    # Gateway media caches beside the image cache are host-owned too (#166883).
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "clip.bin").write_bytes(pasted)
+        saved = client.get("/api/fs/download", params={"path": str(cache / "clip.bin")})
+        assert (saved.status_code, saved.content) == (200, pasted), name
+
+
+@pytest.mark.require_symlinks
+def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, monkeypatch):
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    upload = client.post(
+        "/api/chat/image-upload",
+        json={"data_url": "data:image/png;base64,iVBORw0KGgo=", "filename": "paste.png"},
+    )
+    host_path = Path(upload.json()["path"])
+    elsewhere = host_path.parent.parent / "elsewhere.png"
+    elsewhere.write_bytes(b"secret")
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "link.bin").symlink_to(elsewhere)
+        assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
+
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
     """A paste in the host image cache is read on this host before anything dials the SSH machine,
@@ -954,7 +989,7 @@ def test_a_down_ssh_host_is_unavailable_on_workspace_file_routes(client, monkeyp
     image route and download already give, and the log names the refusal. Once the host answers,
     the next request dials again, and a folder that is not there or a file the SSH user cannot read
     keeps its own answer instead of that 503."""
-    from tools.environments.base import EnvironmentConnectionError
+    from terminal_backends.environment import EnvironmentConnectionError
 
     class SshHost:
         """The SSH machine: refuses the dial while ``down``; once up, it has no /srv/missing and
@@ -1232,7 +1267,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     target = tmp_path / "isolated report.txt"
     target.write_text("isolated output", encoding="utf-8")
 
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
 
     def translate(path, session_key="", workspace_key="", *, quiet=False, workspace_cwd=""):
         if path == Path("/workspace/isolated report.txt") and get_terminal_scope() is not None:
@@ -1242,7 +1277,7 @@ def test_fs_reads_translate_after_binding_profile_terminal_scope(client, tmp_pat
     monkeypatch.setattr(
         "gateway.platforms.base._translate_docker_container_media_path", translate,
     )
-    monkeypatch.setattr("tools.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
+    monkeypatch.setattr("terminal_backends.terminal_scope.build_profile_terminal_scope", _no_scope_builder)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
 
     response = client.get("/api/fs/read-text", params={"path": "/workspace/isolated report.txt"})
@@ -1299,7 +1334,7 @@ def test_fs_download_maps_root_home_to_persistent_sandbox(client, monkeypatch, t
 
 
 def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
     from tools.terminal_tool import workspace_key_for
 
     name = sanitize_task_id_for_path(f"default:ws:{workspace_key_for(str(cwd))}")
@@ -1533,7 +1568,7 @@ def test_fs_download_profile_uses_that_profiles_sandbox(client, monkeypatch, tmp
     monkeypatch.delenv("TERMINAL_SANDBOX_DIR", raising=False)
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
-    from tools.environments.path_utils import sanitize_task_id_for_path
+    from terminal_backends.path_utils import sanitize_task_id_for_path
 
     (default_home / "sandboxes/docker/default/home").mkdir(parents=True)
     (default_home / "sandboxes/docker/default/home/f.txt").write_bytes(b"DEFAULT")

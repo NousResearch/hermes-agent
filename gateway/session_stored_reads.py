@@ -138,9 +138,9 @@ def _decode_cursor(cursor, binding):
 def _lineage_window(store, target, latest, after, count, lineage):
     """A rotated lineage: the one display dedupe over every segment (``messages.display_generations``, as a
     resume shows it), keyed by first durable id. The page starts next to the row the cursor names,
-    wherever a compaction since moved it. The last part is the rows before the window."""
+    wherever a compaction since moved it. The last part is the row ids before the window. Only the window's
+    ``PagedMessage``s are converted back with ``as_openai_message``."""
     generations = store.messages.display_generations(target, lineage)
-    rows = [paged.message.as_openai_message() for paged in generations]
     keys = [(int(paged.durable_id),) * 2 for paged in generations]
     durable = [key[1] for key in keys]
     exact = None if after is None else next((index for index, key in enumerate(durable) if key == after[1]), None)
@@ -152,11 +152,21 @@ def _lineage_window(store, target, latest, after, count, lineage):
             (index for index, key in enumerate(durable) if key >= after[1]), len(keys))
         start = max(0, end - count)
         window = keys[start:end]
-        return rows[start:end], window, start > 0, window[0] if window else None, rows[:start]
+        return _messages(generations[start:end]), window, start > 0, window[0] if window else None, _row_ids(generations[:start])
     start = 0 if after is None else exact + 1 if exact is not None else next(
         (index for index, key in enumerate(durable) if key > after[1]), len(keys))
     window = keys[start:start + count]
-    return rows[start:start + count], window, start + count < len(rows), window[-1] if window else None, rows[:start]
+    return (_messages(generations[start:start + count]), window, start + count < len(keys),
+            window[-1] if window else None, _row_ids(generations[:start]))
+
+
+def _messages(generations):
+    return [paged.message.as_openai_message() for paged in generations]
+
+
+def _row_ids(generations):
+    """The ``_row_id`` each message's dict would carry (``as_openai_message`` writes it only when set)."""
+    return [int(paged.message.row_id) for paged in generations if paged.message.row_id]
 
 
 def _segment_window(store, segment, latest, after, count):
@@ -216,8 +226,7 @@ def _window(store, target, latest, after, count, lineage, whole=None):
     if whole is None:
         whole = _whole_lineage(store, target, lineage)
     if whole:
-        *window, prior = _lineage_window(store, target, latest, after, count, lineage)
-        ids = [row['_row_id'] for row in prior if type(row.get('_row_id')) is int]
+        *window, ids = _lineage_window(store, target, latest, after, count, lineage)
         return (*window, lineage, lambda candidates: shown_occurrences(
             message for messages in handoff_rows(store, ids, lineage).values() for message in messages))
     *window, start = _segment_window(store, target, latest, after, count)

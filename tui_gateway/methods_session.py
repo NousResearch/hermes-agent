@@ -7,6 +7,9 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .resume import child_history as _resume_child_history
+from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_history as _resume_read_history
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -310,7 +313,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     now = time.time()
     with _sessions_lock:
         _sessions[sid] = {
-            "agent": None, "agent_error": None, "agent_ready": threading.Event(), "attached_images": [],
+            "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
             "close_on_disconnect": _flag(params, "close_on_disconnect"),
             "active_session_lease": None,  # claimed lazily on the first turn (_ensure_active_session_slot)
             "cols": int(params.get("cols", 80)), "created_at": now, "edit_snapshots": {},
@@ -415,7 +418,7 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
     lineages resolve to the live tip (``resolved_id``)."""
     row = _row_of(persistence.sessions.get_by_title(title_lookup))
     if row and row.get("archived"):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
         # A Bot Chat archived by the ws-orphan reaper / agent_close is an accident (the desktop would mint
         # replacements forever): resurrect recoverable reasons only. Re-fetch by ID — title is not UNIQUE.
         if title_lookup == BOT_CHAT_TITLE and _unarchive_recoverable(persistence, row["id"]):
@@ -557,9 +560,10 @@ class _Resume:
         return None if live is None else _resume_reuse_live(self, *live)
 
     def restore(self):
-        """``(sanitized model history, display history, raw history)`` for a cold/eager resume."""
-        raw, display = self.read_history()
-        return canonicalize_replay_history(raw), display, raw
+        """``(sanitized model history, display history, raw history, ancestor display prefix)`` for a
+        cold/eager resume, read as one retryable unit."""
+        raw, display, prefix = self.read_history()
+        return canonicalize_replay_history(raw), display, raw, prefix
 
     def info(self, cwd: str, overrides: dict) -> dict:
         return _lazy_resume_info(cwd, model=(overrides.get("model_override") or {}).get("model") or "",
@@ -567,9 +571,7 @@ class _Resume:
 
     def child_history(self, repair: bool) -> list:
         """The child's OWN conversation (no ancestors), row ids included."""
-        from persistence.conversation.messages import ConversationRequest
-        return [m.as_openai_message() for m in self.persistence.messages.read_conversation(
-            self.target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
+        return _resume_child_history(self.persistence, self.target, repair=repair)
 
     def messages(self, display: list) -> list:
         return [] if self.omit_messages else _history_to_messages(
@@ -577,7 +579,8 @@ class _Resume:
 
     def read_history(self) -> tuple:
         """One lineage SELECT, two projections: model-fed copy alternation-repaired (healed once
-        here instead of every turn's pre-request repair), display copy verbatim.
+        here instead of every turn's pre-request repair), display copy verbatim; then the ancestor
+        display prefix, all inside one retry.
 
         Read-only mount: an ended row stays ended — resume must not clear ``ended_at``/``end_reason``
         with no new activity, or the DB-derived liveness paints a finalized session live the moment
@@ -586,16 +589,7 @@ class _Resume:
         necessary also discarded the busy-queue, so retire never-drained accept rows (#125577)
         here — with #128508 the reopen no longer runs on this path and the marked row would stay
         active and visible until the next send."""
-        self.persistence.sessions.retire_undrained_queue_rows(self.target)
-        if self.omit_messages:
-            return self.child_history(repair=True), []
-        resume = self.persistence.messages.read_resume_conversations(self.target)
-        return [m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display]
-
-    def display_prefix(self) -> list:
-        """Ancestor display rows (model-fed history drops a dangling tool-call tail — display keeps it)."""
-        return [] if self.omit_messages else [
-            m.as_openai_message() for m in self.persistence.lineage.ancestor_display_prefix(self.target)]
+        return _resume_read_history(self.persistence, self.target, omit_messages=self.omit_messages)
 
 
 def _find_live_unpersisted(needle: str, home) -> str:
@@ -727,7 +721,7 @@ def _resume_follow_tip(ctx: _Resume) -> None:
         return
     tip = ctx.target
     with contextlib.suppress(Exception):
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
         if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
             tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
         else:
@@ -816,9 +810,11 @@ def _resume_lazy(ctx: _Resume) -> dict:
         # Read-only mount (#85303): an ended row stays ended; the first real turn reopens it.
         # But a restart discarded the busy-queue — retire never-drained accept rows (#125577)
         # or the marked row stays active and visible until the next send.
-        ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
-        # repair_alternation heals a durable ``user;user`` once here.
-        history = ctx.child_history(repair=True)
+        def read():
+            ctx.persistence.sessions.retire_undrained_queue_rows(ctx.target)
+            # repair_alternation heals a durable ``user;user`` once here.
+            return ctx.child_history(repair=True)
+        history = _resume_read_with_retry(read)
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_history(history))
@@ -864,12 +860,12 @@ def _resume_cold(ctx: _Resume) -> dict:
     prompt beats it. Unlike lazy, restores full ancestor history + persisted runtime identity."""
     sid, source, cwd = ctx.mint()
     try:
-        history, display_history, raw_history = ctx.restore()
+        history, display_history, raw_history, display_prefix = ctx.restore()
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
     with _profile_build_scope(ctx.profile_home):
         overrides = _stored_session_runtime_overrides(ctx.found)
-    record = ctx.record(source, cwd, history, overrides, display_history_prefix=ctx.display_prefix(),
+    record = ctx.record(source, cwd, history, overrides, display_history_prefix=display_prefix,
                         todo_state=_todo_state_from_history(history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
@@ -885,8 +881,7 @@ def _resume_eager(ctx: _Resume) -> dict:
     sid, source, _cwd = ctx.mint()
     with _profile_build_scope(ctx.profile_home):
         try:
-            history, display_history, raw_history = ctx.restore()
-            display_history_prefix = ctx.display_prefix()
+            history, display_history, raw_history, display_history_prefix = ctx.restore()
             # Profile db so turns persist to the right state.db; stored runtime identity so switching chats does
             # not inherit another chat's global model.
             stored_runtime_overrides = _stored_session_runtime_overrides(ctx.found)
@@ -965,7 +960,7 @@ def _(rid, params: dict) -> dict:
         if live is not None:
             return _resume_reuse_live(ctx, *live)
         from persistence.conversation.sessions import session_yolo_enabled
-        from tools.approval_yolo import restore_session_yolo  # a fresh backend starts with an empty set
+        from approval.yolo import restore_session_yolo  # a fresh backend starts with an empty set
         restore_session_yolo(ctx.target, session_yolo_enabled((ctx.found or {}).get("model_config")))
         if ctx.lazy:
             return _resume_lazy(ctx)
@@ -1883,26 +1878,18 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @_session_method("session.history")
 def _(rid, params: dict, session: dict) -> dict:
-    history = list(session.get("history", []))
-    # Address the session the live agent writes to, not session_key: a compression rotation moves the
-    # tip mid-session, and include_ancestors walks parent pointers, so a stale parent materializes
-    # root..parent and NEVER the continuation — a reconnect in that window renders a transcript missing
-    # every turn since the rotation (#123545).
-    row_session = _submit_row_target_key(session)
+    history, row_session, fork_after_row_id = list(session.get("history", [])), _submit_row_target_key(session), None
     if row_session:
         from persistence.conversation.messages import ConversationRequest
         with _session_db(session) as db, _persistence_for(db) as persistence:
             if persistence is not None:
-                # include_row_ids: the durable row id is how clients address a persisted turn (reactions,
-                # truncation targets); _history_to_messages forwards it.
                 with contextlib.suppress(Exception):
-                    # The projection in _history_to_messages only forwards row_id when the row carries a
-                    # stamp, so an unstamped read here silently strips the one durable address clients can
-                    # use. See #87059.
                     history = [m.as_openai_message() for m in persistence.messages.read_conversation(
                         row_session, ConversationRequest(include_lineage=True, include_row_ids=True))]
-    return _ok(rid, {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))})
-
+                with contextlib.suppress(Exception):
+                    fork_after_row_id = (rec := persistence.sessions.get(row_session)) and rec.fork_after_row_id
+    payload = {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))}
+    return _ok(rid, {**payload, **({"fork_after_row_id": fork_after_row_id} if fork_after_row_id is not None else {})})
 
 @_session_method("session.undo", live=True)
 def _(rid, params: dict, session: dict) -> dict:

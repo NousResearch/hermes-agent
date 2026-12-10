@@ -689,9 +689,9 @@ def _run_turn_with_fork(monkeypatch, *, attempts=None, fork_replies=None, **fork
     client.chat.completions.create.side_effect = lambda **kw: (requests.append(kw), replies.pop(0))[1]
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **k: None)
     with (
-        patch("model_tools.get_tool_definitions",
+        patch("tools.schemas.get_tool_definitions",
               return_value=[_tool("cw_offer"), _tool("cw_other"), _tool("delegate_task")]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=client),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):

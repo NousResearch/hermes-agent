@@ -94,7 +94,7 @@ def replay_one(repo: Path, measurer: Measurer, base: str, head: str) -> list[dic
         return []
     measurer.ctx.known_env = gitio.known_env_names(repo, base)
     measurer.ctx.first_party = gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head)
-    base_m = measurer.measure(base, base_paths)
+    base_m = measurer.measure_base(base, base_paths)
     head_m = measurer.measure(head, head_paths)
     findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)

@@ -213,7 +213,7 @@ def test_clt_stub_never_spawns_web_boot_and_auxiliary_git_callers(tmp_path, monk
         web_git,
     )
     from hermes_cli.web_routers import files as web_files
-    from tools import working_diff
+    from hermes_cli import working_diff
 
     repo = tmp_path / "workspace"
     (repo / ".git").mkdir(parents=True)

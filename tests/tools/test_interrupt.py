@@ -243,7 +243,7 @@ class TestSIGKILLEscalation:
     def test_sigterm_trap_killed_within_2s(self, tmp_path):
         """A process that traps SIGTERM should be SIGKILL'd after 1s grace."""
         from tools.context import set_interrupt
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
 
         set_interrupt(False)
         env = LocalEnvironment(cwd=str(tmp_path), timeout=30)

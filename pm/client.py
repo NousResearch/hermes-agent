@@ -340,20 +340,36 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
             f"{list(extras)}: this process is not running from the install's dependency environment "
             f"({sys.prefix}); only an explicit install may change what later processes boot into",
         )
-    if isinstance(plugins, Selection) and "expected_config" not in plugins.data:
-        from pm.filesystem import file_digest
-        plugins = Selection({**plugins.data,
-                             "expected_config": file_digest(Path(plugins.data["home"]) / "config.yaml") or "missing"})  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
+    pinned_notices: list[str] = []
+    notice_home: Path | None = None
+    if isinstance(plugins, Selection):
+        data = dict(plugins.data)
+        config_path = Path(data["home"]) / "config.yaml"
+        if "expected_config" not in data:
+            from pm.filesystem import file_digest
+            data["expected_config"] = file_digest(config_path) or "missing"  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
+        if data["expected_config"] == "missing" and "created_config" not in data:
+            notice_home = Path(data["home"])
+            created_config: dict = {}
+            from hermes_cli.config_version_stamp import stamp_new_config
+            stamp_new_config(notice_home, created_config, pinned_out=pinned_notices)
+            data["created_config"] = created_config
+        plugins = Selection(data)
     foreign = project_root is not None and Path(project_root).resolve() != paths.repo_root().resolve()
     if is_runtime() and not foreign:
         from pm.install import sync_venv as direct
-        return direct(extras, explicit=explicit, plugins=plugins, repair=repair,
-                      evict_incompatible_plugins=evict_incompatible_plugins, automatic=automatic, carried=carried)
-    _request("sync_venv", {"extras": extras, "explicit": explicit, "repair": repair,
-                          "plugins": plugin_inputs.encode(plugins),
-                          "evict_incompatible_plugins": evict_incompatible_plugins, "automatic": automatic,
-                          "carried": carried},
-             project_root=project_root)
+        direct(extras, explicit=explicit, plugins=plugins, repair=repair,
+               evict_incompatible_plugins=evict_incompatible_plugins, automatic=automatic, carried=carried)
+    else:
+        _request("sync_venv", {"extras": extras, "explicit": explicit, "repair": repair,
+                               "plugins": plugin_inputs.encode(plugins),
+                               "evict_incompatible_plugins": evict_incompatible_plugins, "automatic": automatic,
+                               "carried": carried},
+                 project_root=project_root)
+    if pinned_notices and notice_home is not None:
+        from hermes_cli.left_core_migration import defer_startup_notice
+        for note in pinned_notices:
+            defer_startup_notice(note, home=notice_home)
 
 
 def ensure_tools_for_sync() -> None:
@@ -453,13 +469,17 @@ def ensure_environment(
 
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
-    root: Path | None = None, explicit: bool = False, timeout: int = 1800,
+    root: Path | None = None, env: Mapping[str, str] | None = None,
+    explicit: bool = False, timeout: int = 1800,
 ) -> Path:
     """Select an isolated environment of the project's locked dependencies."""
-    return Path(_python_operation("ensure_project_environment", {
+    arguments = {
         "name": name, "project": Path(project), "extras": list(extras), "groups": list(groups),
         "root": root, "explicit": explicit, "timeout": timeout,
-    }))
+    }
+    if env is not None:
+        arguments["env"] = dict(env)
+    return Path(_python_operation("ensure_project_environment", arguments))
 
 
 def ensure_python_tool(

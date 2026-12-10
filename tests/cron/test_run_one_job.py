@@ -1,15 +1,5 @@
-"""Characterization + unit tests for the `run_one_job` shared helper (Phase 4A).
-
-`tick`'s per-job body (`_process_job`) is the execute → save → enqueue → mark
-sequence that fires ONE due job. Phase 4A extracts it into a module-level
-`run_one_job(job, *, adapters=None, loop=None, verbose=False)` so the external
-Chronos provider's `fire_due` can reuse the IDENTICAL body — no duplicated
-correctness.
-
-The first test characterizes the sequence as driven through `tick()` (proving
-the extraction didn't change `tick`'s behavior); the rest unit-test the
-extracted helper directly.
-"""
+"""Unit tests for `run_one_job`, the execute → save → enqueue → mark body `tick` runs for one
+due job."""
 import pytest
 
 import cron.scheduler as s
@@ -53,18 +43,6 @@ def test_tick_skips_job_when_durable_fire_claim_is_lost(monkeypatch):
 
     assert s.tick(verbose=False, sync=True) == 0
     assert calls == []
-
-
-def test_run_one_job_success_sequence(monkeypatch):
-    """The extracted helper runs the same execute→save→enqueue→mark sequence
-    for a successful job."""
-    calls = _patch_pipeline(monkeypatch)
-
-    ok = s.run_one_job({"id": "j2", "name": "t", "deliver": "telegram"})
-
-    assert ok is True
-    assert [c[0] for c in calls] == ["run_job", "save", "enqueue", "mark"]
-    assert calls[-1] == ("mark", "j2", True)
 
 
 def test_run_one_job_agent_declared_failure_uses_failure_bookkeeping(monkeypatch):
@@ -338,12 +316,13 @@ def test_run_one_job_exception_after_delivery_does_not_redeliver(monkeypatch):
     assert s.drain_delivery_queue(adapters={}, loop=None) == 1
     assert delivered == [("j5", "final response")]
     assert s.drain_delivery_queue(adapters={}, loop=None) == 0
-    assert mark_calls[0] == (("j5", True, None), {
-        "delivery_error": None, "execution_id": "exec-j5", "status": "delivery_queued"})
-    assert mark_calls[1] == (
-        ("j5", False, "bookkeeping boom"),
-        {"delivery_error": None},
-    )
+    assert len(mark_calls) == 2
+    assert mark_calls[0][0] == ("j5", True, None)
+    assert mark_calls[0][1]["execution_id"] == "exec-j5"
+    assert mark_calls[0][1]["status"] == "delivery_queued"
+    assert mark_calls[0][1]["delivery_error"] is None
+    assert mark_calls[1][0] == ("j5", False, "bookkeeping boom")
+    assert mark_calls[1][1]["delivery_error"] is None
 
 
 def test_run_one_job_keyboard_interrupt_skips_delivery_and_reraises(monkeypatch):

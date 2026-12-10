@@ -16,7 +16,7 @@ from tui_gateway.session_lifecycle import _session_turn_admission
 def test_refused_notification_retains_result_without_spending_attempts(tmp_path, kind):
     from tests.gateway.test_completion_admission import pending
     from agent.subagents import background as delegation
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
 
     event = pending('owned', 'refused-notification') if kind == 'async_delegation' else {
         'type': 'completion', 'session_id': 'owned-process', 'session_key': 'owned'}

@@ -6,7 +6,7 @@ session (top page + auto-attached OOPIF / worker targets), pending dialogs + fra
 tree exposed via a thread-safe snapshot. Not in the tool schema — output reaches the
 agent via ``browser_dialog``. Dialog capture and frame tracking
 are mixins (``browser_supervisor_dialogs`` / ``browser_supervisor_frames``).
-Design spec: ``website/docs/developer-guide/browser-supervisor.md``.
+Design spec: ``apps/docs/content/en/developer-guide/browser-supervisor.md``.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ def _redact_cdp_error_text(exc: object) -> str:
     messages, so every egress point turning one into log/re-raise text MUST route through
     here; falls back to a fixed sentinel if redaction itself raises (err toward masking)."""
     try:
-        from agent.redact import redact_cdp_url
+        from agent.redaction.cdp_path import redact_cdp_url
 
         return redact_cdp_url(str(exc))
     except Exception:
@@ -359,16 +359,20 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         with self._state_lock:
             self._driven_target_id = target_id
 
-    def focus_page(self, origin: str, *, accept: Optional[str] = None, timeout: float = 10.0) -> dict[str, Any]:
+    def focus_page(self, origin: str | tuple[str, ...], *, accept: Optional[str] = None,
+                   timeout: float = 10.0) -> dict[str, Any]:
         """Re-attach the supervisor's page session to an open page target on ``origin``
-        (``scheme://host[:port]``). The initial attach picks the FIRST page target, but tools
-        that open their own tabs (browser_exec) put the login form somewhere else. With
-        ``accept`` (a JS expression) the first same-origin tab where it evaluates truthy wins,
-        so a login and a checkout tab on one site resolve to the right one. When the tab browser_exec
-        drives (``set_driven_target``) is on ``origin`` it is the only candidate, probe or not: on a shared
-        CDP browser the first same-origin tab can be another session's or a stale one. Returns
+        (``scheme://host[:port]``, or a tuple of them for an item saved for several sites). The
+        initial attach picks the FIRST page target, but tools that open their own tabs (browser_exec)
+        put the login form somewhere else. With ``accept`` (a JS expression) the first matching tab
+        where it evaluates truthy wins, so a login and a checkout tab on one site resolve to the right
+        one. When the tab browser_exec drives (``set_driven_target``) is on one of the origins it is the
+        only candidate, probe or not: on a shared CDP browser another matching tab can be another
+        session's or a stale one, and that holds across all the origins at once (a tab on the first
+        saved site never outranks the driven tab on the second). Returns
         ``{"ok": True, "url", "session_id"}`` (the session it attached, for the caller to pin) or
         ``{"ok": False, "error"}``; on failure the previous session stays."""
+        wanted = (origin,) if isinstance(origin, str) else tuple(origin)
         loop = self._loop
         if loop is None or not loop.is_running():
             return _fail("supervisor loop is not running")
@@ -389,7 +393,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 try:
                     # origin="" = any http(s) page (used to FIND the login tab before its origin is known)
                     if t.get("type") == "page" and url.startswith(("http://", "https://")) \
-                            and (not origin or normalize_origin(url) == origin):
+                            and ("" in wanted or normalize_origin(url) in wanted):
                         candidates.append((t["targetId"], url))
                 except Exception:
                     continue
@@ -411,7 +415,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 with self._state_lock:
                     self._page_session_id = sid
                 return {"ok": True, "url": url, "session_id": sid}
-            return _fail(f"no open page on {origin or 'any site'}" + (" with the expected form" if accept and candidates else ""))
+            return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
         try:
             return _schedule(_focus(), loop, timeout=timeout + 1)

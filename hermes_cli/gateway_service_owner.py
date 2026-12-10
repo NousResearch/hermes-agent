@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
+# Top-level: the update's post-swap gateway resume must not import from the replaced tree.
+from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
+
 
 def pinned_home(definition_path: Path) -> str | None:
     """``HERMES_HOME`` pinned by the systemd unit or launchd plist at *definition_path*, or None."""
@@ -186,6 +189,13 @@ def temp_home_in_service_definition(definition: str) -> str | None:
         if any(resolved == root or root in resolved.parents for root in temp_roots):
             return raw.strip()
     return None
+
+
+def refuse_service_write(definition: str, kind: str, *, system: bool = False, run_as_user: str | None = None) -> bool:
+    """Every writer's last gate before it publishes a launcher and writes *definition*: refuse a temp
+    HERMES_HOME, or a launcher that would exit at start (the installed definition is kept)."""
+    return (refuse_temp_home_service_write(definition, kind)
+            or refuse_unbootable_launcher_write(definition, kind, system=system, run_as_user=run_as_user))
 
 
 def refuse_temp_home_service_write(definition: str, kind: str) -> bool:

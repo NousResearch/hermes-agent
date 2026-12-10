@@ -69,6 +69,15 @@ hermes gateway
 
 Home Assistant will appear as a connected platform alongside any other messaging platforms (Telegram, Discord, etc.).
 
+## Community Add-on and Assist Integration
+
+The setup above configures the official `homeassistant` plugin from the plugin catalog (gateway platform and tools) for an existing Hermes installation. To host Hermes on Home Assistant OS or use it with Assist, you can also use these community-maintained projects:
+
+- **[Hermes Agent Home Assistant add-on](https://github.com/WolframRavenwolf/hermes-ha-addon)** - packages Hermes Agent as a Home Assistant add-on/app with sidebar access, persistent storage, dashboard, web terminal, and optional OpenAI-compatible API server.
+- **[Hermes Agent Home Assistant integration](https://github.com/WolframRavenwolf/hermes-ha-integration)** - adds Hermes Agent as a conversation agent for Assist, supporting voice assistants and the conversation panel. It can connect to either the add-on or a standalone Hermes instance. In both cases, enable the OpenAI-compatible API server and configure the integration with its API key.
+
+Use the official `homeassistant` plugin documented on this page when Hermes should observe or control Home Assistant devices directly. Use the add-on when Home Assistant should host Hermes. Use the custom integration when Home Assistant Assist should use Hermes as its conversation backend.
+
 ## Available Tools
 
 The plugin registers four tools for smart home control in the `homeassistant` toolset:

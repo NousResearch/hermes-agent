@@ -220,6 +220,10 @@ describe('elements tied to a password field by markup', () => {
     ],
     ['output[for]', '<input id="pw" type="password" /><output id="target" for="no pw" tabindex="0">@</output>'],
     [
+      'an output wrapping a hint',
+      '<output id="target" tabindex="0"><span id="hint">@</span></output><input id="pw" type="password" aria-describedby="hint" />'
+    ],
+    [
       'a legend',
       '<fieldset><legend><button id="target" type="button">@</button></legend><fieldset><input id="pw" type="password" /></fieldset></fieldset>'
     ]

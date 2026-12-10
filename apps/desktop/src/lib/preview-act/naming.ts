@@ -232,8 +232,11 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return control.value ? 'filled' : ''
     }
 
-    // An `<output for>` shows as its own value what its field holds.
-    if (typeof control.value === 'string' && control.value && !secrets.repeats(tied(el), control.value)) {
+    // An `<output for>` shows as its own value what its field holds, and an
+    // output's value is the text of everything inside it, a hint included.
+    const inner = el.tagName.toLowerCase() === 'output'
+
+    if (typeof control.value === 'string' && control.value && !secrets.repeats(tied(el, inner), control.value)) {
       return clamp(control.value, 60)
     }
 

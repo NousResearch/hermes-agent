@@ -58,7 +58,7 @@ DEFAULT_PORT = 5099
 #
 # "opus" is the one that needs care: ffmpeg's default codec for an .ogg target
 # is Vorbis, and OpenAI's "opus" means Opus-in-Ogg. Upstream's own fix for the
-# same mismatch is tools.tts_tool_delivery._convert_to_opus, which we reuse.
+# same mismatch is speech.synthesis.delivery._convert_to_opus, which we reuse.
 _RESPONSE_FORMAT_EXT = {
     "mp3": ".mp3",
     "opus": ".ogg",
@@ -175,14 +175,14 @@ def _ensure_opus(file_path: str) -> str:
     The synthesis path converts a WAV-native engine into whatever the target
     extension implies, and ffmpeg's default codec for ``.ogg`` is Vorbis — while
     OpenAI's ``opus`` format means Opus. Upstream already solves this for voice
-    bubbles (tools.tts_tool_delivery._convert_to_opus); reuse it rather than
+    bubbles (speech.synthesis.delivery._convert_to_opus); reuse it rather than
     growing a second transcoder.
 
     A native-Opus provider (OpenAI, ElevenLabs, ...) already writes real Opus,
     so the codec header is checked first and the file is left alone. A failed
     conversion keeps the original: the bytes still play.
     """
-    from tools.tts_tool_delivery import _convert_to_opus
+    from speech.synthesis.delivery import _convert_to_opus
 
     try:
         with open(file_path, "rb") as fh:

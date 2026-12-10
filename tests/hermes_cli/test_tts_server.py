@@ -243,7 +243,7 @@ def test_opus_request_produces_real_opus_not_vorbis(tmp_path, monkeypatch):
 
     converted = []
     monkeypatch.setattr(
-        "tools.tts_tool_delivery._convert_to_opus",
+        "speech.synthesis.delivery._convert_to_opus",
         lambda path: converted.append(path) or str(path))
 
     tts_server.synthesize_to_bytes("hello", response_format="opus")
@@ -262,7 +262,7 @@ def test_native_opus_output_is_not_re_encoded(tmp_path, monkeypatch):
 
     converted = []
     monkeypatch.setattr(
-        "tools.tts_tool_delivery._convert_to_opus",
+        "speech.synthesis.delivery._convert_to_opus",
         lambda path: converted.append(path) or str(path))
 
     tts_server.synthesize_to_bytes("hello", response_format="opus")

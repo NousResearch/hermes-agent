@@ -377,11 +377,12 @@ def test_an_operation_that_adopted_another_accounts_home_repairs_no_lock(tmp_pat
 
 
 @pytest.mark.platforms("linux", "macos")
-@pytest.mark.parametrize("foreign", [False, True], ids=["own-home", "another-accounts-home"])
-def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_path, foreign):
+@pytest.mark.parametrize("judged", ["own", "adopted-foreign", "overlay-home-moved"])
+def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_path, judged):
     """A running gateway can keep the previous ``gateway.control_resolve`` across ``hermes update`` and
     import this runtime later. Its ``resolve-profile`` calls, made without ``repair=``, neither raise
-    nor decide differently from a current caller: own homes are repaired, another account's are not."""
+    nor decide differently from a current caller: own homes are repaired, another account's are not,
+    and an overlay home judged unconfirmed (a moved link) decides for its target lock too."""
     import os
     import stat
 
@@ -404,8 +405,12 @@ def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_
     old_overlay, old_unserved = upgraded("old")
     new_overlay, new_unserved = upgraded("new")
     with owner_rules.service_operation():
-        if foreign:
-            owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        homes = owner_rules._operation.get().unit_homes
+        if judged == "adopted-foreign":
+            homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
+        if judged == "overlay-home-moved":  # judged this process's, then its link moved: unknown
+            for overlay in (old_overlay, new_overlay):
+                homes[owner_rules._home_key(overlay)] = (None, str(tmp_path / "moved"))
         # The calls of 0eede3c076's gateway/control_resolve.py, as a cached module makes them.
         old_owner = runtime._overlay_owner_home(old_overlay, within=lambda target: True)
         runtime._missing_owner_verdict(old_unserved)
@@ -414,7 +419,7 @@ def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_
         with runtime.lock_decision(new_unserved) as repair:
             runtime._missing_owner_verdict(new_unserved, repair=repair)
 
-    expected = 0o644 if foreign else 0o600
+    expected = {"own": (0o600, 0o600), "adopted-foreign": (0o644, 0o644), "overlay-home-moved": (0o644, 0o600)}
     assert (old_owner.name, mode(old_overlay / "gateway.lock"), mode(old_unserved / "gateway.lock")) == (
         new_owner.name, mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock"))
-    assert (mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock")) == (expected, expected)
+    assert (mode(new_overlay / "gateway.lock"), mode(new_unserved / "gateway.lock")) == expected[judged]

@@ -2882,38 +2882,6 @@ def _merge_completion_prose_artifacts(
     return updated
 
 
-def _validate_durable_artifact(artifact: str) -> None:
-    """Reject a declared durable artifact that cannot be handed off.
-
-    Completion may reference artifacts outside the scratch workspace;
-    they are handed off by path alone, so each must exist, be a regular
-    file, be readable, and be non-empty, or the task must not complete.
-    """
-    path = Path(artifact).expanduser()
-    if not path.exists():
-        raise ArtifactPreservationError(
-            f"declared durable artifact does not exist: {artifact}"
-        )
-    if not path.is_file():
-        raise ArtifactPreservationError(
-            f"declared durable artifact is not a regular file: {artifact}"
-        )
-    if not os.access(path, os.R_OK):
-        raise ArtifactPreservationError(
-            f"declared durable artifact is not readable: {artifact}"
-        )
-    try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise ArtifactPreservationError(
-            f"declared durable artifact is not readable: {artifact}"
-        ) from exc
-    if size == 0:
-        raise ArtifactPreservationError(
-            f"declared durable artifact is empty: {artifact}"
-        )
-
-
 def _persist_scratch_completion_artifacts(
     conn: sqlite3.Connection, task_id: str, metadata: dict,
 ) -> None:
@@ -2960,15 +2928,9 @@ def _persist_scratch_completion_artifacts(
         try:
             resolved_src = src.resolve()
         except OSError:
-            try:
-                _validate_durable_artifact(artifact)
-            except ArtifactPreservationError:
-                _discard_copies()
-                raise
-            persisted.append(artifact)
-            continue
+            resolved_src = None
 
-        if not resolved_src.is_relative_to(workspace_root):
+        if resolved_src is None or not resolved_src.is_relative_to(workspace_root):
             try:
                 _validate_durable_artifact(artifact)
             except ArtifactPreservationError:
@@ -3025,19 +2987,6 @@ def _discard_staged_copies(copies: Iterable[Path], attachment_dir: Path) -> None
         attachment_dir.rmdir()
 
 
-def _copy_capped(src: Path, dest: Path, artifact: str) -> None:
-    """Chunked copy that aborts if the file grows past the attachment cap mid-copy."""
-    with src.open("rb") as source_file, dest.open("xb") as destination_file:
-        copied = 0
-        while chunk := source_file.read(1024 * 1024):
-            copied += len(chunk)
-            if copied > KANBAN_ATTACHMENT_MAX_BYTES:
-                raise ArtifactPreservationError(
-                    f"declared scratch artifact grew beyond the size limit: {artifact}"
-                )
-            destination_file.write(chunk)
-
-
 def _insert_completion_attachment(
     conn: sqlite3.Connection, task_id: str, *, filename: str, stored_path: str, size: int,
     created_at: int, uploaded_by: str = "kanban_complete",
@@ -3050,18 +2999,6 @@ def _insert_completion_attachment(
         (task_id, filename, stored_path, size, uploaded_by, created_at),
     )
     _append_event(conn, task_id, "attached", {"filename": filename, "size": size, "by": uploaded_by})
-
-
-def _unique_attachment_path(directory: Path, filename: str, used: set[Path]) -> Path:
-    """Return a non-conflicting path under ``directory`` for ``filename``."""
-    safe_name = Path(filename).name or "artifact"
-    stem, suffix = Path(safe_name).stem or "artifact", Path(safe_name).suffix
-    candidate = directory / safe_name
-    idx = 1
-    while candidate in used or candidate.exists():
-        candidate = directory / f"{stem}_{idx}{suffix}"
-        idx += 1
-    return candidate
 
 
 def edit_task(
@@ -4202,9 +4139,12 @@ from hermes_cli.kanban_db_connect import (
 )
 from hermes_cli.kanban_db_workspace import (
     _cleanup_workspace,
+    _copy_capped,
     _is_managed_scratch_path,
     _managed_scratch_path_info,
     _scratch_workspace,
+    _unique_attachment_path,
+    _validate_durable_artifact,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
 from hermes_cli.kanban_db_dispatch import (

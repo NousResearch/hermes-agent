@@ -352,6 +352,63 @@ def _is_managed_scratch_path(p: Path) -> bool:
     return _managed_scratch_path_info(p)[0]
 
 
+def _validate_durable_artifact(artifact: str) -> None:
+    """Reject a declared durable artifact that cannot be handed off.
+
+    Completion may reference artifacts outside the scratch workspace;
+    they are handed off by path alone, so each must exist, be a regular
+    file, be readable, and be non-empty, or the task must not complete.
+    """
+    path = Path(artifact).expanduser()
+    if not path.exists():
+        raise _kb.ArtifactPreservationError(
+            f"declared durable artifact does not exist: {artifact}"
+        )
+    if not path.is_file():
+        raise _kb.ArtifactPreservationError(
+            f"declared durable artifact is not a regular file: {artifact}"
+        )
+    if not os.access(path, os.R_OK):
+        raise _kb.ArtifactPreservationError(
+            f"declared durable artifact is not readable: {artifact}"
+        )
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise _kb.ArtifactPreservationError(
+            f"declared durable artifact is not readable: {artifact}"
+        ) from exc
+    if size == 0:
+        raise _kb.ArtifactPreservationError(
+            f"declared durable artifact is empty: {artifact}"
+        )
+
+
+def _copy_capped(src: Path, dest: Path, artifact: str) -> None:
+    """Chunked copy that aborts if the file grows past the attachment cap mid-copy."""
+    with src.open("rb") as source_file, dest.open("xb") as destination_file:
+        copied = 0
+        while chunk := source_file.read(1024 * 1024):
+            copied += len(chunk)
+            if copied > _kb.KANBAN_ATTACHMENT_MAX_BYTES:
+                raise _kb.ArtifactPreservationError(
+                    f"declared scratch artifact grew beyond the size limit: {artifact}"
+                )
+            destination_file.write(chunk)
+
+
+def _unique_attachment_path(directory: Path, filename: str, used: set[Path]) -> Path:
+    """Return a non-conflicting path under ``directory`` for ``filename``."""
+    safe_name = Path(filename).name or "artifact"
+    stem, suffix = Path(safe_name).stem or "artifact", Path(safe_name).suffix
+    candidate = directory / safe_name
+    idx = 1
+    while candidate in used or candidate.exists():
+        candidate = directory / f"{stem}_{idx}{suffix}"
+        idx += 1
+    return candidate
+
+
 def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
     """Remove a task's scratch workspace dir and kill its stale tmux session.
     Called from :func:`complete_task` after the transaction commits; best-effort

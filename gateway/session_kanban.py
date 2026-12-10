@@ -43,8 +43,11 @@ def build_kanban_policy(connection, params, config):
             context = kb.build_worker_context(conn, task.id)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
-                # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.
-                skills = list(dict.fromkeys([*skills, 'sdlc-review']))
+                # Same rule as the dispatcher's review lane: the reviewer loads sdlc-review where
+                # this profile's own roots — or the seeding its launch does — can resolve it. A
+                # forced name that cannot resolve kills the run before its first model call.
+                from hermes_cli.kanban_lane_skills import review_lane_skills
+                skills = review_lane_skills(skills, task.assignee or '')
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise AuthorityRefusal('invalid_kanban_claim') from exc
     cwd = task.workspace_path
@@ -431,11 +434,50 @@ def _run_card_turn(agent, context, prompt, history, **author):
     return result
 
 
+def _report_missing_skills(context, missing, loaded):
+    """Name the skills this assignee could not load, then let the run proceed.
+
+    A skill that does not resolve is a fact about the profile, not a reason to die before the first
+    model call: this raise used to kill every review-lane run on a profile lacking the lane's forced
+    skill — including retries of a card whose work had already landed, so the board read "not done"
+    about finished work and the only trace was ``managed-worker.log``. The run continues, and the
+    card carries one ``skills_unavailable:`` comment (deduped across retries) naming what it ran
+    without.
+    """
+    import logging
+    from agent.skill_commands import format_missing_skills
+    detail = format_missing_skills(missing)
+    logging.getLogger(__name__).warning(
+        'kanban task %s: %s; continuing with: %s', context.get('task_id'), detail,
+        ', '.join(loaded) or 'the kanban lifecycle prompt only')
+    body = (f'skills_unavailable: {detail}\n\nThis assignee profile could not load '
+            f'{"that skill" if len(missing) == 1 else "those skills"}, so the run continued with '
+            f'{", ".join(loaded) or "no pinned skills"}. Install it in the profile\'s skills '
+            f'directory if the worker must follow it.')
+    try:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli.kanban_db_connect import connect_closing
+        with connect_closing(Path(context['db']) if context.get('db') else None) as conn:
+            seen = conn.execute("SELECT 1 FROM task_comments WHERE task_id=? "
+                                "AND body LIKE 'skills_unavailable:%' LIMIT 1",
+                                (context['task_id'],)).fetchone()
+            if not seen:
+                kb.add_comment(conn, context['task_id'], 'kanban-worker', body)
+    except Exception as exc:
+        logging.getLogger(__name__).warning('kanban task %s: could not record skills_unavailable '
+                                            'on the card (%s)', context.get('task_id'), exc)
+
+
 def _run_task_turns(agent, frame, history, context):
     from agent.skill_commands import build_preloaded_skills_prompt
     skills, loaded, missing = build_preloaded_skills_prompt(context['skills'], task_id=agent.session_id)
-    if missing and not loaded:
-        raise ValueError('kanban_skills_unavailable')
+    if missing:
+        try:
+            _report_missing_skills(context, missing, loaded)
+        except Exception as exc:  # reporting is best-effort: it must never be why a run dies
+            import logging
+            logging.getLogger(__name__).warning('kanban task %s: could not report unresolved '
+                                                'skill(s) %s (%s)', context.get('task_id'), missing, exc)
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
     result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 

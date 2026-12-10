@@ -325,6 +325,13 @@ kanban:
   review_dispatch: true            # default: spawn the assigned profile with
                                    # the bundled sdlc-review skill. Set false
                                    # for human-only review boards.
+  review_skill_missing: skip       # default: when the reviewer profile cannot
+                                   # load sdlc-review (disabled in its config,
+                                   # or absent where its launch will not seed
+                                   # it), leave the card in review for a human
+                                   # and record one review_skill_unavailable
+                                   # event. Set run to claim it anyway and run
+                                   # the review unguided, named on the card.
   # dispatch_profiles: [sage]       # unset (key omitted): this home may claim
                                    # cards for any existing profile. Set to a
                                    # list (or comma-separated string) of profile

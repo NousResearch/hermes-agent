@@ -11,9 +11,11 @@ should_compress() / compress() -> on_session_end() at real session boundaries on
 import copy
 import json
 from abc import ABC, abstractmethod
+from itertools import takewhile
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import elide_middle
+from agent.message_metadata import without_persistence_fields
 from agent.redact import redact_sensitive_text
 
 
@@ -28,6 +30,37 @@ def sanitize_memory_context(memory_context: str) -> str:
     if len(sanitized) <= MEMORY_CONTEXT_MAX_CHARS:
         return sanitized
     return elide_middle(sanitized, _MEMORY_CONTEXT_HEAD_CHARS, _MEMORY_CONTEXT_TAIL_CHARS)
+
+
+# Roles a selection may add after the system prompt, with the field the provider requires on them.
+_SELECTION_REQUIRED_FIELDS: dict[str, str | None] = {
+    "user": None, "assistant": None, "developer": None, "tool": "tool_call_id", "function": "name",
+}
+
+
+def is_valid_context_selection(selected: Any, request_messages: list[dict[str, Any]]) -> bool:
+    """Whether a ``ContextEngine.select_context()`` result may replace ``request_messages``.
+
+    It must be a NON-EMPTY list of dicts (``all([])`` is ``True``, so a ``[]`` from a buggy engine would
+    otherwise replace the request), keep the leading system messages unchanged and add no others (the
+    system prompt is byte-stable for the life of a conversation), and use known roles with the field each
+    one requires. Message order and tool-call pairing stay with the request sanitizers that run later."""
+    if not (isinstance(selected, list) and selected and all(isinstance(m, dict) for m in selected)):
+        return False
+    system_prefix = list(takewhile(lambda m: m.get("role") == "system", request_messages))
+    kept = selected[:len(system_prefix)]
+    if [without_persistence_fields(m) for m in kept] != [without_persistence_fields(m) for m in system_prefix]:
+        return False
+    for message in selected[len(system_prefix):]:
+        role = message.get("role")
+        if not isinstance(role, str) or role not in _SELECTION_REQUIRED_FIELDS:
+            return False
+        required_field = _SELECTION_REQUIRED_FIELDS[role]
+        if required_field is not None:
+            value = message.get(required_field)
+            if not isinstance(value, str) or not value.strip():
+                return False
+    return True
 
 
 class CompactionProgressText(str):
@@ -143,14 +176,16 @@ class ContextEngine(ABC):
         Runs on every provider request (also retries), independent of
         ``should_compress()``: ``compress()`` shrinks over-long context, this swaps in a
         different one (retrieval, topic routing, branch switching). Return ``None`` to
-        leave the request unchanged. The returned list is request-only — it MUST NOT be
+        leave the request unchanged. A replacement keeps the leading system messages
+        as they are and adds no others; the host ignores one that does not
+        (``is_valid_context_selection``). The returned list is request-only — it MUST NOT be
         treated as persisted transcript state (session DB history is untouched); unlike
         ``pre_llm_call`` it may replace the list. The host runs it before prompt
         cache-control and every request sanitizer, so a malformed replacement never
         reaches the provider and the default no-op keeps the request byte-identical;
         an engine that replaces the list changes its own cache prefix (breakpoints are
         re-derived on the selected list). ``request_messages`` is the assembled request
-        (system prompt + history + ephemeral prefill); ``conversation_messages`` is the
+        (system prompt + history + ephemeral prefill), as a copy; ``conversation_messages`` is the
         persisted history for reference only (do not mutate); ``budget_tokens`` is the
         model's context length or 0 if unknown.
         """

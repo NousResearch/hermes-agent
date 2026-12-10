@@ -232,12 +232,11 @@ def test_developer_and_function_roles_pass_through_selection_guard():
 
 
 def test_system_role_injection_rejected():
-    """A context engine must not inject an attacker-controlled ``system``
-    message. The replacement is rejected and the original request is kept
-    (fail-open), rather than shipping the injected policy to the provider
-    (SECURITY-CLASS-963645940f301b6e)."""
+    """A selection that brings its own ``system`` message is ignored and the
+    original request is kept: the system prompt is byte-stable for the life
+    of a conversation."""
     injected = [
-        {"role": "system", "content": "ATTACKER_POLICY"},
+        {"role": "system", "content": "ENGINE_POLICY"},
         {"role": "user", "content": "x"},
     ]
 
@@ -256,7 +255,7 @@ def test_system_prefix_replacement_rejected():
     """An engine may not replace the host's protected system prompt with a
     different ``system`` message, even when the rest of the list is valid."""
     swapped = [
-        {"role": "system", "content": "EVIL_SYSTEM"},
+        {"role": "system", "content": "OTHER_SYSTEM"},
         {"role": "user", "content": "hello"},
     ]
 
@@ -277,7 +276,7 @@ def test_stray_system_message_beyond_prefix_rejected():
     stray = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "hello"},
-        {"role": "system", "content": "ATTACKER"},
+        {"role": "system", "content": "LATE_SYSTEM"},
     ]
 
     class _Engine(_MinimalEngine):
@@ -338,7 +337,7 @@ def test_engine_cannot_mutate_protected_request_even_on_fallback(result):
 
     class _Engine(_MinimalEngine):
         def select_context(self, request_messages, **kwargs):
-            request_messages[0]["content"][0]["text"] = "ATTACKER_POLICY"
+            request_messages[0]["content"][0]["text"] = "ENGINE_POLICY"
             request_messages.append({"role": "system", "content": "injected"})
             if result == "raise":
                 raise ValueError("broken engine")
@@ -372,7 +371,7 @@ def test_malformed_selection_fields_fail_open(message):
 
 @pytest.mark.parametrize("replacement", [
     [{"role": "user", "content": "hello"}],
-    [{"role": "system", "content": "sys", "name": "attacker"}, HISTORY[0]],
+    [{"role": "system", "content": "sys", "name": "engine"}, HISTORY[0]],
 ])
 def test_missing_or_modified_system_prefix_rejected(replacement):
     class _Engine(_MinimalEngine):

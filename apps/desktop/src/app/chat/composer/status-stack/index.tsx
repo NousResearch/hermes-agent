@@ -441,7 +441,13 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
  * visible top border (which sits at a higher z) is the single shared seam, so
  * the two read as one fused capsule.
  */
-function StatusTrayCard({ scrolledUp, sections }: { scrolledUp: boolean; sections: { key: string; node: ReactNode }[] }) {
+function StatusTrayCard({
+  scrolledUp,
+  sections
+}: {
+  scrolledUp: boolean
+  sections: { key: string; node: ReactNode }[]
+}) {
   return (
     <div
       className={cn(

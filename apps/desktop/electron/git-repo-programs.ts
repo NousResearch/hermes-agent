@@ -90,11 +90,7 @@ const NO_LAZY_FETCH_BACKPORTS: Record<number, number> = { 39: 4, 40: 2, 41: 1, 4
 // [major, minor, patch, 1 for a release / 0 for a prerelease]: `2.45.1-rc0` sorts below `2.45.1`,
 // so a release candidate never passes the floor it precedes.
 type Version = [number, number, number, number]
-type Probe = (
-  args: string[],
-  timeoutMs: number,
-  maxBytes: number
-) => Promise<{ code: number; stdout: string } | null>
+type Probe = (args: string[], timeoutMs: number, maxBytes: number) => Promise<{ code: number; stdout: string } | null>
 
 interface Scan {
   probe: Probe
@@ -125,7 +121,10 @@ function honoursNoLazyFetch(version: Version): boolean {
   const [major, minor] = version
   const backport = NO_LAZY_FETCH_BACKPORTS[minor]
 
-  return atLeast(version, [2, 45, 1, 1]) || (major === 2 && backport !== undefined && atLeast(version, [2, minor, backport, 1]))
+  return (
+    atLeast(version, [2, 45, 1, 1]) ||
+    (major === 2 && backport !== undefined && atLeast(version, [2, minor, backport, 1]))
+  )
 }
 
 // `git --version` of *gitBin*, once per binary. Null when it cannot be read.
@@ -294,7 +293,15 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
 
   targets.add(real)
 
-  const included = await configOutput(scan, ['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP])
+  const included = await configOutput(scan, [
+    'config',
+    '--file',
+    real,
+    '--name-only',
+    '-z',
+    '--get-regexp',
+    DISCOVERY_KEYS_REGEXP
+  ])
 
   if (included === null) {
     return null
@@ -386,7 +393,11 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 async function initializedSubmodules(repo: string, scan: Scan): Promise<string[] | null> {
   // `--full-name` with `:/` lists the whole index relative to the worktree top level, so both
   // `core.worktree` and a symlinked subdirectory resolve to the physical paths git walks.
-  const listed = await scan.probe(['-C', repo, 'ls-files', '--full-name', '--stage', '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
+  const listed = await scan.probe(
+    ['-C', repo, 'ls-files', '--full-name', '--stage', '-z', ':/'],
+    5000,
+    MAX_INDEX_OUTPUT
+  )
 
   if (!listed) {
     return null

@@ -40,7 +40,7 @@ def _write_token_file(path: Path, token: str) -> None:
     """
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:  # LF on every OS
             handle.write(token + "\n")
         os.replace(tmp, path)
     except BaseException:
@@ -65,9 +65,11 @@ def _reusable_token(path: Path) -> str | None:
     if len(raw) > _TOKEN_FILE_MAX:  # a longer file is not a token; never reuse a prefix of it
         return None
     try:
-        token = raw.decode("utf-8").removesuffix("\n")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    # One line ending, LF or CRLF (a Windows editor's or an older Windows writer's save).
+    token = text[:-2] if text.endswith("\r\n") else text.removesuffix("\n")
     return token if proxy_token_is_sendable(token) else None
 
 

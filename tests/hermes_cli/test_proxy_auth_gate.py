@@ -245,10 +245,27 @@ def test_listeners_in_one_profile_share_the_published_token(tmp_path, monkeypatc
     second, second_err = _start_on(monkeypatch, 18646, capsys)
     published = (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_text().strip()
     assert first == second == published
+    assert (tmp_path / proxy_cli.PROXY_TOKEN_FILE).read_bytes() == published.encode() + b"\n"  # LF on Windows too
     assert "minted" in first_err and "reused from" in second_err
     if os.name == "posix":
         assert stat.S_IMODE((tmp_path / proxy_cli.PROXY_TOKEN_FILE).stat().st_mode) == 0o600
     assert asyncio.run(_health_status(first, published)) == 200  # the first listener
+
+
+def test_a_published_token_saved_with_a_crlf_ending_is_reused(tmp_path, monkeypatch, capsys):
+    """A token file re-saved by a Windows editor ends in CRLF; restarts keep serving that token
+    instead of minting a new one, while a token with a stray CR inside is still refused."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    published.write_bytes(b"saved-on-windows-token\r\n")
+    published.chmod(0o600)
+    token, err = _start_on(monkeypatch, 18647, capsys)
+    assert token == "saved-on-windows-token" and "reused from" in err
+    published.write_bytes(b"saved-on\rwindows-token\r\n")
+    published.chmod(0o600)
+    token, err = _start_on(monkeypatch, 18648, capsys)
+    assert token != "saved-on\rwindows-token" and "minted" in err
 
 
 def _plant_symlink(path, tmp_path):

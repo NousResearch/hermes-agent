@@ -261,7 +261,10 @@ def reset_file_dedup(task_id: str | None = None):
         candidates = [(task_data, dict(task_data.get("full_write_baselines", {})))
                       for task_data in targets]
     for task_data, baselines in candidates:
-        changed = {p for p, version in baselines.items() if _file_metadata(p) != version[:-1]}
+        changed = {
+            p for p, version in baselines.items()
+            if version != _REMOTE_BASELINE and _file_metadata(p) != version[:-1]
+        }
         if changed:
             with _read_tracker_lock:
                 for p in changed:
@@ -366,13 +369,24 @@ def _file_version(resolved: str) -> tuple | None:
         return None
 
 
-def _mark_full_write_baseline(resolved: str, task_id: str, expected_sha256: str | None = None) -> None:
+# Sentinel baseline for a task operating on a non-host execution backend
+# (Docker/SSH/Modal/Daytona/etc.), where controller-side _file_version() cannot
+# stat the remote file.
+_REMOTE_BASELINE = ("remote",)
+
+
+def _mark_full_write_baseline(resolved: str, task_id: str, expected_sha256: str | None = None,
+                              *, on_host: bool = True) -> None:
     """Record that *task_id* saw the whole current content of *resolved* (full
     unredacted read_file, or its own successful write_file), so a later
     write_file may replace the file. Acquires the lock itself."""
-    version = _file_version(resolved)
-    if version is None or (expected_sha256 is not None and version[-1].hex() != expected_sha256):
-        return
+    if not on_host:
+        version: tuple = _REMOTE_BASELINE
+    else:
+        host_version = _file_version(resolved)
+        if host_version is None or (expected_sha256 is not None and host_version[-1].hex() != expected_sha256):
+            return
+        version = host_version
     with _read_tracker_lock:
         task_data = _task_data(task_id)
         task_data["full_write_baselines"][str(resolved)] = version
@@ -384,7 +398,11 @@ def _has_full_write_baseline(resolved: str, task_id: str) -> bool:
     with _read_tracker_lock:
         task_data = _read_tracker.get(task_id) or {}
         baseline = task_data.get("full_write_baselines", {}).get(str(resolved))
-    return baseline is not None and _file_version(resolved) == baseline
+    if baseline is None:
+        return False
+    if baseline == _REMOTE_BASELINE:
+        return True
+    return _file_version(resolved) == baseline
 
 
 def _known_full_content_sha256(resolved_paths, task_id: str) -> dict:
@@ -395,7 +413,7 @@ def _known_full_content_sha256(resolved_paths, task_id: str) -> dict:
     known = {}
     for resolved in {str(r) for r in resolved_paths if r}:
         baseline = baselines.get(resolved)
-        if baseline is not None and _file_version(resolved) == baseline:
+        if baseline is not None and baseline != _REMOTE_BASELINE and _file_version(resolved) == baseline:
             known[resolved] = baseline[-1].hex()
     return known
 

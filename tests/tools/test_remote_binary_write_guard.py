@@ -190,3 +190,57 @@ def test_remote_probe_failure_fails_closed(remote_target):
         error = result.get("error") or ""
         assert "Refusing" in error and "establish" in error, (failure_mode, result)
         assert target_path.read_bytes() == original
+
+
+class TestRemoteTextStaleOverwriteGuard:
+    """Text stale-overwrite guard must check the execution target, not the controller (#164690)."""
+
+    def test_controller_only_file_does_not_block_new_remote_text_file(self, remote_target):
+        view_path = remote_target.view / "note.txt"
+        target_path = remote_target.target / "note.txt"
+        view_path.write_text("controller-only content\n")
+        assert not target_path.exists()
+
+        created = _write_file(view_path, remote_target.task_id, "remote first write\n")
+        assert not created.get("error"), f"new remote text file must not be blocked by controller file: {created}"
+        assert target_path.read_text() == "remote first write\n"
+        assert view_path.read_text() == "controller-only content\n"
+
+        # Subsequent write by the same task succeeds via its own write baseline.
+        updated = _write_file(view_path, remote_target.task_id, "remote second write\n")
+        assert not updated.get("error"), f"follow-up remote write must succeed: {updated}"
+        assert target_path.read_text() == "remote second write\n"
+
+    def test_remote_existing_text_file_requires_full_read_and_allows_write_after_read(self, remote_target):
+        view_path = remote_target.view / "existing.txt"
+        target_path = remote_target.target / "existing.txt"
+        target_path.write_text("line1\nline2\nline3\n")
+        assert not view_path.exists()
+
+        # Blind overwrite of an existing remote file must be refused untouched.
+        refused = _write_file(view_path, remote_target.task_id, "blind clobber\n")
+        assert refused.get("stale_write_blocked") is True, refused
+        assert target_path.read_text() == "line1\nline2\nline3\n"
+
+        # Partial read is not enough to authorize a full overwrite.
+        partial = _dispatch("read_file", {"path": str(view_path), "offset": 1, "limit": 1}, remote_target.task_id)
+        assert not partial.get("error"), partial
+        still_refused = _write_file(view_path, remote_target.task_id, "partial clobber\n")
+        assert still_refused.get("stale_write_blocked") is True, still_refused
+        assert target_path.read_text() == "line1\nline2\nline3\n"
+
+        # Full unredacted read establishes the baseline and unlocks write_file.
+        full = _dispatch("read_file", {"path": str(view_path)}, remote_target.task_id)
+        assert not full.get("error"), full
+        written = _write_file(view_path, remote_target.task_id, "merged remote content\n")
+        assert not written.get("error"), written
+        assert target_path.read_text() == "merged remote content\n"
+
+    def test_remote_text_probe_failure_fails_closed(self, remote_target):
+        target_path = remote_target.target / "existing.txt"
+        target_path.write_text("keep remote\n")
+        for failure_mode in ("raise", "error"):
+            remote_target.env.failure_mode = failure_mode
+            result = _write_file(remote_target.view / "existing.txt", remote_target.task_id, "overwrite\n")
+            assert result.get("stale_write_blocked") is True, (failure_mode, result)
+            assert target_path.read_text() == "keep remote\n"

@@ -189,7 +189,10 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
         return "needs_setup"
 
     if provider.get("env_vars", []):
-        return "ready" if _provider_env_ready(provider) else "needs_keys"
+        # `keyless` resolves optional entries (Firecrawl/Tavily tiers) and alias env names
+        # (OPENAI_API_KEY for the voice key, Meta's MODEL_API_KEY/META_API_KEY) exactly as
+        # the runtime does, instead of demanding the row's display key alone.
+        return "ready" if _provider_env_ready(provider, keyless=True) else "needs_keys"
 
     managed_feature = provider.get("managed_nous_feature")
     if provider.get("requires_nous_auth") or managed_feature:

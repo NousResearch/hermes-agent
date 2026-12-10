@@ -91,7 +91,7 @@ def test_render_oauth_callback_page_gracefully_omits_mark_when_assets_missing(mo
 @pytest.mark.parametrize(
     ("query", "expected_status_class", "expected_heading"),
     [
-        ("/oauth2callback?code=ok&state=s1", "status-success", "Google AI Ultra connected."),
+        ("/oauth2callback?code=ok&state=s1", "status-success", "Authorization received."),
         ("/oauth2callback?error=access_denied&state=s1", "status-canceled", "Sign-in canceled."),
         ("/oauth2callback?error=server_error&state=s1", "status-error", "Sign-in did not complete."),
     ],
@@ -108,7 +108,7 @@ def test_pkce_callback_handler_serves_branded_page_with_security_headers(
     assert headers["content-type"] == "text/html; charset=utf-8"
     for key, expected in CALLBACK_SECURITY_HEADERS.items():
         assert headers[key.lower()] == expected
-    assert expected_status_class in body
+    assert f'class="card {expected_status_class}"' in body
     assert f"<h1>{expected_heading}</h1>" in body
     assert "<span>Google AI Ultra plan</span>" in body
     assert "<script" not in body.lower()
@@ -122,12 +122,59 @@ def test_device_flow_loopback_handler_serves_branded_page_and_preserves_title():
     assert result["code"] == "c1"
     assert headers["referrer-policy"] == "no-referrer"
     assert headers["cache-control"] == "no-store"
-    assert "<h1>OpenAI Codex connected.</h1>" in body
+    assert "<h1>Authorization received.</h1>" in body
+    assert "<span>OpenAI Codex</span>" in body
     assert "authorization received" in body
 
 
-def test_render_provider_callback_page_trims_trailing_plan_for_headline_only():
+def test_render_provider_callback_page_avoids_claiming_connected_before_exchange():
     html_text = render_provider_callback_page("Google AI Ultra plan")
 
-    assert "<h1>Google AI Ultra connected.</h1>" in html_text
+    assert "<h1>Authorization received.</h1>" in html_text
+    assert "Return to Hermes Agent to confirm sign-in completed." in html_text
+    assert "connected." not in html_text.lower()
     assert "<span>Google AI Ultra plan</span>" in html_text
+
+
+@pytest.mark.parametrize(
+    ("query", "expected_http", "expected_status_class", "expected_heading"),
+    [
+        ("/callback?code=ok&state=valid-state", 200, "status-success", "Authorization received."),
+        ("/callback?error=access_denied&state=valid-state", 200, "status-canceled", "Sign-in canceled."),
+        ("/callback?error=server_error&state=valid-state", 200, "status-error", "Authorization failed."),
+        ("/callback?state=valid-state", 200, "status-error", "Authorization failed."),
+        ("/callback?code=ok&state=wrong-state", 400, "status-error", "Sign-in link rejected."),
+    ],
+)
+def test_connector_loopback_receiver_reflects_provider_error_and_cancellation(
+    query: str,
+    expected_http: int,
+    expected_status_class: str,
+    expected_heading: str,
+):
+    from tools.connectors.mcp_oauth import _start_loopback_receiver
+    from tools.mcp.auth.flows import DashboardOAuthFlow
+
+    flow = DashboardOAuthFlow(
+        flow_id="flow-1",
+        server_name="linear",
+        hermes_home="",
+        redirect_uri="http://127.0.0.1:0/callback",
+    )
+    flow.expected_state = "valid-state"
+    httpd = _start_loopback_receiver(flow)
+    try:
+        port = httpd.server_address[1]
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", query)
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+        conn.close()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+    assert resp.status == expected_http
+    assert f'class="card {expected_status_class}"' in body
+    assert f"<h1>{expected_heading}</h1>" in body
+    assert "<span>linear</span>" in body

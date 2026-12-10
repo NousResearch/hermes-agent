@@ -241,9 +241,10 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
                 self.end_headers()
                 return
             server_label = getattr(flow, "server_name", None) or "Connector"
+            parsed_query = _parse_redirect_query(parsed.query)
             status = 200
             try:
-                flow.deliver_callback(**_parse_redirect_query(parsed.query))
+                flow.deliver_callback(**parsed_query)
             except Exception:
                 body = render_oauth_callback_page(
                     heading="Sign-in link rejected.",
@@ -253,12 +254,28 @@ def _start_loopback_receiver(flow) -> http.server.HTTPServer:
                 )
                 status = 400
             else:
-                body = render_oauth_callback_page(
-                    heading="Authorization received.",
-                    subtitle="You can close this tab and return to Hermes Agent.",
-                    status="success",
-                    pill=server_label,
-                )
+                err_code = parsed_query.get("error")
+                if err_code == "access_denied":
+                    body = render_oauth_callback_page(
+                        heading="Sign-in canceled.",
+                        subtitle="You can close this tab and try again from Hermes Agent.",
+                        status="canceled",
+                        pill=server_label,
+                    )
+                elif err_code or not parsed_query.get("code"):
+                    body = render_oauth_callback_page(
+                        heading="Authorization failed.",
+                        subtitle="Return to Hermes Agent for details.",
+                        status="error",
+                        pill=server_label,
+                    )
+                else:
+                    body = render_oauth_callback_page(
+                        heading="Authorization received.",
+                        subtitle="You can close this tab and return to Hermes Agent.",
+                        status="success",
+                        pill=server_label,
+                    )
             with suppress(Exception):
                 send_callback_html(self, body, status=status)
 

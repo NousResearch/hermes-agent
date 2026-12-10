@@ -15,13 +15,10 @@ from functools import lru_cache
 import html
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-import re
 
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 _VALID_STATUSES = frozenset({"success", "canceled", "error"})
-
-_TRAILING_PLAN_RE = re.compile(r"\s+plan$", re.IGNORECASE)
 
 CALLBACK_SECURITY_HEADERS: dict[str, str] = {
     "Cache-Control": "no-store",
@@ -233,12 +230,6 @@ def _normalize_status(status: str) -> str:
     return status if status in _VALID_STATUSES else "error"
 
 
-def _headline_subject(display_name: str) -> str:
-    trimmed = display_name.strip()
-    shortened = _TRAILING_PLAN_RE.sub("", trimmed).strip()
-    return shortened or trimmed
-
-
 def render_oauth_callback_page(
     *,
     heading: str,
@@ -298,7 +289,6 @@ def render_provider_callback_page(
 ) -> str:
     """Render a provider loopback callback page (success / canceled / error)."""
     label = (display_name or "Provider").strip() or "Provider"
-    subject = _headline_subject(label)
     if error == "access_denied":
         return render_oauth_callback_page(
             heading="Sign-in canceled.",
@@ -316,8 +306,8 @@ def render_provider_callback_page(
             title=title_override or f"{label} authorization failed — Hermes Agent",
         )
     return render_oauth_callback_page(
-        heading=f"{subject} connected.",
-        subtitle="You can close this tab and return to Hermes Agent.",
+        heading="Authorization received.",
+        subtitle="Return to Hermes Agent to confirm sign-in completed. You can close this tab.",
         status="success",
         pill=label,
         title=title_override or f"{label} authorization received — Hermes Agent",

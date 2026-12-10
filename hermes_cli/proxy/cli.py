@@ -57,10 +57,11 @@ def _reusable_token(path: Path) -> str | None:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
+    st = os.fstat(fd)  # before fdopen, which raises IsADirectoryError for a directory
+    if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
+        os.close(fd)
+        return None
     with os.fdopen(fd, "rb") as handle:
-        st = os.fstat(handle.fileno())
-        if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
-            return None
         raw = handle.read(_TOKEN_FILE_MAX + 1)
     if len(raw) > _TOKEN_FILE_MAX:  # a longer file is not a token; never reuse a prefix of it
         return None

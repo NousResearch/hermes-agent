@@ -195,6 +195,23 @@ def test_start_reports_a_publication_failure_as_such(tmp_path, monkeypatch, caps
     assert "failed to bind" not in err
 
 
+def test_a_directory_at_the_token_path_is_reported_not_raised(tmp_path, monkeypatch, capsys):
+    """A directory where the token file belongs is neither reused nor removed: the start reports a
+    publication failure instead of a traceback."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+    kept = tmp_path / proxy_cli.PROXY_TOKEN_FILE / "notes.txt"
+    kept.parent.mkdir()
+    kept.write_text("user data\n")
+    with socket.socket() as probe:  # a free port (0 would mean the default 8645 here)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host="127.0.0.1", port=port)) == 1
+    assert "could not publish the API key" in capsys.readouterr().err
+    assert kept.read_text() == "user data\n"
+
+
 def test_start_mints_a_token_once_and_publishes_it_owner_only(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)

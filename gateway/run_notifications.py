@@ -28,6 +28,11 @@ from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
+from gateway.process_interrupt_notices import (
+    COMPLETION_INJECTION_RETRY_MAX_DELAY as _COMPLETION_INJECTION_RETRY_MAX_DELAY,
+    MAX_COMPLETION_INJECTION_ATTEMPTS as _MAX_COMPLETION_INJECTION_ATTEMPTS,
+    ProcessInterruptNoticeMixin,
+)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -67,9 +72,6 @@ _IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
 # Storage causes that clear on their own (one session's lease/compression, not the store): the
 # home-channel notice appends the operator restart tail for every OTHER cause.
 _SELF_CLEARING_STORAGE_CAUSES = frozenset({"compression", "compression_closed", "turn_lease"})
-# Process-watcher retries of a refused completion: ~5 min at the default 5 s check interval.
-_MAX_COMPLETION_INJECTION_ATTEMPTS = 8
-_COMPLETION_INJECTION_RETRY_MAX_DELAY = 60
 # Drain retries of a refused watch event follow the same bounded-backoff policy, keyed to the
 # 2 s drain cadence instead of the watcher's check interval (#140899).
 _WATCH_INJECTION_RETRY_BASE_DELAY = 4.0
@@ -127,6 +129,19 @@ def _held_reason(source, platform: str, multiplexed: bool) -> str:
     return f"no live {platform} transport for profile {runtime!r}; the row stays pending until it connects"
 
 
+def _status_update_warranted(has_new_output: bool, notify_mode: str, agent_notify: bool) -> bool:
+    """New output delivers a status update only in "all" mode; agent_notify watchers only
+    care about completion."""
+    return bool(has_new_output and notify_mode == "all" and not agent_notify)
+
+
+def _final_notice_warranted(notify_mode: str, exit_code, interrupted_death: bool) -> bool:
+    """Whether a finished process warrants the plain chat notice in this mode; an owed
+    death notice (``interrupted_death``) always does."""
+    return bool(interrupted_death or notify_mode in {"concise", "all", "result"} or (
+        notify_mode == "error" and exit_code not in {0, None}))
+
+
 def _raw_process_event_session_id(evt: dict) -> str:
     """Recognize API routes, not malformed structured or partial messaging routes."""
     session_key = str(evt.get("session_key") or "").strip()
@@ -179,7 +194,7 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
     return metadata
 
 
-class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotificationOwnershipMixin, GatewayRestartNoticeMixin):
+class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotificationOwnershipMixin, GatewayRestartNoticeMixin, ProcessInterruptNoticeMixin):
     """Process/completion/update notifications, media delivery and async-delegation delivery for GatewayRunner."""
 
     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
@@ -1796,6 +1811,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             "exit_code": session.exit_code,
             "completion_reason": getattr(session, "completion_reason", "exited"),
             "termination_source": getattr(session, "termination_source", ""),
+            "exited_at": getattr(session, "exited_at", None) or None,
             "output": _redact_gateway_user_facing_secrets(_out),
             # Spawning session-db id: lets pre-flight drop this completion if the user /new'd first.
             "parent_session_id": (
@@ -1885,21 +1901,24 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         retry_interval = interval
         while True:
             await asyncio.sleep(retry_interval)
-            session = process_registry.get(session_id)
+            session = watcher.get("dead_session") or process_registry.get(session_id)
             if session is None:
                 break
+            # A death owed a notice (lifecycle kill / downtime loss of a completion-contract
+            # holder): delivered through the completion wake chain like any completion, and
+            # never suppressed by the sweep's forced ``consume_output`` mark.
+            interrupted_death = bool(watcher.get("interrupted_death")) or self._session_death_interrupted(session)
             surface = should_surface_notification({
                 "owner_task_id": getattr(session, "owner_task_id", ""),
                 "task_id": getattr(session, "task_id", ""),
             })
-            if not surface:
-                # Recheck live ownership next tick: handoff retains notification intent.
+            if not surface or silent:
+                # Not ours to surface: recheck live ownership next tick, handoff retains notification
+                # intent. Silent (off mode): still wait for the process to exit so we can log it, but
+                # don't push any messages.
                 if session.exited:
-                    break
-                continue
-            if silent:
-                # Still wait for the process to exit so we can log it, but don't push any messages.
-                if session.exited:
+                    if interrupted_death:
+                        self._mark_interrupt_notice(session_id)
                     break
                 continue
             current_output_len = len(session.output_buffer)
@@ -1907,8 +1926,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             last_output_len = current_output_len
             if session.exited:
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
-                # wait/log (poll() is read-only and deliberately does NOT mark consumed).
-                if agent_notify and not process_registry.is_completion_consumed(session_id):
+                # wait/log (poll() is read-only and deliberately does NOT mark consumed). A death owed a
+                # notice (interrupted_death) is delivered regardless: the sweep's forced consume mark is
+                # not the agent having seen anything.
+                if agent_notify and (interrupted_death or not process_registry.is_completion_consumed(session_id)):
                     completion_evt = self._build_process_completion_event(watcher, session, session_id)
                     synth_text = format_process_notification(completion_evt)
                     if not synth_text:
@@ -1917,62 +1938,46 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # turn itself installs the guard).
                     turn_busy = await self._launching_turn_active(platform_name, watcher)
                     delivered = await self._enqueue_process_completion_notification(synth_text, completion_evt)
-                    if delivered is not False:
-                        # The agent normally reports the result itself, so the chat gets no separate
-                        # receipt. While the launching turn is still running the injection only queues a
-                        # follow-up, and the chat would stay mute for as long as that turn lasts
-                        # (#112033): send the concise receipt now.
-                        if turn_busy and (notify_mode in {"concise", "all", "result"} or (
-                            notify_mode == "error" and session.exit_code not in {0, None}
-                        )):
+                    if delivered is True:
+                        if interrupted_death:
+                            # The owed death notice is delivered — no later boot replays it.
+                            self._mark_interrupt_notice(session_id)
+                        elif turn_busy and _final_notice_warranted(notify_mode, session.exit_code, interrupted_death):
+                            # The agent normally reports the result itself, so the chat gets no separate
+                            # receipt. While the launching turn is still running the injection only queues a
+                            # follow-up, and the chat would stay mute for as long as that turn lasts
+                            # (#112033): send the concise receipt now.
                             message_text = self._format_process_final_message(session_id, session, "concise")
                             await self._send_watcher_message(platform_name, chat_id, thread_id, message_text, watcher)
                         break
-                    # A refusal may clear (adapter reconnecting, store draining), so retry with backoff
-                    # for a few minutes, then fall through to the plain notice instead of dropping it.
-                    completion_attempts += 1
-                    if completion_attempts < _MAX_COMPLETION_INJECTION_ATTEMPTS:
-                        retry_interval = jittered_backoff(
-                            completion_attempts, base_delay=max(interval, 1) * 2,
-                            max_delay=_COMPLETION_INJECTION_RETRY_MAX_DELAY, jitter_ratio=0.0)
-                        continue
-                    if (getattr(self, 'session_authority', None) is not None
-                            and self._completion_delivery_identity(completion_evt) is not None):
-                        from gateway.session_automation import completion_admission
-                        try:
-                            # The owning profile's authority, as on the delivery path.
-                            async with self._completion_event_scope(completion_evt):
-                                committed = completion_admission(self, completion_evt) is not None
-                        except Exception:
-                            # Failing open sends the notice; a dead watcher would send nothing.
-                            logger.debug("Process watcher: admission recheck failed for %s", session_id,
-                                         exc_info=True)
-                            committed = False
-                        if committed:
-                            break  # The last refusal was a lost ACK: the turn is committed.
-                    logger.warning(
-                        "Process watcher: completion for %s was refused %d times; falling back to the "
-                        "notify_mode=%s notice", session_id, completion_attempts, notify_mode,
-                    )
+                    if delivered is not False and not interrupted_death:
+                        break  # dedupe/terminal disposition is fine for an ordinary completion
+                    # interrupted_death + dedupe/terminal drop falls through to the plain notice
+                    # below (an owed death notice is never silent); delivered False keeps retrying.
+                    if delivered is False:
+                        # Retry with backoff first; "fallthrough" settles on the plain notice.
+                        action, completion_attempts, retry_interval = await self._settle_refused_completion(
+                            completion_evt, session_id=session_id, attempts=completion_attempts,
+                            interval=interval, notify_mode=notify_mode)
+                        if action == "break":
+                            break
+                        if action == "retry":
+                            continue
                 # Text-only notification; skip when already consumed via wait/log (the agent_notify branch
-                # FALLS THROUGH here, hence the re-check).
-                if process_registry.is_completion_consumed(session_id):
+                # FALLS THROUGH here, hence the re-check). An owed death notice is never suppressed here.
+                if not interrupted_death and process_registry.is_completion_consumed(session_id):
                     logger.debug(
                         "Process watcher: completion for %s already consumed "
                         "via wait/log — skipping raw notification (#65379)", session_id,
                     )
                     break
-                if notify_mode in {"concise", "all", "result"} or (
-                    notify_mode == "error" and session.exit_code not in {0, None}
-                ):
-                    message_text = self._format_process_final_message(session_id, session, notify_mode)
-                    from gateway.warning_notifications import present_notification
-                    # Non-zero exit is the automatic diagnostic; a clean completion is the requested result.
-                    await present_notification(
-                        lambda: self._send_watcher_message(platform_name, chat_id, thread_id, message_text, watcher),
-                        platform=platform_name, diagnostic=session.exit_code not in {0, None})
+                if _final_notice_warranted(notify_mode, session.exit_code, interrupted_death):
+                    await self._present_final_watcher_notice(
+                        watcher, session, session_id=session_id, platform_name=platform_name,
+                        chat_id=chat_id, thread_id=thread_id, notify_mode=notify_mode,
+                        interrupted_death=interrupted_death)
                 break
-            elif has_new_output and notify_mode == "all" and not agent_notify:
+            elif _status_update_warranted(has_new_output, notify_mode, agent_notify):
                 # New output — deliver a status update (only in "all" mode; agent_notify watchers
                 # only care about completion).
                 await self._send_watcher_message(

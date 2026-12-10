@@ -319,3 +319,56 @@ class TestRekeyProfileState:
         assert refs["local-a"] == dict(ref, home=str(home), profile=str(home))
         assert refs["local-b"]["home"] == refs["local-b"]["profile"] == "/elsewhere"
         assert _rekey(store, "oldname", new)["local_policy_receipts"] == 0
+
+    def test_live_migrate_refreshes_loaded_local_policies(self, tmp_path, monkeypatch):
+        """Repairing an already-served profile updates LocalSessionAdapter.policies in memory."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from gateway.config import Platform
+        from gateway.run_profile_reconcile import migrate_profile_identity_verb
+        from gateway.session_policy import restore_policy
+        from gateway.session_policy_credentials import PREFIX
+        from persistence.sqlite import SQLiteBackend
+        from persistence_assembly import profile_scope
+
+        root = tmp_path / "hermes"
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        new_name = "newname"
+        new_home = root / "profiles" / new_name
+        new_home.mkdir(parents=True)
+        old_home = str(root / "profiles" / "oldname")
+        scope = profile_scope(home=new_home)
+        be = SQLiteBackend({scope.hermes_home_key: new_home / "state.db"})
+        try:
+            pstore = be.open(scope)
+            old_ref = PREFIX + json.dumps(
+                {"home": old_home, "profile": old_home, "session": "local-a", "bound": [], "entries": []}
+            )
+            receipt = _session_receipt("oldname", "local-a", "local", principal_id="human", request_id="r1")
+            receipt["policy"] = {
+                "source": "cli", "platform": "cli", "cwd": str(new_home), "model": "m",
+                "toolsets": [], "config_json": "{}", "request_json": "{}",
+                "terminal_json": json.dumps({"TERMINAL_CWD": str(new_home)}),
+                "config_secret_ref": old_ref,
+            }
+            pstore.holder().set_meta(POLICY_PREFIX + "local-a", json.dumps(receipt))
+            stale = restore_policy(receipt["policy"])
+            adapter = SimpleNamespace(policies={"local-a": stale})
+            runner = SimpleNamespace(
+                session_store=SimpleNamespace(_routing_persistence=None, _routing_home=root,
+                                              rekey_profile_routing=lambda o, n: 0),
+                _profile_adapters={new_name: {Platform.LOCAL: adapter}},
+                adapters={},
+            )
+            authority = SimpleNamespace(runner=runner)
+            runner.session_authorities = SimpleNamespace(
+                for_home=lambda d: authority if Path(d) == new_home else None,
+                profile_name=lambda a: new_name if a is authority else None,
+            )
+            res = migrate_profile_identity_verb(runner)({"old": "oldname", "new": new_name})
+            assert res["ok"] is True
+            refreshed = adapter.policies["local-a"]
+            assert refreshed != stale
+            assert json.loads(refreshed.config_secret_ref[len(PREFIX):])["home"] == str(new_home)
+        finally:
+            be.close()

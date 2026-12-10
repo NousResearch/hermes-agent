@@ -861,7 +861,8 @@ function StoredSessionRow({
  *  row's own menu instead of falling through to the app menu, and an unsent
  *  draft can be cleared out of the list. `deleteProvisionalChat` keeps the
  *  sessionless main draft off every backend. No confirm: an unsent draft has no
- *  history to lose. */
+ *  history to lose. A draft tab whose first send has not listed a real row yet
+ *  does have history, so `deleteProvisionalChat` asks the usual confirm there. */
 function ProvisionalSessionRow({
   onDeleteSession,
   onResumeSession,

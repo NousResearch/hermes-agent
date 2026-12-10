@@ -155,10 +155,12 @@ def anon_failure_copy(code: str, *, retry_after: Any = None) -> str:
 
 
 def guest_allowed() -> bool:
-    """``nous.guest`` (default True) has not switched guests off: no connector guest, no trial."""
+    """``nous.guest`` (default True) in an explicit resolver snapshot or live config allows guests/trials."""
     try:
         from hermes_cli.config import load_config_readonly
-        nous_cfg = load_config_readonly().get("nous")
+        from hermes_cli.runtime_provider import _EXPLICIT_RUNTIME_CONFIG
+        snapshot = _EXPLICIT_RUNTIME_CONFIG.get()
+        nous_cfg = (load_config_readonly() if snapshot is None else snapshot).get("nous")
     except Exception:  # config unreadable: keep today's behaviour (no guest) rather than mint
         logger.debug("guest: config unreadable, treating nous.guest as false", exc_info=True)
         return False

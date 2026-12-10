@@ -40,8 +40,11 @@ from hermes_cli.providers import determine_api_mode, get_provider, is_actual_rou
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
 
 
-# A frozen session route's config (``frozen_runtime_config``); None = the live profile config.
+# A frozen session route's config (``frozen_runtime_config``) or an explicit
+# ``resolve_runtime_provider(config=...)`` snapshot; None = the live profile config.
 _FROZEN_RUNTIME_CONFIG: ContextVar[Optional[dict[str, Any]]] = ContextVar("_FROZEN_RUNTIME_CONFIG", default=None)
+# Guest opt-out stays live for existing sessions; only an explicit resolver snapshot owns it.
+_EXPLICIT_RUNTIME_CONFIG: ContextVar[Optional[dict[str, Any]]] = ContextVar("_EXPLICIT_RUNTIME_CONFIG", default=None)
 
 
 @contextmanager
@@ -1290,7 +1293,8 @@ def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url
 
 
 def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_key: Optional[str] = None,
-                             explicit_base_url: Optional[str] = None, target_model: Optional[str] = None) -> dict[str, Any]:
+                             explicit_base_url: Optional[str] = None, target_model: Optional[str] = None,
+                             config: Any = None) -> dict[str, Any]:  # Any: callers splat dict[str, str] kwargs here
     """Resolve runtime provider credentials for agent execution. Ladder (order is behavior — each
     rung returns or raises, else falls to the next):
       1. disabled-provider guard (``providers.<name>.enabled: false``)
@@ -1306,10 +1310,32 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
       9. ``model.openai_runtime`` overlay (openai/openai-codex, named custom providers): rewrites the picked rung's
          api_mode to ``codex_app_server``; the rung's credential/endpoint is then not used
     target_model overrides model_cfg["default"] when computing provider-specific api_mode (e.g.
-    OpenCode Zen/Go where different models route through different API surfaces)."""
+    OpenCode Zen/Go where different models route through different API surfaces).
+
+    ``config`` is the caller's expanded configuration snapshot: every rung reads it in place of
+    config.yaml (an empty mapping too) through the frozen-route scope, including auth's provider
+    selection and ``model.key_env`` pointer, the pool's policy and Vertex's project/region; the
+    left-core recovery, which reads the profile's own files, is skipped. Credential stores (pool
+    rows, OAuth, ``.env``) keep their own reads, so it is no credential snapshot. Omitted, the live
+    loaders apply unchanged."""
+    if config is None:
+        return _resolve_runtime(requested, explicit_api_key, explicit_base_url, target_model, None)
+    token = _FROZEN_RUNTIME_CONFIG.set(config)
+    explicit_token = _EXPLICIT_RUNTIME_CONFIG.set(config)
+    try:
+        return _resolve_runtime(requested, explicit_api_key, explicit_base_url, target_model, config)
+    finally:
+        _EXPLICIT_RUNTIME_CONFIG.reset(explicit_token)
+        _FROZEN_RUNTIME_CONFIG.reset(token)
+
+
+def _resolve_runtime(requested, explicit_api_key, explicit_base_url, target_model,
+                     config: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """:func:`resolve_runtime_provider`'s ladder; ``config`` is its explicit snapshot, if any."""
     requested_provider = resolve_requested_provider(requested)
-    from hermes_cli.left_core_migration import recover_for_provider
-    recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
+    if config is None:  # a snapshot skips it as a frozen worker does: it reads the profile's files itself
+        from hermes_cli.left_core_migration import recover_for_provider
+        recover_for_provider(requested_provider)  # a provider whose plugin left core: install it before resolving
     _raise_if_provider_disabled(requested_provider)
     # Same alias expansion the auxiliary client applies, so ``provider: openai`` means one thing on
     # every path (background review, curator, MoA slots, delegation) instead of "Unknown provider".
@@ -1318,7 +1344,9 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     requested_alias = requested_provider
     requested_provider, explicit_base_url = expand_direct_api_alias(requested_provider, explicit_base_url)
     _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
-    runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
+    rungs = _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model,
+                          **({} if config is None else {"config": config}))
+    runtime = next(r for r in rungs if r)
     _raise_for_credentialless_bare_custom(requested_provider, runtime)
     # model.openai_runtime is applied ONCE, after the ladder: every rung (pool, OAuth store,
     # explicit --api-key/--base-url, env key) hardcodes the wire api_mode for openai/openai-codex,
@@ -1356,9 +1384,11 @@ def _raise_for_credentialless_bare_custom(requested_provider: str, runtime: dict
     )
 
 
-def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model):
+def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model, *,
+                  config: Optional[dict[str, Any]] = None):
     """Ladder rungs 2-8, yielded lazily so each is evaluated only when the previous one returned
-    nothing; the last rung (OpenRouter / bare-custom fallback) always yields a runtime."""
+    nothing; the last rung (OpenRouter / bare-custom fallback) always yields a runtime. ``config``
+    reaches the one rung (Bedrock) that reads config.yaml directly instead of the scoped loader."""
     yield _resolve_requested_shortcuts(requested_provider, explicit_api_key, explicit_base_url, target_model)
     yield _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model)
     # If provider is "auto" (or unset) but config.yaml has an explicit base_url pointing at a custom/local
@@ -1391,7 +1421,8 @@ def _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, targe
     if provider == "anthropic":
         yield _anthropic_env_runtime(requested_provider, model_cfg, target_model)
     if provider == "bedrock":
-        yield _resolve_bedrock_runtime(requested_provider, model_cfg, target_model)
+        yield _resolve_bedrock_runtime(requested_provider, model_cfg, target_model,
+                                       **({} if config is None else {"config": config}))
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig and pconfig.auth_type == "api_key":
         yield _api_key_provider_runtime(provider, pconfig, requested_provider, model_cfg, target_model)

@@ -353,14 +353,14 @@ def _usable_declared_secret(provider_id: str, value: Any, source: str) -> Option
 
 
 def _model_level_key_env(provider_id: str) -> str:
-    """``model.key_env`` when config.yaml's main model targets *provider_id*, else ``""``.
+    """``model.key_env`` when the resolver config's main model targets *provider_id*, else ``""``.
 
     The Desktop settings UI saves registry-provider keys as a credential pointer
     (``model.key_env`` → ``$HERMES_HOME/.env``) instead of the registry's canonical env var,
     so credential resolution must consult it (#106336).
     """
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.runtime_provider import load_config  # a snapshot in scope owns the pointer
         model_cfg = (load_config() or {}).get("model")
     except Exception:
         return ""
@@ -1219,7 +1219,7 @@ def _config_selects_provider(normalized: str) -> bool:
     Anthropic credentials for that slot even when the main model is another provider; otherwise
     Claude Code OAuth entries get pruned by ``load_pool("anthropic")`` and MoA advisors fail with
     "no ANTHROPIC_API_KEY" while the picker says Anthropic is logged in."""
-    from hermes_cli.config import load_config
+    from hermes_cli.runtime_provider import load_config  # a resolver snapshot in scope selects
     cfg = load_config()
     if _slot_selects(cfg.get("model"), normalized):
         return True
@@ -1315,7 +1315,7 @@ def _keyless_provider_has_explicit_config(normalized: str) -> bool:
         from agent.vertex_adapter import has_explicit_vertex_config
         return bool(has_explicit_vertex_config())
     if normalized == "bedrock":
-        from hermes_cli.config import load_config
+        from hermes_cli.runtime_provider import load_config
         bedrock_cfg = load_config().get("bedrock")
         return isinstance(bedrock_cfg, dict) and bool(str(bedrock_cfg.get("region") or "").strip())
     return False
@@ -1382,11 +1382,10 @@ def deactivate_provider() -> None:
 
 
 def _refuse_env_adoption_if_config_corrupt() -> None:
-    """Refuse env-key/pool auto-adoption of openrouter while config.yaml is corrupt.
+    """Refuse env-key/pool auto-adoption while live config.yaml is corrupt.
 
-    A corrupt config loads as ``DEFAULT_CONFIG`` (no ``model.provider``), so the env sniff would
-    silently adopt the PAID openrouter provider over whatever the broken config really names.
-    Fires ONLY on the auto path and clears itself once the file parses again."""
+    A frozen snapshot may contain defaults/last-good from that failed read, not routing consent.
+    Explicit provider choices are handled before this guard."""
     try:
         from hermes_cli.config_read_errors import get_active_config_parse_failure
         err = get_active_config_parse_failure()
@@ -1528,7 +1527,7 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
     dashboard's Ink chat parked every session on Setup Required while ``hermes chat`` worked
     (#108383)."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.runtime_provider import load_config  # a resolver snapshot in scope selects
         model_cfg = (load_config() or {}).get("model")
         provider = model_cfg.get("provider") if isinstance(model_cfg, dict) else None
         provider = provider.strip().lower() if isinstance(provider, str) else ""
@@ -2140,8 +2139,8 @@ def _get_azure_foundry_auth_status() -> dict[str, Any]:
     ``AZURE_FOUNDRY_API_KEY``."""
     info: dict[str, Any] = {"provider": "azure-foundry"}
     try:
-        from hermes_cli.config import load_config, get_env_value_prefer_dotenv
-        cfg = load_config()
+        from hermes_cli import config as config_mod, runtime_provider  # a resolver snapshot owns auth_mode
+        cfg = runtime_provider.load_config()
     except Exception:
         cfg = {}
     model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
@@ -2174,7 +2173,7 @@ def _get_azure_foundry_auth_status() -> dict[str, Any]:
         return info
 
     try:
-        api_key = get_env_value_prefer_dotenv("AZURE_FOUNDRY_API_KEY") or ""
+        api_key = config_mod.get_env_value_prefer_dotenv("AZURE_FOUNDRY_API_KEY") or ""
     except Exception:
         api_key = os.getenv("AZURE_FOUNDRY_API_KEY", "")
     info["logged_in"] = has_usable_secret(api_key)

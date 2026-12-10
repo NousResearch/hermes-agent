@@ -6249,7 +6249,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return claim_pending_turn(super().get_pending_message(session_key))
 
     def claim_follow_up_event(self, event: MessageEvent) -> MessageEvent:
-        # Text drained with no event of its own (a late /steer, interrupt text): never the opener's lane.
+        # A follow-up with no event of its own, or one taken from the queue overflow: never the opener's lane.
         return claim_pending_turn(event)
 
     def _build_thread_session_key(

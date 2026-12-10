@@ -202,8 +202,9 @@ gateway to replace when it starts; when systemd names the account, the note show
 `sudo -u <user> -- rm -- <file>` command to remove it sooner. A `--system` install does not
 publish the launcher into a checkout that account can change: one where any directory or link the
 path to `<checkout>/.hermes/bin` passes through (followed as the kernel follows it, `..` included)
-is the account's, or is a directory it can write. A sticky directory counts only when it is passed
-through, not when the launcher files or missing directories would be created in it. The note names
+is the account's, or is a directory it can write. Sticky-bit protection applies to existing entries
+during traversal, not to the directory where the launcher files or missing directories would be
+created. The note names
 the command that publishes it as that account,
 `sudo -u <user> -- <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
 install stops when no launcher is there yet. A checkout only root controls is published into the

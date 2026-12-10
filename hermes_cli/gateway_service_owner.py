@@ -408,10 +408,12 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
 
 
 def _installed_unit_uid() -> int | None:
-    """The uid ``generate_systemd_unit`` resolves for the installed system unit's ``User=``; None when it
-    names no account that exists any more (a replacement for another account is then a new unit)."""
+    """The uid the installed system unit's ``User=`` names: root (0) when it names none, as systemd runs
+    it (not the installer's default for a new unit, ``SUDO_USER``); None when it names no account that
+    exists any more (a replacement for another account is then a new unit)."""
     from hermes_cli import gateway as gw
-    user = gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+    if not (user := gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))):
+        return 0
     try:
         return gw._system_service_identity(user)[3]
     except ValueError:

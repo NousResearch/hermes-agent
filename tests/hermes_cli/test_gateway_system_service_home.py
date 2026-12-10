@@ -1525,3 +1525,55 @@ def test_forced_reinstall_for_a_new_account_keeps_the_watchdog_when_the_old_acco
     installed = unit.read_text()
     assert f'User={SERVICE_USER}\n' in installed
     assert 'WatchdogSec=52s' in installed, installed
+
+
+_REAL_SERVICE_IDENTITY = gw._system_service_identity
+
+
+@pytest.mark.parametrize("old", ["no-user", "retired", "named-root"])
+@pytest.mark.parametrize("sudo_user", [True, False], ids=["sudo-user", "no-sudo-user"])
+def test_forced_reinstall_for_the_installing_account_reads_the_watchdog_from_disk(
+        service_account, monkeypatch, old, sudo_user):
+    """Root replaces a unit installed for root (no ``User=``, or ``User=root``) or for a removed account
+    with one for the invoking account. The installed unit's account is root, not the installer's default
+    for a new unit (``SUDO_USER``/``USER``), so the new unit is judged by the uid it will run as: its
+    watchdog comes from the file on disk, and the home is not loaded as root's."""
+    import pwd
+
+    _install(False)
+    target = service_account.target_home
+    unit = gw.get_systemd_unit_path(system=True)
+    old_line = {"no-user": "", "retired": "User=retired-service-account\n", "named-root": "User=root\n"}[old]
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", old_line))
+    (target / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n", encoding="utf-8")
+    username = pwd.getpwuid(os.getuid()).pw_name
+    assert os.getuid() != 0
+    if sudo_user:
+        monkeypatch.setenv("SUDO_USER", username)
+    monkeypatch.setenv("USER", username)
+    monkeypatch.setenv("HERMES_HOME", str(target))
+    monkeypatch.setattr(os, "geteuid", lambda: 0)  # root runs the verb
+    monkeypatch.setattr(gw, "_system_service_identity", _REAL_SERVICE_IDENTITY)
+    loads = []
+    monkeypatch.setattr(gw, "load_gateway_config", lambda: loads.append(hermes_constants.get_hermes_home())
+                        or SimpleNamespace(systemd_watchdog_seconds=0))
+
+    _cli("install", "--system", "--force", "--run-as-user", username, "--no-start-now")
+
+    result = unit.read_text()
+    assert f"User={username}\n" in result
+    assert "WatchdogSec=52s" in result, result
+    assert target not in loads
+
+
+def test_an_unjudged_home_is_read_from_disk_even_for_the_installed_units_account(service_account, monkeypatch):
+    """No operation judged the home (nothing adopted it): the installed unit's own ``User=`` is no reason
+    to load another uid's home as this process's."""
+    _install(False)
+    other_uid = os.geteuid() + 1
+    monkeypatch.setattr(gw, "_system_service_identity", lambda user=None: (
+        SERVICE_USER, SERVICE_USER, str(service_account.target_home.parent), other_uid))
+
+    assert gso.reads_local_config_only(service_account.target_home, other_uid)
+    with gso.service_operation():
+        assert gso.reads_local_config_only(service_account.target_home, other_uid)

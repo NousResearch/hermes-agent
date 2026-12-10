@@ -5126,6 +5126,14 @@ export const esOverrides = {
       loadingResponse: 'Hermes está cargando una respuesta',
       loadingLocalModel: (model: string) => `Cargando ${model} en memoria`,
       processingPrompt: 'Procesando el prompt',
+      waitingForModel: model => `Esperando a ${model}`,
+      waitingForResponse: 'Esperando respuesta',
+      waitingFirstToken: model => `Esperando a ${model} · primer token`,
+      waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
+      waitingSlowResponse: 'Tarda más de lo habitual',
+      stillThinking: 'Sigue pensando',
+      reviewingToolOutput: 'Revisando resultado de la herramienta',
+      continuingWithModel: model => `Continuando con ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'

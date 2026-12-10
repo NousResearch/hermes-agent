@@ -4719,6 +4719,14 @@ export const en: Translations = {
       loadingResponse: 'Hermes is loading a response',
       loadingLocalModel: model => `Loading ${model} into memory`,
       processingPrompt: 'Processing prompt',
+      waitingForModel: model => `Waiting for ${model}`,
+      waitingForResponse: 'Waiting for response',
+      waitingFirstToken: model => `Waiting for ${model} · first token`,
+      waitingSlowModel: model => `Waiting for ${model} · taking longer than usual`,
+      waitingSlowResponse: 'Taking longer than usual',
+      stillThinking: 'Still thinking',
+      reviewingToolOutput: 'Reviewing tool output',
+      continuingWithModel: model => `Continuing with ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Will resume when the background task finishes'

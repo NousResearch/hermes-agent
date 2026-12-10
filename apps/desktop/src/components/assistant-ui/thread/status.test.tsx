@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { I18nProvider } from '@/i18n'
 import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
-import { $activeSessionId, $turnStartedAt } from '@/store/session'
+import { $activeSessionId, $currentModel, $turnStartedAt } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ResponseLoadingIndicator } from './status'
 
@@ -83,5 +84,41 @@ describe('ResponseLoadingIndicator timer', () => {
 
     expect(status.getAttribute('aria-live')).toBe('polite')
     expect(timer).toBeDefined()
+  })
+
+  it('surfaces dynamic truthful TTFT phases with model name and Portal spinner', () => {
+    $shellChoice.set(true)
+    $activeSessionId.set('session-a')
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now())
+
+    const { container } = renderIndicator()
+    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_wait-glyph"]')).not.toBeNull()
+    expect(container.querySelector('.dither')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(10_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · first token')).toBeTruthy()
+
+    void act(() => vi.advanceTimersByTime(35_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · taking longer than usual')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('data-prolonged')).toBe('true')
+    $currentModel.set('')
+    $shellChoice.set(null)
+  })
+
+  it('shows Thinking then Still thinking when reasoning is active while hidden', () => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator thinking />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('Thinking')).toBeTruthy()
+    void act(() => vi.advanceTimersByTime(25_000))
+    expect(screen.getByText('Still thinking')).toBeTruthy()
   })
 })

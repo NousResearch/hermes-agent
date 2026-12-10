@@ -200,6 +200,9 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
 
     post_setup = provider.get("post_setup")
     if post_setup:
+        if provider.get("x_search_provider") == "xai-oauth":
+            from hermes_cli.tools_config_post_setup import _xai_oauth_credentials_ready
+            return "ready" if _xai_oauth_credentials_ready() else "needs_auth"
         auth_predicate = _POST_SETUP_AUTH_READY.get(post_setup)
         if auth_predicate is not None:
             return "ready" if auth_predicate() else "needs_auth"
@@ -468,6 +471,7 @@ _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
+    ("x_search_provider", lambda p, c: cfg_get(c, "x_search", "provider") == p["x_search_provider"]),
     ("imagegen_backend", _imagegen_backend_active))
 
 
@@ -684,7 +688,8 @@ def _configure_stt_model(stt_provider: str, config: dict) -> None:
 
 # Provider-row marker key -> config section it selects into.
 _PROVIDER_MARKER_SECTIONS = {
-    "tts_provider": "tts", "stt_provider": "stt", "browser_provider": "browser", "web_backend": "web",
+    "tts_provider": "tts", "stt_provider": "stt", "x_search_provider": "x_search",
+    "browser_provider": "browser", "web_backend": "web",
     "image_gen_plugin_name": "image_gen", "imagegen_backend": "image_gen", "video_gen_plugin_name": "video_gen",
 }
 
@@ -697,7 +702,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
     ``use_gateway`` key so the read-time shim cannot override the new choice."""
     from hermes_cli.tools_config import TOOL_CATEGORIES
 
-    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt")):
+    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt"), ("x_search_provider", "x_search")):
         if provider.get(marker):
             _select_into(config, section_key, "provider", provider[marker], managed_feature)
 
@@ -847,6 +852,8 @@ def _print_provider_selection(provider: dict, managed_feature, *, reconfigure: b
         _print_success(f"  Web backend set to: {backend}{tier}")
     if reconfigure and provider.get("computer_use_backend"):
         _print_success(f"  Computer Use backend set to: {provider['computer_use_backend']}")
+    if provider.get("x_search_provider"):
+        _print_success(f"  X Search provider set to: {provider['x_search_provider']}")
 
 
 def _show_portal_hint(provider: dict, config: dict, managed_feature, force_fresh: bool) -> bool:

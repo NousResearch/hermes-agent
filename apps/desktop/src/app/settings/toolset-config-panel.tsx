@@ -54,6 +54,13 @@ interface ToolsetConfigPanelProps {
  *  backend's _MODEL_CATALOG_TOOLSETS map). */
 const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
 
+/** Credential-bootstrap post_setup keys handled in-app via device-code OAuth
+ *  instead of spawning an interactive CLI prompt with stdin=DEVNULL. */
+const POST_SETUP_OAUTH_PROVIDERS: Record<string, string> = {
+  openai_codex: 'openai-codex',
+  xai_grok: 'xai-oauth'
+}
+
 /**
  * `useNavigate` throws when there is no react-router context. Inside Settings
  * (the panel's original home) there always is one, so behavior is unchanged;
@@ -428,6 +435,61 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   )
 }
 
+interface PostSetupActionProps {
+  installed: boolean
+  oauthPending: { provider: string; userCode?: string } | null
+  onComplete: () => void
+  onOAuthSignIn: (oauthProvider: string) => void
+  postSetupKey: string
+  profile?: ProfileScope
+  providerStatus: ToolProviderStatus
+  signInLabel: string
+  toolset: string
+}
+
+function PostSetupAction({
+  installed,
+  oauthPending,
+  onComplete,
+  onOAuthSignIn,
+  postSetupKey,
+  profile,
+  providerStatus: status,
+  signInLabel,
+  toolset
+}: PostSetupActionProps) {
+  const oauthProvider = POST_SETUP_OAUTH_PROVIDERS[postSetupKey]
+
+  if (!oauthProvider) {
+    return (
+      <PostSetupRunner
+        installed={installed}
+        onComplete={onComplete}
+        postSetupKey={postSetupKey}
+        profile={profile}
+        toolset={toolset}
+      />
+    )
+  }
+
+  if (status === 'ready') {
+    return null
+  }
+  const pendingForRow = oauthPending?.provider === oauthProvider
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-background/55 p-2.5">
+      <Button disabled={oauthPending !== null} onClick={() => onOAuthSignIn(oauthProvider)} size="sm">
+        {pendingForRow && <Loader2 className="size-3.5 animate-spin" />}
+        {signInLabel}
+      </Button>
+      {pendingForRow && oauthPending.userCode && (
+        <span className="font-mono text-xs text-muted-foreground">{oauthPending.userCode}</span>
+      )}
+    </div>
+  )
+}
+
 interface ModelCatalogPickerProps {
   toolset: string
   /** The picker-row name of the provider whose catalog to show. */
@@ -563,6 +625,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   const copy = t.settings.toolsets
   const [cfg, setCfg] = useState<ToolsetConfig | null>(null)
   const [loading, setLoading] = useState(true)
+  const [oauthPending, setOauthPending] = useState<{ provider: string; userCode?: string } | null>(null)
   const [selecting, setSelecting] = useState<string | null>(null)
   // Which provider row is EXPANDED in the panel (purely presentational —
   // distinct from the backend-active provider in cfg.active_provider).
@@ -668,7 +731,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           kind: 'warning',
           title: copy.nousAuthNeededTitle,
           message: copy.nousAuthNeededMessage(provider.name),
-          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
         })
 
         return
@@ -683,17 +746,23 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     }
   }
 
-  // Drive the existing Nous Portal OAuth device-code flow (the same session
-  // machinery onboarding uses: start → open verification URL → poll), then
-  // refetch the toolset config so is_active / status flip once entitled.
-  async function signInToNousPortal() {
+  // Drive a device-code OAuth login (Nous Portal, xAI Grok OAuth, Codex — the
+  // same session machinery onboarding uses: start → open verification URL → poll),
+  // then refetch the toolset config so is_active / status flip once signed in.
+  async function signInWithOAuth(oauthProvider: string) {
+    setOauthPending({ provider: oauthProvider })
+
     try {
-      const start = await startOAuthLogin('nous', profile)
+      const start = await startOAuthLogin(oauthProvider, profile)
 
       if (start.flow !== 'device_code') {
-        notifyNousAuthFailed(`unexpected flow: ${start.flow}`)
+        notifyOAuthFailed(oauthProvider, `unexpected flow: ${start.flow}`)
 
         return
+      }
+
+      if (mountedRef.current && start.user_code) {
+        setOauthPending({ provider: oauthProvider, userCode: start.user_code })
       }
 
       const url = start.verification_url
@@ -716,7 +785,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           return
         }
 
-        const polled = await pollOAuthSession('nous', start.session_id, profile)
+        const polled = await pollOAuthSession(oauthProvider, start.session_id, profile)
 
         if (polled.status === 'approved') {
           notify({ kind: 'success', title: copy.nousAuthDoneTitle, message: copy.nousAuthDoneMessage })
@@ -727,27 +796,31 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
         }
 
         if (polled.status !== 'pending') {
-          notifyNousAuthFailed(polled.error_message || `Sign-in ${polled.status}`)
+          notifyOAuthFailed(oauthProvider, polled.error_message || `Sign-in ${polled.status}`)
 
           return
         }
       }
     } catch (err) {
       if (mountedRef.current) {
-        notifyNousAuthFailed(err instanceof Error ? err.message : String(err))
+        notifyOAuthFailed(oauthProvider, err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOauthPending(current => (current?.provider === oauthProvider ? null : current))
       }
     }
   }
 
   // Plain failure copy with the raw poll status under Details and a one-click
   // retry of the same sign-in flow (desktop-26).
-  function notifyNousAuthFailed(detail: string) {
+  function notifyOAuthFailed(oauthProvider: string, detail: string) {
     notify({
       kind: 'error',
       title: copy.nousAuthFailed,
       message: copy.nousAuthFailedMessage,
       detail,
-      action: { label: copy.nousAuthTryAgain, onClick: () => void signInToNousPortal() }
+      action: { label: copy.nousAuthTryAgain, onClick: () => void signInWithOAuth(oauthProvider) }
     })
   }
 
@@ -767,7 +840,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           kind: 'warning',
           title: copy.nousAuthNeededTitle,
           message: copy.nousAuthNeededMessage(provider.name),
-          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
         })
         await refresh()
 
@@ -951,11 +1024,15 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                   ))
                 )}
                 {provider.post_setup && (
-                  <PostSetupRunner
+                  <PostSetupAction
                     installed={provider.status === 'ready'}
+                    oauthPending={oauthPending}
                     onComplete={() => void refresh()}
+                    onOAuthSignIn={oauthProvider => void signInWithOAuth(oauthProvider)}
                     postSetupKey={provider.post_setup}
                     profile={profile}
+                    providerStatus={status}
+                    signInLabel={copy.nousAuthSignIn}
                     toolset={toolset}
                   />
                 )}

@@ -1041,4 +1041,56 @@ describe('ToolsetConfigPanel', () => {
       expect(within(selfRow).queryByText('Extract backend')).toBeNull()
     })
   })
+
+  describe('in-app OAuth for credential-bootstrap post_setup rows', () => {
+    it('drives xai-oauth device-code sign-in instead of spawning post-setup subprocess', async () => {
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_grok',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-1',
+        user_code: 'XAI-9999',
+        verification_url: 'https://accounts.x.ai/device?user_code=XAI-9999',
+        poll_interval: 5,
+        expires_in: 600
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'xai-sess-1', status: 'approved' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+
+        const signInBtn = await screen.findByRole('button', { name: 'Sign in' })
+        expect(screen.queryByRole('button', { name: /Run setup/i })).toBeNull()
+
+        fireEvent.click(signInBtn)
+
+        await waitFor(() => expect(startOAuthLogin).toHaveBeenCalledWith('xai-oauth'))
+        expect(runToolsetPostSetup).not.toHaveBeenCalled()
+        expect(openSpy).toHaveBeenCalledWith(
+          'https://accounts.x.ai/device?user_code=XAI-9999',
+          '_blank',
+          'noopener,noreferrer'
+        )
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+  })
 })

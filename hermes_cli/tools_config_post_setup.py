@@ -146,12 +146,18 @@ def _post_setup_xai_grok() -> None:
 
     _print_info("    xAI needs credentials. Choose one:")
     try:
-        from hermes_cli.setup import prompt_choice, prompt as _setup_prompt
+        from hermes_cli.setup import is_noninteractive, prompt_choice, prompt as _setup_prompt
         from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
         from hermes_cli.config import save_env_value
     except Exception as exc:
         _print_warning(f"    Could not load setup helpers: {exc}")
         _info_lines("Run later: hermes auth add xai-oauth   (or set XAI_API_KEY)")
+        return
+
+    if is_noninteractive():
+        # Dashboard/Desktop spawn post-setup hooks with stdin=DEVNULL: nobody can answer an
+        # interactive prompt here, and Desktop drives xai-oauth via its in-app device-code flow.
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth   (or set XAI_API_KEY)")
         return
 
     idx = prompt_choice(
@@ -227,6 +233,14 @@ def _xai_credentials_ready() -> bool:
     from tools.toolsets import _xai_credentials_present
     return _xai_credentials_present()
 
+
+def _xai_oauth_credentials_ready() -> bool:
+    """Cheap offline check for xAI Grok OAuth credentials (excludes XAI_API_KEY)."""
+    try:
+        from hermes_cli.auth import get_xai_oauth_auth_status
+        return bool(get_xai_oauth_auth_status().get("logged_in"))
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return False
 
 # Credential-bootstrap post_setup keys -> "credentials present" predicate. These rows have no install
 # side-effect; ``provider_readiness_status`` reports them ready/needs_auth from the auth store.

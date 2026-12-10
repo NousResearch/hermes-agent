@@ -113,11 +113,11 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     return f"[BLOCKED: {filename} contained potential prompt injection ({', '.join(findings)}). Content not loaded.]"
 
 
-def _find_git_root(start: Path) -> Optional[Path]:
+def _find_git_root(start: Path, fs=None) -> Optional[Path]:
     """Nearest ancestor (or *start* itself) containing ``.git``, else None."""
-    current = start.resolve()
-    # A parent the process may not stat (locked-down /home on shared hosts) is "no .git here", not a crash.
-    return next((p for p in (current, *current.parents) if _exists_or_denied(p / ".git")), None)
+    current = fs.resolve(start) if fs is not None else start.resolve()
+    exists = fs.exists if fs is not None else _exists_or_denied
+    return next((p for p in (current, *current.parents) if exists(p / ".git")), None)
 
 
 def _exists_or_denied(path: Path) -> bool:
@@ -141,13 +141,14 @@ def _is_dir_or_denied(path: Path) -> bool:
         return False
 
 
-def _find_hermes_md(cwd: Path) -> Optional[Path]:
+def _find_hermes_md(cwd: Path, fs=None) -> Optional[Path]:
     """Nearest ``.hermes.md`` / ``HERMES.md`` from *cwd* up to the git root, else None."""
-    stop_at = _find_git_root(cwd)
-    current = cwd.resolve()
+    stop_at = _find_git_root(cwd, fs)
+    current = fs.resolve(cwd) if fs is not None else cwd.resolve()
+    is_file = fs.is_file if fs is not None else _is_file_or_denied
     # No git root: cwd only — walking parents could pick up a file planted in /tmp, /home, etc.
     for directory in [current, *current.parents] if stop_at else [current]:
-        found = next((directory / n for n in (".hermes.md", "HERMES.md") if _is_file_or_denied(directory / n)), None)
+        found = next((directory / n for n in (".hermes.md", "HERMES.md") if is_file(directory / n)), None)
         if found or directory == stop_at:
             return found
     return None
@@ -1575,12 +1576,14 @@ def load_soul_md(context_length: Optional[int] = None, home_override: Path | Non
         return None
 
 
-def _read_context_file(path: Path, root: Optional[Path] = None) -> Optional[str]:
+def _read_context_file(path: Path, root: Optional[Path] = None, fs=None) -> Optional[str]:
     """Stripped text of *path*; "" when missing, empty or unreadable (logged at debug).
 
     With *root* (the resolved project root the file was discovered under), a file whose resolved target
     leaves *root* or hits the read deny-list is skipped: the policy subdirectory hints apply. That refusal
     returns None, so ``/context`` can tell it apart from a read failure."""
+    if fs is not None:
+        return fs.read_context(path, root)
     if not path.exists():
         return ""
     if root is not None:
@@ -1603,9 +1606,11 @@ def _context_section(content: str, label: str, warn_name: str, path: Path, conte
     return _truncate_content(body, warn_name, context_length=context_length, read_path=str(path))
 
 
-def _project_root(cwd_path: Path, directory: Optional[Path] = None) -> Path:
+def _project_root(cwd_path: Path, directory: Optional[Path] = None, fs=None) -> Path:
     """Containment root for a project context file found in *directory* (default: the cwd): the git root, else
     the cwd; a root at or above ``$HOME`` narrows to *directory* (``subdirectory_hints._containment_root``)."""
+    if fs is not None:
+        return fs.containment_root(_find_git_root(cwd_path, fs) or fs.resolve(cwd_path), fs.resolve(directory or cwd_path))
     from agent.subdirectory_hints import _containment_root  # late import: that module imports this one
     return _containment_root(_find_git_root(cwd_path) or cwd_path.resolve(), (directory or cwd_path).resolve())
 
@@ -1614,37 +1619,37 @@ def _project_root(cwd_path: Path, directory: Optional[Path] = None) -> Path:
 _ContextCandidate = tuple[str, Path, Optional[str]]
 
 
-def _hermes_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
+def _hermes_md_candidates(cwd_path: Path, fs=None) -> list[_ContextCandidate]:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
-    path = _find_hermes_md(cwd_path)
+    path = _find_hermes_md(cwd_path, fs)
     if path is None:
         return []
     label = str(path.relative_to(cwd_path)) if path.is_relative_to(cwd_path) else path.name
-    return [(label, path, _read_context_file(path, _project_root(cwd_path, path.parent)))]
+    return [(label, path, _read_context_file(path, _project_root(cwd_path, path.parent, fs), fs))]
 
 
-def _agents_md_directory_chain(cwd_path: Path) -> list[Path]:
+def _agents_md_directory_chain(cwd_path: Path, fs=None) -> list[Path]:
     """Directories to check for AGENTS.md: git root first, cwd last (deeper = precedence); cwd only without a root."""
-    current = cwd_path.resolve()
-    root = _find_git_root(current)
+    current = fs.resolve(cwd_path) if fs is not None else cwd_path.resolve()
+    root = _find_git_root(current, fs)
     if root is None or root == current or not current.is_relative_to(root):
         return [current]
     parts = current.relative_to(root).parts
     return [root] + [root.joinpath(*parts[: i + 1]) for i in range(len(parts))]
 
 
-def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
+def _agents_md_candidates(cwd_path: Path, fs=None) -> list[_ContextCandidate]:
     """AGENTS.md chain from git root down to cwd; per directory the first NON-EMPTY of ``AGENTS.override.md`` /
     ``AGENTS.md`` / ``agents.md`` wins (empty or unreadable files are listed but fall through)."""
-    cwd_resolved = cwd_path.resolve()
+    cwd_resolved = fs.resolve(cwd_path) if fs is not None else cwd_path.resolve()
     found: list[_ContextCandidate] = []
-    for directory in _agents_md_directory_chain(cwd_resolved):
-        root = _project_root(cwd_resolved, directory)
+    for directory in _agents_md_directory_chain(cwd_resolved, fs):
+        root = _project_root(cwd_resolved, directory, fs)
         for name in ("AGENTS.override.md", "AGENTS.md", "agents.md"):
             candidate = directory / name
-            if not _exists_or_denied(candidate):
+            if not (fs.exists(candidate) if fs is not None else _exists_or_denied(candidate)):
                 continue
-            content = _read_context_file(candidate, root)
+            content = _read_context_file(candidate, root, fs)
             label = name if directory == cwd_resolved else os.path.relpath(candidate, cwd_resolved)
             found.append((label, candidate, content))
             if content:
@@ -1652,29 +1657,31 @@ def _agents_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
     return found
 
 
-def _claude_md_candidates(cwd_path: Path) -> list[_ContextCandidate]:
+def _claude_md_candidates(cwd_path: Path, fs=None) -> list[_ContextCandidate]:
     """CLAUDE.md / claude.md — cwd only, first non-empty wins."""
-    root = _project_root(cwd_path)
+    root = _project_root(cwd_path, fs=fs)
     found: list[_ContextCandidate] = []
     for name in ("CLAUDE.md", "claude.md"):
         candidate = cwd_path / name
-        if not _exists_or_denied(candidate):
+        if not (fs.exists(candidate) if fs is not None else _exists_or_denied(candidate)):
             continue
-        content = _read_context_file(candidate, root)
+        content = _read_context_file(candidate, root, fs)
         found.append((name, candidate, content))
         if content:
             break
     return found
 
 
-def _cursorrules_candidates(cwd_path: Path) -> list[_ContextCandidate]:
+def _cursorrules_candidates(cwd_path: Path, fs=None) -> list[_ContextCandidate]:
     """.cursorrules + .cursor/rules/*.mdc — cwd only; every non-empty file is concatenated."""
     candidates: list[tuple[str, Path]] = [(".cursorrules", cwd_path / ".cursorrules")]
     cursor_rules_dir = cwd_path / ".cursor" / "rules"
-    if _is_dir_or_denied(cursor_rules_dir):
-        candidates += [(f".cursor/rules/{f.name}", f) for f in sorted(cursor_rules_dir.glob("*.mdc"))]
-    root = _project_root(cwd_path)
-    return [(label, path, _read_context_file(path, root)) for label, path in candidates if _exists_or_denied(path)]
+    if fs.is_dir(cursor_rules_dir) if fs is not None else _is_dir_or_denied(cursor_rules_dir):
+        files = fs.glob(cursor_rules_dir, '*.mdc') if fs is not None else cursor_rules_dir.glob('*.mdc')
+        candidates += [(f".cursor/rules/{f.name}", f) for f in sorted(files)]
+    root = _project_root(cwd_path, fs=fs)
+    exists = fs.exists if fs is not None else _exists_or_denied
+    return [(label, path, _read_context_file(path, root, fs)) for label, path in candidates if exists(path)]
 
 
 # Project-context types in priority order: the first type with any non-empty file wins, later types are
@@ -1688,11 +1695,11 @@ _CONTEXT_FILE_CANDIDATES = {
 }
 
 
-def discover_context_files(cwd_path: Path) -> list[tuple[str, str, Path, Optional[str]]]:
+def discover_context_files(cwd_path: Path, fs=None) -> list[tuple[str, str, Path, Optional[str]]]:
     """Every project-context file on disk as ``(kind, label, path, content)`` in priority order.
     ``content == ""`` means empty or unreadable, ``None`` refused by containment; neither is ever loaded."""
     return [(kind, label, path, content)
-            for kind, finder in _CONTEXT_FILE_CANDIDATES.items() for label, path, content in finder(cwd_path)]
+            for kind, finder in _CONTEXT_FILE_CANDIDATES.items() for label, path, content in finder(cwd_path, fs)]
 
 
 def _context_cwd_path(cwd: Optional[str]) -> Optional[Path]:
@@ -1718,15 +1725,15 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
-def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None, fs=None) -> str:
     """.hermes.md / HERMES.md — nearest match walking up to the git root."""
-    for label, path, content in _hermes_md_candidates(cwd_path):
+    for label, path, content in _hermes_md_candidates(cwd_path, fs):
         if content:
             return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
     return ""
 
 
-def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None, fs=None) -> str:
     """AGENTS.md — merged directory chain from git root down to cwd.
 
     Each directory on the chain (see ``_agents_md_candidates``) contributes its ``AGENTS.override.md`` /
@@ -1739,7 +1746,7 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     """
     sections: list[str] = []
     seen_content: set = set()
-    for label, candidate, content in _agents_md_candidates(cwd_path):
+    for label, candidate, content in _agents_md_candidates(cwd_path, fs):
         if content and content not in seen_content:  # else: empty, or an identical copy along the chain
             seen_content.add(content)
             sections.append(_context_section(content, label, label, candidate, context_length))
@@ -1747,22 +1754,22 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
         return sections[0] if sections else ""
     # Per-file budgets applied above; also cap the merged chain so a deep monorepo can't multiply the budget.
     return _truncate_content("\n\n".join(sections), "AGENTS.md (directory chain)", context_length=context_length,
-                             read_path=str(cwd_path.resolve() / "AGENTS.md"))
+                             read_path=str((fs.resolve(cwd_path) if fs is not None else cwd_path.resolve()) / "AGENTS.md"))
 
 
-def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None, fs=None) -> str:
     """CLAUDE.md / claude.md — cwd only."""
-    for name, path, content in _claude_md_candidates(cwd_path):
+    for name, path, content in _claude_md_candidates(cwd_path, fs):
         if content:
             return _context_section(content, name, "CLAUDE.md", path, context_length)
     return ""
 
 
-def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None, fs=None) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
     cursorrules_content = "".join(
         f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
-        for label, _path, content in _cursorrules_candidates(cwd_path) if content
+        for label, _path, content in _cursorrules_candidates(cwd_path, fs) if content
     )
     if not cursorrules_content:
         return ""
@@ -1772,7 +1779,7 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
 
 def build_context_files_prompt(
     cwd: Optional[str] = None, skip_soul: bool = False, context_length: Optional[int] = None,
-    allow_install_tree_fallback: bool = False, home_override: Path | None = None,
+    allow_install_tree_fallback: bool = False, home_override: Path | None = None, fs=None,
 ) -> str:
     """Discover and load context files for the system prompt (each capped, see ``_get_context_file_max_chars``).
 
@@ -1785,18 +1792,18 @@ def build_context_files_prompt(
 
     if safe_worker_enabled() or not host_feature_enabled("context_files"):
         return ""  # hosted: the project's files are in the agent's sandbox, this host's are not its
-    cwd_path = _context_cwd_path(cwd)
+    cwd_path = fs.resolve(Path(cwd)) if fs is not None and cwd is not None else _context_cwd_path(cwd)
     if cwd_path is None:
         sections = []
-    elif _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
+    elif fs is None and _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback):
         logger.warning(
             "skipping project-context discovery: working-directory resolution fell back to the Hermes "
             "install tree (%s) — set terminal.cwd to your project directory", cwd_path,
         )
         sections = []
     else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+        sections = [_load_hermes_md(cwd_path, context_length, fs) or _load_agents_md(cwd_path, context_length, fs)
+                    or _load_claude_md(cwd_path, context_length, fs) or _load_cursorrules(cwd_path, context_length, fs)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

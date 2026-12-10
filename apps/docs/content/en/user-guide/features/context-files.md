@@ -123,6 +123,8 @@ This means your existing Cursor conventions automatically apply when using Herme
 
 ### At startup (system prompt)
 
+For a task on a non-local backend, the working directory for startup project-context discovery is the task's workspace on that backend—the same workspace used by its terminal and file tools. If Hermes cannot inspect that workspace, it does not substitute project files from the gateway host. Profile-level `SOUL.md` still comes from `HERMES_HOME`.
+
 Context files are loaded by `build_context_files_prompt()` in `agent/prompt_builder.py`:
 
 1. **Scan working directory** — checks for `.hermes.md` → `AGENTS.md` → `CLAUDE.md` → `.cursorrules` (first match wins)

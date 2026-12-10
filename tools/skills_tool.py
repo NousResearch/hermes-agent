@@ -315,12 +315,12 @@ def _is_skill_disabled(*names: str, platform: str | None = None) -> bool:
         return False
 
 
-def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
+def skill_search_dirs(*, include_project: bool = True) -> tuple[list[tuple[int, Path]], Path]:
     """(``(tier, dir)`` roots in precedence order, active_skills_dir) — the shared
     ``agent.skill_utils.get_skill_search_roots`` order with the live profile dir (dropped if absent)."""
     from agent.skill_utils import TIER_LOCAL, get_skill_search_roots
     active_skills_dir = _skills_dir()
-    roots = [(t, d) for t, d in get_skill_search_roots(active_skills_dir)
+    roots = [(t, d) for t, d in get_skill_search_roots(active_skills_dir, include_project=include_project)
              if t != TIER_LOCAL or d.exists()]
     return roots, active_skills_dir
 

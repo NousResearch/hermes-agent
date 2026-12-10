@@ -22,7 +22,7 @@ export function newChatRoute(owner?: SessionRouteOwner | null): string {
 }
 
 export function routeNewChatOwnerFromHash(
-  hash = typeof window === 'undefined' ? '' : window.location.hash
+  hash = typeof window === 'undefined' ? '' : (window.location?.hash ?? '')
 ): ParsedSessionRouteOwner | null {
   const raw = hash.replace(/^#/, '')
 
@@ -33,6 +33,32 @@ export function routeNewChatOwnerFromHash(
   const queryIndex = raw.indexOf('?')
 
   return queryIndex === -1 ? null : sessionRouteOwner(raw.slice(queryIndex))
+}
+
+export function supportsBrowserDraftUrl(): boolean {
+  if (typeof window === 'undefined' || !window.location || !hostHas('tabStartupProfile')) {
+    return false
+  }
+
+  const windowMode = new URLSearchParams(window.location.search).get('win')
+
+  return windowMode !== 'secondary' && windowMode !== 'hud'
+}
+
+export function browserDraftOwnerFromHash(
+  hash = typeof window === 'undefined' ? '' : (window.location?.hash ?? '')
+): ParsedSessionRouteOwner | null {
+  return supportsBrowserDraftUrl() ? routeNewChatOwnerFromHash(hash) : null
+}
+
+export function browserOuterLocalDraftOwner(): ParsedSessionRouteOwner | null {
+  if (!supportsBrowserDraftUrl() || windowConnectionOverride()) {
+    return null
+  }
+
+  const profile = windowProfileOverride()
+
+  return profile ? { connectionId: LOCAL_CONNECTION_ID, profile } : null
 }
 
 function windowSearchOwner(search: string): { connectionId: string; profile: string } | null {
@@ -75,17 +101,11 @@ export function sessionRouteOwnerForWindow(
 }
 
 export function clearStaleBrowserProfileSearch(owner?: SessionRouteOwner | null): boolean {
-  if (typeof window === 'undefined' || !hostHas('tabStartupProfile')) {
+  if (!supportsBrowserDraftUrl()) {
     return false
   }
 
   const url = new URL(window.location.href)
-  const windowMode = url.searchParams.get('win')
-
-  if (windowMode === 'secondary' || windowMode === 'hud') {
-    return false
-  }
-
   const target = normalizedRouteOwner(owner)
 
   if (!target) {
@@ -134,17 +154,11 @@ export function syncBrowserNewChatUrl(
   owner?: SessionRouteOwner | null,
   navigate?: (to: string, options?: { replace?: boolean }) => void
 ): boolean {
-  if (typeof window === 'undefined' || !hostHas('tabStartupProfile')) {
+  if (!supportsBrowserDraftUrl()) {
     return false
   }
 
   const url = new URL(window.location.href)
-  const windowMode = url.searchParams.get('win')
-
-  if (windowMode === 'secondary' || windowMode === 'hud') {
-    return false
-  }
-
   const target = normalizedRouteOwner(owner)
 
   if (!target) {

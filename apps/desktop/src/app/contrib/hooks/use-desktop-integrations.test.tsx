@@ -222,15 +222,17 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
     })
 
-    it('skips cold-start remembered-session restore when the hash targets an explicit new-chat draft owner', () => {
+    it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
       window.history.replaceState(null, '', '/#/?connection=hosted&profile=Reviewer')
 
       try {
         render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
         expect(navigate).not.toHaveBeenCalled()
       } finally {
+        delete window.document.documentElement.dataset.hermesDesktopHost
         window.history.replaceState(null, '', '/#/')
       }
     })

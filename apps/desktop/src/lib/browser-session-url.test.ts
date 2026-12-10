@@ -4,10 +4,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 
 import {
+  browserDraftOwnerFromHash,
+  browserOuterLocalDraftOwner,
   clearStaleBrowserProfileSearch,
   newChatRoute,
   routeNewChatOwnerFromHash,
   sessionRouteOwnerForWindow,
+  supportsBrowserDraftUrl,
   syncBrowserNewChatUrl
 } from './browser-session-url'
 
@@ -184,5 +187,28 @@ describe('browser-session-url', () => {
     window.history.replaceState(null, '', '/?profile=work#/')
     expect(syncBrowserNewChatUrl({ connectionId: 'local', profile: 'default' })).toBe(false)
     expect(window.location.search).toBe('?profile=work')
+  })
+
+  it('gates browserDraftOwnerFromHash and browserOuterLocalDraftOwner strictly to the main Webapp window', () => {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/?profile=work#/?connection=hosted&profile=Reviewer')
+    expect(supportsBrowserDraftUrl()).toBe(false)
+    expect(browserDraftOwnerFromHash()).toBeNull()
+    expect(browserOuterLocalDraftOwner()).toBeNull()
+
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    expect(supportsBrowserDraftUrl()).toBe(true)
+    expect(browserDraftOwnerFromHash()).toEqual({ connectionId: 'hosted', profile: 'Reviewer' })
+    expect(browserOuterLocalDraftOwner()).toEqual({ connectionId: 'local', profile: 'work' })
+
+    window.history.replaceState(null, '', '/?win=secondary&profile=work#/?connection=hosted&profile=Reviewer')
+    expect(supportsBrowserDraftUrl()).toBe(false)
+    expect(browserDraftOwnerFromHash()).toBeNull()
+    expect(browserOuterLocalDraftOwner()).toBeNull()
+
+    window.history.replaceState(null, '', '/?win=hud&profile=work#/?connection=hosted&profile=Reviewer')
+    expect(supportsBrowserDraftUrl()).toBe(false)
+    expect(browserDraftOwnerFromHash()).toBeNull()
+    expect(browserOuterLocalDraftOwner()).toBeNull()
   })
 })

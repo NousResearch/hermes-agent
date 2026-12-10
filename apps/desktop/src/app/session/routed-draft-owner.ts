@@ -34,8 +34,10 @@ function matchesOwner(
 }
 
 export function isRoutedDraftOwnerActive(owner: ParsedSessionRouteOwner): boolean {
+  const pinned = $newChatRoute.get()
+
   return (
-    matchesOwner($newChatRoute.get(), owner) &&
+    (!pinned || matchesOwner(pinned, owner)) &&
     activeGatewayConnectionId() === owner.connectionId &&
     normalizeProfileKey($activeGatewayProfile.get()) === normalizeProfileKey(owner.profile) &&
     $gatewaySwapTarget.get() === null

@@ -26,7 +26,7 @@ vi.mock('@/store/notifications', async importOriginal => ({
   notifyError: vi.fn()
 }))
 
-import { newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { newSessionInAgent, newSessionInProfile, resolveNewChatOwnerRoute } from '@/store/profile'
 
 import { useBrowserDraftUrlSync, useFreshSessionRequest } from './wiring-effects'
 
@@ -222,5 +222,38 @@ describe('useBrowserDraftUrlSync', () => {
 
     expect(window.location.search).toBe('?profile=home')
     expect(window.location.hash).toBe('#/')
+  })
+
+  it('preserves both the remote draft hash and Send owner when an agent or profile pick fails to activate', async () => {
+    mount('/#/?connection=hosted-services&profile=Reviewer')
+
+    ensureGatewayForAgent.mockResolvedValueOnce(false)
+    act(() => {
+      newSessionInAgent({ connectionId: 'offline-host', profile: 'ops' })
+    })
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#/?connection=hosted-services&profile=Reviewer')
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'hosted-services', profile: 'Reviewer' })
+
+    ensureGatewayForAgent.mockResolvedValueOnce(false)
+    ensureGatewayForProfile.mockRejectedValueOnce(new Error('offline'))
+    act(() => {
+      newSessionInProfile('broken-profile')
+    })
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(window.location.search).toBe('')
+    expect(window.location.hash).toBe('#/?connection=hosted-services&profile=Reviewer')
+    expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'hosted-services', profile: 'Reviewer' })
   })
 })

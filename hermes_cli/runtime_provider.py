@@ -36,6 +36,7 @@ from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
+from providers import list_providers
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
 
@@ -425,6 +426,34 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     return any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values())
 
 
+def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
+    """True when ``base_url``'s host is the inference host of a registered provider other than
+    ``provider`` (exact host, from the auth registry and the provider profiles; loopback never counts).
+
+    Such a URL is a leftover from a provider switch (the installer's OpenRouter ``model.base_url``
+    kept after moving to openai-codex), not a proxy: honouring it sends ``provider``'s credential to
+    that other vendor. Any other host (a proxy, a gateway, a local relay) is not judged here.
+    """
+    host = (base_url_hostname(base_url) or "").lower()
+    if not host or _loopback_hostname(host):
+        return False
+    hosts = {base_url_hostname(pc.inference_base_url or "").lower() for pid, pc in PROVIDER_REGISTRY.items() if pid != provider}
+    hosts.update(p.get_hostname().lower() for p in list_providers() if p.name != provider)
+    return host in hosts
+
+
+def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
+    """``model.base_url`` as the openai-codex proxy override, or "" when it names another provider's
+    inference host: the Codex OAuth bearer then stays on its own endpoint instead of that vendor."""
+    cfg_url = _config_base_url_for_provider(model_cfg, "openai-codex")
+    if cfg_url and _is_other_provider_inference_host("openai-codex", cfg_url):
+        logger.warning("Ignoring model.base_url=%s for provider 'openai-codex': it is another provider's endpoint "
+                       "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.",
+                       cfg_url)
+        return ""
+    return cfg_url
+
+
 def _anthropic_base_url_override_ok(base_url: str) -> bool:
     """Whether a configured ``model.base_url`` plausibly speaks the Anthropic Messages protocol:
     official Anthropic/Claude hosts, Azure Foundry, or ``/anthropic`` / Kimi ``/coding`` proxies
@@ -680,7 +709,7 @@ def _pool_entry_mode_and_url(provider, entry, model_cfg, effective_model, base_u
             # model.base_url is the secondary proxy override (same rule as the generic tail below:
             # only when the pool row still carries the canonical URL).
             if base_url in ("", default_url):
-                base_url = _config_base_url_for_provider(model_cfg, provider) or base_url
+                base_url = _codex_config_base_url(model_cfg) or base_url
         if provider == "xai":
             # Env-seeded rows keep the registry host. model.base_url is the relay
             # override, and only while the row is still that host — an explicit

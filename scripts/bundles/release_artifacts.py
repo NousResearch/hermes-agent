@@ -1174,9 +1174,7 @@ def _validated_materialize_plan(manifest: dict, selected: list[dict], public_bas
     return plan
 
 
-def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
-                metadata_only: bool = False, only: Iterable[str] | None = None,
-                verified_root: Path | None = None) -> None:
+def _validated_candidate_files(manifest: dict, public_base: str) -> list[dict]:
     validate_candidates(manifest, manifest["tag"], manifest["commit"], public_base,
                         archive=manifest["archive"])
     files = manifest.get("files", [])
@@ -1185,16 +1183,11 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
     by_url = {item["url"]: item["sha256"] for item in files}
     if any(by_url.get(row["artifact"]["url"]) != row["artifact"]["sha256"] for row in manifest["packages"]):
         raise ValueError("Package receipts differ from candidate file receipts")
-    selected = [item for item in files if item["path"].startswith("Store-") and item["path"].endswith(".msixbundle")] if store_only else files
-    if metadata_only:
-        selected = [item for item in selected if not item["path"].endswith(PACKAGE_SUFFIXES)]
-    if only is not None:
-        wanted = set(only)
-        selected = [item for item in selected if item["path"] in wanted]
-        if {item["path"] for item in selected} != wanted:
-            raise ValueError("Requested candidate files are not in the manifest")
-    if store_only and len(selected) != 1:
-        raise ValueError("Expected one Store candidate")
+    return files
+
+
+def _materialize_validated(manifest: dict, selected: list[dict], root: Path, *,
+                           public_base: str, verified_root: Path | None = None) -> None:
     plan = _validated_materialize_plan(manifest, selected, public_base)
     from scripts.releases.progress import log
 
@@ -1229,6 +1222,23 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
             future.result()
 
 
+def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
+                metadata_only: bool = False, only: Iterable[str] | None = None,
+                verified_root: Path | None = None) -> None:
+    files = _validated_candidate_files(manifest, public_base)
+    selected = [item for item in files if item["path"].startswith("Store-") and item["path"].endswith(".msixbundle")] if store_only else files
+    if metadata_only:
+        selected = [item for item in selected if not item["path"].endswith(PACKAGE_SUFFIXES)]
+    if only is not None:
+        wanted = set(only)
+        selected = [item for item in selected if item["path"] in wanted]
+        if {item["path"] for item in selected} != wanted:
+            raise ValueError("Requested candidate files are not in the manifest")
+    if store_only and len(selected) != 1:
+        raise ValueError("Expected one Store candidate")
+    _materialize_validated(manifest, selected, root, public_base=public_base, verified_root=verified_root)
+
+
 def _verify_publish_packages_head(manifest: dict, items: list[dict], public_base: str) -> None:
     if not items:
         return
@@ -1252,14 +1262,7 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
     from scripts.releases.r2 import put
 
     channel = release_channel(manifest["tag"])
-    validate_candidates(manifest, manifest["tag"], manifest["commit"], public_base,
-                        archive=manifest["archive"])
-    files = manifest.get("files", [])
-    if not files or len({item["path"] for item in files}) != len(files):
-        raise ValueError("Missing or duplicate candidate file receipts")
-    by_url = {item["url"]: item["sha256"] for item in files}
-    if any(by_url.get(row["artifact"]["url"]) != row["artifact"]["sha256"] for row in manifest["packages"]):
-        raise ValueError("Package receipts differ from candidate file receipts")
+    files = _validated_candidate_files(manifest, public_base)
     windows = [row for row in manifest["packages"] if row["platform"] == "windows"]
     windows_paths: set[str] = set()
     universal: str | None = None
@@ -1272,7 +1275,7 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
         for row in windows:
             if row["arch"] in per_arch:
                 windows_paths.add(per_arch[row["arch"]])
-    to_materialize: set[str] = set()
+    to_materialize: list[dict] = []
     head_only: list[dict] = []
     for item in files:
         path = item["path"]
@@ -1283,10 +1286,10 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
             or item.get("size") is None
         )
         if needs_body:
-            to_materialize.add(path)
+            to_materialize.append(item)
         else:
             head_only.append(item)
-    materialize(manifest, root, public_base=public_base, only=to_materialize)
+    _materialize_validated(manifest, to_materialize, root, public_base=public_base)
     _verify_publish_packages_head(manifest, head_only, public_base)
     if windows:
         assert universal is not None

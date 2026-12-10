@@ -60,7 +60,9 @@ def _fleet_restart_pending_marker_path() -> Path:
     (``hermes_cli/update_host_obligation.py``). An obligation armed by the old per-profile code
     is still read and cleared here so an in-flight update is discharged after the upgrade.
     """
-    from hermes_cli.update_cmd import get_hermes_home
+    # Not via update_cmd like its siblings: every CLI start reads this path, and importing
+    # update_cmd for it cost each start ~10 ms. update_cmd's name is this same function.
+    from hermes_cli.config import get_hermes_home
     return get_hermes_home() / _FLEET_RESTART_PENDING_NAME
 
 
@@ -178,9 +180,20 @@ def _receipt_reports_stale_runtime(receipt: dict, expected_sha: str | None = Non
 
     See #95294.
     """
-    from hermes_cli.update_cmd import _current_checkout_sha
     if not isinstance(receipt, dict):
         return False
+    fleet = receipt.get("fleet")
+    if isinstance(fleet, list) and fleet:
+        rows = fleet
+    else:
+        plan = receipt.get("plan")
+        if not _receipt_looks_unfinished(receipt) or not isinstance(plan, dict):
+            return False
+        rows = plan.get("runtimes") or []
+    if not rows:
+        return False
+    # Resolved only for a receipt with rows to compare: every CLI start asks, and most homes hold none.
+    from hermes_cli.update_cmd import _current_checkout_sha
     expected_sha = expected_sha or _current_checkout_sha()
     if not expected_sha:
         return False
@@ -188,26 +201,16 @@ def _receipt_reports_stale_runtime(receipt: dict, expected_sha: str | None = Non
     def _sha_mismatch(code_sha) -> bool:
         return bool(code_sha) and str(code_sha) != str(expected_sha)
 
-    from hermes_cli.update_receipt import row_is_external
+    if rows is fleet:
+        from hermes_cli.update_receipt import row_is_external
 
-    fleet = receipt.get("fleet")
-    if isinstance(fleet, list) and fleet:
         return any(
             isinstance(entry, dict)
             and not row_is_external(entry)
             and (entry.get("state") == "stale" or _sha_mismatch(entry.get("code_sha")))
             for entry in fleet
         )
-
-    if not _receipt_looks_unfinished(receipt):
-        return False
-    plan = receipt.get("plan")
-    if not isinstance(plan, dict):
-        return False
-    return any(
-        isinstance(runtime, dict) and _sha_mismatch(runtime.get("code_sha"))
-        for runtime in plan.get("runtimes") or []
-    )
+    return any(isinstance(runtime, dict) and _sha_mismatch(runtime.get("code_sha")) for runtime in rows)
 
 
 _SUPERVISED_SERVE_BACKENDS = frozenset(
@@ -472,7 +475,6 @@ def _pending_fleet_restart_needed(*, receipt: dict | None = None, pending_manual
 
 def _update_owes_fleet_restart(*, receipt: dict | None = None, pending_manual: list[dict] | None = None) -> bool:
     """Hold a completed restart to the code it pulled, not a later checkout HEAD."""
-    from hermes_cli.update_cmd import _current_checkout_sha
     from hermes_cli.update_receipt import read_latest_receipt
     from hermes_cli.update_serve_obligations import retain_receipt_manual_serves
 
@@ -491,6 +493,8 @@ def _update_owes_fleet_restart(*, receipt: dict | None = None, pending_manual: l
     # the remedy this warning names) has nothing of the update left to owe either.
     if restarted_to and _live_fleet_covers_receipt(restarted_to, receipt, owed, accept_states=("current", "stale")):
         return False
+    from hermes_cli.update_cmd import _current_checkout_sha
+
     return not _live_fleet_covers_receipt(_current_checkout_sha(), receipt, owed)
 
 

@@ -32,6 +32,14 @@ def _dana() -> None:
     people.replace_signals({"dana@acme.example": ("Dana Lee", people.Signals(sent=12, last_sent=NOW.timestamp()))}, NOW)
 
 
+def test_a_muted_persons_message_is_still_listed_in_the_plain_digest():
+    from dataclasses import replace
+
+    _dana()
+    muted = replace(_mail("m9", "Dana Lee <dana@acme.example>", "acme.example", "Contract today"), held=Held.muted)
+    assert "Contract today" in render_plain(DigestInput(items=(muted,), broken=(), proposals=()))
+
+
 def test_a_spoof_of_dana_is_shown_by_its_address_and_flagged_never_as_dana(monkeypatch):
     _dana()
     real = _mail("m1", "Dana Lee <dana@acme.example>", "acme.example", "Contract today")

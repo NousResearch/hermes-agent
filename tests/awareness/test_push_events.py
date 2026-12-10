@@ -136,10 +136,10 @@ def test_a_paused_watch_takes_no_pushed_events(portal):
     headers = [{"name": "Authentication-Results", "value": "mx.example; dmarc=pass header.from=b.example"}]
     portal.fake.add("gmail", "conn_1", {"messageId": "m7", "sender": "a@b.example", "subject": "s",
                                         "labelIds": ["INBOX"], "payload": {"headers": headers}})
-    from awareness.watch_jobs import _running_watches
+    from awareness.watch_jobs import running_watches
 
-    assert _running_watches() == frozenset()
-    push.ingest_events(_running_watches(), wait=0)
+    assert running_watches() == frozenset()
+    push.ingest_events(running_watches(), wait=0)
     assert read_cursor(push.EVENTS_CURSOR) == "1"  # the event was read
     assert list_changes(None, limit=100) == []  # and not queued: its watcher is paused
 

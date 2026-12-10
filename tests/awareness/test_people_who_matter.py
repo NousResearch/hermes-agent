@@ -177,6 +177,24 @@ def test_the_score_comes_from_the_accounts_and_reads_as_a_reason(accounts):
     assert report.quiet_hours == "11pm-7am (from when you're usually active)"
 
 
+def test_a_paused_watcher_stops_the_daily_rebuild_reading_its_account(accounts):
+    from awareness.people_signals import rebuild
+    from awareness.session import open_store
+    from awareness.watch_jobs import WATCH_RUNNER
+    from cron.builtin_jobs import builtin_script
+    from cron.jobs import create_job, pause_job
+
+    job = create_job(prompt="", schedule="every 5m", name="Watch gmail", script=builtin_script(WATCH_RUNNER, "gmail"),
+                     no_agent=True, deliver="local")
+    pause_job(job["id"])
+    store = open_store()
+    try:
+        rebuild(store, NIGHT)
+    finally:
+        store.close()
+    assert "GMAIL_FETCH_EMAILS" not in accounts.reads
+
+
 def test_a_full_rebuild_runs_at_most_once_a_day(accounts):
     from awareness.people_signals import refresh
     from awareness.session import open_store

@@ -87,7 +87,7 @@ def render_plain(data: DigestInput) -> str:
     """The digest without a model: the fallback, and the facts the aux call is given."""
     needs = [i for i in data.items if i.held is Held.cap]
     unsorted = [i for i in data.items if _unsorted_label(i.held)]
-    rest = [i for i in data.items if i.held is None]
+    rest = [i for i in data.items if i.held in (None, Held.muted)]  # muted: never interrupts, still listed
     labels, known = account_labels(), people()
     parts: list[str] = ["Your awareness digest."]
     if needs:

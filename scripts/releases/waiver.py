@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import time
 from dataclasses import dataclass
 
 from scripts.releases import workflow_jobs
@@ -276,10 +278,23 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
     return excused, notes
 
 
-def latest_jobs(repository: str, run_id: int | str, run) -> dict[str, str | None]:
-    """``{job name: conclusion}`` for every job of the run's latest attempt."""
-    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
-                "--jq", ".jobs[] | [.name, .conclusion] | @json"])
+def latest_jobs(repository: str, run_id: int | str, run, *, attempts: int = 5,
+                sleep=time.sleep) -> dict[str, str | None]:
+    """``{job name: conclusion}`` for every job of the run's latest attempt.
+
+    A release run lists ~700 jobs over several pages, and GitHub answers a page with a transient
+    502 often enough that one failed listing used to crash every gate reading it.
+    """
+    argv = ["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+            "--jq", ".jobs[] | [.name, .conclusion] | @json"]
+    for attempt in range(1, attempts + 1):
+        try:
+            rows = run(argv)
+            break
+        except subprocess.CalledProcessError:
+            if attempt == attempts:
+                raise
+            sleep(5 * attempt)
     return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
 
 

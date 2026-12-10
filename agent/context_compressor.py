@@ -58,6 +58,7 @@ from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
+from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.patch_parser import patch_shape
 from tools.results import strip_archive_list
@@ -335,8 +336,6 @@ MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"
-PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY = "_proactive_prune_rearm_tokens"
-PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY = "_proactive_prune_cold_credit"
 PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None, PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: None}
 
 _NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."

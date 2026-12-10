@@ -1,6 +1,6 @@
 """``open_long_read`` serves a long read of a writable store from a side read-only handle on the store's file, so the
 read never waits on the writer mutex, and falls back to the store's own handle where a side reader is unsafe (a
-DELETE-journal store or a file replaced since its holder opened it, too few spare descriptors for it and every side
+DELETE-journal store, a file replaced since its holder opened it or while the side reader opened, too few spare descriptors for it and every side
 reader still opening, four side readers already open on the file) or cannot open, in which case its slot frees before
 the fallback read. Its side reader never runs the schema-drift probe and never records a failed open as the store's
 init error, and a closed handle gets no side reader."""
@@ -284,3 +284,56 @@ def test_a_store_file_replaced_by_a_delete_journal_file_gets_no_side_reader(stor
     with open_long_read(store) as reader:
         assert reader is store
     assert opens == []
+
+
+@pytest.mark.requires_wal
+@pytest.mark.platforms("posix")
+def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(store, tmp_path, monkeypatch):
+    path = persistence_assembly.store_location(store.scope)
+    assert path is not None and _registry.wal_active(path)
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    other = open_persistence(profile_scope(home=other_home), eager=True)
+    seed_session(other, "other", "cli")
+    other.close()
+    holder = raw_holder(store)
+    with holder._lock:
+        assert holder._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+
+    opens = count_reader_opens(monkeypatch)
+    counting_open, side_readers = persistence_assembly.open_persistence_reader, []
+    holder_cls = type(holder)
+    real_record = holder_cls._record_db_file_identity
+    restored = False
+
+    def record_after_restore(self):
+        nonlocal restored
+        if self.read_only and not restored and (tmp_path / "original.db").exists():
+            os.replace(tmp_path / "original.db", path)
+            restored = True
+        return real_record(self)
+
+    monkeypatch.setattr(holder_cls, "_record_db_file_identity", record_after_restore)
+
+    @contextlib.contextmanager
+    def open_while_replaced(*args, **kwargs):
+        os.link(path, tmp_path / "original.db")
+        os.replace(other_home / "state.db", path)
+        with counting_open(*args, **kwargs) as reader:
+            reader.ready()
+            side_readers.append(reader)
+            yield reader
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", open_while_replaced)
+    with open_long_read(store) as reader:
+        assert restored
+        assert _registry.wal_active(path)
+        assert reader is store
+        assert long_reads_held(store) == 0
+        assert reader.sessions.get("s1") is not None
+        assert reader.sessions.get("other") is None
+    assert len(opens) == 1 and len(side_readers) == 1
+    with pytest.raises(RuntimeError, match="used after close"):
+        side_readers[0].require_open()
+    assert long_reads_held(store) == 0
+    assert readpool._long_reads_opening == 0

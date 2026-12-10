@@ -900,20 +900,10 @@ def _termux_should_prefetch_update_check() -> bool:
 
 def _dotenv_has_provider_key(env_file: Path, provider_env_vars: set) -> bool:
     """True if ~/.hermes/.env assigns a non-empty value to any provider key."""
-    if not env_file.exists():
-        return False
-    try:
-        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
-            line = line.strip()
-            if line.startswith("#") or "=" not in line:
-                continue
-            line = line.removeprefix("export ")
-            key, _, val = line.partition("=")
-            if key.strip() in provider_env_vars and val.strip().strip("'\""):
-                return True
-    except Exception:
-        pass
-    return False
+    from hermes_cli.profile_env import load_env_file
+
+    values = load_env_file(env_file)
+    return any(values.get(name, "").strip() for name in provider_env_vars)
 
 
 def _auth_store_logged_in(auth_file: Path, registry, strict_profile_scope: bool) -> bool:
@@ -2315,7 +2305,7 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     _sync_bundled_skills_quietly()
 
     # Bridge terminal.* config into TERMINAL_* env for THIS process, like the
-    # CLI (cli.py env_mappings) and gateway (_terminal_env_map) do. The
+    # CLI (cli_config_load) and gateway (gateway/run.py) do via hermes_cli.terminal_env. The
     # dashboard/serve backend runs agents in-process (tui_gateway.ws →
     # server._make_agent) and ticks cron itself when desktop-spawned; without
     # this those consumers saw an unset TERMINAL_ENV and ran every command on

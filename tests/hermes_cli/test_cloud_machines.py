@@ -193,6 +193,56 @@ def test_an_auto_row_goes_once_its_machine_leaves_the_listing(gateway, portal):
     assert registry["primary"] == "local" and not registry.get("disconnectedCloudMachines")
 
 
+def test_incomplete_listing_keeps_saved_machine(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    server.listings[INSTALL] = (200, {"org": TEAM_A})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    _refresh(http)
+    assert not _rows(home)
+
+
+def test_a_listing_entry_without_a_usable_id_keeps_every_saved_machine(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    one, two = _machine("m1", "https://one.example.test"), _machine("m2", "https://two.example.test")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [one, two]})
+    _refresh(http)
+    for broken in ("m2", {**two, "id": " "}):  # skipping either entry would delete m2's row
+        server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [one, broken]})
+        assert _refresh(http).json()["accounts"][0]["state"] == "error"
+        assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}
+
+
+def test_replacement_at_departed_machine_url_is_saved_in_one_refresh(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    for mid in ("old", "new"):
+        server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine(mid, "https://one.example.test")]})
+        _refresh(http)
+        assert {r["cloudMachineId"] for r in _rows(home).values()} == {mid}
+
+
+@pytest.mark.parametrize("new_url", ["https://one.example.test", "https://two.example.test"])
+def test_a_same_name_replacement_never_answers_to_the_departed_rows_id(gateway, portal, new_url):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("old", "https://one.example.test", name="box")]})
+    _refresh(http)
+    [departed] = _rows(home)
+    store.write_tokens(departed, {"accessToken": "signed-in-to-old"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("new", new_url, name="box")]})
+    _refresh(http)
+    [(replacement, row)] = _rows(home).items()
+    assert row["cloudMachineId"] == "new"
+    assert store.read_tokens(replacement) is None  # the departed machine's sign-in went with its row
+    with pytest.raises(store.NoSuchConnection):  # a client still showing the departed row
+        store.remove_connection(departed)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"new"}
+
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [

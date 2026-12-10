@@ -1,8 +1,11 @@
 """Tests for hermes_constants module."""
 
+import contextlib
+import errno
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -877,3 +880,85 @@ class TestNamedProfilePathConfinement:
             assert not hermes_constants.named_profile_is_live(outside)
         assert "Refused profile path" in caplog.text
         assert "SECRETVALUE" not in caplog.text
+
+
+class TestNamedProfileHomeThroughDotdot:
+    """``x/../w`` is under w as mkdir reads it: the boundary checks w, and never creates another profile."""
+
+    @pytest.fixture(params=["dir", pytest.param("linked", marks=pytest.mark.require_symlinks)])
+    def profiles(self, request, tmp_path, monkeypatch):
+        root = (tmp_path / "deployment").resolve()
+        real = root / "profiles"
+        if request.param == "linked":  # profiles/ on another disk: a .. after it keeps the link spelling
+            real = tmp_path.resolve() / "disk" / "slots"
+            real.mkdir(parents=True)
+            root.mkdir()
+            (root / "profiles").symlink_to(real, target_is_directory=True)
+        for name in ("x", "w"):
+            (real / name).mkdir(parents=True)
+            (real / name / "config.yaml").write_text("", encoding="utf-8")
+        (real / ".deleted" / "dead").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+        return root / "profiles"
+
+    @pytest.mark.parametrize("spelled, named, made", [
+        ("x/../dead/sub", "dead", None),
+        ("w/../gone/sub", "gone", None),
+        *(pytest.param(spelled, named, None, marks=pytest.mark.platforms("linux", "macos"))  # POSIX needs gone
+          for spelled, named in (("gone/../w/sub", "w"), ("gone/../w", "w"), ("gone/..", None))),
+        ("x/../w/sub", "w", "w/sub"),
+        ("x/../w", "w", "w"),
+        ("w/missing/../sub", "w", "w/sub"),
+    ])
+    def test_mkdir_checks_the_profile_the_dotdot_reaches(self, profiles, spelled, named, made):
+        target = profiles / spelled
+        assert hermes_constants.named_profile_home(target) == (named and profiles / named)
+        if made is None:
+            with pytest.raises(FileNotFoundError):
+                hermes_constants.mkdir_under_hermes_home(target)
+        else:
+            assert hermes_constants.mkdir_under_hermes_home(target) == target and (profiles / made).is_dir()
+        assert sorted(p.name for p in profiles.iterdir()) == [".deleted", "w", "x"]
+
+    def test_home_spelled_through_dotdot_is_not_recreated_after_a_late_delete(self, profiles, monkeypatch):
+        real = hermes_constants.assert_named_profile_home_live
+
+        def check_then_delete(path):
+            home = real(path)
+            shutil.rmtree(profiles / "w", ignore_errors=True)
+            return home
+
+        monkeypatch.setattr(hermes_constants, "assert_named_profile_home_live", check_then_delete)
+        with contextlib.suppress(FileNotFoundError):
+            hermes_constants.mkdir_under_hermes_home(profiles / "x" / ".." / "w")
+        assert not (profiles / "w").exists()
+
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_however_spelled_is_repaired_never_made(self, profiles, monkeypatch, spelled):
+        """An elevated run's leftover home is repaired by either spelling, never created by one."""
+        import hermes_dir_acl
+        calls = []
+        monkeypatch.setattr(hermes_dir_acl, "repair_user_dir", lambda path: calls.append(("repair", Path(path))))
+        monkeypatch.setattr(hermes_dir_acl, "make_user_dir", lambda path, *a, **k: calls.append(("make", Path(path))))
+        target = profiles / spelled
+        assert hermes_constants.mkdir_under_hermes_home(target) == target
+        assert calls == [("repair", target)]
+
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_that_is_a_file_is_an_existing_file_however_spelled(self, profiles, spelled):
+        shutil.rmtree(profiles / "w")
+        (profiles / "w").write_text("", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            hermes_constants.mkdir_under_hermes_home(profiles / spelled)
+
+    def test_walk_stops_at_a_missing_filesystem_root(self, tmp_path, monkeypatch):
+        """A root whose mkdir finds nothing (an unmounted drive) ends the climb: no parent to retry."""
+        import hermes_dir_acl
+
+        def unmounted(path, *args, **kwargs):
+            raise FileNotFoundError(errno.ENOENT, "no such drive", str(path))
+
+        monkeypatch.setattr(hermes_dir_acl, "make_user_dir", unmounted)
+        with pytest.raises(FileNotFoundError):
+            hermes_constants.mkdir_under_hermes_home(tmp_path / "plain" / "m" / ".." / "n")

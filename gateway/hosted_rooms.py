@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 from gateway.hosted_rooms_common import (
     DbPath, bounded_int, canonical_json, clock as _now, compact_json, connect, fenced_update as _fenced_update,
     identifier, table_columns, table_exists, transaction, utf8_len)
+from hermes_constants import get_hermes_home, profile_layout_root
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, HostedOwnerClaim, HostedPlacement,
     HostedRoomError, RemoteRunIdentity, RemoteRunReceipt, RoomGrantClaims, RoomHistoryExpiredError, RoomLinkRecord,
@@ -305,11 +306,7 @@ def default_db_path(home: Path | None = None) -> Path:
     tables in a dedicated file means profile gateways never open the master
     session store writable.
     """
-    if home is None:
-        from hermes_constants import get_hermes_home
-        home = get_hermes_home()
-    home = Path(home)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / "shared-state.db"
+    return profile_layout_root(Path(get_hermes_home() if home is None else home)) / "shared-state.db"
 
 
 def local_authority_gateway_id() -> str:

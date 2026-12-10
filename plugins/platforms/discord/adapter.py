@@ -1178,6 +1178,7 @@ from plugins.platforms.discord.adapter_authorization import DiscordAuthorization
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
 from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
+from plugins.platforms.discord.adapter_thread_starter import format_thread_starter_context, is_thread_starter_message
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
@@ -5120,6 +5121,54 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             channel = await self._client.fetch_channel(int(channel_id))
         return channel
 
+    async def _fetch_referenced_message(self, reference: Any, fallback_channel: Any = None) -> Any:
+        """The message ``reference`` points at: ``reference.resolved`` when it carries a payload,
+        else fetched by id from ``reference.channel_id`` (or ``fallback_channel``); ``None`` on failure."""
+        if reference is None:
+            return None
+        resolved = getattr(reference, "resolved", None)
+        if resolved is not None and not isinstance(resolved, int) and format_thread_starter_context(resolved):
+            return resolved
+        message_id = getattr(reference, "message_id", None)
+        if message_id is None:
+            return None
+        channel = None
+        channel_id = getattr(reference, "channel_id", None)
+        if channel_id is not None and self._client:
+            try:
+                channel = await self._resolve_channel(channel_id)
+            except Exception as exc:
+                logger.debug("[%s] Could not resolve referenced channel %s: %s", self.name, channel_id, exc)
+        fetch_message = getattr(channel or fallback_channel, "fetch_message", None)
+        if not fetch_message:
+            return None
+        try:
+            return await fetch_message(int(message_id))
+        except Exception as exc:
+            logger.debug("[%s] Could not fetch referenced message %s: %s", self.name, message_id, exc)
+            return None
+
+    async def _fetch_thread_starter_context(self, channel: Any, before: Any) -> Optional[str]:
+        """Parent-message context for a thread started from a Discord message, else ``None``.
+
+        Such a thread opens with a THREAD_STARTER_MESSAGE system message that has no content of
+        its own and points at the parent-channel message via ``reference``; history backfill
+        skips it, so the parent (often an alert embed) would otherwise never reach the agent."""
+        if not isinstance(channel, discord.Thread):
+            return None
+        try:
+            async for msg in channel.history(limit=10, before=before, oldest_first=True):
+                if not is_thread_starter_message(msg):
+                    continue
+                starter = await self._fetch_referenced_message(
+                    getattr(msg, "reference", None), fallback_channel=getattr(channel, "parent", None))
+                return format_thread_starter_context(starter) or None
+        except discord.Forbidden:
+            logger.debug("[%s] Missing permissions to fetch thread starter context", self.name)
+        except Exception as exc:
+            logger.warning("[%s] Failed to fetch thread starter context: %s", self.name, exc)
+        return None
+
     def _thread_parent_channel(self, channel: Any) -> Any:
         """Return the parent text channel when invoked from a thread."""
         return getattr(channel, "parent", None) or channel
@@ -6055,6 +6104,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 )
                 if _backfill_text:
                     _channel_context = _backfill_text
+        # Message-started thread: its parent message (often an alert embed) is in no history page.
+        # It rides the channel_context path, ahead of any backfill, not reply_to_text: the user did
+        # not reply to it, and channel_context reaches the prompt without a length cap of its own.
+        if is_thread and message.reference is None and auto_threaded_channel is None:
+            _starter_context = await self._fetch_thread_starter_context(message.channel, before=message)
+            if _starter_context:
+                _channel_context = f"{_starter_context}\n\n{_channel_context}" if _channel_context else _starter_context
         # Keep empty user messages out of the session; with channel_context a bare mention = "catch me up".
         if (not event_text or not event_text.strip()) and not _channel_context:
             # Bare mention-only ping with no media/text/backfill: drop rather than spawn an empty turn.

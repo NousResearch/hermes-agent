@@ -421,6 +421,58 @@ def _import_pillow_for_resize():
     return Image
 
 
+# Alpha-weighted Rec.601 luminance threshold separating dark foregrounds (black text /
+# dark diagrams, composited onto white so they stay legible) from bright/luminous
+# foregrounds (light icons / WebGL additive glows, composited onto black so soft halos
+# are not washed out on white paper).
+_DARK_FOREGROUND_LUMA = 80.0
+
+
+def _flatten_alpha_for_jpeg(img):
+    """Normalize an image to a JPEG-safe mode (RGB/L), compositing any real transparency.
+
+    Bare ``img.convert("RGB")`` discards the alpha channel without compositing, exposing
+    raw unpremultiplied RGB values in low-alpha pixels (e.g., WebGL canvases with
+    ``alpha: true`` turn soft halos into full-opacity hard-edged disks). When any pixel is
+    actually transparent (``min_alpha < 255``), composite onto white for dark foregrounds
+    or black for bright/luminous foregrounds. Opaque images (including 32-bit RGBA with
+    ``min_alpha == 255``) convert directly with no compositing overhead.
+    """
+    has_transparency = (
+        "A" in img.getbands()
+        or "a" in img.getbands()
+        or img.info.get("transparency") is not None
+    )
+    if not has_transparency:
+        return img if img.mode in {"RGB", "L"} else img.convert("RGB")
+
+    from PIL import Image, ImageChops, ImageStat  # health: allow PLC0415 -- Pillow is a lazy-installable optional dependency
+
+    rgba = img if img.mode == "RGBA" else img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    min_a, max_a = alpha.getextrema()
+    if min_a == 255:
+        return rgba.convert("RGB")
+    if max_a == 0:
+        return Image.new("RGB", rgba.size, (255, 255, 255))
+
+    bbox = alpha.getbbox()
+    if bbox is None:
+        return Image.new("RGB", rgba.size, (255, 255, 255))
+    sub_rgba = rgba.crop(bbox)
+    sub_alpha = alpha.crop(bbox)
+    if max_a < 255:
+        sub_alpha = sub_alpha.point(lambda v: (v * 255 + max_a // 2) // max_a)
+
+    sum_alpha = ImageStat.Stat(sub_alpha).sum[0]
+    weighted = ImageChops.multiply(sub_rgba.convert("L"), sub_alpha)
+    mean_luma = 255.0 * ImageStat.Stat(weighted).sum[0] / sum_alpha if sum_alpha > 0 else 0.0
+    bg_color = (255, 255, 255) if mean_luma < _DARK_FOREGROUND_LUMA else (0, 0, 0)
+    canvas = Image.new("RGB", rgba.size, bg_color)
+    canvas.paste(rgba, mask=alpha)
+    return canvas
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -470,8 +522,8 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         return _raw()
 
     # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
-        img = img.convert("RGB")
+    if not is_png:
+        img = _flatten_alpha_for_jpeg(img)
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
     candidate = None

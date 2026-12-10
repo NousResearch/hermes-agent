@@ -1630,7 +1630,7 @@ def _classify_400(c: _Ctx) -> Verdict:
 def _classify_image_tool_422(c: _Ctx) -> Verdict:
     """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473)."""
     # LiteLLM's error.code is the string "422", so its billing code is only in error.type (#166122).
-    if {str(v).strip().lower() for v in (_error_obj(c.body).get("type"), c.code)} & _BILLING_ERROR_CODES:
+    if {str(v).strip().lower() for v in (_error_payload(c.body).get("type"), c.code)} & _BILLING_ERROR_CODES:
         return _V_BILLING
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE

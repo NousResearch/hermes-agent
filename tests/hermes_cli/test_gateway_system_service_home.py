@@ -1942,3 +1942,17 @@ def test_the_planned_stop_repair_keeps_the_installed_account(service_account, mo
         assert command[-2:] == ["--run-as-user", SERVICE_USER] and "--force" in command
     else:
         assert "manual equivalent; `" not in out and "--run-as-user <account>" in out
+
+
+def test_a_unit_of_another_home_is_not_adopted_because_its_account_is_unknown(service_account, monkeypatch, capsys):
+    """The home check comes first: a unit pinning another install's home is refused as before, and its
+    home is not adopted just because its account cannot be read."""
+    _unreadable_account(service_account)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))  # an explicit, different home
+    adopted = []
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda system: adopted.append(system))
+
+    assert gw.refresh_systemd_unit_if_needed(system=True) is False
+
+    assert adopted == []
+    assert "Refusing to rewrite" in capsys.readouterr().out

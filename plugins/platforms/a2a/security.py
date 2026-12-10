@@ -107,6 +107,11 @@ class A2ASecurityContext:
     def localhost_only(self) -> bool:
         return not (self.bearer_token or self.peer_tokens or self.unusable_peer_tokens)
 
+    def owner_key(self, identity: str) -> str:
+        """Who owns the tasks and contexts ``identity`` creates: a named-token peer owns its own;
+        shared-token and localhost callers (``ip:<addr>`` identities) form one shared pool ``""``."""
+        return identity if any(identity == name for _token, name in self.peer_tokens) else ""
+
     def resolve_bind_host(self) -> str:
         """Localhost unless a token is configured AND a wider host was asked for."""
         if self.requested_host in {"127.0.0.1", "localhost", "::1"}:

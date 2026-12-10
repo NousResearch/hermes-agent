@@ -560,7 +560,7 @@ def _startup_entry_aside(path: str, home: Optional[str]) -> list[str]:
 
 
 def manual_steps(old_host: Optional[str], old_port: Optional[int], item, *, env_keys=(), home: Optional[str] = None,
-                 public_url=None) -> list[str]:
+                 public_url=None, headless: bool = False) -> list[str]:
     """One command per line, in order, each valid as typed in PowerShell and in Command Prompt (prose
     lines start with ``#``). The old backend is stopped and kept from starting at sign-in before the
     gateway is installed, started or restarted (by what ``hermes gateway status`` says), so the gateway
@@ -568,7 +568,8 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item, *, env_
     from hermes_cli.gateway_migrate_backends_plan import gateway_tail, public_url_steps
     env = str(Path(home) / ".env") if home else "the Hermes .env file"
     first, hermes = _hermes_command(home)
-    steps = [*first, f"{hermes} webapp --build-only", f"{hermes} config set webapp.enabled true"]
+    steps = [*first, *([] if headless else [f"{hermes} webapp --build-only"]),
+             f"{hermes} config set webapp.enabled true"]
     if old_host is not None and old_port is not None:
         steps += [f"{hermes} config set webapp.host {old_host}", f"{hermes} config set webapp.port {old_port}"]
     else:

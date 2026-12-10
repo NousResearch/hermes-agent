@@ -305,3 +305,82 @@ def test_the_options_filed_as_exiting_exit_before_a_server_starts(monkeypatch):
         for option in sorted(set(gw._EXITS_WITHOUT_SERVING)):
             with pytest.raises(SystemExit):
                 hermes_main.cmd_dashboard(parser.parse_args([option]))
+
+
+# ---- Windows headless `hermes serve` parity --------------------------------------------------------------
+
+_SERVE_ARGS = "serve --no-open --host 0.0.0.0 --port 9119"
+_SERVE_ARGV = [_PY_NEW, "-I", _EXE, *_SERVE_ARGS.split()]
+_SERVE_INLINE = _inline(*_SERVE_ARGS.split())
+
+
+class _WindowsServeHost(WindowsHost):
+    def __init__(self, home, *, argv: list[str], supervisor_name: str = "scheduled-task", task_writable: bool = True):
+        super().__init__(home)
+        self._serve_argv = list(argv)
+        self.supervisor_name = supervisor_name
+        self.task_writable = task_writable
+        self.build_calls = 0
+        self.page_problem_calls = 0
+
+    def backends(self):
+        items = super().backends()
+        for item in items:
+            item.argv = list(self._serve_argv)
+        return items
+
+    def bundle_missing(self):
+        return "The Webapp is not built (dist-webapp/index.html is missing)."
+
+    def build_bundle(self):
+        self.build_calls += 1
+        raise AssertionError("build_bundle must not be called for headless Windows serve")
+
+    def webapp_page_problem(self, host: str, port: int):
+        self.page_problem_calls += 1
+        return "the Webapp bundle cannot be served: index.html is missing"
+
+
+@pytest.mark.parametrize(("supervisor_name", "argv"), [
+    ("scheduled-task", _SERVE_ARGV),
+    ("startup-folder", _SERVE_ARGV),
+    ("manual", _SERVE_ARGV),
+    ("scheduled-task", _SERVE_INLINE),
+], ids=["task", "startup-folder", "manual", "inline-relaunch"])
+def test_windows_headless_serve_skips_bundle_build_and_html_verification(home, supervisor_name, argv):
+    from hermes_cli import gateway_migrate_backends_plan as plan_mod
+
+    host = _WindowsServeHost(home, argv=argv, supervisor_name=supervisor_name, task_writable=True)
+    plan = plan_mod.build_plan(host)
+    assert plan.blockers == []
+    assert plan.rec["mode"] == "serve"
+    assert plan.is_serve is True
+    assert plan.bundle_missing is None
+
+    assert engine.apply(host, plan) == engine.EXIT_OK
+    assert host.build_calls == 0
+    assert host.page_problem_calls == 0
+
+
+def test_windows_relaunched_serve_matches_its_scheduled_task(system):
+    system["tasks"] = [_task(r"\Hermes Serve", _EXE, _SERVE_ARGS)]
+    assert gw.supervisor(6248, list(_SERVE_INLINE)) == ("scheduled-task", "Hermes Serve", None)
+    assert gw.supervisor(6248, [_PY_NEW, "-I", _EXE, "serve", "--port", "9119", "--host", "0.0.0.0", "--no-open"]) == (
+        "scheduled-task", "Hermes Serve", None,
+    )
+
+
+@pytest.mark.parametrize(("argv", "expect_build"), [
+    (_SERVE_ARGV, False),
+    (_SERVE_INLINE, False),
+    ([_PY_NEW, "-I", _EXE, *_TASK_ARGS.split()], True),
+], ids=["serve", "serve-inline", "dashboard-control"])
+def test_windows_manual_steps_omit_webapp_build_only_for_headless_serve(home, argv, expect_build):
+    from hermes_cli import gateway_migrate_backends_plan as plan_mod
+
+    host = _WindowsServeHost(home, argv=argv, supervisor_name="scheduled-task", task_writable=False)
+    plan = plan_mod.build_plan(host)
+    assert plan.blockers == []
+    assert len(plan.unsupported) == 1
+    _item, _why, steps = plan.unsupported[0]
+    assert any("--build-only" in step for step in steps) is expect_build, steps

@@ -20,7 +20,7 @@ def terminal_state(monkeypatch):
     return monkeypatch
 
 
-def _cli(task_id: str):
+def _cli(task_id: str | None):
     from cli import HermesCLI
 
     cli = HermesCLI.__new__(HermesCLI)
@@ -57,3 +57,14 @@ def test_local_backend_snapshots_the_file_in_the_turn_task_cwd(terminal_state, t
 
     snapshot = cli._pending_edit_snapshots["call-1"]
     assert list(snapshot.before.values()) == ["task copy\n"]
+
+
+def test_no_turn_task_id_takes_no_snapshot_rather_than_guessing_one(terminal_state, tmp_path):
+    terminal_state.setenv("TERMINAL_ENV", "local")
+    host_file = tmp_path / "notes.txt"
+    host_file.write_text("host copy\n", encoding="utf-8")
+    cli = _cli(None)
+
+    cli._on_tool_start("call-1", "write_file", {"path": str(host_file), "content": "new"})
+
+    assert cli._pending_edit_snapshots == {}

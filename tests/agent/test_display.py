@@ -284,7 +284,7 @@ class TestEditDiffPreview:
         target = tmp_path / "note.txt"
         target.write_text("old\n", encoding="utf-8")
 
-        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)})
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)}, task_id="default")
 
         target.write_text("new\n", encoding="utf-8")
 
@@ -404,7 +404,8 @@ class TestEditSnapshotFileLimits:
         os.mkfifo(fifo)
         out = {}
         worker = threading.Thread(
-            target=lambda: out.update(snapshot=capture_local_edit_snapshot("write_file", {"path": str(fifo)})),
+            target=lambda: out.update(snapshot=capture_local_edit_snapshot(
+                "write_file", {"path": str(fifo)}, task_id="default")),
             daemon=True,
         )
         worker.start()
@@ -418,13 +419,71 @@ class TestEditSnapshotFileLimits:
 
     def test_oversized_file_is_not_read_and_not_shown_as_deleted(self, tmp_path):
         big = tmp_path / "big.txt"
-        big.write_text("x" * (display_module._MAX_SNAPSHOT_BYTES + 1), encoding="utf-8")
-        assert capture_local_edit_snapshot("write_file", {"path": str(big)}).before == {str(big): None}
+        big.write_text("x" * (2 * 1024 * 1024), encoding="utf-8")
+        assert capture_local_edit_snapshot("write_file", {"path": str(big)}, task_id="default").before == {str(big): None}
 
         grown = tmp_path / "grown.txt"
         grown.write_text("small\n", encoding="utf-8")
-        snapshot = capture_local_edit_snapshot("write_file", {"path": str(grown)})
-        grown.write_text("y\n" * display_module._MAX_SNAPSHOT_BYTES, encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(grown)}, task_id="default")
+        grown.write_text("y\n" * (1024 * 1024), encoding="utf-8")
 
         assert extract_edit_diff("write_file", '{"bytes_written": 1}',
                                  function_args={"path": str(grown)}, snapshot=snapshot) is None
+
+    def test_oversized_file_rewritten_small_is_not_shown_as_all_new(self, tmp_path):
+        shrunk = tmp_path / "shrunk.txt"
+        shrunk.write_text("x\n" * (1024 * 1024), encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(shrunk)}, task_id="default")
+        shrunk.write_text("small\n", encoding="utf-8")
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 6}',
+                                 function_args={"path": str(shrunk)}, snapshot=snapshot) is None
+
+    def test_new_file_is_still_shown_as_all_new(self, tmp_path):
+        created = tmp_path / "created.txt"
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(created)}, task_id="default")
+        created.write_text("fresh\n", encoding="utf-8")
+
+        diff = extract_edit_diff("write_file", '{"bytes_written": 6}',
+                                 function_args={"path": str(created)}, snapshot=snapshot)
+        assert diff is not None and "+fresh" in diff
+
+
+class TestEditSnapshotNeedsAKnownLocalBackend:
+    """A host snapshot is taken only when the call's backend is positively the local one."""
+
+    @pytest.fixture
+    def host_file(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        target = tmp_path / "notes.txt"
+        target.write_text("host copy\n", encoding="utf-8")
+        return target
+
+    def test_unparseable_scoped_settings_of_a_non_local_backend_take_no_snapshot(self, host_file):
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        token = set_terminal_scope({"TERMINAL_ENV": "docker", "TERMINAL_DOCKER_ENV": "{"})
+        try:
+            snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+        finally:
+            reset_terminal_scope(token)
+
+        assert snapshot is None
+
+    def test_edit_routed_to_the_users_device_takes_no_snapshot(self, host_file):
+        args = {"path": str(host_file), "device": "user"}
+
+        assert capture_local_edit_snapshot("write_file", args, task_id="turn") is None
+
+    def test_call_without_a_task_id_takes_no_snapshot(self, host_file):
+        assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}) is None
+
+    def test_local_backend_with_a_task_id_is_snapshotted(self, host_file):
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
+
+        assert list(snapshot.before.values()) == ["host copy\n"]

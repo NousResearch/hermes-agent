@@ -949,6 +949,10 @@ class VoiceReceiver:
                 "RTP packet: ssrc=%d, seq=%d, user=%s, hdr=%d, ext_data=%d",
                 ssrc, seq, known_user, header_size, ext_data_len,
             )
+        # Speaker decided once on arrival, before any decrypt/decode (the roster may change
+        # meanwhile). SPEAKING may never be resent after a rejoin, hence the sole-speaker fallback.
+        with self._lock:
+            user_id = packet_speaker(self, ssrc)
         header = bytes(data[:header_size])
         payload_with_nonce = data[header_size:]
         # --- NaCl transport decrypt (aead_xchacha20_poly1305_rtpsize) ---
@@ -1001,10 +1005,6 @@ class VoiceReceiver:
             if not decrypted:
                 return
         # --- DAVE E2EE decrypt ---
-        # Speaker decided once on arrival; PCM append reuses it (the roster may change during
-        # decode). SPEAKING may never be resent after a rejoin, hence the sole-speaker fallback.
-        with self._lock:
-            user_id = packet_speaker(self, ssrc)
         if dave_session:
             if user_id:
                 try:

@@ -283,3 +283,24 @@ def test_a_drain_while_a_packet_decodes_does_not_claim_that_packet(monkeypatch, 
     assert _speakers(drained_meanwhile) == [42]
     assert getattr(receiver, drain)() == []  # the packet arrived while bob was present
     assert 100 not in receiver._ssrc_to_user
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+@pytest.mark.parametrize("dave", [True, False], ids=["dave", "no-dave"])
+def test_roster_that_settles_during_transport_decrypt_does_not_claim_the_packet(monkeypatch, drain, dave):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice, bob], allowed={"42"})
+    if dave:
+        _enable_dave(receiver, monkeypatch)
+    receiver._decoders[100] = SimpleNamespace(decode=lambda _data: bytes(192000))
+
+    def transport_decrypt(_data, _aad, _nonce):
+        _set_roster(receiver, [bot, alice])  # bob leaves while the packet is decrypted
+        return b"\xf8\xff\xfe"
+
+    monkeypatch.setattr(sys.modules["nacl.secret"], "Aead", lambda key: SimpleNamespace(decrypt=transport_decrypt))
+    receiver._on_packet(struct.pack(">BBHII", 0x80, 0x78, 1, 960, 100) + bytes(24))
+    receiver._last_packet_time[100] -= 3 if drain == "check_silence" else 0
+
+    assert getattr(receiver, drain)() == []  # the packet arrived while bob was present
+    assert 100 not in receiver._ssrc_to_user

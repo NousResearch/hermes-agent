@@ -377,14 +377,20 @@ def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monk
     assert external_file.read_text() == '{"memory": "cloud"}\n'
 
 
+@pytest.mark.parametrize("active", [False, True], ids=["provider-installed", "provider-active"])
 def test_keep_host_leaves_the_proxy_token_out_of_its_undo_point_where_a_provider_declares_the_home(
-        homes, monkeypatch, install_memory_provider):
+        homes, monkeypatch, install_memory_provider, active):
     """A provider declaring the folder that holds the Hermes home does not carry a ``_external/``
-    proxy-token member into the plan: the live token is neither replaced nor copied into the undo point."""
+    proxy-token member into the plan: the live token is neither replaced nor copied into the undo point,
+    also when the provider is the active one, whose declared files every full backup collects."""
     src, dst, tmp = homes
     for home in (src, dst):
         install_memory_provider(home, "dst")
+    if active:
+        with (dst / "config.yaml").open("a") as config:
+            config.write("memory:\n  provider: declaring\n")
     (dst / "proxy_token").write_text("live-token\n")
+    (dst / ".proxy_token.k2v9x1aq.tmp").write_text("staged-token\n")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     with zipfile.ZipFile(archive, "a") as zf:
         zf.writestr("_external/dst/proxy_token", "archived-token\n")
@@ -394,7 +400,10 @@ def test_keep_host_leaves_the_proxy_token_out_of_its_undo_point_where_a_provider
     assert (dst / "proxy_token").read_text() == "live-token\n"
     assert (dst / "notes.txt").read_text() == "source notes\n"
     with zipfile.ZipFile(_undo_point(dst)) as zf:
-        assert [n for n in zf.namelist() if n.casefold().endswith("proxy_token")] == []
+        names = zf.namelist()
+    assert [n for n in names if "proxy_token" in n.casefold()] == []
+    if active:  # the provider's other files stay in
+        assert "_external/dst/SOUL.md" in names
 
 
 @pytest.mark.platforms("posix")

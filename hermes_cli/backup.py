@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    is_proxy_token_path, profile_root_entry)
+    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -479,8 +479,9 @@ def _resolve_backup_output_path(output: Optional[str]) -> Path:
 
 def _collect_external_entries() -> tuple[list[tuple[Path, str]], list[str]]:
     """``([(abs_path, arcname)], [skipped])`` for the memory provider's external state, arc-named
-    ``_external/<home-relative>``; paths outside home are skipped (security + portability)."""
-    home_dir = Path.home().resolve()
+    ``_external/<home-relative>``; paths outside home are skipped (containment + portability), as are
+    the installation's proxy tokens where a provider declares the folder holding them."""
+    home_dir, hermes_root = Path.home().resolve(), get_hermes_home()
     external_to_add: list[tuple[Path, str]] = []
     skipped_external: list[str] = []
     for base in _collect_memory_provider_external_paths():
@@ -492,7 +493,8 @@ def _collect_external_entries() -> tuple[list[tuple[Path, str]], list[str]]:
         for fpath in _iter_external_files(base):
             with suppress(ValueError, OSError):
                 rel_to_home = fpath.resolve().relative_to(home_dir)
-                external_to_add.append((fpath, _EXTERNAL_PREFIX + rel_to_home.as_posix()))
+                if not external_lands_on_proxy_token(fpath, hermes_root):
+                    external_to_add.append((fpath, _EXTERNAL_PREFIX + rel_to_home.as_posix()))
     return external_to_add, skipped_external
 
 

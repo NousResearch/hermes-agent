@@ -46,6 +46,27 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     assert {rel.casefold() for rel in _KEPT} <= selected
 
 
+def test_full_backup_leaves_the_proxy_token_out_of_an_active_provider_s_external_files(
+        tmp_path, monkeypatch, install_memory_provider):
+    """The active memory provider's declared files go into ``_external/``; where it declares the
+    folder holding the Hermes home, the proxy tokens and their staging files there stay out."""
+    from hermes_cli.backup import run_backup
+
+    hermes_home = tmp_path / ".hermes"
+    for rel in _TOKEN_PATHS + _KEPT:
+        _touch(hermes_home, rel)
+    install_memory_provider(hermes_home, ".hermes")
+    (hermes_home / "config.yaml").write_text("memory:\n  provider: declaring\n")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    run_backup(Namespace(output=str(tmp_path / "out.zip")))
+
+    with zipfile.ZipFile(tmp_path / "out.zip") as zf:
+        external = {n.removeprefix("_external/.hermes/").casefold() for n in zf.namelist() if n.startswith("_external/")}
+    assert not external & {rel.casefold() for rel in _TOKEN_PATHS}
+    assert {rel.casefold() for rel in _KEPT} <= external
+
+
 def _import(tmp_path, monkeypatch, members: dict[str, str], user_home: Path | None = None, *,
             active: str = ".hermes", damaged: str | None = None, install=None, declared: tuple[str, ...] = (),
             ) -> tuple[Path, int | None]:

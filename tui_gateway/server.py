@@ -187,6 +187,7 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
 # guide progress.
 _LONG_HANDLERS = frozenset({
+    "approval.pending", "approval.received",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
     "billing.state", "subscription.state", "subscription.preview", "subscription.change",
     "subscription.resume", "subscription.upgrade", "usage.bars", "session.usage", "billing.step_up",

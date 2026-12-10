@@ -127,3 +127,27 @@ def test_gateway_owned_session_without_owner_keeps_4001(monkeypatch):
     monkeypatch.setattr(owner_forward, "discover_owner", gone)
     resp = server.handle_request({"id": "r", "method": "approval.pending", "params": {"session_id": "x"}})
     assert resp["error"]["code"] == 4001
+
+
+@pytest.mark.parametrize("method", ["approval.pending", "approval.received"])
+def test_approval_forwarding_runs_off_serial_dispatch_lane(monkeypatch, method):
+    """Blocked owner RPCs must not stall the WebSocket serial dispatch lane."""
+    from tui_gateway import owner_forward
+
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(owner_forward, "discover_owner", lambda home: "endpoint")
+    monkeypatch.setattr(
+        owner_forward,
+        "forward_rpc",
+        lambda home, ep, m, p: (entered.set(), release.wait(5.0)) and {"approvals": []},
+    )
+    try:
+        # Pool-routed methods return None immediately so the reader stays free.
+        immediate = vars(server)["dispatch"](
+            {"id": "r-blk", "method": method, "params": {"session_id": "local-owned"}},
+            transport=server._DropTransport(),
+        )
+        assert immediate is None
+        assert entered.wait(2.0)
+    finally:
+        release.set()

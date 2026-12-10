@@ -1119,16 +1119,52 @@ def _attach_to_host_backend(args, headless_backend: bool) -> None:
     wanted = getattr(args, "open_profile", "") or profile
     from hermes_cli.url_utils import format_url_host
 
-    url = f"http://{format_url_host(hr.dial_host(record))}:{record.port}/?profile={wanted}"
+    origin = f"http://{format_url_host(hr.dial_host(record))}:{record.port}"
+    url = f"{origin}/?profile={wanted}"
 
     kind = "backend" if headless_backend else "dashboard"
     print(f"Hermes {kind} already running on this host: PID {record.pid}, port {record.port}.")
     print(f"  Managing profile '{wanted}': {url}")
-    if not headless_backend and not args.no_open:
-        with contextlib.suppress(Exception):
-            import webbrowser
-            webbrowser.open(url)
+    if not headless_backend:
+        _open_attached_dashboard(record, origin, url, wanted, no_open=args.no_open)
     sys.exit(0)
+
+
+def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_open: bool) -> None:
+    """Open the running dashboard: an unauthenticated one serves no credential in its pages, so this
+    user's process mints a one-use link with the token the owner wrote user-only beside its host
+    record. A dashboard behind sign-in (no link to mint) opens at its address."""
+    from gateway import host_rendezvous as hr
+    from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS, launch_link
+    from hermes_cli.web_server_lifecycle import _terminal_stdout
+    from hermes_cli.webapp_launcher import _open, _open_privately
+    from hermes_constants import get_hermes_home
+
+    link = None
+    with contextlib.suppress(Exception):
+        import httpx
+        token = hr.read_token(record.role)
+        answer = httpx.post(f"{origin}/api/webapp/window-ticket", headers={"X-Hermes-Session-Token": token},
+                            timeout=5.0, trust_env=False) if token else None
+        if answer is not None and answer.status_code == 200:
+            link = launch_link(origin, answer.json()["ticket"], f"?profile={profile}")
+    if link is None:
+        if not no_open:
+            _open(url)
+        return
+    # Nothing checks who spends this ticket, so it never crosses a browser launcher's argv.
+    if not no_open and _open_privately(get_hermes_home(), link):
+        print("  Opened it in your browser.")
+        print("  If no browser opened, run `hermes dashboard --no-open` for a link.")
+        return
+    out = _terminal_stdout()  # the real stdout when it is an open terminal; logs and pipes never get a link
+    with contextlib.suppress(OSError, ValueError):  # optional output never aborts the reattach
+        if out is None:
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
+            return
+        print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
+              "run `hermes dashboard` again for a new one):", file=out)
+        print(f"  {link}", file=out)
 
 
 def _route_named_profile_dashboard(

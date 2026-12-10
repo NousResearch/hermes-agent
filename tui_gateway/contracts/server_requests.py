@@ -418,6 +418,9 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
 class DeviceRequestParams(ServerRequestParams):
     #: The ``UserDeviceDescriptor.device_id`` the backend means; any other install declines (4404).
     device_id: str
+    #: The profile whose session this is (the agent the app judges the setting for). Absent from a
+    #: backend that cannot attribute it: the app then applies that machine's strictest setting.
+    profile: Annotated[str, Field(min_length=1, max_length=200)] | None = None
 
 
 class DeviceAuthorizeRequestParams(DeviceRequestParams):

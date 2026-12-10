@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess as sp
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -58,8 +59,17 @@ def world(client, tmp_path, monkeypatch):
         if isinstance(plugins, StagedUpdate):
             change = StagedPlugin(dict(plugins.data))
         else:
+            from hermes_cli.config_backend import config_exists
+            from hermes_cli.config_version_stamp import stamp_new_config
+
             assert isinstance(plugins, Selection)
-            change = PluginSelection(dict(plugins.data))
+            data = dict(plugins.data)
+            target_home = Path(data["home"])
+            if not config_exists(target_home / "config.yaml") and "created_config" not in data:
+                created: dict = {}
+                stamp_new_config(target_home, created)
+                data["created_config"] = created
+            change = PluginSelection(data)
         change.publish(paths.repo_root())
         finish_publication(paths.repo_root())
 
@@ -116,6 +126,24 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    world["state"]["pin"] = world["sha2"]
+    trace = tmp_path / "git-trace.jsonl"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+    pc.plugins_command(Namespace(plugins_action="update", name="cat-plugin"))
+
+    assert _head(target) == world["sha2"]
+    assert not list(world["plugins_dir"].glob(".repin-preview-*"))
+    events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    children = [event["argv"] for event in events if event["event"] == "child_start"]
+    assert any("upload-pack" in argv[0] for argv in children), children
+    assert not [argv for argv in children if "maintenance" in argv and "--auto" in argv]
 
 
 def test_kill_list_blocks_cli_dashboard_and_tui_paths(world, monkeypatch):

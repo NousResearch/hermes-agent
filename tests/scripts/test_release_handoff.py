@@ -585,3 +585,61 @@ def test_fetch_completes_in_one_request_when_headers_and_body_pause_past_cancel_
         assert (dest / "handoff-win32-x64.json").is_file()
     finally:
         close()
+
+
+def test_stage_uploads_artifacts_in_parallel_and_writes_receipt_last(tmp_path, monkeypatch):
+    import threading
+
+    built = tmp_path / "built"
+    built.mkdir()
+    (built / "one.msix").write_bytes(b"first-payload")
+    (built / "two.msix").write_bytes(b"second-payload")
+
+    barrier = threading.Barrier(2, timeout=3.0)
+    events: list[str] = []
+    lock = threading.Lock()
+
+    def fake_put(tag, key, file, key_is_full=False, immutable=False):
+        name = key.rsplit("/", 1)[-1]
+        with lock:
+            events.append(name)
+        if not name.startswith("handoff-"):
+            barrier.wait()
+
+    monkeypatch.setattr(r2, "put", fake_put)
+
+    receipt = handoff.stage("v1.2.3", "b" * 40, "win32-bundle", built, ["*.msix"])
+    assert [row["path"] for row in receipt["files"]] == ["one.msix", "two.msix"]
+    assert events[-1] == "handoff-win32-bundle.json"
+    assert sorted(events[:-1]) == ["one.msix", "two.msix"]
+
+
+def test_put_object_skips_whole_file_sha256_before_multipart_upload(tmp_path, monkeypatch):
+    payload = tmp_path / "large.msixbundle"
+    payload.write_bytes(b"z" * 128)
+    uploaded: list[str] = []
+
+    def fail_whole_hash(_path):
+        raise AssertionError("multipart upload should not hash the entire file upfront")
+
+    from scripts.releases import r2_multipart
+
+    monkeypatch.setattr(r2, "file_sha256", fail_whole_hash)
+    monkeypatch.setattr(
+        r2_multipart,
+        "upload_file",
+        lambda url, path, size, creds, ct, extra, part_size: uploaded.append(path),
+    )
+
+    r2.put_object(
+        {"access_key_id": "k", "secret_key": "s"},
+        "https://acct.r2.cloudflarestorage.com",
+        "bucket",
+        "releases/tag/v1.2.3/large.msixbundle",
+        str(payload),
+        "20261209T000000Z",
+        "application/octet-stream",
+        fetcher=lambda **kwargs: r2.Response(200, [("content-length", "128")], b""),
+        multipart_part_size=64,
+    )
+    assert uploaded == [str(payload)]

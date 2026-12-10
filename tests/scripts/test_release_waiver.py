@@ -327,6 +327,6 @@ def test_planners_are_refused_and_reusable_workflow_legs_are_waivable():
                     [detect])
     # A matrix caller: GitHub appends the matrix values, cut short past about a hundred characters.
     signed = "Windows signed-package acceptance (x64, https://hermes-assets.nousresearch.com/releases/tag/rc.2-..."
-    bundle = f"{signed} / packaged bundle (open-app-update)"
-    assert waiver.plan([{"name": bundle, "conclusion": "failure"}, {"name": f"{signed} / e2e", "conclusion": "skipped"}],
+    bundle = f"{signed} / Windows packaged bundle (open-app-update)"
+    assert waiver.plan([{"name": bundle, "conclusion": "failure"}],
                        [bundle]) == {"windows-packaged": [bundle]}

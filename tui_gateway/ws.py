@@ -189,6 +189,7 @@ class WSTransport:
         #: Etag of the skin this socket's ``gateway.ready`` frame carried, so the folded handshake
         #: answers the SAME identity the client compared against (``gateway/session_hello.py``).
         self.skin_etag = ""
+        self.host_scoped = False
         #: The served profile home whose skin this peer follows (None = the launch home); see change_watcher.
         self.skin_home: str | None = None
         self._closed = False
@@ -870,21 +871,33 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
         lanes.transport, lanes.authority_connection = transport, authority_connection
         transport.has_session_authority = authority_connection is not None
+        transport.host_scoped = bool(getattr(authority_connection, "host_scoped", False))
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
         # Published onto server by change_watcher's bind_module at import, which ty cannot see.
-        skin_payload, transport.skin_etag = await asyncio.to_thread(
-            server.resolve_skin_with_etag)  # ty: ignore[missing-attribute]
+        skin_payload, transport.skin_etag, skin_sig = await asyncio.to_thread(
+            server.resolve_skin_snapshot)  # ty: ignore[missing-attribute]
         # change_events: this backend broadcasts pet/cron/sessions.changed, so clients can demote legacy
         # polls to backstops. replay_epoch lets reconnecting clients detect a backend restart and reset
         # their per-session seq watermarks (event_replay). resumed_handshake: this socket's authority
         # answers client.hello, the capabilities call and every session's replay in ONE round trip.
+        ready_payload: dict = {
+            "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
+            "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
+            **({"session_authority": True} if authority_connection is not None else {}),
+        }
+        if transport.host_scoped:
+            # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.
+            ready_payload["skin_profile"] = server._profile_name_for_watched_home(  # ty: ignore[missing-attribute]
+                server._watcher_home(), server._launch_home())  # ty: ignore[missing-attribute]
+            # Always sent, even empty: it is the complete set, so a reconnecting client forgets the skin
+            # of a sibling that went back to the stock one while it was away. ``skin_sig`` seeds this
+            # scope home's watcher baseline from the same snapshot as ``skin``: a switch after it is
+            # sent on the next tick, and one it already carries is never repeated.
+            ready_payload["profile_skins"] = await asyncio.to_thread(
+                server.resolve_served_profile_skins, skin_sig)  # ty: ignore[missing-attribute]
         ready_ok = await transport.write_async({
             "jsonrpc": "2.0", "method": "event",
-            "params": {"type": "gateway.ready", "payload": {
-                "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
-                "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
-                **({"session_authority": True} if authority_connection is not None else {}),
-            }},
+            "params": {"type": "gateway.ready", "payload": ready_payload},
         })
         if ready_ok:
             # Live-apply skins Hermes activates mid-conversation, and track this peer for session-less

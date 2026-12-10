@@ -1193,8 +1193,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         in_dotenv = False
         if profile_home:
             try:
-                from agent.secret_scope import load_env_file
-                in_dotenv = (load_env_file(Path(profile_home) / ".env").get(env_name) or "").strip() == token
+                from hermes_cli.env_loader import resolve_profile_dotenv
+                resolved = resolve_profile_dotenv(Path(profile_home), include_managed=False)
+                in_dotenv = (resolved.get(env_name) or "").strip() == token
             except Exception:
                 in_dotenv = False
         if in_dotenv:

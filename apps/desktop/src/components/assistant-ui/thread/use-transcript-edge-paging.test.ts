@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { useNewerPagePin } from './use-transcript-edge-paging'
+import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 
 interface PinProps {
   budgetCut: number
@@ -35,5 +35,123 @@ describe('useNewerPagePin', () => {
     // g2..g8 hold 70 units; one page adds 100 to that, whatever the newest group weighs.
     expect(grown(10)).toBe(170)
     expect(grown(1000)).toBe(170)
+  })
+})
+
+describe('useTranscriptEdgePaging', () => {
+  it('pages newer when the first scroll after an effect re-run reaches the historical bottom', () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+
+    try {
+      const el = globalThis.document.createElement('div')
+      el.scrollTop = 200
+      Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true })
+      Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true })
+      const expandNewerWindow = vi.fn().mockResolvedValue(true)
+      const scrollRef = { current: el }
+      const loadSettledRef = { current: true }
+      const restoreFromBottomRef = { current: null as number | null }
+      const cancelRestoreRef = { current: null as (() => void) | null }
+      const { rerender } = renderHook(
+        ({ hiddenCount }: { hiddenCount: number }) =>
+          useTranscriptEdgePaging({
+            cancelRestoreRef,
+            expandNewerWindow,
+            hiddenCount,
+            isAtBottom: false,
+            isHistorical: true,
+            loadSettledRef,
+            newerAvailable: true,
+            olderAvailable: true,
+            onNewerRequested: vi.fn(),
+            paneVisible: true,
+            restoreFromBottomRef,
+            requestToLatest: vi.fn(),
+            scrollRef,
+            sessionKey: 's',
+            showEarlier: vi.fn(),
+            stopScroll: vi.fn()
+          }),
+        { initialProps: { hiddenCount: 5 } }
+      )
+
+      rerender({ hiddenCount: 4 })
+      el.scrollTop = 500
+      act(() => {
+        el.dispatchEvent(new Event('scroll'))
+      })
+      expect(expandNewerWindow).toHaveBeenCalledTimes(1)
+    } finally {
+      rafSpy.mockRestore()
+    }
+  })
+
+  it('still pages earlier on a jump to the top right after an effect re-run drops the baseline', () => {
+    const rafs: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafs.push(cb)
+
+      return rafs.length
+    })
+
+    try {
+      const el = document.createElement('div')
+      let top = 500
+      Object.defineProperty(el, 'scrollTop', {
+        get: () => top,
+        set: v => {
+          top = v
+        },
+        configurable: true
+      })
+      Object.defineProperty(el, 'scrollHeight', { value: 1000, configurable: true })
+      Object.defineProperty(el, 'clientHeight', { value: 500, configurable: true })
+
+      const showEarlier = vi.fn()
+      const scrollRef = { current: el }
+      const loadSettledRef = { current: true }
+      const restoreFromBottomRef = { current: null as number | null }
+      const cancelRestoreRef = { current: null as (() => void) | null }
+
+      const { rerender } = renderHook(
+        ({ isAtBottom }: { isAtBottom: boolean }) =>
+          useTranscriptEdgePaging({
+            cancelRestoreRef,
+            expandNewerWindow: vi.fn(),
+            hiddenCount: 5,
+            isAtBottom,
+            isHistorical: false,
+            loadSettledRef,
+            newerAvailable: false,
+            olderAvailable: true,
+            onNewerRequested: vi.fn(),
+            paneVisible: true,
+            restoreFromBottomRef,
+            requestToLatest: vi.fn(),
+            scrollRef,
+            sessionKey: 's',
+            showEarlier,
+            stopScroll: vi.fn()
+          }),
+        { initialProps: { isAtBottom: true } }
+      )
+
+      act(() => {
+        while (rafs.length > 0) {
+          rafs.shift()!(16)
+        }
+      })
+
+      rerender({ isAtBottom: false })
+
+      top = 0
+      act(() => {
+        el.dispatchEvent(new Event('scroll'))
+      })
+
+      expect(showEarlier).toHaveBeenCalledTimes(1)
+    } finally {
+      rafSpy.mockRestore()
+    }
   })
 })

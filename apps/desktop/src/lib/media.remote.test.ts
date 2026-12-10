@@ -253,6 +253,7 @@ describe('resolveMediaDisplaySrc', () => {
 
 describe('resolveMediaPlaybackSrc', () => {
   afterEach(() => {
+    setSessionOwnerResolver(null)
     vi.unstubAllGlobals()
     $connection.set(null)
   })
@@ -286,6 +287,49 @@ describe('resolveMediaPlaybackSrc', () => {
       'hermes-media://stream/C%3A%5Crenders%5Cdemo.mp4'
     )
   })
+
+  it('routes Electron playback by explicit owner or session scope instead of the foreground connection', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
+
+    await expect(
+      resolveMediaPlaybackSrc('/home/user/clip.mp4', { connectionId: 'vps', profile: 'default' })
+    ).resolves.toBe('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=default')
+
+    await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', { connectionId: 'vps' })).resolves.toBe(
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps'
+    )
+
+    setSessionOwnerResolver(id => (id === 'sess-vps' ? { connectionId: 'vps', profile: 'research' } : null))
+    await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', undefined, 'sess-vps')).resolves.toBe(
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research'
+    )
+
+    $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
+    await expect(resolveMediaPlaybackSrc('/tmp/local.mp4', { connectionId: 'local', profile: 'work' })).resolves.toBe(
+      'hermes-media://remote/%2Ftmp%2Flocal.mp4?connectionId=local&profile=work'
+    )
+  })
+
+  it('lets main resolve a local owner, which may follow a profile SSH or URL override, on an untagged remote primary', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
+
+    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop'
+
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe(ownerResolved)
+
+    await expect(resolveMediaPlaybackSrc('/tmp/clip.mp4', undefined, 'sess-local')).resolves.toBe(ownerResolved)
+
+    setSessionOwnerResolver(id => (id === 'sess-local' ? 'laptop' : null))
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe(ownerResolved)
+  })
+
 })
 
 describe('gatewayMediaDataUrl', () => {

@@ -49,7 +49,7 @@ from hermes_cli.dashboard_auth.login_page import (
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
-from hermes_cli.web_server_surface import private_launch
+from hermes_cli.web_server_surface import private_launch, surface
 
 _log = logging.getLogger(__name__)
 
@@ -273,7 +273,7 @@ def _start_upstream_login(request: Request, p, *, audit_failure: bool, extra_pkc
 @router.get("/login", name="login_page")
 async def login_page(request: Request) -> HTMLResponse:
     if private_launch(request.app.state) and not _has_active_native_broker(request):
-        return HTMLResponse(render_private_launch_html(), headers=_NO_STORE)
+        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_NO_STORE)
     # ``next=`` is set by the gate's redirect but /login is reachable directly.
     next_path = _validate_post_login_target(request.query_params.get("next", ""))
     return HTMLResponse(

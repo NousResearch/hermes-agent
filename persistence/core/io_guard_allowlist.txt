@@ -8,18 +8,8 @@
 #   Delete each line in the PR that moves its I/O outside SessionStore._lock; never add new ones.
 
 # Production critical sections (SessionStore._lock)
-session_store gateway/run_busy.py:GatewayBusySessionMixin._lookup_session_id_under_store_lock
-session_store gateway/run_restored_delivery.py:resume_pending_candidates
 session_store gateway/run_startup.py:GatewayStartupMixin._ledger_crash_left_replies
-session_store gateway/session.py:SessionStore._apply_route_checks
-session_store gateway/session.py:SessionStore._get_or_create_session_impl
 session_store gateway/session.py:SessionStore.adopt_compression_child
-session_store gateway/session.py:SessionStore.get_model_override
-session_store gateway/session.py:SessionStore.get_session_metadata
-session_store gateway/session.py:SessionStore.list_sessions
-session_store gateway/session.py:SessionStore.lookup_by_session_id
-session_store gateway/session.py:SessionStore.lookup_by_session_key
-session_store gateway/session.py:SessionStore.peek_session_id
 session_store gateway/session.py:SessionStore.purge_profile_routing
 session_store gateway/session.py:SessionStore.rekey_profile_routing
 session_store gateway/session.py:SessionStore.release_route
@@ -28,22 +18,12 @@ session_store gateway/session.py:SessionStore.reset_session
 session_store gateway/session.py:SessionStore.restore_route
 session_store gateway/session.py:SessionStore.set_model_override
 session_store gateway/session.py:SessionStore.switch_session
-session_store gateway/session.py:SessionStore.update_session
-session_store gateway/session_api.py:restore_api_session
 session_store gateway/session_bot.py:release_superseded_bot_chat
 session_store gateway/session_lifecycle.py:SessionLifecycleMixin._update_all_entries_locked
-session_store gateway/session_lifecycle.py:SessionLifecycleMixin._update_entry
-session_store gateway/session_lifecycle.py:SessionLifecycleMixin.clear_turn_active
-session_store gateway/session_lifecycle.py:SessionLifecycleMixin.mark_turn_active
 session_store gateway/session_lifecycle.py:SessionLifecycleMixin.prune_old_entries
 session_store gateway/session_local_recovery.py:publish_local_session
 session_store gateway/session_local_startup.py:_prepare
-session_store gateway/session_mutations.py:_project_committed
-session_store gateway/session_persistence.py:SessionPersistenceMixin._ensure_loaded
-session_store gateway/session_prompt_pin.py:SessionPromptPinMixin.get_prompt_pin
-session_store gateway/session_prompt_pin.py:SessionPromptPinMixin.set_prompt_pin
 session_store gateway/session_recovery.py:SessionRecoveryMixin._adopt_legacy_slack_entry
-session_store gateway/session_route_recovery.py:_routed_entry
 session_store gateway/session_transcript.py:SessionTranscriptMixin._publish_transcript_reroute
 session_store gateway/session_transcript.py:SessionTranscriptMixin.advance_compression_session
 

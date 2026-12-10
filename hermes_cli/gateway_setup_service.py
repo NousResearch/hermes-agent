@@ -308,13 +308,11 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
     if not isinstance(val, str) or "${" not in val:
         return raw
     env_path = get_env_path()
-    dotenv_map = {}
-    if env_path.is_file():
-        try:
-            from dotenv import dotenv_values
-            dotenv_map = {k: v for k, v in dotenv_values(env_path).items() if v is not None}
-        except (ImportError, OSError):
-            dotenv_map = {}
+    try:
+        from hermes_cli.env_loader import resolve_profile_dotenv
+        dotenv_map = resolve_profile_dotenv(env_path.parent, include_managed=True)
+    except (ImportError, OSError):
+        dotenv_map = {}
     expanded = re.sub(
         r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
         lambda m: os.environ.get(m.group(1), dotenv_map.get(m.group(1), m.group(0))),

@@ -12,6 +12,7 @@ import os
 import sys
 from contextlib import nullcontext
 from typing import Any, Callable, Optional, TypeVar, cast
+from hermes_cli.profile_env import is_global_env
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -27,7 +28,7 @@ def _env_ref_lookup(name: str) -> Optional[str]:
     Globals still read ``os.environ``."""
     ss = sys.modules.get("agent.secret_scope")
     if ss is None or ss.current_secret_scope() is None:
-        if ss is not None and ss.is_multiplex_active() and not ss._is_global_env(name) and (
+        if ss is not None and ss.is_multiplex_active() and not is_global_env(name) and (
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
         return os.environ.get(name)

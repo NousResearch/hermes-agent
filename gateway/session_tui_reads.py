@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -243,17 +244,18 @@ def _idle_window(authority, live, row) -> int:
             return 0
         with profile_read_scope(policy, authority, for_turn=True):
             config, model = policy.effective(authority, secrets=False)
-        return _idle_lookup(config, model, row)
+        return _idle_lookup(config, model, row, launch_url=json.loads(policy.request_json).get('base_url'))
     except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
         return 0
 
 
-def _idle_lookup(config: dict, model, row=None) -> int:
+def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     """The turn's own resolver for the session's *config* and *model*, on the endpoint its last call ran
     on (*row*'s persisted route, while its model and provider still hold), with the network, credentials
     and cache writes off and *config* (not the ambient profile's) read for overrides. The status bar reads
     this on every open, so it never asks a provider (Bedrock's probe is a model call) and never refreshes
-    a credential. 0 (the token total) where that answer is the resolver's guess."""
+    a credential. 0 (the token total) where that answer is the resolver's guess. *launch_url* is the
+    session's creation-request ``base_url``, which the turn still calls while ``model.base_url`` names it."""
     from agent.context_default_record import last_defaulted_context_length
     from agent.model_metadata import get_model_context_length
     from agent.model_metadata_http import offline
@@ -269,7 +271,42 @@ def _idle_lookup(config: dict, model, row=None) -> int:
         window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
                                           config_context_length=pinned)
         guessed = last_defaulted_context_length() is not None
-    return 0 if guessed else int(window or 0)
+    return _saved_window(row, model, _configured_url(config, provider, launch_url)) if guessed else int(window or 0)
+
+
+def _saved_window(row, model: str, configured_url: str) -> int:
+    """The window the session's agent last resolved for this model on this endpoint (saved beside its last
+    provider reading), else 0: what a turn got where offline the resolver could only guess (a custom
+    endpoint's own ``/models`` decides its window). The saved endpoint must match *configured_url* (the
+    route config names now, not the saved one :func:`_idle_route` reuses), so a ``base_url`` edit never
+    inherits the previous server's window; an unknown current endpoint keeps no saved window."""
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    window = ran.get('context_length')
+    saved_url = str(ran.get('base_url') or '').rstrip('/')
+    same = ran.get('model') == model and bool(configured_url) and saved_url == configured_url.rstrip('/')
+    return window if same and type(window) is int and window > 0 else 0
+
+
+def _configured_url(config: dict, provider: str, launch_url=None) -> str:
+    """The endpoint *config* names for the next turn, or '' where an environment base-URL override (which
+    the runtime resolver ranks above config) makes it uncertain. As the turn's resolver (``route_runtime``)
+    ranks them: the creation request's *launch_url* while ``model.base_url`` still names it, then a named
+    custom provider's entry URL, then ``model.base_url``."""
+    from agent.secret_scope import get_secret_str
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.route_identity import normalize_route_base_url
+    model_cfg = config.get('model')
+    configured = model_cfg.get('base_url') if isinstance(model_cfg, dict) else ''
+    if launch_url and normalize_route_base_url(launch_url) == normalize_route_base_url(configured):
+        return str(launch_url).rstrip('/')
+    if named := _named_entry_url(provider, config):
+        return named
+    env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
+                getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
+    if any(name and get_secret_str(name, '').strip() for name in env_vars):
+        return ''
+    return str(configured or '') or _provider_url(provider, config)
 
 
 def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
@@ -293,17 +330,22 @@ def _provider_url(provider: str, config: dict) -> str:
     session switched to a named endpoint persists only the provider name. OpenRouter is the one built-in
     the registry leaves out."""
     from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
     from hermes_constants import OPENROUTER_BASE_URL
     if not provider:
         return ''
-    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
-    if entry:
-        return str(_entry_url(entry) or '').rstrip('/')
+    if named := _named_entry_url(provider, config):
+        return named
     name = provider.strip().lower()
     if name == 'openrouter':
         return OPENROUTER_BASE_URL
     return str(getattr(PROVIDER_REGISTRY.get(name), 'inference_base_url', '') or '').rstrip('/')
+
+
+def _named_entry_url(provider: str, config: dict) -> str:
+    """The URL of the ``providers:`` / ``custom_providers:`` entry *provider* names, else ''. No credential read."""
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    entry = _get_named_custom_provider(provider, config=config, resolve_credentials=False) if provider else None
+    return str(_entry_url(entry) or '').rstrip('/') if entry else ''
 
 
 def _saved_route(row) -> tuple:

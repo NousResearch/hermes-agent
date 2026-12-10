@@ -106,13 +106,19 @@ export function createPayloadSignCache({ root, env, signtool, dlib, timestampUrl
       const pending = [...groups.values()]
       return {
         files: [...uncached, ...pending.map(g => g.files[0])],
-        pending, restored,
+        pending, uncached, restored,
         duplicates: pending.reduce((n, g) => n + g.files.length - 1, 0)
       }
     },
     async publish(plan) {
-      const files = plan.pending.map(g => g.files[0])
+      const uncached = plan.uncached ?? []
+      const files = [...uncached, ...plan.pending.map(g => g.files[0])]
       const valid = await verify(files, publisher, signtool)
+      for (const file of uncached) {
+        if (!valid.has(file)) {
+          throw new Error(`Signed payload failed verification: ${file}`)
+        }
+      }
       for (const group of plan.pending) {
         const file = group.files[0]
         if (!valid.has(file) || peContentHash(file) !== group.content) {

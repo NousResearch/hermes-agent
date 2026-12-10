@@ -61,8 +61,9 @@ def check_api_turn(authority, ref, payload):
         # 'browser_control' is accepted and ignored: admissions persisted while the removed
         # browser-extension control existed may carry it and must still recover.
         if (set(data) - {'history', 'settings', 'turn_author', 'media', 'run_owner_scope', 'browser_control',
-                         'relay_metadata', 'resume_unanswered'}
+                         'relay_metadata', 'resume_unanswered', 'durable_approvals'}
                 or data.get('resume_unanswered', True) is not True
+                or data.get('durable_approvals', True) is not True
                 or not {'history', 'settings'} <= set(data)
                 or not isinstance(data.get('relay_metadata', {}), dict)
                 or (data['history'] is not None and not isinstance(data['history'], list))
@@ -192,6 +193,9 @@ def admit_api_steps(adapter, **kwargs):
         # The session-chat door's one policy-gated re-run (#115325): its failed attempt left this text as
         # the transcript's unanswered tail, which the turn adopts instead of appending it again.
         payload['api_turn_v1']['resume_unanswered'] = True
+    if kwargs.get('durable_approvals'):
+        # /v1/runs admissions stay answerable through GET/POST /v1/runs/{id}/approval even across restart recovery.
+        payload['api_turn_v1']['durable_approvals'] = True
     if kwargs.get('relay_metadata'):
         # The request's Relay metadata rides the admission to the turn it describes (main passed it
         # to ``run_conversation``); it is client JSON, so it is part of the exact-retry identity.
@@ -235,10 +239,23 @@ def _admit_api_payload(authority, adapter, sid, request_id, payload, settings, d
     # deleted session's tombstone still spends a client key), and the session's settings for its later
     # payload-less (internal) turns, committed with the admitted turn rather than by the drain (N50).
     target = ApiTargetClaim(settings=payload['api_turn_v1']['settings'], client_key=bool(kwargs.get('request_id')))
-    row, _created = yield lambda: store.admissions.admit(
-        epoch=authority.epoch, principal_id='api', session_id=sid, request_id=request_id, payload=payload,
-        gate=authority.gate_refusal(), api_target=target)
+    try:
+        row, _created = yield lambda: store.admissions.admit(
+            epoch=authority.epoch, principal_id='api', session_id=sid, request_id=request_id, payload=payload,
+            gate=authority.gate_refusal(), api_target=target)
+    except AuthorityRefusal as exc:
+        if _has_running_loop():  # the inline ``admit_api_turn`` may run with no loop to drain on
+            authority._wake_full_fifo(ref, exc)
+        raise
     return authority, ref, admission_row(row)
+
+
+def _has_running_loop():
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
 
 
 def owns_api_run(adapter, run_id, owner_scope):
@@ -444,13 +461,18 @@ def observe_api_controls(admitted, sink):
 
     seen_requests: set[str] = set()
 
-    def observer(frame):
-        params = frame['params']
-        if params.get('admission_id') == row['admission_id'] and params.get('type') in _CONTROL_EVENTS:
-            payload = params.get('payload') or {}
-            if params['type'].endswith('.request') and payload.get('prompt_id'):
-                seen_requests.add(payload['prompt_id'])
-            sink(params['type'], payload)
+    class _Observer:
+        _api_admission_id = row['admission_id']
+
+        def __call__(self, frame):
+            params = frame['params']
+            if params.get('admission_id') == row['admission_id'] and params.get('type') in _CONTROL_EVENTS:
+                payload = params.get('payload') or {}
+                if params['type'].endswith('.request') and payload.get('prompt_id'):
+                    seen_requests.add(payload['prompt_id'])
+                sink(params['type'], payload)
+
+    observer = _Observer()
 
     # Register live observer first (under events.lock, zero storage I/O), read admission status outside
     # the lock, then replay any already-open prompt not yet delivered live: unrelated tool frames
@@ -490,7 +512,9 @@ def prepare_api_execution(authority, ref, payload):
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
             'content': content, 'turn_author': data.get('turn_author') if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
-            'resume_unanswered': bool(data and data.get('resume_unanswered'))}
+            'resume_unanswered': bool(data and data.get('resume_unanswered')),
+            'durable_approvals': bool(data and data.get('durable_approvals')),
+            'live': authority.sessions[ref.session_id]}
 
 
 def _api_observers(authority, session_id):

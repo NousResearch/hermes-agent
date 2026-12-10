@@ -11,21 +11,24 @@ Browser-based dashboard for managing Hermes Agent configuration, API keys, and m
 ## Development
 
 ```bash
+# Pick a session token both processes share (no page carries it)
+export HERMES_DASHBOARD_SESSION_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+
 # Start the backend API server
 cd ../
 python -m hermes_cli.main web --no-open
 
-# In another terminal, start the Vite dev server (with HMR + API proxy)
+# In another terminal (with the same HERMES_DASHBOARD_SESSION_TOKEN), start the Vite dev server
 cd web/
 pnpm install
 pnpm run dev
 ```
 
-Open the **Vite URL** printed in the terminal (usually `http://localhost:5173`). That is the live-reload UI.
+The Vite dev server prints a one-use sign-in link (`http://localhost:5173/__hermes/dev-launch#ticket=…`) to its terminal. Open it within 60 seconds: it signs that tab in (the token goes to the tab's sessionStorage, never into a page or URL) and opens the live-reload UI. Reloads keep the sign-in. The link works once; restart the dev server (`r` + Enter) for a new one. Run `pnpm run dev` in a terminal: with piped output it prints no link. Only a loopback connection can exchange the link, even when the dev server listens on every interface (`--host`): the exchange answers with the backend token over plain HTTP. The check applies to the dev server's immediate TCP peer, so do not expose the dev server through a local reverse proxy or tunnel: every request through one arrives from loopback. Give the dev server the plain token value: with a `file:<path>` value it refuses to start, because it serves files from disk and a token file under one of its directories would be readable without a ticket.
 
 `hermes dashboard` on port 9119 serves the **built** bundle from `hermes_cli/web_dist/`, not the Vite dev server — changes in `web/src/` will not appear there until you run `pnpm run build` and restart the dashboard (or use `web --no-open` + Vite as above).
 
-The Vite dev server proxies `/api` requests to `http://127.0.0.1:9119` (the FastAPI backend).
+The Vite dev server proxies `/api` and `/dashboard-plugins` to `http://127.0.0.1:9119` (the FastAPI backend).
 
 ## Build
 

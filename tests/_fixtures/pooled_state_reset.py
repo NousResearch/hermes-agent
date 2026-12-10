@@ -481,6 +481,19 @@ def _reset_contextvars() -> None:
         session_context._session_context_engaged = False
 
 
+def _reset_speech_interrupt_latch() -> None:
+    """Drop a barge-in latch a test set but no turn consumed.
+
+    ``speech.synthesis.streaming`` keeps one process-wide "the user interrupted the spoken reply"
+    latch (120 s TTL) that the next submitted turn takes and prepends as a model note. A test that
+    latches it (``prompt.submit`` with ``interrupted``, a TTS cut, a listener trip) without running
+    a turn leaves it set, and the next file's first turn sees ``[Note: ...]`` before its prompt.
+    """
+    streaming = sys.modules.get("speech.synthesis.streaming")
+    if streaming is not None:
+        streaming._interrupted_at = None
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -491,6 +504,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_version_info(is_e2e)
     _reset_i18n()
     _reset_update_attempt()
+    _reset_speech_interrupt_latch()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)

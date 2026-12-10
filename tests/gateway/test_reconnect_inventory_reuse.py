@@ -32,6 +32,7 @@ async def _make_authority(tmp_path, monkeypatch, *, extra_config: str = ""):
     from gateway.session import SessionStore
     from gateway.session_authority import initialize_session_authority
     from hermes_cli import banner
+    from utils import files as files_mod
 
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
@@ -40,6 +41,10 @@ async def _make_authority(tmp_path, monkeypatch, *, extra_config: str = ""):
         "platform_toolsets: {cli: [file, terminal, reconnect-probe]}\n"
         + extra_config
     )
+    # The inventory key carries config.yaml's racy content digest, which turns "" once the file is
+    # 2 s old: on a slow runner that lands between two RPCs and rebuilds the inventory mid-test.
+    # Treat the config as already settled; the config-edit case changes its size, so stat still moves.
+    monkeypatch.setattr(files_mod, "mtime_is_racy", lambda _mtime_ns: False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(run, "_hermes_home", home)
     monkeypatch.setattr(banner, "_available_skills_cache", None)

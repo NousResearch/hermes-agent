@@ -706,6 +706,7 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     "interface_mode_advanced", "interface_mode_simple",
     # first-class features
     "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "sidebar_messaging_eligible", "sidebar_messaging_hidden", "sidebar_messaging_tooltip_shown",
     "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
     "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)

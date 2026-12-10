@@ -114,6 +114,27 @@ afterEach(() => {
 })
 
 describe('Portal composer agent name (HADESK-586)', () => {
+  it('re-names the placeholder the moment a new profile1 chat gives way to an existing profile2 chat', () => {
+    $profiles.set([
+      { display_name: 'Profile One', is_default: false, name: 'profile1' },
+      { display_name: 'Profile Two', is_default: false, name: 'profile2' }
+    ] as typeof $profiles.value)
+    $activeGatewayProfile.set('profile1')
+
+    const view = renderComposer({}, 'profile1')
+
+    expect(placeholderText(view.container)).toBe('Ask Profile One anything')
+
+    view.rerender(
+      <ComposerHarness
+        profile="profile1"
+        scope={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'profile2' }}
+      />
+    )
+
+    expect(placeholderText(view.container)).toBe('Ask Profile Two anything')
+  })
+
   it('names the in-place Bot chat from its composer scope, not the active profile', () => {
     $profiles.set([
       { is_default: true, name: 'default' },

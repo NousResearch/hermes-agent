@@ -40,12 +40,12 @@ import {
   GLOBAL_NAV_MAX_WIDTH,
   GLOBAL_NAV_MIN_WIDTH,
   globalNavProgress,
-  globalNavSnapDuration,
   setGlobalNavCollapsed,
   setGlobalNavWidth
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -75,6 +75,7 @@ import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
+import { INBOX_NAV_ITEM, inboxNavShown } from './inbox-nav-badge'
 import { useIaNavigationMetrics } from './use-ia-navigation-metrics'
 import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 
@@ -134,9 +135,9 @@ interface RailButtonProps {
   collapsed: boolean
   /** Something here needs the user (Routines: a failed or overdue routine), as a dot or count. */
   alert?: string
-  count?: number
+  unreadCount?: number
   label: string
-  metric: IaAction
+  metric?: IaAction
   onNavigate: () => void
   panel: null | PanelToggle
   /** Where the splash points; unset falls back to `area`, null keeps this button off the map. */
@@ -152,15 +153,20 @@ function RailButton({
   area,
   children,
   collapsed,
-  count,
+  unreadCount = 0,
   label,
   metric,
   onNavigate,
   panel,
   spot
 }: RailButtonProps) {
+  const { t } = useI18n()
+  const description = unreadCount > 0 ? t.inbox.unreadCount(unreadCount) : alert
+  const tipLabel = description ? `${label} · ${description}` : label
   const handleClick = () => {
-    recordIaAction(metric)
+    if (metric) {
+      recordIaAction(metric)
+    }
 
     if (panel) {
       panel.toggle()
@@ -176,7 +182,7 @@ function RailButton({
   const row = (
     <button
       aria-current={active ? 'page' : undefined}
-      aria-description={alert}
+      aria-description={description}
       aria-expanded={panel ? panel.shown : undefined}
       aria-label={label}
       className="portal-nav-row"
@@ -193,20 +199,21 @@ function RailButton({
       <span aria-hidden className="portal-nav-row-icon">
         {children}
         {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
+        {unreadCount > 0 && <span aria-hidden data-slot="rail-alert" data-tone="news" />}
       </span>
       <span className="portal-nav-row-label">{label}</span>
-      {typeof count === 'number' && count > 0 ? (
+      {unreadCount > 0 && (
         <span aria-hidden className="portal-nav-row-count">
-          {count}
+          {unreadCount}
         </span>
-      ) : null}
+      )}
     </button>
   )
 
   return (
     <Tip
       disabled={!collapsed}
-      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : tipLabel}
       placement="left-rail"
     >
       {row}
@@ -280,18 +287,6 @@ function useRoutinesAlert(): string | undefined {
 const COLLAPSING_LABEL_START = 0.45
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined') {
-    return false
-  }
-
-  if (document.documentElement.hasAttribute('data-renderer-animations-paused')) {
-    return true
-  }
-
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
 
 function describeNavWidth(collapsed: boolean, width: number): string {
   return collapsed ? 'Collapsed' : `Expanded, ${Math.round(width)} pixels wide`
@@ -367,7 +362,6 @@ function useGlobalNavResize() {
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
   const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
-  const frameRef = useRef<number | null>(null)
   const crossedCollapseSnap = useRef(false)
   const navId = useId()
 
@@ -379,13 +373,6 @@ function useGlobalNavResize() {
   const pointerInsideRef = useRef(false)
   const suppressHoverRef = useRef(false)
   const keyboardFocusRef = useRef(false)
-
-  const cancelSnap = useCallback(() => {
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current)
-      frameRef.current = null
-    }
-  }, [])
 
   const cancelTipTimer = useCallback(() => {
     if (tipTimerRef.current !== null) {
@@ -441,59 +428,31 @@ function useGlobalNavResize() {
     [cancelTipTimer, canHoverOpenTip, closeResizeTip]
   )
 
-  const commit = useCallback((nextCollapsed: boolean, width: number) => {
+  /** Fold or unfold the rail in ONE layout pass. The click path never animates the painted
+   *  width: a per-frame width change relaid out the workspace, the transcript and the terminal
+   *  (with every ResizeObserver they own) 15–30 times for a motion the user reads in two. The
+   *  rail's own label/count fades ride the compositor (portal-shell.css) instead. */
+  const settle = useCallback((nextCollapsed: boolean, width: number) => {
+    const start = $globalNavEffectiveWidth.get()
+    const target = nextCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)
+
+    setDirection(target < start ? 'collapsing' : 'expanding')
+    setAriaValueText(describeNavWidth(nextCollapsed, target))
+
+    if (nextCollapsed !== $globalNavCollapsed.get()) {
+      setAnnouncement(nextCollapsed ? 'Sidebar collapsed' : 'Sidebar expanded')
+    }
+
     setGlobalNavCollapsed(nextCollapsed)
 
     if (!nextCollapsed) {
       setGlobalNavWidth(width)
     }
 
+    // Clear LAST: while it is set the painted width is already the target, so neither the old
+    // expanded width nor the collapsed strip can flash between the store writes.
     $globalNavDragWidth.set(null)
   }, [])
-
-  /** Settle on a width over the snap's distance-scaled budget, every frame painting width/progress. */
-  const startSnap = useCallback(
-    (nextCollapsed: boolean, width: number, from?: number) => {
-      const start = from ?? $globalNavEffectiveWidth.get()
-      const target = nextCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)
-
-      cancelSnap()
-      setDirection(target < start ? 'collapsing' : 'expanding')
-      setAriaValueText(describeNavWidth(nextCollapsed, target))
-
-      if (nextCollapsed !== $globalNavCollapsed.get()) {
-        setAnnouncement(nextCollapsed ? 'Sidebar collapsed' : 'Sidebar expanded')
-      }
-
-      if (start === target || prefersReducedMotion() || typeof window.requestAnimationFrame !== 'function') {
-        commit(nextCollapsed, width)
-
-        return
-      }
-
-      const duration = globalNavSnapDuration(start, target, nextCollapsed)
-      const begin = performance.now()
-      $globalNavDragWidth.set(start)
-
-      const frame = (now: number) => {
-        const t = Math.min(1, (now - begin) / duration)
-        const eased = 1 - Math.pow(1 - t, 3)
-
-        if (t >= 1) {
-          frameRef.current = null
-          commit(nextCollapsed, width)
-
-          return
-        }
-
-        $globalNavDragWidth.set(start + (target - start) * eased)
-        frameRef.current = window.requestAnimationFrame(frame)
-      }
-
-      frameRef.current = window.requestAnimationFrame(frame)
-    },
-    [cancelSnap, commit]
-  )
 
   const toggleNav = useCallback(() => {
     // Compact lays the rail out at its icon width; there is no remembered width to open here, and
@@ -503,20 +462,19 @@ function useGlobalNavResize() {
     }
 
     if (globalNavProgress($globalNavEffectiveWidth.get()) === 0) {
-      startSnap(false, $globalNavWidth.get())
+      settle(false, $globalNavWidth.get())
     } else {
-      startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH)
+      settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
     }
-  }, [compact, startSnap])
+  }, [compact, settle])
 
   useEffect(() => {
     return () => {
-      cancelSnap()
       cancelTipTimer()
       cleanupDragRef.current?.()
       $globalNavDragWidth.set(null)
     }
-  }, [cancelSnap, cancelTipTimer])
+  }, [cancelTipTimer])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
@@ -589,7 +547,6 @@ function useGlobalNavResize() {
     // No mouse focus on the separator: Radix opens a tip on ANY trigger focus, so a click or drag
     // would latch the hint to the strip after the pointer left.
     event.preventDefault()
-    cancelSnap()
     cleanupDragRef.current?.()
 
     const pointerId = event.pointerId
@@ -695,9 +652,9 @@ function useGlobalNavResize() {
 
       if (!drag.moved) {
         if (wasCollapsed) {
-          startSnap(false, $globalNavWidth.get(), drag.startWidth)
+          settle(false, $globalNavWidth.get())
         } else {
-          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, drag.startWidth)
+          settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
         }
 
         return
@@ -705,18 +662,18 @@ function useGlobalNavResize() {
 
       if (wasCollapsed) {
         if (finalWidth > GLOBAL_NAV_EXPAND_SNAP_PX) {
-          startSnap(false, Math.max(GLOBAL_NAV_MIN_WIDTH, finalWidth), finalWidth)
+          settle(false, Math.max(GLOBAL_NAV_MIN_WIDTH, finalWidth))
         } else {
-          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
+          settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
         }
 
         return
       }
 
       if (finalWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX) {
-        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
+        settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
       } else {
-        startSnap(false, finalWidth, finalWidth)
+        settle(false, finalWidth)
       }
     }
 
@@ -746,15 +703,15 @@ function useGlobalNavResize() {
     } else if (event.key === 'ArrowRight') {
       event.preventDefault()
       event.stopPropagation()
-      startSnap(false, isCollapsed ? $globalNavWidth.get() : clampGlobalNavWidth(current + 8), current)
+      settle(false, isCollapsed ? $globalNavWidth.get() : clampGlobalNavWidth(current + 8))
     } else if (event.key === 'ArrowLeft' && !isCollapsed) {
       event.preventDefault()
       event.stopPropagation()
 
       if (current <= GLOBAL_NAV_MIN_WIDTH) {
-        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, current)
+        settle(true, GLOBAL_NAV_COLLAPSED_WIDTH)
       } else {
-        startSnap(false, clampGlobalNavWidth(current - 8), current)
+        settle(false, clampGlobalNavWidth(current - 8))
       }
     }
   }
@@ -869,6 +826,8 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
   const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
+  const inboxAvailable = useStore($inboxAvailable)
+  const inboxUnreadCount = useStore($inboxUnreadCount)
   const routinesAlert = useRoutinesAlert()
   useIaNavigationMetrics(view)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
@@ -964,6 +923,14 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     ...applySidebarNavPrefs(
       [
         ...movable.map(coreItem),
+        {
+          ...INBOX_NAV_ITEM,
+          label: t.sidebar.nav.inbox,
+          area: 'inbox',
+          active: view === 'inbox',
+          metric: undefined,
+          spot: undefined
+        },
         ...pluginPages.map(page => ({
           ...page,
           area: 'plugin' as const,
@@ -972,7 +939,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
           active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
         }))
-      ],
+      ].filter(inboxNavShown(inboxAvailable)),
       navPrefs
     )
   ]
@@ -1001,6 +968,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       }}
       panel={panelFor(item.area, item.active)}
       spot={item.spot}
+      unreadCount={item.area === 'inbox' ? inboxUnreadCount : undefined}
     >
       <item.icon />
     </RailButton>

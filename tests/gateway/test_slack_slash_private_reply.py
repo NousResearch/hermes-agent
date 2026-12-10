@@ -246,6 +246,31 @@ class TestSlashOwnerScope:
         assert wire.out == [("url", "plan", "reply to U1"), ("public", "reply to U2")]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["delayed", "retry"])
+    async def test_dm_slash_reply_after_the_first_attempt_stays_in_history(
+            self, adapter, monkeypatch, row):
+        """In a DM only the first delivery attempt within two minutes replaces the ack: a late
+        answer, or the retry after both private paths failed, lands in the DM's history."""
+        import gateway.platforms.base as _base
+
+        wire = _SlashWire(adapter, monkeypatch, url_fails="all" if row == "retry" else (),
+                          ephemeral_errors=[ConnectionError("network unreachable")] if row == "retry" else ())
+        monkeypatch.setattr(adapter, "_send_with_retry", functools.partial(
+            SlackAdapter._send_with_retry, adapter, base_delay=0))
+        monkeypatch.setattr(_base.random, "uniform", lambda lo, _hi: lo)
+
+        async def runner(event):
+            if row == "delayed":
+                real = time.monotonic
+                monkeypatch.setattr(_slack_mod.time, "monotonic", lambda: real() + 180.0)
+            return "final"
+
+        adapter._message_handler = runner
+        await wire.slash("/cmd", channel="D1")
+        await wire.settle()
+        assert wire.out == [("public", "final")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["first-post-fails", "third-post-fails"])
     async def test_failed_response_url_falls_back_to_the_whole_reply(self, adapter, monkeypatch, row):
         """A reply longer than the response_url's post budget is cut there with a notice; when the

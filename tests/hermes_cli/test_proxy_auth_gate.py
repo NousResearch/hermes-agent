@@ -257,3 +257,16 @@ def test_start_refuses_a_pin_clients_could_never_send(tmp_path, monkeypatch, cap
     assert not (tmp_path / proxy_cli.PROXY_TOKEN_FILE).exists()
     with pytest.raises(ValueError):
         create_app(FakeAdapter("http://127.0.0.1:1/v1"), proxy_token=pin)
+
+
+def test_the_keys_page_offers_the_pin_as_a_secret_setting_before_it_is_set():
+    """The pin is a .env secret: the dashboard Keys page lists it (unset, masked) so it can be
+    added there instead of by hand-editing .env."""
+    testclient = pytest.importorskip("starlette.testclient")
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    client = testclient.TestClient(app)
+    client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+    row = client.get("/api/env").json()["HERMES_PROXY_TOKEN"]
+    assert (row["is_set"], row["is_password"], row["category"]) == (False, True, "setting")
+    assert "hermes proxy" in row["description"]

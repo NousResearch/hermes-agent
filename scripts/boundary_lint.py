@@ -14,10 +14,13 @@ with a ``dashboard/manifest.json``. Everything else under ``plugins/`` (``plugin
 every other file of the shipped packages (pyproject ``packages.find``) and the root ``*.py`` modules;
 tests, scripts, docs and skills are neither.
 
-Existing violations never fail anything. ``scripts/boundary_lint_baseline.json`` counts each crossing
-by importing file and target (``<file> <target>``); ``--check`` (and
-``tests/scripts/test_boundary_lint.py``) fails only when a crossing's count rises above it, and names
-that crossing. Run ``--update`` to record an intended import, or to drop the entries a change removed.
+The same core files are also scanned for Blindfold Wiring, code that guesses a runtime contract
+instead of reading a declared one (rules and gates: ``scripts/blindfold_lint.py``).
+
+Existing violations never fail anything. ``scripts/boundary_lint_baseline.json`` counts each site by
+file and target (``<file> <target>``); ``--check`` (and ``tests/scripts/test_boundary_lint.py``) fails
+only when a key's count rises above it, and names that key. Run ``--update`` to record an intended site,
+or to drop the entries a change removed; ``--dead`` lists the dead probes.
 """
 
 from __future__ import annotations
@@ -48,6 +51,9 @@ from hermes_cli.plugin_validate_private_imports import (
     _type_checking_nodes,
     private_import_findings,
 )
+from scripts import blindfold_lint
+
+RULES = DIRECTIONS + blindfold_lint.RULES
 
 
 def _nothing_to_scan(what: str) -> NoReturn:
@@ -76,6 +82,7 @@ def module_to_core(root: Path = ROOT) -> list[str]:
 
 
 def _core_files(root: Path, modules: list[Path]):
+    module_parts = {d.relative_to(root).parts for d in modules}
     seen: set[Path] = set()
     for top in sorted(_hermes_packages()):
         package = root / tree_moves(root).current(top)
@@ -87,7 +94,7 @@ def _core_files(root: Path, modules: list[Path]):
             seen.add(path)
             if _SKIP_PARTS.intersection(rel.parts[:-1]) or path.name.startswith("test_"):
                 continue
-            if any(path.is_relative_to(d) for d in modules):
+            if any(rel.parts[:end] in module_parts for end in range(1, len(rel.parts))):
                 continue
             yield path, rel
     if not seen:
@@ -142,21 +149,31 @@ def core_to_module(root: Path = ROOT) -> list[str]:
     return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(found)]
 
 
+def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
+    """``{rule: ["<rel>:<line> <target>", ...]}`` for every Blindfold Wiring site in the core files
+    (paths pre-move); names and signature helpers are indexed over every shipped file, modules included."""
+    modules = module_dirs(root)
+    core = ((path, Path(original_path(rel.as_posix()))) for path, rel in _core_files(root, modules))
+    shipped = (path for path, _rel in _core_files(root, []))
+    catalog = root / tree_moves(root).current(blindfold_lint.PROVIDER_CATALOG)
+    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog)
+
+
 def collect(root: Path = ROOT) -> dict[str, list[str]]:
-    return {"module_to_core": module_to_core(root), "core_to_module": core_to_module(root)}
+    return {"module_to_core": module_to_core(root), "core_to_module": core_to_module(root), **blindfold(root)}
 
 
-def _key(site: str) -> str:
-    """What a site couples: ``<importing file> <target>`` (repo-relative path, line dropped). Two
-    branches that add the same target from different files add two different keys; a file that imports
-    one target twice counts 2 under one key."""
+def _key(site: str, rule: str) -> str:
+    """What a site couples: ``<file> <target>`` (repo-relative path, line dropped). Two branches that add
+    the same target from different files add two different keys; a file that has one target twice counts
+    2 under one key. Import targets are module paths and follow module moves; probe targets are kept."""
     loc, target = site.split(" ", 1)
-    return f"{original_path(loc.rsplit(':', 1)[0])} {original_module(target)}"
+    return f"{original_path(loc.rsplit(':', 1)[0])} {original_module(target) if rule in DIRECTIONS else target}"
 
 
 def tally(found: dict[str, list[str]]) -> dict[str, dict[str, int]]:
-    """Per direction, ``{key: count}`` with the keys of ``_key``."""
-    return {d: dict(sorted(Counter(_key(site) for site in found[d]).items())) for d in DIRECTIONS}
+    """Per rule, ``{key: count}`` with the keys of ``_key``."""
+    return {rule: dict(sorted(Counter(_key(site, rule) for site in sites).items())) for rule, sites in found.items()}
 
 
 def read_baseline(path: Path = BASELINE) -> dict[str, dict[str, int]]:
@@ -165,9 +182,9 @@ def read_baseline(path: Path = BASELINE) -> dict[str, dict[str, int]]:
 
 def regressions(current: dict[str, dict[str, int]], baseline: dict[str, dict[str, int]]) -> list[str]:
     """One line per key whose count rose above the baseline: a swap still fails, and the line names
-    the new import."""
-    return [f"{d}: {key} ({n}, baseline {baseline.get(d, {}).get(key, 0)})" for d in DIRECTIONS
-            for key, n in current[d].items() if n > baseline.get(d, {}).get(key, 0)]
+    the new site."""
+    return [f"{rule}: {key} ({n}, baseline {baseline.get(rule, {}).get(key, 0)})" for rule in RULES
+            for key, n in current.get(rule, {}).items() if n > baseline.get(rule, {}).get(key, 0)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -175,19 +192,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print every violation site")
     parser.add_argument("--check", action="store_true", help="exit 1 when a count rises above the baseline")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with the current sites")
+    parser.add_argument("--dead", action="store_true", help="print every dead probe (a name nothing defines)")
     args = parser.parse_args(argv)
     found = collect()
     current = tally(found)
-    for direction in DIRECTIONS:
-        print(f"{direction}: {len(found[direction])}")
-        if args.list:
-            print("".join(f"  {site}\n" for site in found[direction]), end="")
+    for rule in RULES:
+        print(f"{rule}: {len(found[rule])}")
+        if args.list or (args.dead and rule == "dead_probe"):
+            print("".join(f"  {site}\n" for site in found[rule]), end="")
     if args.update:
         BASELINE.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")
         print(f"wrote {BASELINE.relative_to(ROOT)}")
         return 0
     if args.check and (rises := regressions(current, read_baseline())):
-        print("new boundary imports:\n  " + "\n  ".join(rises) + f"\n{FIX_HINT}", file=sys.stderr)
+        hints = {FIX_HINT if rise.split(":", 1)[0] in DIRECTIONS else blindfold_lint.FIX_HINT for rise in rises}
+        print("new boundary sites:\n  " + "\n  ".join(rises) + "\n" + "\n".join(sorted(hints)), file=sys.stderr)
         return 1
     return 0
 

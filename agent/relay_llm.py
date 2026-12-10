@@ -35,6 +35,14 @@ _RELAY_PROTOCOL_BY_API_MODE = {
 }
 
 
+def model_call_role(agent: Any) -> str:
+    """``call_role`` metadata of an agent's own model call: ``delegated`` for a subagent
+    (``_delegate_depth > 0``), ``fallback`` on a fallback rung, else ``primary``."""
+    if int(getattr(agent, "_delegate_depth", 0) or 0) > 0:
+        return "delegated"
+    return "fallback" if int(getattr(agent, "_fallback_index", 0) or 0) > 0 else "primary"
+
+
 def _api_mode(metadata: dict[str, Any] | None) -> str:
     return str((metadata or {}).get("api_mode") or "")
 

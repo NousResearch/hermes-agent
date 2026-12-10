@@ -550,11 +550,14 @@ def control_snapshot(authority, ref):
             'updated_at': _snapshot_updated_at(*states)}
 
 
-def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, registry):
+_MAX_ANCESTOR_HOPS = 8
+
+
+def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route):
     if not target_sids:
         return False
     current = agent
-    for _ in range(getattr(registry, '_MAX_ANCESTOR_HOPS', 8)):
+    for _ in range(_MAX_ANCESTOR_HOPS):
         ref = getattr(current, '_delegate_parent_ref', None) if current is not None else None
         current = ref() if callable(ref) else None
         if current is None:
@@ -589,7 +592,7 @@ def subagent_records(parent, session_id=None, *, session_db=None, route=None, in
         records = list(registry._active_subagents.values())
         owned = {id(record): record for record in records
                  if (parent is not None and registry._is_descendant_of(record.get('agent'), parent))
-                 or _has_fallback_evicted_ancestor(record.get('agent'), target_sids, expected_db, effective_route, registry)
+                 or _has_fallback_evicted_ancestor(record.get('agent'), target_sids, expected_db, effective_route)
                  or _owned_by_lineage(record, target_sids, expected_db)}
         return [dict(record) for record in records
                 if id(record) in owned or _below_owned(record, owned.values(), expected_db, registry)]

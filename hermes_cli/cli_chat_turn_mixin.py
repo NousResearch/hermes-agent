@@ -500,8 +500,6 @@ class CLIChatTurnMixin:
         from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
         if take_speech_interrupted():
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
-        _moa_cfg = getattr(self, "_pending_moa_config", None)
-        self._pending_moa_config = None
         # Notes are API-local: the staged input stays the durable transcript
         # value so a close-path marker follows the same dict instead of a second user row.
         _persist_clean_user_message = message if agent_message != message else None
@@ -520,7 +518,7 @@ class CLIChatTurnMixin:
                     user_message=agent_message,
                     conversation_history=self.conversation_history[:-1],
                     stream_callback=None if muted else turn.stream_callback, task_id=self.session_id,
-                    persist_user_message=_persist_clean_user_message, moa_config=_moa_cfg,
+                    persist_user_message=_persist_clean_user_message,
                     **_author_kwargs,
                 )
             if getattr(self, "_pending_moa_disable_after_turn", False):

@@ -159,7 +159,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
     ? copy.status.paused
     : job.next_run_at
       ? capitalized(formatMoment(job.next_run_at, locale), locale)
-      : job.schedule?.kind === 'return'
+      : job.schedule?.kind === 'return' && job.state !== 'completed'
         ? copy.nextOnReturn
         : copy.notScheduled
 

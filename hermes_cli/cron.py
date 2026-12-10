@@ -139,7 +139,7 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
-    if stamp is None and (job.get("schedule") or {}).get("kind") == "return":
+    if stamp is None and (job.get("schedule") or {}).get("kind") == "return" and job.get("state") != "completed":
         return ("Next run", "when you come back")
     overdue_s = _next_run_overdue_seconds(stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS

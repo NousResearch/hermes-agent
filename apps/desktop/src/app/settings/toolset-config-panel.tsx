@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { SETTINGS_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -22,6 +21,7 @@ import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { noteVoiceLiveKeyWritten } from '@/store/voice-live'
 import type {
   ActionStatusResponse,
   ToolEnvVar,
@@ -32,9 +32,9 @@ import type {
 } from '@/types/hermes'
 
 import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './env-var-actions-menu'
-import { prettyName } from './helpers'
+import { apiKeysTarget, prettyName } from './helpers'
 import { Pill } from './primitives'
-import { type SettingsOwner, useSettingsOwner } from './profile-scope'
+import { useSettingsOwner } from './profile-scope'
 import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 import { VoiceProviderFields } from './voice-provider-fields'
 
@@ -68,23 +68,6 @@ function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   } catch {
     return null
   }
-}
-
-/** Settings → API Keys for the key's owner. A pinned agent page carries its agent and machine, so the
- *  link lands on that agent's keys instead of the window's active agent's. */
-function apiKeysTarget(key: string, owner: SettingsOwner | undefined): string {
-  const query = new URLSearchParams({ tab: 'keys', key })
-
-  if (owner) {
-    query.set('agentProfile', owner.profile)
-    query.set('panel', 'settings')
-
-    if (owner.connectionId) {
-      query.set('connection', owner.connectionId)
-    }
-  }
-
-  return `${SETTINGS_ROUTE}?${query}`
 }
 
 function providerConfigured(provider: ToolProvider, envState: Record<string, boolean>): boolean {
@@ -168,6 +151,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
       setEditing(false)
       setValue('')
       onSaved(envVar.key)
+      void noteVoiceLiveKeyWritten(envVar.key, profile)
       notify({ kind: 'success', title: copy.savedTitle, message: copy.savedMessage(envVar.key) })
     } catch (err) {
       notifyError(err, copy.failedSave(envVar.key))
@@ -187,6 +171,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
       await deleteEnvVar(envVar.key, profile)
       setRevealed(null)
       onCleared(envVar.key)
+      void noteVoiceLiveKeyWritten(envVar.key, profile)
       notify({ kind: 'success', title: copy.removedTitle, message: copy.removedMessage(envVar.key) })
     } catch (err) {
       notifyError(err, copy.failedRemove(envVar.key))

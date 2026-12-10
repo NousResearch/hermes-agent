@@ -252,8 +252,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
-  // gpt-live branch (one full-duplex voice model delegating to Hermes).
-  'voice.voice_chat_mode': ['chained', 'gpt-live'],
+  // gpt-live and gemini-live branches (one full-duplex voice model delegating to Hermes).
+  'voice.voice_chat_mode': ['chained', 'gpt-live', 'gemini-live'],
   'voice.gpt_live.voice': [
     'marin',
     'cedar',
@@ -270,6 +270,13 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
     'delta',
     'cinder'
   ],
+  // Suggestions only (FREE_INPUT_KEYS): speech/voice/gemini_live.py accepts any model id, but only
+  // the exact ids it knows get thinking_level and non-blocking tools.
+  'voice.gemini_live.model': ['gemini-4-live', 'gemini-3.8-live', 'gemini-3.1-flash-live-preview'],
+  'voice.gemini_live.voice': ['Kore', 'Puck', 'Charon', 'Zephyr', 'Aoede', 'Fenrir', 'Leda', 'Orus'],
+  // GEMINI_LIVE_THINKING_LEVELS in speech/voice/gemini_live.py; a closed list because the backend
+  // rejects any level but auto on models without thinking support.
+  'voice.gemini_live.thinking_level': ['auto', 'minimal', 'low', 'medium', 'high'],
   // OpenAI TTS voices — the union across models (per the OpenAI TTS API
   // docs). Model-specific narrowing happens in enumOptionsFor():
   // tts-1 / tts-1-hd support 9 voices; gpt-4o-mini-tts supports all 13.
@@ -393,6 +400,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
   'voice.gpt_live.voice',
+  'voice.gemini_live.model',
+  'voice.gemini_live.voice',
   'tts.openai.model',
   'tts.openai.voice',
   'tts.elevenlabs.voice_id',
@@ -485,6 +494,12 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     gptLive: {
       voice: 'GPT-Live Voice',
       instructions: 'GPT-Live Persona'
+    },
+    geminiLive: {
+      model: 'Gemini Live Model',
+      voice: 'Gemini Live Voice',
+      thinkingLevel: 'Gemini Live Thinking',
+      instructions: 'Gemini Live Persona'
     }
   },
   stt: {
@@ -671,9 +686,18 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   voice: {
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — any model you have selected answers with the full toolset. Needs an OpenAI API key; the voice layer bills $0.05 per minute.',
+      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — any model you have selected answers with the full toolset. Needs an OpenAI API key; the voice layer bills $0.05 per minute. gemini-live: one full-duplex Google Gemini Live model listens and talks and hands every real request to Hermes the same way. No OpenAI key needed; add a Gemini key under Tools & Keys.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
+      instructions:
+        'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    geminiLive: {
+      model:
+        'Gemini Live model. Custom model IDs are accepted, but only the listed ones support thinking levels.',
+      voice: 'Voice for Gemini Live mode. Custom voice names are accepted.',
+      thinkingLevel:
+        'auto and minimal answer fastest. low, medium and high reason in the background and only work with gemini-4-live.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     }
@@ -797,6 +821,10 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.voice_chat_mode',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
+      'voice.gemini_live.model',
+      'voice.gemini_live.voice',
+      'voice.gemini_live.thinking_level',
+      'voice.gemini_live.instructions',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',
@@ -880,3 +908,25 @@ export const MODE_OPTIONS: ModeOption[] = [
   { id: 'dark', label: 'Dark', icon: Moon },
   { id: 'system', label: 'System', icon: Monitor }
 ]
+
+/** Models whose Live session accepts a thinking level other than auto (_MODEL_CAPABILITIES in
+ *  speech/voice/gemini_live.py: exact ids only, a custom id gets none). */
+const GEMINI_LIVE_THINKING_MODELS: ReadonlySet<string> = new Set(['gemini-4-live'])
+const GEMINI_LIVE_DEFAULT_MODEL = 'gemini-4-live'
+
+/** The thinking levels the selected model accepts. A saved level it rejects stays listed so the row
+ *  shows the real value, but only `auto` (and, on a thinking model, the rest) can be picked to repair it. */
+export function geminiLiveThinkingOptions(model: unknown, saved: unknown): string[] {
+  const bare = (typeof model === 'string' ? model.trim() : '').replace(/^models\//, '') || GEMINI_LIVE_DEFAULT_MODEL
+  const levels = GEMINI_LIVE_THINKING_MODELS.has(bare) ? ENUM_OPTIONS['voice.gemini_live.thinking_level'] : ['auto']
+  const current = typeof saved === 'string' ? saved : ''
+
+  return current && !levels.includes(current) ? [...levels, current] : [...levels]
+}
+
+/** The saved level the selected model would reject (the backend refuses to mint with it). */
+export function geminiLiveThinkingRejected(model: unknown, saved: unknown): string[] {
+  const allowed = new Set(geminiLiveThinkingOptions(model, undefined))
+
+  return typeof saved === 'string' && saved && !allowed.has(saved) ? [saved] : []
+}

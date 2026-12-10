@@ -2,9 +2,11 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
+import { isTouchAudioDevice, liveAudioSupport, type LiveAudioUnsupportedReason } from '@/lib/live-audio/secure-context'
+import { type PrimedLiveAudio, primeLiveAudio } from '@/lib/live-audio/unlock'
 import {
   adoptSpokenReplySession,
   assistantTurnKey,
@@ -12,7 +14,13 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { toLiveHistory } from '@/lib/voice-live'
+import {
+  fetchVoiceLiveStatus,
+  liveEngineStatus,
+  type LiveVoiceEngine,
+  toLiveHistory,
+  type VoiceLiveStatus
+} from '@/lib/voice-live'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -22,7 +30,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
-import { resumeWakeAfterVoice } from '@/store/wake-word'
+import { $wakeWord, resumeWakeAfterVoice, stopClientCapture } from '@/store/wake-word'
 
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
@@ -34,6 +42,30 @@ import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { useVoiceRecorder } from './use-voice-recorder'
+
+/** Fallback toast per engine when it is selected but cannot start; the text names the engine the user picked. */
+const LIVE_UNAVAILABLE_NOTICE: Record<LiveVoiceEngine, (t: Translations, reason: null | string) => string> = {
+  'gemini-live': (t, reason) =>
+    reason ? `${t.voiceLive.engineGeminiShort}: ${reason}` : t.voiceLive.engineGeminiNeedsKey,
+  'gpt-live': (t, reason) => t.notifications.voice.liveUnavailable(reason ?? 'not configured')
+}
+
+const UNSUPPORTED_COPY_KEY = {
+  'insecure-context': 'insecureContext',
+  'no-audio-context': 'noAudioContext',
+  'no-media-devices': 'noMediaDevices'
+} as const satisfies Record<LiveAudioUnsupportedReason, keyof Translations['voiceLive']>
+
+const unsupportedCopy = (t: Translations, reason: LiveAudioUnsupportedReason) =>
+  t.voiceLive[UNSUPPORTED_COPY_KEY[reason]]
+
+/** Rejects unless the backend confirmed the wake detector released the microphone. */
+const requireWakePaused = (paused: Promise<boolean>) =>
+  paused.then(ok => {
+    if (!ok) {
+      throw new Error('wake.pause did not release the microphone')
+    }
+  })
 
 interface UseComposerVoiceArgs {
   busy: boolean
@@ -77,7 +109,14 @@ export function useComposerVoice({
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
-  const { $messages } = useComposerScope()
+  const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  // A Bot tile's engines are the Bot's own backend's: read them for the scope's
+  // owner, never from the active route's global status.
+  const hasOwner = Boolean(ownerConnectionId || ownerProfile)
+  const globalVoiceStatus = useStore($voiceLiveStatus)
+
+  const [ownerVoiceStatus, setOwnerVoiceStatus] = useState<null | VoiceLiveStatus>(null)
+  const voiceLiveStatus = hasOwner ? ownerVoiceStatus : globalVoiceStatus
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -98,8 +137,19 @@ export function useComposerVoice({
   const [voiceConversationActive, setVoiceConversationActive] = useState(false)
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
-  // applies to the next conversation, never mid-call).
-  const [liveEngineActive, setLiveEngineActive] = useState(false)
+  // applies to the next conversation, never mid-call). null = chained.
+  const [liveEngine, setLiveEngine] = useState<LiveVoiceEngine | null>(null)
+  // The microphone + AudioContext unlock a live engine needs from the click
+  // itself (iOS WebKit ignores both after an await). Held here from the click
+  // until the live hook claims it at start; whoever still holds it when the
+  // conversation ends abandons it.
+  const primedAudioRef = useRef<PrimedLiveAudio | null>(null)
+  // A wake-word start has no tap to unlock audio with; on gesture-gated
+  // browsers the conversation waits here until the user taps Start.
+  const [awaitingTap, setAwaitingTap] = useState(false)
+  // Bumped by every start/end so a late wake-pause verdict for an abandoned
+  // attempt cannot tear down a newer one.
+  const startAttemptRef = useRef(0)
   // Barge-in can retain a submit callback from a render where the interrupted
   // turn was still busy. Read the current gate when its transcript arrives so
   // that stale closure does not silently drop the next voice turn.
@@ -188,16 +238,18 @@ export function useComposerVoice({
     await onSubmit(text, { voiceTurn: true })
   }
 
-  /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
+  /** A live-engine delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
   const submitLiveDelegation = async (text: string, voiceContext: string) => {
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await onSubmit(text, { surface: 'voice-live', voiceContext })
+
+    // The verdict rides back to the live model: a refused submit must read as a failed call, not a running one.
+    return onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
-  /** Recent text turns of this chat, as GPT-Live startup history. */
+  /** Recent text turns of this chat, as live-engine startup history. */
   const seedLiveHistory = () =>
     toLiveHistory(
       $messages
@@ -220,12 +272,56 @@ export function useComposerVoice({
   // so the two never contend for the device — on Windows especially, opening the
   // capture device while the wake listener still holds it makes getUserMedia
   // fail and the conversation never starts listening.
-  const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
+  const wakePauseRef = useRef<Promise<boolean> | null>(null)
+
+  const resumeWakeIfPaused = useCallback(() => {
+    if (!wakePausedRef.current) {
+      return
+    }
+
+    wakePausedRef.current = false
+    wakePauseRef.current = null
+    // Reconcile, don't just resume: the wake word is a persistent setting, so
+    // ending a voice chat must re-arm the listener whenever config says
+    // enabled — including when the raw resume loses the mic-release race.
+    void resumeWakeAfterVoice()
+  }, [])
+
+  // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
+  // it guards resumeWakeIfPaused from resuming a detector another surface owns.
+  // Idempotent: the click path pauses synchronously so a live engine can wait
+  // on the verdict, and the effect below asks again once the state commits.
+  // Resolves true only when the backend confirmed the detector released the mic.
+  const pauseWakeForVoice = useCallback(() => {
+    if (wakePausedRef.current && wakePauseRef.current) {
+      return wakePauseRef.current
+    }
+
+    wakePausedRef.current = true
+
+    const paused = (async () => {
+      try {
+        const response = await $gateway.get()?.request<{ paused?: boolean }>('wake.pause', {})
+
+        return response?.paused === true
+      } catch {
+        return false
+      }
+    })()
+
+    wakePauseRef.current = paused
+
+    return paused
+  }, [])
+
+  // The chained and GPT-Live engines tolerate a backend with no wake listener,
+  // so for them the verdict is only a "done" signal.
+  const waitForWakePause = () => wakePauseRef.current?.then(() => undefined)
 
   const chainedConversation = useVoiceConversation({
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && !liveEngineActive,
+    enabled: voiceConversationActive && liveEngine === null,
     onFatalError: () => setVoiceConversationActive(false),
     // Speaking over the model mid-generation interrupts the in-flight turn —
     // the same seam as the Stop button — so the interjection becomes the next
@@ -240,57 +336,193 @@ export function useComposerVoice({
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
-    // to finish releasing the capture device (see wakePauseBarrierRef).
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
+    // to finish releasing the capture device (see wakePauseRef).
+    beforeMicOpen: waitForWakePause
   })
+
+  const takePrimedAudio = useCallback(() => {
+    const primed = primedAudioRef.current
+    primedAudioRef.current = null
+
+    return primed
+  }, [])
 
   const liveConversation = useVoiceLiveConversation({
     activeToolLabel,
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    beforeMicOpen: waitForWakePause,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: voiceConversationActive && liveEngine !== null && !awaitingTap,
+    // Never read while disabled; the type just needs an engine.
+    engine: liveEngine ?? 'gpt-live',
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
-    seedHistory: seedLiveHistory
+    seedHistory: seedLiveHistory,
+    takePrimedAudio
   })
 
-  const conversation = liveEngineActive ? liveConversation : chainedConversation
+  const cancelPrimedAudio = useCallback(() => {
+    primedAudioRef.current?.cancel()
+    primedAudioRef.current = null
+  }, [])
+
+  /** Unlock audio and the microphone for Gemini Live. Runs inside a tap (the
+   *  click, or Start after a wake) because iOS WebKit only honours both from
+   *  the gesture itself. The wake listener holds the capture device: drop its
+   *  browser feed now, ask the backend to let go, and open ours only once the
+   *  backend CONFIRMED the release; a refusal ends the attempt retryably. */
+  const primeGeminiAudio = useCallback(() => {
+    cancelPrimedAudio()
+
+    const attempt = ++startAttemptRef.current
+    const wakeListening = $wakeWord.get().listening
+
+    if (wakeListening) {
+      stopClientCapture()
+    }
+
+    const micReleased = wakeListening ? requireWakePaused(pauseWakeForVoice()) : null
+    let primed: PrimedLiveAudio
+
+    try {
+      primed = primeLiveAudio({ micReleased })
+    } catch (error) {
+      resumeWakeIfPaused()
+      notifyError(error, t.voiceLive.engineGeminiShort)
+
+      return false
+    }
+
+    primedAudioRef.current = primed
+
+    micReleased?.catch(() => {
+      if (startAttemptRef.current !== attempt) {
+        return
+      }
+
+      primed.cancel()
+      notify({ id: 'voice-live-wake-pause', kind: 'error', message: t.voiceLive.wakePauseFailed })
+      setAwaitingTap(false)
+      setVoiceConversationActive(false)
+      resumeWakeIfPaused()
+    })
+
+    return true
+  }, [cancelPrimedAudio, pauseWakeForVoice, resumeWakeIfPaused, t])
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
-  const activateConversation = useCallback(() => {
-    const status = $voiceLiveStatus.get()
-    let live = false
+   *  `enabled`. A live engine selected but not startable (no key on the
+   *  gateway) falls back to chained with a notice rather than a dead button.
+   *
+   *  `viaGesture` is false for the wake-word start, which runs from an effect:
+   *  a gesture-gated (touch) browser cannot unlock audio there, so the
+   *  conversation waits for the user's Start tap instead of failing silently. */
+  const activateConversation = useCallback(
+    (viaGesture = true) => {
+      const mode = selectedVoiceChatMode(voiceLiveStatus)
+      let engine: LiveVoiceEngine | null = null
 
-    if (selectedVoiceChatMode(status) === 'gpt-live') {
-      if (status?.available) {
-        live = true
-      } else {
-        notify({
-          id: 'voice-live-unavailable',
-          kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
-        })
+      if (mode !== 'chained') {
+        const engineStatus = liveEngineStatus(voiceLiveStatus, mode)
+
+        if (engineStatus?.available) {
+          engine = mode
+        } else {
+          notify({
+            id: 'voice-live-unavailable',
+            kind: 'warning',
+            message: LIVE_UNAVAILABLE_NOTICE[mode](t, engineStatus?.reason ?? null)
+          })
+        }
       }
-    }
 
-    setLiveEngineActive(live)
-    setVoiceConversationActive(true)
-    recordFeatureUse('voice_conversation')
-  }, [t])
+      let tapToStart = false
+
+      if (engine === 'gemini-live') {
+        const support = liveAudioSupport()
+
+        if (!support.ok) {
+          cancelPrimedAudio()
+          notify({ id: 'voice-live-unsupported', kind: 'error', message: unsupportedCopy(t, support.reason) })
+
+          return
+        }
+
+        tapToStart = !viaGesture && isTouchAudioDevice()
+
+        if (tapToStart) {
+          cancelPrimedAudio()
+        } else if (!primeGeminiAudio()) {
+          return
+        }
+      }
+
+      setAwaitingTap(tapToStart)
+      setLiveEngine(engine)
+      setVoiceConversationActive(true)
+      recordFeatureUse('voice_conversation')
+    },
+    [cancelPrimedAudio, primeGeminiAudio, t, voiceLiveStatus]
+  )
+
+  const startFromTap = useCallback(() => {
+    setAwaitingTap(false)
+
+    if (!primeGeminiAudio()) {
+      setVoiceConversationActive(false)
+    }
+  }, [primeGeminiAudio])
+
+  // One shape for the controls: only a live engine can need a tap to resume or
+  // be interrupted mid-reply.
+  const conversation =
+    liveEngine === null
+      ? { ...chainedConversation, interrupt: undefined, needsResume: false, resume: undefined }
+      : awaitingTap
+        ? { ...liveConversation, needsResume: true, resume: startFromTap }
+        : liveConversation
+
+  // Stable callbacks, not the per-render `conversation` object, so the toggle
+  // and end handlers keep their identity across renders.
+  const endActiveConversation = liveEngine === null ? chainedConversation.end : liveConversation.end
 
   useEffect(() => {
     if (!voiceConversationActive) {
+      cancelPrimedAudio()
+      setAwaitingTap(false)
+
       // Prefetch so the first press picks the right engine without a round trip.
+      if (hasOwner) {
+        return
+      }
+
       void refreshVoiceLiveStatus().catch(() => undefined)
     }
-  }, [voiceConversationActive])
+  }, [cancelPrimedAudio, hasOwner, voiceConversationActive])
+
+  useEffect(() => {
+    if (!hasOwner || voiceConversationActive) {
+      return
+    }
+
+    let current = true
+
+    void fetchVoiceLiveStatus({ connectionId: ownerConnectionId, profile: ownerProfile }).then(status => {
+      if (current) {
+        setOwnerVoiceStatus(status)
+      }
+    })
+
+    return () => {
+      current = false
+    }
+  }, [hasOwner, ownerConnectionId, ownerProfile, voiceConversationActive])
+
+  useEffect(() => cancelPrimedAudio, [cancelPrimedAudio])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- ownership token used only by unmount cleanup
   useEffect(() => {
@@ -321,12 +553,13 @@ export function useComposerVoice({
     }
 
     if (voiceConversationActive) {
+      startAttemptRef.current += 1
       setVoiceConversationActive(false)
-      void conversation.end()
+      void endActiveConversation()
     } else {
       activateConversation()
     }
-  }, [activateConversation, conversation, disabled, voiceConversationActive])
+  }, [activateConversation, disabled, endActiveConversation, voiceConversationActive])
 
   useEffect(
     () => onComposerVoiceToggleRequest(toggled => toggled === target && toggleVoiceConversation()),
@@ -343,40 +576,9 @@ export function useComposerVoice({
 
   useEffect(() => {
     if (target === 'main' && !disabled && takeVoiceConversationStart(voiceStartRequest) && !voiceConversationActive) {
-      activateConversation()
+      activateConversation(false)
     }
   }, [activateConversation, disabled, target, voiceConversationActive, voiceStartRequest])
-
-  const resumeWakeIfPaused = useCallback(() => {
-    if (!wakePausedRef.current) {
-      return
-    }
-
-    wakePausedRef.current = false
-    wakePauseBarrierRef.current = null
-    // Reconcile, don't just resume: the wake word is a persistent setting, so
-    // ending a voice chat must re-arm the listener whenever config says
-    // enabled — including when the raw resume loses the mic-release race.
-    void resumeWakeAfterVoice()
-  }, [])
-
-  // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
-  // it guards resumeWakeIfPaused from resuming a detector another surface owns.
-  const pauseWakeForVoice = useCallback(() => {
-    wakePausedRef.current = true
-
-    const barrier = (async () => {
-      try {
-        await $gateway.get()?.request('wake.pause', {})
-      } catch {
-        // No wake listener / older backend — nothing held the mic.
-      }
-    })()
-
-    wakePauseBarrierRef.current = barrier
-
-    return barrier
-  }, [])
 
   useEffect(() => {
     if (voiceConversationActive) {
@@ -414,8 +616,8 @@ export function useComposerVoice({
   // lease, and the backend unloads resident local models once no surface holds
   // one. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    void syncTtsLease(CONVERSATION_LEASE, voiceConversationActive && !liveEngineActive)
-  }, [liveEngineActive, voiceConversationActive])
+    void syncTtsLease(CONVERSATION_LEASE, voiceConversationActive && liveEngine === null)
+  }, [liveEngine, voiceConversationActive])
 
   useEffect(() => () => void syncTtsLease(CONVERSATION_LEASE, false), [])
 
@@ -430,12 +632,17 @@ export function useComposerVoice({
 
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
-  const startConversation = activateConversation
+  const startConversation = useCallback(() => activateConversation(), [activateConversation])
 
   const endConversation = useCallback(() => {
+    // An end in the same tick as the start never commits `active`, so the
+    // effect that abandons the unlock would not run.
+    startAttemptRef.current += 1
+    cancelPrimedAudio()
+    setAwaitingTap(false)
     setVoiceConversationActive(false)
-    void conversation.end()
-  }, [conversation])
+    void endActiveConversation()
+  }, [cancelPrimedAudio, endActiveConversation])
 
   const handleToggleAutoSpeak = useCallback(() => {
     void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>

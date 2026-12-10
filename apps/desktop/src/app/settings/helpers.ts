@@ -1,9 +1,12 @@
+import type { OwnerScope } from '@/api/client'
+import { SETTINGS_ROUTE } from '@/app/routes'
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
 import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
+import type { SettingsOwner } from './profile-scope'
 
 // Canonical implementations live in @/lib/text; re-exported here so the many
 // settings/capabilities call sites keep their import path.
@@ -17,6 +20,39 @@ export const toolsetDisplayLabel = (toolset: Pick<ToolsetInfo, 'label' | 'name'>
   stripToolsetLabel(asText(toolset.label || toolset.name))
 
 export const toolNames = (t: ToolsetInfo) => (Array.isArray(t.tools) ? t.tools.map(asText).filter(Boolean) : [])
+
+/** The agent page an owner scope opens: an unresolved profile means the window's active agent, which
+ *  needs no pin. */
+export function settingsOwnerFor(scope: OwnerScope): SettingsOwner | undefined {
+  return scope.profile ? { connectionId: scope.connectionId || undefined, profile: scope.profile } : undefined
+}
+
+/** A pinned agent page carries its agent and machine, so the link lands on that agent's page instead
+ *  of the window's active agent's. */
+function settingsTarget(query: URLSearchParams, owner: SettingsOwner | undefined): string {
+  if (owner) {
+    query.set('agentProfile', owner.profile)
+    query.set('panel', 'settings')
+
+    if (owner.connectionId) {
+      query.set('connection', owner.connectionId)
+    }
+  }
+
+  return `${SETTINGS_ROUTE}?${query}`
+}
+
+/** Settings → API Keys for the key's owner. */
+export const apiKeysTarget = (key: string, owner: SettingsOwner | undefined): string =>
+  settingsTarget(new URLSearchParams({ tab: 'keys', key }), owner)
+
+/** Settings → Voice for the owner whose engines are being chosen. */
+export const voiceSettingsTarget = (owner: SettingsOwner | undefined): string =>
+  settingsTarget(new URLSearchParams({ tab: 'config:voice', full: '1' }), owner)
+
+// The backend words "no key" as `no Gemini API key (...)`; any other reason is a settings validation
+// message that adding a key would not fix.
+export const isMissingKeyReason = (reason: null | string | undefined): boolean => !reason || /api key/i.test(reason)
 
 export const withoutKey = <T>(record: Record<string, T>, key: string) => {
   const next = { ...record }

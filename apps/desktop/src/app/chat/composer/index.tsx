@@ -2,6 +2,7 @@ import { ComposerPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import {
   type ClipboardEvent,
+  type ComponentProps,
   type FormEvent,
   type KeyboardEvent,
   useCallback,
@@ -87,6 +88,7 @@ import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
+import { useVoiceLiveChatGuard } from './hooks/use-voice-live-chat-guard'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
@@ -370,6 +372,31 @@ function useEditorBlurComposition({
   }
 }
 
+type VoiceConversation = ReturnType<typeof useComposerVoice>['conversation']
+
+function conversationControls(
+  conversation: VoiceConversation,
+  active: boolean,
+  onEnd: () => void,
+  onStart: () => void
+): ComponentProps<typeof ComposerControls>['conversation'] {
+  return {
+    active,
+    levelStore: conversation.levelStore,
+    muted: conversation.muted,
+    needsResume: conversation.needsResume,
+    onEnd,
+    onInterrupt: conversation.interrupt,
+    onResume: conversation.resume,
+    onStart,
+    onStopTurn: conversation.stopTurn,
+    onToggleMute: conversation.toggleMute,
+    // Only the live engines can pause; the chained loop's result has no such field.
+    paused: 'paused' in conversation && conversation.paused,
+    status: conversation.status
+  }
+}
+
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
 export function ChatBar({
@@ -616,6 +643,8 @@ export function ChatBar({
 
     return onCancel()
   }, [activeQueueSessionKeyRef, announceComposer, onCancel, t.composer.stopAnnouncement])
+
+  const { interruptFromVoice, submitFromVoice } = useVoiceLiveChatGuard({ haltRun, onSubmit, sessionIdRef })
 
   const { compactPill, foldVoice, minimal, stacked, singleColumn } = useComposerMetrics({
     composerDockRef,
@@ -1330,8 +1359,8 @@ export function ChatBar({
     insertText,
     maxRecordingSeconds,
     // Voice barge-in mid-generation halts the run like the Stop button.
-    onInterrupt: haltRun,
-    onSubmit,
+    onInterrupt: interruptFromVoice,
+    onSubmit: submitFromVoice,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
     // silent take sends only what the person already typed — never `submitDraft()` on an empty
@@ -1389,16 +1418,7 @@ export function ChatBar({
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
-      conversation={{
-        active: voiceConversationActive,
-        levelStore: conversation.levelStore,
-        muted: conversation.muted,
-        onEnd: endConversation,
-        onStart: startConversation,
-        onStopTurn: conversation.stopTurn,
-        onToggleMute: conversation.toggleMute,
-        status: conversation.status
-      }}
+      conversation={conversationControls(conversation, voiceConversationActive, endConversation, startConversation)}
       disabled={controlsDisabled(disabled, backendTransition)}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}

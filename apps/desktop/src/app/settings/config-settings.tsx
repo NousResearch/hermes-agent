@@ -88,8 +88,10 @@ import { SharedMetricsSettings } from './shared-metrics-settings'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { disabledOptionsFor, fieldEnumOptions, refreshVoiceReadinessAfterSave, useGeminiLiveOffered } from './voice-live-field-options'
+import { VoiceLiveKeySlot } from './voice-live-key-slot'
 
-const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+const VOICE_MODE_LABELS = { chained: 'Chained', 'gemini-live': 'Gemini Live', 'gpt-live': 'GPT-Live' }
 
 export function ConfigSettings({
   activeSectionId,
@@ -460,6 +462,7 @@ function ConfigSettingsInner({
     writeScope
   } = useHermesConfigRecord(requestScope)
   const queryClient = useQueryClient()
+  const geminiLiveOffered = useGeminiLiveOffered(writeScope, requestScope, activeSectionId === 'voice')
 
   const desktopReadAloud = useStore($autoSpeakReplies)
 
@@ -619,6 +622,8 @@ function ConfigSettingsInner({
           const savedScope = pending.writeScope
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
+
+          refreshVoiceReadinessAfterSave(patch, queryClient, editsActiveAgent)
 
           // The Memory summary's "active" provider is the saved one; reread it.
           if ('memory' in patch) {
@@ -906,11 +911,13 @@ function ConfigSettingsInner({
                 ? agentRows[key]?.[1]
                 : undefined
           }
-          enumOptions={
-            key === 'tts.elevenlabs.voice_id'
-              ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config)
-          }
+          disabledOptions={disabledOptionsFor(key, config, geminiLiveOffered)}
+          enumOptions={fieldEnumOptions(
+            key,
+            config,
+            geminiLiveOffered,
+            key === 'tts.elevenlabs.voice_id' ? (elevenLabsVoiceOptions ?? undefined) : undefined
+          )}
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
           optionLabels={
@@ -1019,6 +1026,7 @@ function ConfigSettingsInner({
         </SettingsCard>
       ) : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+      <VoiceLiveKeySlot fields={fields} owner={owner} scope={hostScope()} />
     </>
   )
 

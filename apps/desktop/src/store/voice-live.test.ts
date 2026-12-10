@@ -3,7 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceLiveStatus } from '@/lib/voice-live'
 
 const { fetches, request, requestAgent, route } = vi.hoisted(() => ({
-  fetches: [] as Array<{ resolve: (status: null | VoiceLiveStatus) => void }>,
+  fetches: [] as Array<{
+    fresh: boolean
+    owner: unknown
+    resolve: (status: null | VoiceLiveStatus) => void
+  }>,
   request: vi.fn(async (_profile: string, _method: string, _params?: Record<string, unknown>) => undefined),
   requestAgent: vi.fn(
     async (_connectionId: null | string, _profile: string, _method: string, _params?: Record<string, unknown>) =>
@@ -20,17 +24,29 @@ vi.mock('@/store/gateway', () => ({
 }))
 
 vi.mock('@/lib/voice-live', () => ({
-  fetchVoiceLiveStatus: () =>
+  VOICE_LIVE_KEY_ENV_VARS: ['GEMINI_LIVE_API_KEY', 'OPENAI_API_KEY'],
+  fetchVoiceLiveStatus: (owner?: unknown, options?: { fresh?: boolean }) =>
     new Promise<null | VoiceLiveStatus>(resolve => {
-      fetches.push({ resolve })
+      fetches.push({ fresh: Boolean(options?.fresh), owner, resolve })
     })
 }))
 
-const { $voiceLiveStatus, refreshVoiceLiveStatus, setVoiceChatMode } = await import('./voice-live')
+const {
+  $speakerBargeIn,
+  $voiceLiveCredentialEpoch,
+  $voiceLiveStatus,
+  noteVoiceLiveKeyWritten,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode,
+  setVoiceChatMode,
+  speakerBargeInAllowed
+} = await import('./voice-live')
 
-function status(mode: VoiceLiveStatus['mode']): VoiceLiveStatus {
-  return { available: true, mode, model: 'gpt-live-1', reason: null, voice: 'alloy' }
+function status(mode: VoiceLiveStatus['mode'], engines: VoiceLiveStatus['engines'] = {}): VoiceLiveStatus {
+  return { available: true, engines, mode, model: 'gpt-live-1', reason: null, voice: 'alloy' }
 }
+
+const GEMINI_ENGINE = { available: true, model: 'models/gemini-live', reason: null, voice: 'Puck' }
 
 // Settle every outstanding fetch so no in-flight slot leaks into the next test.
 async function drainFetches(): Promise<void> {
@@ -71,12 +87,126 @@ describe('setVoiceChatMode', () => {
     // Let the mocked config.set settle so the post-write re-read is issued.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(fetches).toHaveLength(2)
+    expect(fetches[1].fresh).toBe(true)
 
     fetches[0].resolve(status('chained'))
     fetches[1].resolve(status('gpt-live'))
 
     expect((await pending)?.mode).toBe('gpt-live')
     expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+  })
+})
+
+describe('setVoiceChatMode for gemini-live', () => {
+  it('writes the mode through the viewed profile', async () => {
+    const pending = setVoiceChatMode('gemini-live')
+
+    await vi.waitFor(() => expect(fetches).toHaveLength(1))
+    fetches[0].resolve(null)
+    await pending
+
+    expect(requestAgent).toHaveBeenCalledWith('conn-a', 'work', 'config.set', {
+      key: 'voice.voice_chat_mode',
+      profile: 'work',
+      value: 'gemini-live'
+    })
+  })
+})
+
+describe('selectedVoiceChatMode', () => {
+  it('is chained until the backend answers', () => {
+    expect(selectedVoiceChatMode(null)).toBe('chained')
+  })
+
+  it('selects gemini-live only when the backend reports that engine', () => {
+    expect(selectedVoiceChatMode(status('gemini-live', { 'gemini-live': GEMINI_ENGINE }))).toBe('gemini-live')
+    // A backend that predates Gemini Live cannot mint a session for it.
+    expect(selectedVoiceChatMode(status('gemini-live'))).toBe('chained')
+  })
+
+  it('keeps gpt-live and chained as the backend resolved them', () => {
+    expect(selectedVoiceChatMode(status('gpt-live'))).toBe('gpt-live')
+    expect(selectedVoiceChatMode(status('chained', { 'gemini-live': GEMINI_ENGINE }))).toBe('chained')
+  })
+
+  it('reads the published status by default', () => {
+    $voiceLiveStatus.set(status('gemini-live', { 'gemini-live': GEMINI_ENGINE }))
+
+    expect(selectedVoiceChatMode()).toBe('gemini-live')
+  })
+})
+
+describe('noteVoiceLiveKeyWritten', () => {
+  const activeOwner = { connectionId: 'conn-a', profile: 'work' }
+
+  it('strands an in-flight pre-change fetch and publishes the post-change status', async () => {
+    const before = $voiceLiveCredentialEpoch.get()
+    const stale = refreshVoiceLiveStatus()
+    const pending = noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', activeOwner)
+
+    expect(fetches).toHaveLength(2)
+    fetches[1].resolve(status('gemini-live', { 'gemini-live': GEMINI_ENGINE }))
+    await pending
+    // The pre-change answer (no key yet) lands late and must not win.
+    fetches[0].resolve(status('chained'))
+    await stale
+
+    expect($voiceLiveStatus.get()?.engines['gemini-live']).toEqual(GEMINI_ENGINE)
+    expect($voiceLiveCredentialEpoch.get()).toBe(before + 1)
+  })
+
+  it('reads fresh so the post-write fetch never rejoins a pre-write GET', () => {
+    void refreshVoiceLiveStatus()
+    void noteVoiceLiveKeyWritten('OPENAI_API_KEY', activeOwner)
+
+    expect(fetches.map(f => f.fresh)).toEqual([false, true])
+  })
+
+  it('re-reads only the written owner and leaves the active status alone for another agent', async () => {
+    $voiceLiveStatus.set(status('chained'))
+    const before = $voiceLiveCredentialEpoch.get()
+    const other = { connectionId: 'conn-b', profile: 'research' }
+
+    const pending = noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', other)
+
+    expect(fetches).toHaveLength(1)
+    expect(fetches[0]).toMatchObject({ fresh: true, owner: other })
+    fetches[0].resolve(status('gemini-live', { 'gemini-live': GEMINI_ENGINE }))
+    await pending
+
+    expect($voiceLiveStatus.get()?.mode).toBe('chained')
+    expect($voiceLiveCredentialEpoch.get()).toBe(before + 1)
+  })
+
+  it('treats an owner with missing halves as the active route', () => {
+    void noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', { profile: 'work' })
+
+    expect(fetches).toHaveLength(1)
+    expect(fetches[0].owner).toBeUndefined()
+  })
+
+  it('ignores keys that do not decide live-engine availability', async () => {
+    const before = $voiceLiveCredentialEpoch.get()
+
+    await noteVoiceLiveKeyWritten('ELEVENLABS_API_KEY', activeOwner)
+
+    expect(fetches).toHaveLength(0)
+    expect($voiceLiveCredentialEpoch.get()).toBe(before)
+  })
+})
+
+describe('speakerBargeInAllowed', () => {
+  it('honours an explicit choice over the device default', () => {
+    expect(speakerBargeInAllowed(true)).toBe(true)
+    expect(speakerBargeInAllowed(false)).toBe(false)
+  })
+
+  it('reads the persisted preference by default', () => {
+    $speakerBargeIn.set(false)
+
+    expect(speakerBargeInAllowed()).toBe(false)
+
+    $speakerBargeIn.set(null)
   })
 })
 

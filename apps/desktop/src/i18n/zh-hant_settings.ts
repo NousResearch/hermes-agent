@@ -553,6 +553,12 @@ export const zhHantSettings = {
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          thinkingLevel: 'Gemini Live 思考強度',
+          instructions: 'Gemini Live 人設'
         }
       },
       stt: {
@@ -727,9 +733,15 @@ export const zhHantSettings = {
       voice: {
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
-          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。',
+          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。gemini-live：由全雙工 Google Gemini Live 模型負責聆聽與說話，並以同樣方式將每個實際請求交給 Hermes。不需要 OpenAI API 金鑰；請在「工具與金鑰」中新增 Gemini 金鑰。',
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
+          instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型。可填入自訂模型 ID，但只有列出的模型支援思考強度。',
+          voice: 'Gemini Live 模式使用的音色。可填入自訂音色名稱。',
+          thinkingLevel: 'auto 和 minimal 回應最快。low、medium 和 high 會在背景推理，且僅適用於 gemini-4-live。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         }
       },

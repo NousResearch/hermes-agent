@@ -5,7 +5,7 @@ import { TRANSLATIONS } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { CONFIG_SUBPAGES, configSubpageForField } from './config-subpages'
-import { SECTIONS } from './constants'
+import { ENUM_OPTIONS, SECTIONS } from './constants'
 import { OTHER_SUBPAGES } from './other-subpages'
 import {
   manifestView,
@@ -76,6 +76,13 @@ describe('settings subpage routing', () => {
       // label of the palette row that lands on its archive page.
       expect(nav.sessions).not.toBe(nav.archivedChats)
     }
+  })
+
+  it('keeps the Gemini Live fields on the voice conversation page with the five thinking levels', () => {
+    expect(configSubpageForField('voice', 'voice.gemini_live.thinking_level')).toBe('conversation')
+    expect(configSubpageForField('voice', 'voice.gemini_live.instructions')).toBe('conversation')
+    expect(ENUM_OPTIONS['voice.gemini_live.thinking_level']).toEqual(['auto', 'minimal', 'low', 'medium', 'high'])
+    expect(ENUM_OPTIONS['voice.voice_chat_mode']).toContain('gemini-live')
   })
 
   it('routes every curated field and legacy target to its owning child before consuming the target', () => {

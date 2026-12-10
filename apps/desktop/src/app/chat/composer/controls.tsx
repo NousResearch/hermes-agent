@@ -50,8 +50,16 @@ interface ConversationProps {
   active: boolean
   levelStore: ReadableAtom<number>
   muted: boolean
+  /** A live engine's audio was paused by the system and the ladder of automatic resumes ran out. */
+  needsResume?: boolean
+  /** A live engine's audio is paused right now (system interruption, or an automatic resume in flight). */
+  paused?: boolean
   status: ConversationStatus
   onEnd: () => void
+  /** Cut off the live model mid-reply (live engines that support it). */
+  onInterrupt?: () => void
+  /** Must call `AudioContext.resume()` synchronously: iOS only honours it inside the tap. */
+  onResume?: () => void
   onStart: () => void
   onStopTurn: () => void
   onToggleMute: () => void
@@ -437,18 +445,26 @@ function ConversationPill({
   disabled,
   levelStore,
   muted,
+  needsResume = false,
   onEnd,
+  onInterrupt,
+  onResume,
   onStopTurn,
   onToggleMute,
+  paused = false,
   status
 }: ConversationProps & { disabled: boolean }) {
   const { t } = useI18n()
   const c = t.composer
   const speaking = status === 'speaking'
-  const listening = status === 'listening' && !muted
+  // Paused audio is not listening, whatever the session status says: the pill
+  // must not claim a live mic nor offer Stop-listening over a dead stream.
+  const audioPaused = paused || needsResume
+  const listening = status === 'listening' && !muted && !audioPaused
 
-  const label =
-    status === 'speaking'
+  const label = audioPaused
+    ? t.voiceLive.tapToResumeHint
+    : status === 'speaking'
       ? c.speaking
       : status === 'transcribing'
         ? c.transcribing
@@ -483,6 +499,39 @@ function ConversationPill({
           <Codicon name={muted ? 'mic-off' : 'mic'} size="1rem" />
         </Button>
       </Tip>
+      {needsResume && onResume && (
+        <Tip label={t.voiceLive.tapToResumeHint} placement="control">
+          <Button
+            aria-label={t.voiceLive.tapToResume}
+            className="h-(--composer-control-size) shrink-0 rounded-full px-3 text-xs font-medium"
+            disabled={disabled}
+            onClick={() => {
+              // First, and synchronously: Safari only lets context.resume() through inside this tap.
+              onResume()
+              triggerHaptic('selection')
+            }}
+            type="button"
+          >
+            {t.voiceLive.tapToResume}
+          </Button>
+        </Tip>
+      )}
+      {speaking && onInterrupt && (
+        <Button
+          aria-label={t.voiceLive.interrupt}
+          className="h-(--composer-control-size) shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+          disabled={disabled}
+          onClick={() => {
+            triggerHaptic('submit')
+            onInterrupt()
+          }}
+          type="button"
+          variant="ghost"
+        >
+          <Square className={cn('fill-current', iconSize.xs)} />
+          <span>{t.voiceLive.interrupt}</span>
+        </Button>
+      )}
       {listening && (
         <Button
           aria-label={c.stopListening}

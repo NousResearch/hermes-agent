@@ -30,6 +30,7 @@ import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruVoiceLive, ruVoiceSettings } from './ru_voice_live'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -65,6 +66,7 @@ export const ruOverrides = {
   catalog: ruCatalog,
   connectors: ruConnectors.connectors,
   sharedMetrics: ruSharedMetrics,
+  voiceLive: ruVoiceLive,
   inbox: ruInbox,
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
@@ -761,10 +763,7 @@ export const ruOverrides = {
         enabled: 'Чекпоинты файлов',
         maxSnapshots: 'Лимит чекпоинтов'
       },
-      voice: {
-        maxRecordingSeconds: 'Макс. длительность записи',
-        autoTts: 'Зачитывать ответы вслух'
-      },
+      voice: ruVoiceSettings.fieldLabels,
       stt: {
         enabled: 'Распознавание речи',
         echoTranscripts: 'Повторять расшифровки',
@@ -932,9 +931,7 @@ export const ruOverrides = {
             'Сколько секунд ждать вспомогательную модель сжатия за один вызов (по умолчанию 120). Увеличьте для медленных локальных моделей.'
         }
       },
-      voice: {
-        autoTts: 'Автоматически зачитывать ответы ассистента.'
-      },
+      voice: ruVoiceSettings.fieldDescriptions,
       tts: {
         xai: {
           voiceId: 'ID голоса xAI (например, eve) или ID пользовательского голоса.',

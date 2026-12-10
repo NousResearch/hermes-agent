@@ -6,6 +6,7 @@ import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { noteVoiceLiveKeyWritten } from '@/store/voice-live'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
@@ -169,6 +170,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, profile)
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -201,6 +203,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, profile)
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -267,6 +270,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, profile)
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))

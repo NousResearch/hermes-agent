@@ -37,14 +37,20 @@ export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
 /** Active client mic stream for remote wake (capture: client). */
 let clientCapture: ClientWakeCaptureHandle | null = null
 
+// Bumped by every stop: a capture still opening its microphone when voice
+// takes over must be torn down on arrival, not adopted as the live feed.
+let captureEpoch = 0
+
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
+  captureEpoch += 1
   clientCapture?.stop()
   clientCapture = null
 }
 
 async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {
   stopClientCapture()
+  const epoch = captureEpoch
 
   if (!result?.started) {
     return
@@ -57,7 +63,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
   }
 
   try {
-    clientCapture = await startClientWakeCapture({
+    const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
       request: gatewayRequester,
       // The continuous PCM chain can die after arming (dead track, stalled
@@ -78,6 +84,12 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
         void gatewayRequester('wake.stop', {}).catch(() => undefined)
       }
     })
+
+    if (epoch === captureEpoch) {
+      clientCapture = capture
+    } else {
+      capture.stop()
+    }
   } catch (error) {
     const current = $wakeWord.get()
     $wakeWord.set({

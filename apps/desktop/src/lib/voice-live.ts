@@ -1,4 +1,4 @@
-import { type OwnerScope, ownerScoped, profileScoped } from '@/api/client'
+import { type FreshReadOption, type OwnerScope, ownerScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
 
 /**
@@ -12,22 +12,56 @@ import { hermesApi } from '@/hermes'
  * back with `session.commentary.append`, which the voice paraphrases aloud.
  * Hermes keeps every capability — model choice, tools, memory, approvals.
  *
- * This module owns the transport only: session creation via the gateway
- * (the OpenAI key never reaches the renderer), the RTCPeerConnection, the
- * `oai-events` data channel, transcript accumulation and the command
+ * This module owns the GPT-Live transport only: session creation via the
+ * gateway (the OpenAI key never reaches the renderer), the RTCPeerConnection,
+ * the `oai-events` data channel, transcript accumulation and the command
  * surface the conversation hook drives. Vendor contract:
  * https://developers.openai.com/api/docs/guides/live-delegation
+ *
+ * It is also the transport-neutral seam. `LiveVoiceTransport` is the surface
+ * the conversation hook drives, `VoiceLiveHandlers` what a transport reports
+ * back, and `VoiceLiveStatus.engines` which engines the backend offers. GPT-Live
+ * streams Hermes' reply while it is produced (`streamsReplies`); an engine
+ * with no such channel (Gemini Live) gets one `deliverResult` when the turn
+ * settles. `lib/live-voice-transport.ts` maps an engine to its constructor.
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live'
+export type VoiceChatMode = 'chained' | 'gemini-live' | 'gpt-live'
 
-export interface VoiceLiveStatus {
-  mode: VoiceChatMode
+/** A full-duplex engine: every chat mode except the chained mic → STT → TTS loop. */
+export type LiveVoiceEngine = Exclude<VoiceChatMode, 'chained'>
+
+export interface VoiceLiveEngineStatus {
   available: boolean
   reason: null | string
   model: string
   voice: string
+  /** Gemini Live only. */
+  thinkingLevel?: string
 }
+
+export interface VoiceLiveStatus {
+  mode: VoiceChatMode
+  /** The top-level fields mirror GPT-Live only (older clients read them); read
+   *  an engine's own availability through `liveEngineStatus`. */
+  available: boolean
+  reason: null | string
+  model: string
+  voice: string
+  /** Engines this backend offers. A backend that predates Gemini Live reports
+   *  only `gpt-live`, so an absent engine means "not offered". */
+  engines: Partial<Record<LiveVoiceEngine, VoiceLiveEngineStatus>>
+}
+
+/** Env vars that make a live engine available; saving or clearing one of them
+ *  invalidates the cached status (`noteVoiceLiveKeyWritten`). */
+export const VOICE_LIVE_KEY_ENV_VARS: readonly string[] = [
+  'GEMINI_LIVE_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'OPENAI_API_KEY',
+  'VOICE_TOOLS_OPENAI_KEY'
+]
 
 export interface LiveHistoryMessage {
   type: 'message'
@@ -57,9 +91,10 @@ export interface LiveTranscriptFragment {
 }
 
 export interface VoiceLiveHandlers {
-  /** GPT-Live asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — the delegation itself carries no text. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[]) => void
+  /** The live model asked the backend (Hermes) for help. `context` is the recent
+   *  transcript window, newest last. GPT-Live's delegation carries no text;
+   *  Gemini's function call carries the model's own `request` wording. */
+  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], request?: string) => void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
@@ -68,6 +103,41 @@ export interface VoiceLiveHandlers {
   onTranscript?: (fragment: LiveTranscriptFragment) => void
   /** Assistant audio output level hint: the remote track is speaking. */
   onSpeakingChange?: (speaking: boolean) => void
+  /** The system suspended audio and only a tap can resume it (iOS lifecycle). */
+  onNeedsResume?: (needed: boolean) => void
+  /** The model is working (thinking, or holding a reply until Hermes answers). */
+  onModelBusy?: (busy: boolean) => void
+  /** The audio lifecycle paused the session (backgrounded tab, call, lock). */
+  onPausedChange?: (paused: boolean) => void
+}
+
+/** What the conversation hook drives, independent of the engine behind it. */
+export interface LiveVoiceTransport {
+  /** GPT-Live true: the hook streams `speak()` chunks as Hermes answers. Gemini
+   *  false: it has no commentary channel, so one `deliverResult` at settle. */
+  readonly streamsReplies: boolean
+  readonly activeDelegationId: null | string
+  /** Resolves only once audio flows both ways. */
+  start(history: LiveHistoryMessage[]): Promise<void>
+  close(): void
+  setMuted(muted: boolean): void
+  /** Gemini: UI-only, nothing goes on the wire. */
+  think(delegationId: null | string, content: string): void
+  /** Gemini: nothing goes on the wire; partial chunks are never streamed. */
+  speak(delegationId: null | string, content: string): void
+  /** GPT-Live: no-op. Gemini: the one ack of its function call (running | failed). */
+  acceptDelegation(delegationId: string, accepted: boolean): void
+  /** GPT-Live: no-op, the reply was already streamed. Gemini: the result as one
+   *  text turn, delivered once per id when the model is idle. */
+  deliverResult(delegationId: string, text: string): void
+  /** GPT-Live: the "respond now" nudge. Gemini: ends the mic stream and flushes playback. */
+  stopTurn(): void
+  /** Gemini only: manual Interrupt. */
+  interrupt?(): void
+  /** Gemini only: lets the speaker interrupt a reply (off ⇒ half-duplex echo gate). */
+  setSpeakerBargeIn?(allowed: boolean): void
+  /** Tap-to-resume; runs inside the tap so the browser accepts the audio start. */
+  resume(): void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -78,10 +148,59 @@ const APPEND_CHAR_LIMIT = 1_400
 const CONTEXT_WINDOW_MS = 5 * 60_000
 const CONTEXT_MAX_FRAGMENTS = 80
 
-export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
+const LIVE_ENGINES: readonly LiveVoiceEngine[] = ['gpt-live', 'gemini-live']
+
+interface VoiceLiveEngineWire {
+  available?: boolean
+  model?: string
+  reason?: null | string
+  thinking_level?: string
+  voice?: string
+}
+
+interface VoiceLiveStatusWire extends VoiceLiveEngineWire {
+  engines?: Partial<Record<LiveVoiceEngine, VoiceLiveEngineWire>>
+  mode?: string
+  ok: boolean
+}
+
+function parseEngineStatus(wire: VoiceLiveEngineWire): VoiceLiveEngineStatus {
+  return {
+    available: Boolean(wire.available),
+    model: wire.model ?? '',
+    reason: wire.reason ?? null,
+    ...(wire.thinking_level ? { thinkingLevel: wire.thinking_level } : {}),
+    voice: wire.voice ?? ''
+  }
+}
+
+function parseEngines(response: VoiceLiveStatusWire): VoiceLiveStatus['engines'] {
+  // No `engines` block: a backend that predates Gemini Live, whose legacy
+  // top-level fields describe GPT-Live alone.
+  const wires: Partial<Record<LiveVoiceEngine, VoiceLiveEngineWire>> = response.engines ?? { 'gpt-live': response }
+  const engines: VoiceLiveStatus['engines'] = {}
+
+  for (const engine of LIVE_ENGINES) {
+    const wire = wires[engine]
+
+    if (wire) {
+      engines[engine] = parseEngineStatus(wire)
+    }
+  }
+
+  return engines
+}
+
+/** `owner` pins the probe to a chat owner's (connection, profile) so a Bot
+ *  tile mounts the engine its own profile selected; omitted → the active scope. */
+export async function fetchVoiceLiveStatus(
+  owner?: null | OwnerScope,
+  { fresh }: FreshReadOption = {}
+): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
-      ...profileScoped(),
+    const response = await hermesApi<VoiceLiveStatusWire>({
+      ...ownerScoped(owner ?? undefined),
+      fresh,
       path: '/api/audio/voice-live/status'
     })
 
@@ -91,15 +210,20 @@ export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
 
     return {
       available: Boolean(response.available),
-      mode: response.mode === 'gpt-live' ? 'gpt-live' : 'chained',
-      model: response.model,
+      engines: parseEngines(response),
+      mode: LIVE_ENGINES.find(engine => engine === response.mode) ?? 'chained',
+      model: response.model ?? '',
       reason: response.reason ?? null,
-      voice: response.voice
+      voice: response.voice ?? ''
     }
   } catch {
     // Older backend without the endpoint → chained.
     return null
   }
+}
+
+export function liveEngineStatus(status: null | VoiceLiveStatus, engine: LiveVoiceEngine): null | VoiceLiveEngineStatus {
+  return status?.engines[engine] ?? null
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -211,13 +335,15 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   })
 }
 
-export class VoiceLiveSession {
+export class VoiceLiveSession implements LiveVoiceTransport {
   readonly audio: HTMLAudioElement
   /** Whose (connection, profile) this session dials; null → the active scope.
    *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the
    *  voice configured there is the voice that answers. */
   private readonly owner: null | OwnerScope
   private readonly handlers: VoiceLiveHandlers
+  /** GPT-Live has a commentary channel, so the hook streams Hermes' reply into it. */
+  readonly streamsReplies = true
   private peer: null | RTCPeerConnection = null
   private events: null | RTCDataChannel = null
   private microphone: null | MediaStream = null
@@ -492,6 +618,26 @@ export class VoiceLiveSession {
         type: 'session.instructions.append'
       })
     }
+  }
+
+  /** The reply is already streamed through `speak()`, and GPT-Live's delegation needs no ack. */
+  acceptDelegation(): void {
+    // Intentionally empty: GPT-Live has no function-call response.
+  }
+
+  deliverResult(): void {
+    // Intentionally empty: `speak()` streamed the reply as it was produced.
+  }
+
+  /** No explicit turn boundary in full duplex; a nudge tells the voice to answer now. */
+  stopTurn(): void {
+    this.instruct('The user has finished speaking. Respond now to what they said.')
+  }
+
+  /** Tap-to-resume: the remote track's autoplay may have been blocked (iOS). */
+  resume(): void {
+    // A second refusal leaves the audio paused; the tap target stays visible, so there is nothing more to do.
+    void this.audio.play().catch(() => undefined)
   }
 
   setMuted(muted: boolean): void {

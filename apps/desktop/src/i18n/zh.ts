@@ -32,6 +32,7 @@ import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
+import { zhVoiceLive, zhVoiceSettings } from './zh_voice_live'
 
 export const zhOverrides = {
   githubPrLink: {
@@ -73,6 +74,7 @@ export const zhOverrides = {
   sharedMetrics: zhSharedMetrics,
   inbox: zhInbox,
   firstRun: zhFirstRun,
+  voiceLive: zhVoiceLive,
   intro: introZh,
   connectors: zhConnectorCard,
   sessionImport: {
@@ -1016,15 +1018,7 @@ export const zhOverrides = {
         enabled: '文件检查点',
         maxSnapshots: '检查点上限'
       },
-      voice: {
-        maxRecordingSeconds: '最长录音时长',
-        autoTts: '朗读回复',
-        voiceChatMode: '语音聊天模式',
-        gptLive: {
-          voice: 'GPT-Live 音色',
-          instructions: 'GPT-Live 人设'
-        }
-      },
+      voice: zhVoiceSettings.fieldLabels,
       stt: {
         enabled: '语音转文字',
         provider: '语音转文字提供方',
@@ -1194,15 +1188,7 @@ export const zhOverrides = {
         useRealProfile:
           '本地浏览使用你的真实登录状态。Hermes 会把你默认浏览器的配置（Cookie、登录、偏好）复制为受管快照，并用自带的 Chromium 驱动它——不会直接打开你的实时配置，且每次运行都会从实时配置刷新副本。还允许智能体在配置了云端浏览器后端时，按需打开本地真实配置会话。仅支持 Chromium 系浏览器（Chrome、Edge、Brave、Brave Origin、Chromium）；默认浏览器不是 Chromium 系时会给出明确报错。默认关闭。'
       },
-      voice: {
-        autoTts: '自动朗读助手回复。',
-        voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
-        gptLive: {
-          voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
-          instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
-        }
-      },
+      voice: zhVoiceSettings.fieldDescriptions,
       stt: {
         enabled: '启用本地或提供方支持的语音转写。',
         echoTranscripts: '将语音消息的原始 🎙️ 转写文本发回聊天。',

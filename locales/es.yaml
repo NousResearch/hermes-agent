@@ -96,6 +96,7 @@ gateway:
     active_ago: " · activo hace {seconds}s"
   approve:
     no_pending: "No hay ningún comando pendiente que aprobar."
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ Comando aprobado. El agente se está reanudando..."
     once_plural: "✅ Comandos aprobados ({count} comandos). El agente se está reanudando..."
     session_singular: "✅ Comando aprobado (patrón aprobado para esta sesión). El agente se está reanudando..."

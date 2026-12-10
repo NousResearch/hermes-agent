@@ -96,6 +96,7 @@ gateway:
     active_ago: " · {seconds} 秒前に活動"
   approve:
     no_pending: "承認待ちのコマンドはありません。"
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ コマンドを承認しました。エージェントを再開しています..."
     once_plural: "✅ コマンドを承認しました ({count} 件)。エージェントを再開しています..."
     session_singular: "✅ コマンドを承認しました (このセッション中はパターンを許可)。エージェントを再開しています..."

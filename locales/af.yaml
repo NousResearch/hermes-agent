@@ -96,6 +96,7 @@ gateway:
     active_ago: " · {seconds}s gelede aktief"
   approve:
     no_pending: "Geen hangende opdrag om goed te keur nie."
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ Opdrag goedgekeur. Die agent gaan voort..."
     once_plural: "✅ Opdragte goedgekeur ({count} opdragte). Die agent gaan voort..."
     session_singular: "✅ Opdrag goedgekeur (patroon goedgekeur vir hierdie sessie). Die agent gaan voort..."

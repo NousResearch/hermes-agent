@@ -96,6 +96,7 @@ gateway:
     active_ago: " · активен {seconds}с назад"
   approve:
     no_pending: "Нет команды, ожидающей одобрения."
+    expired_recent: "No approval is pending: the last request expired {seconds_ago}s ago after waiting {timeout_s}s, so nothing ran. Ask the agent to retry, then answer within {timeout_s}s."
     once_singular: "✅ Команда одобрена. Агент возобновляет работу..."
     once_plural: "✅ Команды одобрены ({count} команд). Агент возобновляет работу..."
     session_singular: "✅ Команда одобрена (шаблон одобрен для этого сеанса). Агент возобновляет работу..."

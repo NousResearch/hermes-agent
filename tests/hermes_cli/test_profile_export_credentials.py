@@ -370,14 +370,21 @@ def test_clone_all_leaves_the_source_gateways_webapp_sign_in_state_behind(profil
     assert (default_home / RECORD_PATH).exists()
 
 
-def test_clone_all_leaves_the_source_proxy_token_behind(profile_env):
+@pytest.mark.parametrize("token_name", [PROXY_TOKEN_FILE, "PROXY_TOKEN", ".proxy_token.ab12cd.tmp",
+                                        ".PROXY_TOKEN.AB12CD.TMP"])
+def test_clone_all_leaves_the_source_proxy_token_behind(profile_env, token_name):
     """``proxy_token`` belongs to the source profile's running proxy; a ``--clone-all`` clone
-    must not inherit it."""
+    must not inherit it, in any spelling a case-insensitive volume reads as the token, nor its
+    staging file. Neighbours that only share the name still copy."""
     default_home = profile_env / ".hermes"
     (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
-    (default_home / PROXY_TOKEN_FILE).write_text("source-live-token\n", encoding="utf-8")
+    (default_home / token_name).write_text("source-live-token\n", encoding="utf-8")
+    (default_home / "proxy_token_notes.md").write_text("notes\n", encoding="utf-8")
+    (default_home / "work" / "proxy_token").mkdir(parents=True)
+    (default_home / "work" / "proxy_token" / "keep.txt").write_text("kept\n", encoding="utf-8")
 
     profile_dir = create_profile("coder", clone_all=True, no_alias=True)
 
-    assert not (profile_dir / PROXY_TOKEN_FILE).exists()
-    assert (default_home / PROXY_TOKEN_FILE).read_text(encoding="utf-8") == "source-live-token\n"
+    assert sorted(p.name for p in profile_dir.iterdir() if "proxy_token" in p.name.casefold()) == ["proxy_token_notes.md"]
+    assert (profile_dir / "work" / "proxy_token" / "keep.txt").read_text(encoding="utf-8") == "kept\n"
+    assert (default_home / token_name).read_text(encoding="utf-8") == "source-live-token\n"

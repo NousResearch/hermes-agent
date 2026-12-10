@@ -70,6 +70,25 @@ describe('onboarding Picker', () => {
     expect(screen.getByRole('button', { name: 'Collapse' })).toBeTruthy()
   })
 
+  it('renders the expanded provider list in an edge-fading scroller so rows below the fold are signalled', () => {
+    setProviders([
+      makeOAuthProvider('nous', 'Nous Portal'),
+      makeOAuthProvider('anthropic', 'Anthropic Claude'),
+      makeOAuthProvider('openai-codex', 'OpenAI Codex / ChatGPT')
+    ])
+    render(<Picker ctx={ctx} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other providers' }))
+
+    // Scrollbars only appear on hover (macOS hides them at rest), so the capped
+    // list must fade its clipped edge or a cut between two rows reads as the end.
+    const scroller = screen.getByText('ChatGPT or Codex Subscription').closest('.overflow-y-auto')
+
+    expect(scroller).toBeTruthy()
+    expect(scroller?.classList.contains('scroll-fade-y')).toBe(true)
+    expect(scroller?.contains(screen.getByText('Nous Portal'))).toBe(true)
+  })
+
   it('shows every provider directly when Nous Portal is absent', () => {
     setProviders([
       makeOAuthProvider('anthropic', 'Anthropic Claude'),

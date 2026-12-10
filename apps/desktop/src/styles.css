@@ -69,27 +69,15 @@
 
 /* Pause continuous animations only when the window is hidden/minimized, not
    merely unfocused. main.tsx owns this attribute for the primary window;
-   wake/pet overlays retain their purpose-built visibility behavior. */
-:root[data-renderer-animations-paused]
-  :is(
-    .shimmer,
-    .quest-glow,
-    .pet-egg,
-    .pet-egg__glow,
-    .pet-egg-shadow,
-    .pet-wobble,
-    .progress-slide,
-    .kanban-arc,
-    .glyph-spinner__strip,
-    .decode-cursor-blink,
-    .portal-indicator-spin,
-    .portal-indicator-orbit
-  ),
-:root[data-renderer-animations-paused] .arc-border::before,
-:root[data-renderer-animations-paused]
-  [data-slot='aui_assistant-message-content']
-  .aui-md
-  [data-slot='code-card'][data-streaming='true'] {
+   wake/pet overlays retain their purpose-built visibility behavior.
+   A blanket descendant rule pauses core, Tailwind utility (`animate-*`), and
+   plugin-injected CSS animations alike without a brittle class allowlist. */
+:root[data-renderer-animations-paused] * {
+  animation-play-state: paused !important;
+}
+
+:root[data-renderer-animations-paused] *::before,
+:root[data-renderer-animations-paused] *::after {
   animation-play-state: paused !important;
 }
 

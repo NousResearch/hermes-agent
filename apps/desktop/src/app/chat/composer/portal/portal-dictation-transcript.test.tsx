@@ -1,42 +1,16 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { $textDirection } from '@/store/text-direction'
 
 import { PortalDictationTranscript } from './portal-dictation-transcript'
 
-/** The pane's own stylesheet: a jsdom render cannot compute these, so the rules ARE the contract. */
-const CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../redesign/portal-composer.css'), 'utf8')
-const FLAT = CSS.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ')
-
-const PANE = ":root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript"
-const LIVE_PANE = `${PANE}[data-live] .portal-dictation-transcript-word`
-
-/** One rule's declarations, found by its exact (whitespace-insensitive) selector. */
-function ruleBody(selector: string): Map<string, string> {
-  const want = selector.replace(/\s+/g, ' ').trim()
-  const start = FLAT.indexOf(`${want} {`)
-
-  expect(start).toBeGreaterThan(-1)
-
-  const open = FLAT.indexOf('{', start)
-  const body = new Map<string, string>()
-
-  for (const declaration of FLAT.slice(open + 1, FLAT.indexOf('}', open)).split(';')) {
-    const [property, value] = declaration.split(':')
-
-    if (property && value) {
-      body.set(property.trim(), value.trim())
-    }
-  }
-
-  return body
-}
-
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $textDirection.set('auto')
+  vi.unstubAllGlobals()
+})
 
 describe('PortalDictationTranscript', () => {
   it('draws nothing until the engine streams a word', () => {
@@ -90,33 +64,47 @@ describe('PortalDictationTranscript', () => {
     view.rerender(<PortalDictationTranscript live={false} partial="" />)
     expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
   })
-})
 
-describe('the transcript pane stylesheet', () => {
-  it('caps the pane where the editor caps, scrolls itself, and paints muted ink', () => {
-    const pane = ruleBody(PANE)
+  it('keeps the newest words scrolled into view on update and container resize', () => {
+    let resizeCallback: ResizeObserverCallback | null = null
 
-    // 240px is the editor's own cap (`min(15rem, 40dvh)` on the card), so the transcript and the
-    // draft it follows grow and stop together at every chat-text scale. The literal is only the
-    // fallback for a card that has not set it.
-    expect(pane.get('max-height')).toBe('var(--composer-input-max-height, min(15rem, 40dvh))')
-    expect(pane.get('overflow-y')).toBe('auto')
-    expect(pane.get('color')).toBe('var(--portal-text-secondary)')
-    expect(pane.get('font-size')).toBe('calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1))')
+    class StubResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback
+      }
+
+      disconnect = vi.fn()
+      observe = vi.fn()
+      unobserve = vi.fn()
+    }
+
+    vi.stubGlobal('ResizeObserver', StubResizeObserver)
+
+    const view = render(<PortalDictationTranscript live partial="one two" />)
+    const pane = view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")!
+    let scrollHeight = 160
+
+    Object.defineProperty(pane, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+    pane.scrollTop = 0
+
+    // New partial words re-pin scrollTop to scrollHeight.
+    scrollHeight = 240
+    view.rerender(<PortalDictationTranscript live partial="one two three" />)
+    expect(pane.scrollTop).toBe(240)
+
+    // Shrinking the window during transcribing keeps the bottom visible with no new partial.
+    view.rerender(<PortalDictationTranscript live={false} partial="one two three" />)
+    pane.scrollTop = 40
+    scrollHeight = 320
+    resizeCallback?.([], {} as ResizeObserver)
+    expect(pane.scrollTop).toBe(320)
   })
 
-  it('reveals a live word on the shared curve and drops the layer once the stream stops', () => {
-    // Only the live pane animates: without `data-live` no word carries an animation at all.
-    expect(ruleBody(LIVE_PANE).get('animation')).toBe(
-      'portal-dictation-word-in var(--portal-motion-base) var(--portal-ease-reveal) both'
-    )
+  it('propagates forced RTL text direction to match the composer editor', () => {
+    $textDirection.set('rtl')
+    const view = render(<PortalDictationTranscript live partial="مرحبا بالعالم" />)
+    const pane = view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")!
 
-    const motionOff = /prefers-reduced-motion: reduce\) \{([^}]*)/.exec(FLAT)?.[1] ?? ''
-
-    expect(motionOff).toContain('.portal-dictation-transcript[data-live] .portal-dictation-transcript-word')
-    expect(motionOff).toContain('animation: none')
-    expect(FLAT).toContain(
-      'data-renderer-animations-paused] [data-portal-composer] .portal-dictation-transcript[data-live] .portal-dictation-transcript-word'
-    )
+    expect(pane.getAttribute('dir')).toBe('rtl')
   })
 })

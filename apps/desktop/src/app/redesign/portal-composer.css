@@ -1368,11 +1368,16 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  text-align: start;
   color: var(--portal-text-secondary);
   font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
   line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
 }
 
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript[dir] {
+  unicode-bidi: normal;
+}
 /* One span per word, so only the words that just arrived are new nodes and reveal. */
 :root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript-word {
   white-space: pre-wrap;

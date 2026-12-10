@@ -4,13 +4,15 @@ import { join } from 'node:path'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { captureDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { useQueue } from '../hooks/useQueue.js'
+import { migratePendingInputs, savePendingInput } from '../lib/pendingInputs.js'
 
 // @hermes/ink needs a built dist, so drive the hook as a plain function: each
 // hook below behaves as on a component's first render.
 vi.mock('react', async importOriginal => ({
-  ...(await importOriginal<typeof import('react')>()),
+  ...(await importOriginal<Record<string, unknown>>()),
   useCallback: <T>(fn: T) => fn,
   useEffect: () => undefined,
   useMemo: <T>(fn: () => T) => fn(),
@@ -65,4 +67,78 @@ it('keeps pre-session input in memory when its profile home was deleted, reporti
   } finally {
     stop()
   }
+})
+
+// Resume of the same session (a successor merge) or of any other one (pendingInputRevision is
+// process-wide) rebuilds the queue from disk, where these items never landed.
+async function drainUnsaved(queue: ReturnType<typeof useQueue>) {
+  const home = join(root, 'profiles', 'coder')
+  vi.stubEnv('HERMES_HOME', home)
+  patchUiState({ info: null, sid: null })
+
+  queue.enqueue('typed early')
+  queue.enqueue('typed second')
+  patchUiState({ sid: 'live' })
+  expect(queue.queueRef.current).toHaveLength(2)
+  await Promise.resolve()
+
+  return home
+}
+
+const resumeElsewhere = (sid: string) => {
+  const writer = join(root, 'profiles', 'writer')
+  mkdirSync(writer, { recursive: true })
+  migratePendingInputs({ profile: 'writer', profileHome: writer, sid, storedSid: null }, `${sid}-next`)
+}
+
+const texts = (queue: ReturnType<typeof useQueue>) => queue.queueRef.current.map(item => item.text)
+
+it('keeps unsaved pre-session input when the same session resumes', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+
+  migratePendingInputs(captureDestination(), 'live-next')
+  patchUiState({ sid: 'live-next' })
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
+  expect(existsSync(home)).toBe(false)
+})
+
+it('keeps unsaved pre-session input when another session resumes', async () => {
+  const queue = useQueue()
+  await drainUnsaved(queue)
+
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual(['typed early', 'typed second'])
+})
+
+it('lets the disk decide once an unsaved item is saved later', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home) // `hermes profile create coder` again
+  const [, second] = queue.queueRef.current
+  savePendingInput(second!) // as /queue move's restamp does
+  resumeElsewhere('w1')
+  expect(texts(queue)).toEqual(['typed early', 'typed second']) // the unsaved one keeps its place
+
+  // Another client sent and removed it.
+  rmSync(join(home, 'tui-pending-inputs', `${second!.submissionId}.json`))
+  resumeElsewhere('w2')
+
+  expect(texts(queue)).toEqual(['typed early'])
+})
+
+it('lets the disk decide once dequeue or prependQ saves an unsaved item', async () => {
+  const queue = useQueue()
+  const home = await drainUnsaved(queue)
+  mkdirSync(home)
+  const [early, second] = queue.queueRef.current
+  expect(queue.dequeue()).toBe(early)
+  queue.prependQ(second!)
+  rmSync(join(home, 'tui-pending-inputs'), { force: true, recursive: true })
+
+  resumeElsewhere('w1')
+
+  expect(texts(queue)).toEqual([])
 })

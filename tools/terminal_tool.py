@@ -1168,7 +1168,9 @@ def _resolve_command_cwd(
         # the same cwd the Docker backend starts in for it.
         default_cwd = "/workspace"
     if recorded and env_type and _is_container_backend(env_type) and _under_refused_host_cwd(recorded, env):
-        # Nothing of the refused host dir is mounted, and /srv-style paths look like container paths.
+        # A refused host cwd can reach env.cwd only when the container itself reports that spelling.
+        if recorded == getattr(env, "cwd", None):
+            return recorded
         return _container_visible_default(default_cwd, env_type, env)
     if recorded and env_type and _is_container_backend(env_type) and _is_unusable_container_cwd(
         recorded, mounted_host=mounted_host

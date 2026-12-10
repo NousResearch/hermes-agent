@@ -11,6 +11,7 @@ import pytest
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import docker as docker_env
 from tools import terminal_tool
+from tools.terminal_tool_result import finalize_foreground_result
 
 
 @pytest.fixture
@@ -297,6 +298,24 @@ def test_a_plan_default_under_the_refused_dir_falls_back_to_workspace(docker_run
     assert terminal_tool._resolve_command_cwd(
         workdir=None, default_cwd=str(service / "sessions"), session_key="svc-session", env_type="docker",
         mounted_host=str(service), env=env) == "/workspace"
+
+
+def test_a_cwd_the_container_reported_under_the_refused_spelling_is_kept(docker_run_argv, live_env_registry, layout):
+    """Root launched from /root refuses /root, yet the sandbox has its own /root. A cwd the container
+    reported after a ``cd`` (env.cwd follows it) is a container path, so the session keeps it."""
+    env, _ = docker_run_argv(layout["home"])
+    reported = f"{layout['home']}/proj"
+    result = {"output": f"{env._cwd_marker}{reported}{env._cwd_marker}\n", "returncode": 0}
+    env._update_cwd(result)
+    finalize_foreground_result(
+        command="cd proj", result=result, env=env, env_type="docker", effective_task_id="svc-session",
+        task_id="svc-session", session_id="svc-session", session_key="svc-session",
+        workdir=None, command_cwd="/workspace", approval_note=None,
+    )
+
+    assert terminal_tool._resolve_command_cwd(
+        workdir=None, default_cwd="/workspace", session_key="svc-session", env_type="docker",
+        mounted_host=str(layout["home"]), env=env) == reported
 
 
 @pytest.mark.parametrize("candidate,dropped", [

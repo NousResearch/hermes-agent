@@ -1,7 +1,7 @@
 import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores'
 
 import { createLayoutPersistence, type LayoutScope } from '@/lib/layout-persistence'
-import { type Codec, persistentAtom } from '@/lib/persisted'
+import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { SidebarRowMeta } from '@/store/layout'
 import { $shellChoice, rendersPortalShell } from '@/store/shell-variant'
@@ -143,6 +143,9 @@ export interface ModeContext {
   /** The first-run onboarding is open; its account and download progress live in the statusbar. */
   onboardingOpen: boolean
   profileCount: number
+  /** The user's "Status bar in Simple mode" setting ({@link $simpleStatusbar}): Simple keeps the
+   *  bottom bar, with the user's own item choices, instead of resting it. */
+  simpleStatusbar: boolean
 }
 
 export interface ModePolicy {
@@ -172,8 +175,9 @@ const SIMPLE_POLICY: PolicyTable = {
   fileBrowserOpen: false,
   // Inline diffs are the review pane's job; the changed-files summary stays.
   hideCodeDiffs: true,
-  // The redesign's status bar rests collapsed; its toggle stays in the corner.
-  portalStatusBarOpen: false,
+  // The redesign's status bar rests collapsed; its toggle stays in the corner. The user's
+  // "Status bar in Simple mode" setting opens it.
+  portalStatusBarOpen: context => context.simpleStatusbar,
   // Without the statusbar, multi-gateway installs still need the rail even
   // when the active gateway has only one profile.
   profileRailVisible: context => context.profileCount > 1 || context.connectionCount > 1,
@@ -183,8 +187,9 @@ const SIMPLE_POLICY: PolicyTable = {
   // What was said and when — cost, tokens, PR and profile chips are readouts.
   sidebarRowMeta: ['preview', 'updated'],
   // The bar carries the free tier's Sign in chip, the one standing way in to a
-  // sign-in, and onboarding's account progress. It rests hidden otherwise.
-  statusbarVisible: context => context.freeTierSignInOpen || context.onboardingOpen,
+  // sign-in, and onboarding's account progress. It rests hidden otherwise,
+  // unless the user asked Simple to keep it ("Status bar in Simple mode").
+  statusbarVisible: context => context.simpleStatusbar || context.freeTierSignInOpen || context.onboardingOpen,
   terminalOpen: false,
   // Product summaries; the technical payload view is the instrumentation itself.
   toolViewMode: 'product'
@@ -197,6 +202,27 @@ const POLICY: Record<InterfaceMode, PolicyTable> = {
   simple: SIMPLE_POLICY
 }
 
+// "Status bar in Simple mode": a machine-wide preference, off by default so Simple keeps resting
+// the bar. It feeds the policy through ModeContext rather than writing `statusbarVisible`, so turning
+// it off returns Simple to its resting state and Advanced never sees it.
+const SIMPLE_STATUSBAR_STORAGE_KEY = 'hermes.desktop.simpleStatusbar.v1'
+
+const $simpleStatusbarPref = persistentAtom(SIMPLE_STATUSBAR_STORAGE_KEY, false, Codecs.bool)
+
+/** The "Status bar in Simple mode" setting. Only {@link setSimpleStatusbar} writes it. */
+export const $simpleStatusbar: ReadableAtom<boolean> = $simpleStatusbarPref
+
+export function setSimpleStatusbar(on: boolean) {
+  $simpleStatusbarPref.set(on)
+}
+
+/** Does this window show the status bar's chrome at all (the redesign's bar and its toggle)?
+ *  Advanced always does; Simple only when the user kept the bar. */
+export const $showsStatusbarChrome: ReadableAtom<boolean> = computed(
+  [$interfaceMode, $simpleStatusbarPref],
+  (mode, kept) => mode === 'advanced' || kept
+)
+
 /** Does this mode have an opinion about the surface at all? */
 const shadows = (key: ModePolicyKey, mode: InterfaceMode) => key in POLICY[mode]
 
@@ -207,12 +233,17 @@ export const $modeContext = atom<ModeContext>({
   connectionCount: 1,
   freeTierSignInOpen: false,
   onboardingOpen: false,
-  profileCount: 1
+  profileCount: 1,
+  simpleStatusbar: $simpleStatusbarPref.get()
 })
 
 export function setModeContext(patch: Partial<ModeContext>) {
   $modeContext.set({ ...$modeContext.get(), ...patch })
 }
+
+// The setting is a preference this module owns, so it feeds the context itself (another window's
+// storage event sets the atom directly and lands here too).
+$simpleStatusbarPref.listen(simpleStatusbar => setModeContext({ simpleStatusbar }))
 
 // ---------------------------------------------------------------------------
 // Session layer: reveals made while a surface is shadowed. In memory only, so

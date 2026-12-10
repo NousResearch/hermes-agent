@@ -73,7 +73,7 @@ import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $showsAdvancedChrome, setModeContext } from '@/store/interface-mode'
+import { $showsStatusbarChrome, setModeContext } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -134,8 +134,13 @@ import { AppContextMenu } from '../context-menu/app-context-menu'
 import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
 import { installDesignSystemPaletteRow } from '../redesign/design-system/palette'
-import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
-import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
+import {
+  $terminalAvailable,
+  $terminalCollapsedRail,
+  $terminalTakeover,
+  setTerminalTakeover
+} from '../right-sidebar/store'
+import { bindTerminalAvailability } from '../right-sidebar/terminal/availability'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 import { Butterbar } from '../shell/butterbar'
 import { TermsButterbar } from '../shell/terms-butterbar'
@@ -353,8 +358,12 @@ const toolPanes = (portal: boolean) => [
     render: renderReviewPane
   }
 ]
-registry.registerMany(toolPanes($portalShell.get()))
-$portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
+// "Show terminal" off keeps the terminal out of the registry and the tree, like logs below: an
+// unregistered pane has no tab, no slot, and nothing for preset adoption to bring back.
+const isTerminalPane = (pane: { id: string }) => pane.id === 'terminal'
+
+registry.registerMany(toolPanes($portalShell.get()).filter(pane => !isTerminalPane(pane)))
+$portalShell.listen(portal => registry.registerMany(toolPanes(portal).filter(pane => !isTerminalPane(pane))))
 installDeveloperToolPanelWidth()
 
 // ---------------------------------------------------------------------------
@@ -439,10 +448,10 @@ registry.registerMany([
     icon: PanelBottom,
     keywords: ['status bar', 'statusbar', 'bottom bar', 'hide', 'show', 'chrome'],
     get: () =>
-      $portalShell.get() ? $showsAdvancedChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
+      $portalShell.get() ? $showsStatusbarChrome.get() && $portalStatusBarOpen.get() : $statusbarVisible.get(),
     set: enabled =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && setPortalStatusBarOpen(enabled)
+        ? $showsStatusbarChrome.get() && setPortalStatusBarOpen(enabled)
         : $statusbarVisible.set(enabled)
   }),
   paletteToggle({
@@ -695,9 +704,14 @@ bindPaneVisibility(
 // hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(
   'terminal',
-  $terminalTakeover,
+  // "Show terminal" off: a stale takeover flag must not reveal (and so re-adopt) the pane.
+  computed([$terminalTakeover, $terminalAvailable], (open, available) => open && available),
   () => setTerminalTakeover(false),
-  () => setTerminalTakeover(true),
+  () => {
+    if ($terminalAvailable.get()) {
+      setTerminalTakeover(true)
+    }
+  },
   $terminalCollapsedRail
 )
 // The redesign's tool panel belongs to the chat on screen: off a chat it is out of sight (still
@@ -707,8 +721,8 @@ bindChatToolRouteCollapse()
 // Without the statusbar, the rail is the only way to switch profiles or gateways.
 $profiles.subscribe(profiles => setModeContext({ profileCount: profiles.length }))
 $connectionsRegistry.subscribe(registry => setModeContext({ connectionCount: registry?.connections.length ?? 0 }))
-// ⌘K door onto the same pane the keybind and statusbar pill flip.
-registry.register(terminalPaletteToggle)
+// ⌘K door onto the same pane the keybind and statusbar pill flip; both come and go with "Show terminal".
+bindTerminalAvailability(portal => toolPanes(portal).find(isTerminalPane)!, $portalShell)
 
 // Logs are ⌘K-ONLY chrome: the pane contribution EXISTS only while $logsOpen
 // is on. Off (the default) keeps logs out of the registry and the tree

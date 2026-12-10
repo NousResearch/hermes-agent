@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { $terminalAvailable } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
@@ -263,6 +264,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
   const filesOpen = useStore($paneVisible('files'))
   const reviewOpen = useStore($paneVisible('review'))
   const terminalOpen = useStore($paneVisible('terminal'))
+  const terminalAvailable = useStore($terminalAvailable)
   const previewTabs = useStore($visiblePreviewTabs)
   const activeTabId = useStore($rightRailActiveTabId)
   const browserTab = browserTabFor(previewTabs, activeTabId)
@@ -303,13 +305,18 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
       // you have is its tab's job); else it brings the Browser back.
       onSelect: () => showBrowserInPanel(panelHasBrowser)
     },
-    {
-      icon: 'terminal',
-      id: 'terminal',
-      label: t.sidebar.terminal,
-      open: terminalOpen,
-      onSelect: () => openOrFocus('terminal', terminalOpen, () => toggleTerminalPane())
-    },
+    // "Show terminal" off: no door back to a pane that does not exist.
+    ...(terminalAvailable
+      ? [
+          {
+            icon: 'terminal',
+            id: 'terminal',
+            label: t.sidebar.terminal,
+            open: terminalOpen,
+            onSelect: () => openOrFocus('terminal', terminalOpen, () => toggleTerminalPane())
+          }
+        ]
+      : []),
     {
       icon: 'git-compare',
       id: 'review',

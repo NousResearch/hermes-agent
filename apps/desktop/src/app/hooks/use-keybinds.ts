@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
-import { setTerminalTakeover } from '@/app/right-sidebar/store'
+import { isTerminalAvailable, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
@@ -52,7 +52,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
+import { $showsStatusbarChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -428,7 +428,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        ? $showsStatusbarChrome.get() && togglePortalStatusBarOpen()
         : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
@@ -440,6 +440,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // Create first so the pane's open-effect ensure sees a non-empty set and
     // doesn't also spawn one — net effect is exactly one fresh terminal.
     'view.newTerminal': () => {
+      if (!isTerminalAvailable()) {
+        return
+      }
+
       createTerminal()
       setTerminalTakeover(true)
     },

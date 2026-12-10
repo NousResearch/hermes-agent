@@ -7,6 +7,7 @@ import { $apiRequestScope } from '@/api/client'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
+import { $terminalAvailable } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
@@ -237,6 +238,7 @@ export function useStatusbarItems({
   // the takeover store alone stays true behind a stacked sibling tab or a
   // minimized zone, which lit the button for a pane the user couldn't see.
   const terminalShowing = useStore($paneVisible('terminal'))
+  const terminalAvailable = useStore($terminalAvailable)
   const sessionsShowing = useStore($paneVisible('sessions'))
   const profileRailVisible = useStore($profileRailVisible)
   const simplifiedAgents = usePortalShell()
@@ -839,7 +841,7 @@ export function useStatusbarItems({
       {
         actionId: 'view.showTerminal',
         className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
-        hidden: !chatOpen,
+        hidden: !chatOpen || !terminalAvailable,
         icon: <Terminal className="size-3.5" />,
         id: 'terminal',
         onSelect: () => toggleTerminalPane(),
@@ -872,6 +874,7 @@ export function useStatusbarItems({
       promptCacheItem,
       systemResourcesItem,
       t.modelPicker,
+      terminalAvailable,
       terminalShowing,
       tokensPerSecond,
       turnStartedAt

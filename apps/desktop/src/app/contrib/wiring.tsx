@@ -41,7 +41,7 @@ import { requestVoiceConversationStart } from '@/store/composer'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
 import { reconnectGateway } from '@/store/gateway-reconnect'
-import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
+import { $interfaceMode, $showsStatusbarChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
@@ -241,10 +241,10 @@ function PortalStatusBarSource(props: {
   chatOpen: boolean
   commandCenterOpen: boolean
 }) {
-  const advanced = useStore($showsAdvancedChrome)
+  const shown = useStore($showsStatusbarChrome)
   const open = useStore($portalStatusBarOpen)
 
-  return <PortalStatusBar>{advanced && open && <StatusbarSurface {...props} chatStatus />}</PortalStatusBar>
+  return <PortalStatusBar>{shown && open && <StatusbarSurface {...props} chatStatus />}</PortalStatusBar>
 }
 
 function useStatusbarSurfaces(

@@ -1,11 +1,12 @@
 import { useStore } from '@nanostores/react'
 import { createContext, useContext } from 'react'
 
+import { $terminalEnabled, setTerminalEnabled } from '@/app/right-sidebar/store'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
-import { $interfaceMode, INTERFACE_MODES, selectInterfaceMode } from '@/store/interface-mode'
+import { $interfaceMode, $simpleStatusbar, INTERFACE_MODES, selectInterfaceMode, setSimpleStatusbar } from '@/store/interface-mode'
 import { $portalPreferred, PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from './primitives'
@@ -46,6 +47,8 @@ export function RedesignedInterfaceToggle() {
 export function InterfaceModeSettings({ includeShellToggle = true }: { includeShellToggle?: boolean } = {}) {
   const { t } = useI18n()
   const mode = useStore($interfaceMode)
+  const simpleStatusbar = useStore($simpleStatusbar)
+  const terminalEnabled = useStore($terminalEnabled)
   const ids = SETTING_IDS.appearance
 
   return (
@@ -65,6 +68,20 @@ export function InterfaceModeSettings({ includeShellToggle = true }: { includeSh
         description={t.interfaceMode.hint}
         id={settingElementId(ids.interfaceMode)}
         title={t.interfaceMode.title}
+      />
+      <ToggleRow
+        checked={simpleStatusbar}
+        description={t.interfaceMode.statusbarInSimple.description}
+        id={settingElementId(ids.statusbarInSimple)}
+        label={t.interfaceMode.statusbarInSimple.title}
+        onChange={setSimpleStatusbar}
+      />
+      <ToggleRow
+        checked={terminalEnabled}
+        description={t.interfaceMode.showTerminal.description}
+        id={settingElementId(ids.showTerminal)}
+        label={t.interfaceMode.showTerminal.title}
+        onChange={setTerminalEnabled}
       />
     </>
   )

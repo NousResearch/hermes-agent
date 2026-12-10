@@ -1,5 +1,6 @@
 import { paletteToggle } from '@/app/command-palette/contrib'
 import { hideDeveloperToolPanel, prepareDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
+import { isTerminalAvailable } from '@/app/right-sidebar/store'
 import { isPaneVisible, restoreTreePane, togglePaneVisible } from '@/components/pane-shell/tree/store'
 import { Terminal } from '@/lib/icons'
 import { isFocusWithin } from '@/lib/keybinds/combo'
@@ -52,6 +53,11 @@ function scheduleFocusAttempt(attempts: number): void {
  * focus; the hide direction does not.
  */
 export function toggleTerminalPane(): void {
+  // "Show terminal" off: there is no pane to reveal, and every door (keybind, ⌘K, pill) lands here.
+  if (!isTerminalAvailable()) {
+    return
+  }
+
   const revealed = !isPaneVisible('terminal')
 
   if (revealed) {

@@ -4045,6 +4045,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       currentlySimple: string
       currentlyAdvanced: string
     }
+    statusbarInSimple: { title: string; description: string }
+    showTerminal: { title: string; description: string }
   }
 
   zones: {

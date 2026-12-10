@@ -165,9 +165,9 @@ export function LayoutPicker() {
   const [name, setName] = useState('')
   const [saving, setSaving] = useState(false)
 
-  // Simple is always the Basic arrangement — its shelf is the two sidebar
-  // sides (layout-presets.ts) and nothing to arrange or save. The decks and
-  // saved layouts are Advanced.
+  // Simple's shelf is the Basic arrangement on either side plus Side panel
+  // (layout-presets.ts), and nothing to arrange or save. The decks and saved
+  // layouts are Advanced.
   const shown = shownInMode(mode)
   const arranges = shown({ tier: 'advanced' })
   const layouts = presets.filter(p => isLayoutNode(p.data) && shown({ tier: layoutPresetTier(p.id) }))

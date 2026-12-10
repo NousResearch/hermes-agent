@@ -547,10 +547,10 @@ COPY --chmod=0755 docker/entrypoint-dispatch.sh /opt/hermes/docker/entrypoint-di
 # PID 1, of every with-contenv script and of root `docker exec`, so a
 # directory on the hermes-writable /opt/data volume would let the
 # hermes user choose what those root contexts run. The hermes user's
-# own ~/.local/bin (profile wrappers, pip --user, uv tool) is appended,
-# after the system dirs, only for processes already running as hermes:
-# login shells (profile.d below), the dropped CMD, the dashboard and the
-# supervised gateways.
+# own ~/.local/bin (profile wrappers, pip --user, uv tool) is put back
+# right after the venv bin, where this PATH used to list it, only for
+# processes already running as hermes: login shells (profile.d below),
+# the dropped CMD, the dashboard and the supervised gateways.
 ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:${PATH}"
 # Login shells re-read /etc/profile, which resets PATH; this re-adds the dirs above.
 COPY --chmod=0644 docker/profile-hermes-path.sh /etc/profile.d/hermes.sh

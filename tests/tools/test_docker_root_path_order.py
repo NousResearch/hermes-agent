@@ -4,8 +4,8 @@ PID 1, the cont-init scripts, the static s6 services, the main wrapper and root 
 all start as root, while ``/opt/data`` (and its ``.local/bin``) belongs to the unprivileged
 hermes user. So: the image ``PATH`` lists only root-owned directories; every root script names
 an absolute interpreter, pins its own ``PATH`` and calls the drop tools by absolute path; and the
-hermes user's ``~/.local/bin`` is handed, after the system dirs, only to commands that already
-run as hermes.
+hermes user's ``~/.local/bin`` is handed, right after the venv bin as the image ``PATH`` used to list it,
+only to commands that already run as hermes.
 
 The behavioral cases run each script with a directory of planted commands first on the
 inherited ``PATH`` and assert that none of them run.
@@ -34,6 +34,9 @@ from tests.tools.docker_root_script_harness import (
 ROOT = Path(__file__).resolve().parents[2]
 DOCKER = ROOT / "docker"
 SYSTEM_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+VENV_BIN = "/opt/hermes/.venv/bin"
+# A hermes subcommand name no host binary shares (ppp ships a `chat` in /usr/bin).
+SUBCOMMAND = "x-hermes-subcommand"
 
 # Every name a root-context script runs, or that with-contenv / the drop could resolve.
 PLANTED = (
@@ -103,6 +106,8 @@ class _Harness:
         write_fake_id(self.fake)
         self.home = tmp_path / "home"
         self.home.mkdir()
+        # The image PATH shape (hermes dirs first) behind a planted dir standing in for a volume dir.
+        self.inherited = f"{self.planted}:/opt/hermes/bin:/opt/hermes/.venv/bin:{self.fake}:/usr/bin:/bin"
 
     def run(self, script: Path, *args: str, rewrite: dict[str, str] | None = None,
             env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -113,7 +118,7 @@ class _Harness:
         copy = self.tmp / f"{script.parent.name}-{script.name}"
         copy.write_text(text, encoding="utf-8")
         base = {
-            "PATH": f"{self.planted}:{self.fake}:/usr/bin:/bin",
+            "PATH": self.inherited,
             "HOME": str(self.home),
             "HERMES_HOME": str(self.home),
             "XDG_RUNTIME_DIR": str(self.tmp / "xdg"),
@@ -134,12 +139,18 @@ class _Harness:
         return out
 
 
+def _hermes_path(inherited: str) -> str:
+    """``inherited`` with ~/.local/bin back where the image PATH used to list it: right after the
+    venv bin, or first when the venv bin is absent."""
+    entries = inherited.split(":")
+    at = entries.index(VENV_BIN) + 1 if VENV_BIN in entries else 0
+    return ":".join([*entries[:at], HERMES_LOCAL_BIN, *entries[at:]])
+
+
 def _assert_hermes_path(child_path: str | None, inherited: str) -> None:
-    """The dropped child gets the inherited PATH, with ~/.local/bin appended after it."""
+    """The dropped child gets the inherited PATH with ~/.local/bin right after the venv bin."""
     assert child_path is not None, "the dropped child got no PATH of its own"
-    entries = child_path.split(":")
-    assert entries[-1] == HERMES_LOCAL_BIN, child_path
-    assert ":".join(entries[:-1]) == inherited, child_path
+    assert child_path == _hermes_path(inherited), child_path
 
 
 def _supervise_tree(tmp_path: Path) -> Path:
@@ -171,7 +182,7 @@ def _cases(tmp_path: Path) -> dict[str, tuple]:
                                  "hermes"),
         "main-wrapper-executable": (DOCKER / "main-wrapper.sh", ("sleep", "1"), {},
                                     {"\ncd /opt/data\n": f"\ncd {home}\n"}, "sleep"),
-        "main-wrapper-subcommand": (DOCKER / "main-wrapper.sh", ("chat", "-q", "hi"), {},
+        "main-wrapper-subcommand": (DOCKER / "main-wrapper.sh", (SUBCOMMAND, "-q", "hi"), {},
                                     {"\ncd /opt/data\n": f"\ncd {home}\n"}, "hermes"),
     }
 
@@ -201,7 +212,7 @@ def test_root_script_never_runs_a_command_from_the_inherited_path(tmp_path: Path
         # The no-op main service sleeps, as hermes, by absolute path.
         assert child[0].startswith("/") and child[1:] == ["infinity"], child
         return
-    _assert_hermes_path(child_path, f"{h.planted}:{h.fake}:/usr/bin:/bin")
+    _assert_hermes_path(child_path, h.inherited)
 
 
 @pytest.mark.platforms("linux")
@@ -217,7 +228,7 @@ def test_stage2_hook_never_runs_a_command_from_the_inherited_path(tmp_path: Path
     drops = h.drops()
     assert drops, "stage2 ran nothing as hermes"
     for child_path, _child in drops:
-        _assert_hermes_path(child_path, f"{h.planted}:{h.fake}:/usr/bin:/bin")
+        _assert_hermes_path(child_path, h.inherited)
 
 
 @pytest.mark.platforms("posix")
@@ -231,7 +242,7 @@ def test_exec_shim_decides_and_drops_without_the_inherited_path(tmp_path: Path, 
 
     assert h.planted_runs() == [], f"the shim ran planted commands: {h.planted_runs()}\n{proc.stderr}"
     assert proc.returncode == 0, proc.stderr
-    inherited = f"{h.planted}:{h.fake}:/usr/bin:/bin"
+    inherited = h.inherited
     if uid == "0":
         (child_path, child), = h.drops()
         assert child == [str(real), "--version"]
@@ -246,7 +257,7 @@ TRICKY_ARGS = ("", "a b", "it's", "$HOME", "*", "--flag=x y", " lead", "tab\ther
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("first", ["chat", "sleep"])
+@pytest.mark.parametrize("first", [SUBCOMMAND, "sleep"])
 def test_main_wrapper_hands_the_dropped_child_its_argv_unchanged(tmp_path: Path, first: str) -> None:
     h = _Harness(tmp_path)
     (h.home / "glob-bait").write_text("", encoding="utf-8")
@@ -257,9 +268,9 @@ def test_main_wrapper_hands_the_dropped_child_its_argv_unchanged(tmp_path: Path,
     assert proc.returncode == 0, proc.stderr
     (child_path, child), = h.drops()
     # A subcommand runs through hermes; an executable on the PATH runs directly.
-    expected = ["hermes", first, *TRICKY_ARGS] if first == "chat" else [first, *TRICKY_ARGS]
+    expected = ["hermes", first, *TRICKY_ARGS] if first == SUBCOMMAND else [first, *TRICKY_ARGS]
     assert child == expected
-    _assert_hermes_path(child_path, f"{h.planted}:{h.fake}:/usr/bin:/bin")
+    _assert_hermes_path(child_path, h.inherited)
 
 
 @pytest.mark.platforms("posix")
@@ -305,16 +316,17 @@ def test_login_profile_keeps_the_hermes_local_bin_away_from_root(tmp_path: Path)
 
 
 @pytest.mark.platforms("posix")
-def test_login_profile_appends_the_hermes_local_bin_for_hermes(tmp_path: Path) -> None:
+def test_login_profile_puts_the_hermes_local_bin_after_the_venv_bin_for_hermes(tmp_path: Path) -> None:
     entries = _login_path(tmp_path, "10000")
-    assert entries[:2] == ["/opt/hermes/bin", "/opt/hermes/.venv/bin"], entries
-    assert entries[-1] == HERMES_LOCAL_BIN and entries.count(HERMES_LOCAL_BIN) == 1, entries
+    assert entries[:3] == ["/opt/hermes/bin", VENV_BIN, HERMES_LOCAL_BIN], entries
+    assert entries.count(HERMES_LOCAL_BIN) == 1, entries
 
 
 @pytest.mark.platforms("posix")
-def test_supervised_gateway_gets_the_hermes_local_bin_after_the_image_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("image_dirs", ["/opt/hermes/bin:/opt/hermes/.venv/bin:", ""])
+def test_supervised_gateway_gets_the_hermes_local_bin_after_the_venv_bin(tmp_path: Path, image_dirs: str) -> None:
     """with-contenv restores the image PATH (no data-volume dir); the gateway, which runs as
-    hermes, still finds ~/.local/bin tools, after the system dirs."""
+    hermes, finds ~/.local/bin tools ahead of the system dirs, as before."""
     from hermes_cli.service_manager import S6ServiceManager
 
     image_bin = tmp_path / "image-bin"
@@ -324,12 +336,24 @@ def test_supervised_gateway_gets_the_hermes_local_bin_after_the_image_path(tmp_p
     lines = S6ServiceManager._render_run_script("default", {}).splitlines()
     setup = [line for line in lines[: next(i for i, line in enumerate(lines) if "gateway run" in line)]
              if line != "cd /opt/data"]
-    image_path = f"{image_bin}:{SYSTEM_PATH}"
+    image_path = f"{image_dirs}{image_bin}:{SYSTEM_PATH}"
 
     proc = subprocess.run([_sh(), "-c", "\n".join([*setup, 'printf "%s" "$PATH"'])], capture_output=True,
                           text=True, timeout=30, check=False, cwd=home,
                           env={"PATH": image_path, "FAKE_UID": "10000", "HOME": str(home)})
 
     assert proc.returncode == 0, proc.stderr
-    seen = proc.stdout.split(":")
-    assert seen[-1] == HERMES_LOCAL_BIN and ":".join(seen[:-1]) == image_path, seen
+    assert proc.stdout == _hermes_path(image_path), proc.stdout
+
+
+@pytest.mark.platforms("posix")
+def test_main_wrapper_puts_the_hermes_local_bin_first_without_a_venv_bin(tmp_path: Path) -> None:
+    h = _Harness(tmp_path)
+    inherited = f"{h.planted}:{h.fake}:/usr/bin:/bin"
+
+    proc = h.run(DOCKER / "main-wrapper.sh", rewrite={"\ncd /opt/data\n": f"\ncd {h.home}\n"},
+                 env={"PATH": inherited})
+
+    assert proc.returncode == 0, proc.stderr
+    (child_path, _child), = h.drops()
+    assert child_path == f"{HERMES_LOCAL_BIN}:{inherited}", child_path

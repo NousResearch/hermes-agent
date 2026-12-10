@@ -19,13 +19,17 @@ set -eu
 
 # This hook runs as root: resolve its own commands from system directories
 # only, never from the inherited PATH. Commands run as hermes get the inherited
-# PATH back (with the hermes user's ~/.local/bin appended after it) and resolve
+# PATH back, with the hermes user's ~/.local/bin right after the venv bin, and resolve
 # their command name after the drop.
-hermes_path="${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}"
-case ":$hermes_path:" in
+hermes_path=":${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}:"
+case "$hermes_path" in
     *:/opt/data/.local/bin:*) ;;
-    *) hermes_path="$hermes_path:/opt/data/.local/bin" ;;
+    *:/opt/hermes/.venv/bin:*)
+        hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}:/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;
+    *) hermes_path=":/opt/data/.local/bin$hermes_path" ;;
 esac
+hermes_path="${hermes_path#:}"
+hermes_path="${hermes_path%:}"
 PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 

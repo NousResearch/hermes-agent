@@ -40,7 +40,8 @@ def test_root_login_shell_lists_no_data_volume_dir(built_image: str) -> None:
     assert not [e for e in entries if e.startswith("/opt/data")], entries
 
 
-def test_hermes_login_shell_appends_its_local_bin_after_system_dirs(built_image: str) -> None:
+def test_hermes_login_shell_lists_its_local_bin_after_the_venv_bin(built_image: str) -> None:
     entries = _login_path(built_image, "hermes")
     assert entries.count("/opt/data/.local/bin") == 1, entries
-    assert entries.index("/opt/data/.local/bin") > entries.index("/usr/bin"), entries
+    assert entries.index("/opt/data/.local/bin") == entries.index("/opt/hermes/.venv/bin") + 1, entries
+    assert entries.index("/opt/data/.local/bin") < entries.index("/usr/bin"), entries

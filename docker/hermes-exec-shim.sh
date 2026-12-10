@@ -50,14 +50,18 @@ if [ ! -x "$REAL" ]; then
 fi
 
 # PATH for the hermes CLI: the caller's PATH plus the hermes user's
-# ~/.local/bin (profile aliases, pip --user, uv tool), appended after it. That
+# ~/.local/bin (profile aliases, pip --user, uv tool) after the venv bin. That
 # directory is on the hermes-writable volume, so it is never handed to a
 # process that keeps root.
-hermes_path="${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}"
-case ":$hermes_path:" in
+hermes_path=":${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}:"
+case "$hermes_path" in
     *:/opt/data/.local/bin:*) ;;
-    *) hermes_path="$hermes_path:/opt/data/.local/bin" ;;
+    *:/opt/hermes/.venv/bin:*)
+        hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}:/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;
+    *) hermes_path=":/opt/data/.local/bin$hermes_path" ;;
 esac
+hermes_path="${hermes_path#:}"
+hermes_path="${hermes_path%:}"
 
 # Already non-root? Just exec the real binary. This is the hot path for
 # supervised processes (uid 10000) and for `docker exec --user hermes`.

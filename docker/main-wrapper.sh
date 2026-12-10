@@ -29,13 +29,17 @@ fi
 unset HERMES_MAIN_WRAPPER_ENV_READY
 
 # This wrapper starts as root: resolve its own commands from system directories
-# only. The CMD gets the inherited PATH (plus the hermes user's ~/.local/bin,
-# appended) and resolves its command name after the drop.
-hermes_path="${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}"
-case ":$hermes_path:" in
+# only. The CMD gets the inherited PATH with the hermes user's ~/.local/bin
+# back after the venv bin and resolves its command name after the drop.
+hermes_path=":${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}:"
+case "$hermes_path" in
     *:/opt/data/.local/bin:*) ;;
-    *) hermes_path="$hermes_path:/opt/data/.local/bin" ;;
+    *:/opt/hermes/.venv/bin:*)
+        hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}:/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;
+    *) hermes_path=":/opt/data/.local/bin$hermes_path" ;;
 esac
+hermes_path="${hermes_path#:}"
+hermes_path="${hermes_path%:}"
 PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 

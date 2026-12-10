@@ -516,8 +516,14 @@ class S6ServiceManager:
             "export HOME=/opt/data",
             "cd /opt/data",
             # with-contenv restores the image PATH (root-owned dirs only); the gateway also gets the
-            # hermes user's ~/.local/bin, appended after the system dirs.
-            'case ":$PATH:" in *:/opt/data/.local/bin:*) ;; *) PATH="$PATH:/opt/data/.local/bin" ;; esac',
+            # hermes user's ~/.local/bin, right after the venv bin as the image PATH used to list it.
+            'hermes_path=":$PATH:"',
+            'case "$hermes_path" in *:/opt/data/.local/bin:*) ;;'
+            ' *:/opt/hermes/.venv/bin:*) hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}'
+            ':/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;'
+            ' *) hermes_path=":/opt/data/.local/bin$hermes_path" ;; esac',
+            'hermes_path="${hermes_path#:}"',
+            'PATH="${hermes_path%:}"',
             "export PATH",
         ]
         for k, v in sorted(extra_env.items()):

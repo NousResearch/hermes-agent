@@ -195,6 +195,8 @@ export interface GatewayGroupRoom {
   room: CanonicalRoom
   /** Milliseconds; the room's last change, its recency in the roster. */
   updatedAt: number
+  /** The connection's label, set only on a room that lives off the window's active connection. */
+  sourceLabel?: string
 }
 
 /** Bind the room the user clicked, then hand back the key to open. Binding
@@ -204,7 +206,7 @@ export function bindGatewayGroupRoom({ binding, room }: GatewayGroupRoom): strin
   return registerCanonicalGroup(binding, room)
 }
 
-/** The active source's rooms. A backend that predates gateway Group Chats has none. */
+/** One route's rooms. A backend that predates gateway Group Chats has none. */
 async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
   let rooms: CanonicalRoom[]
 
@@ -236,12 +238,97 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute): Promise<Gatewa
 }
 
 const ROOMS_KEY = [ID, 'gateway-group-rooms']
+// Rooms on the other routes move rarely and each read dials a secondary socket: poll them slower.
+const OTHER_ROUTES_POLL_MS = 30_000
+// One unreachable gateway must not hold back every other gateway's rooms.
+const OTHER_ROUTE_DEADLINE_MS = 8_000
+// The last good list per other route: a failed or slow read keeps it, as the active source's does.
+const otherRouteRooms = new Map<string, GatewayGroupRoom[]>()
+
+interface OtherGatewayRoute extends CanonicalGroupRoute {
+  label: string
+}
+
+/** Every other (connection, profile) this desktop holds a route to, labelled. A room lives on one
+ *  gateway under one profile, so a window on another connection lists it only by asking there. */
+async function otherGatewayGroupRoutes(active: CanonicalGroupRoute): Promise<OtherGatewayRoute[]> {
+  if (typeof host.profileRoutes !== 'function') {return []}
+  const raw: unknown = await host.profileRoutes()
+  const labels = new Map<string, string>()
+
+  if (typeof host.connections === 'function') {
+    try {
+      const rows: unknown = await host.connections()
+      const list = Array.isArray(rows) ? rows : (rows as { connections?: unknown[] } | null)?.connections
+
+      for (const row of Array.isArray(list) ? list as { id?: unknown; label?: unknown }[] : []) {
+        const label = String(row?.label || '').trim()
+
+        if (row?.id && label) {labels.set(String(row.id), label)}
+      }
+    } catch {
+      // No registry labels on this shell: rooms are named by connection id.
+    }
+  }
+
+  const routes = new Map<string, OtherGatewayRoute>()
+
+  for (const route of Array.isArray(raw) ? raw as { connectionId?: unknown; profile?: unknown; targetProfile?: unknown }[] : []) {
+    const connectionId = String(route?.connectionId || '').trim()
+    const profile = String(route?.targetProfile || route?.profile || '').trim()
+
+    if (!connectionId || !profile || (connectionId === active.connectionId && profile === active.profile)) {continue}
+    routes.set(canonicalGroupKey({ connectionId, profile }, ''), { connectionId, profile, label: labels.get(connectionId) || connectionId })
+  }
+
+  return [...routes.values()]
+}
+
+/** The rooms on every other route. A route that fails or misses its deadline keeps its last good
+ *  list; one this desktop no longer holds a route to drops out. */
+async function listOtherGatewayGroupRooms(active: CanonicalGroupRoute): Promise<GatewayGroupRoom[]> {
+  const routes = await otherGatewayGroupRoutes(active)
+
+  const reads = await Promise.allSettled(routes.map(route => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    return Promise.race([
+      listGatewayGroupRooms({ connectionId: route.connectionId, profile: route.profile }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('group list deadline')), OTHER_ROUTE_DEADLINE_MS) })
+    ]).finally(() => clearTimeout(timer))
+  }))
+
+  const live = new Set<string>()
+  const rooms: GatewayGroupRoom[] = []
+
+  routes.forEach((route, index) => {
+    const key = canonicalGroupKey(route, '')
+    const read = reads[index]
+    live.add(key)
+
+    if (read.status === 'fulfilled') {
+      otherRouteRooms.set(key, read.value.map(room => ({ ...room, sourceLabel: route.connectionId === active.connectionId ? undefined : route.label })))
+    }
+
+    rooms.push(...(otherRouteRooms.get(key) ?? []))
+  })
+
+  for (const key of [...otherRouteRooms.keys()]) {
+    if (!live.has(key)) {otherRouteRooms.delete(key)}
+  }
+
+  return rooms
+}
 
 /** Gateway Group Chats for the Bots roster, kept current without a refresh
  *  button: re-read on a poll, on every socket/source change and after a
  *  create or disband here. A failed read keeps the last good list (the roster
  *  shows rooms, never a transport error); a window whose connection has no
- *  registry id cannot bind a room to an authority, so it lists none. */
+ *  registry id cannot bind a room to an authority, so it lists none.
+ *
+ *  The list spans every route this desktop holds, not only the window's active
+ *  source: each row carries its own (connection, profile) binding, so a room
+ *  hosted on another gateway opens on that gateway whichever one is active. */
 export function useGatewayGroupRooms(): GatewayGroupRoom[] {
   const connectionId = useValue(host.state.connectionId)
   const profile = useValue(host.state.profile)
@@ -259,15 +346,38 @@ export function useGatewayGroupRooms(): GatewayGroupRoom[] {
     staleTime: 0
   })
 
+  // Not gated on the active socket: another gateway's rooms stay listed while this one reconnects.
+  const { data: elsewhere, refetch: refetchElsewhere } = useQuery({
+    queryKey: [...ROOMS_KEY, 'other-routes', connectionId, profile],
+    enabled: Boolean(connectionId && profile),
+    queryFn: () => listOtherGatewayGroupRooms({ connectionId: connectionId!, profile }),
+    refetchInterval: OTHER_ROUTES_POLL_MS,
+    retry: false,
+    staleTime: 0
+  })
+
   // A create or disband here re-reads now; a failed re-read keeps the last good list.
   useEffect(() => {
-    if (revision && host.state.gateway.get() === 'open') {void refetch()}
-  }, [revision, refetch])
+    if (!revision) {return}
 
-  return useMemo(
-    () => (connectionId ? (data ?? []).filter(room => !disbanded.has(room.key)) : []),
-    [connectionId, data, disbanded]
-  )
+    if (host.state.gateway.get() === 'open') {void refetch()}
+    void refetchElsewhere()
+  }, [revision, refetch, refetchElsewhere])
+
+  return useMemo(() => {
+    if (!connectionId) {return []}
+    // One gateway can answer for the same room under two of its profiles: list it once, the active route first.
+    const seen = new Set<string>()
+
+    return [...(data ?? []), ...(elsewhere ?? [])].filter(room => {
+      const identity = `${room.binding.connectionId}\n${room.binding.roomId}`
+
+      if (disbanded.has(room.key) || seen.has(identity)) {return false}
+      seen.add(identity)
+
+      return true
+    })
+  }, [connectionId, data, disbanded, elsewhere])
 }
 
 /** Disband on the room's own gateway, then retire it everywhere this window shows it.

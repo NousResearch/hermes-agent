@@ -727,3 +727,34 @@ def test_brief_install_prints_the_pin_and_outcome_and_a_restart_hint_only_for_a_
     assert not any(isinstance(p, Panel) for p in printed)
     assert "maintained by" not in text and "Cloning" not in text
     assert ("Restart the gateway" in text) is bool(gateway_pid)
+
+
+@pytest.mark.parametrize("via", ["url-install", "catalog-update", "url-update"])
+def test_example_files_are_not_copied_through_symlinks_the_repo_ships(world, tmp_path, via):
+    """``.example`` materialisation stays inside the plugin dir: a repo symlink as the example (reading a
+    file outside) or as its destination (dangling to a path outside) is skipped, before any enable. A fresh
+    install already refuses a dangling link as unreadable, so the destination case is driven by updates."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-update":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    elif via == "url-update":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    (repo / "linked.yaml.example").symlink_to(outside / "kept.txt")
+    (repo / "config.yaml.example").write_text("endpoint: default\n")
+    if via != "url-install":
+        (repo / "marker.example").write_text("marker\n")
+        (repo / "marker").symlink_to(outside / "created.txt")
+    world["state"]["pin"] = _commit(repo, "example files")
+    if via == "url-install":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+        assert (target / "marker").is_symlink()
+
+    assert sorted(p.name for p in outside.iterdir()) == ["kept.txt"]
+    assert not (target / "linked.yaml").exists()
+    assert (target / "config.yaml").read_text() == "endpoint: default\n"
+    assert pc._get_enabled_set() == set()

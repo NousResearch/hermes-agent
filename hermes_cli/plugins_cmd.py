@@ -428,10 +428,15 @@ def _looks_like_plugin_dir(target: Path) -> bool:
 
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
-    never overwriting an existing file so reinstall keeps user config."""
+    never overwriting an existing file so reinstall keeps user config. A symlinked example or
+    destination is skipped: copying through it would read or write outside the plugin directory."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
+        if example_file.is_symlink() or real_path.is_symlink():
+            console.print(f"[yellow]Warning:[/yellow] Skipped {example_file.name}: "
+                          f"{real_name} or its example is a symlink")
+            continue
         if real_path.exists():
             continue
         try:

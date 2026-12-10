@@ -84,12 +84,12 @@ def layout(tmp_path, monkeypatch):
 
 @pytest.fixture
 def make_env(docker, layout):
-    def build(*, volumes=None, shared_key="team"):
+    def build(*, volumes=None, shared_key="team", extra_args=None):
         docker.calls.clear()
         return docker_env.DockerEnvironment(
             image="python:3.11", cwd="/workspace", task_id="reuse-check", volumes=volumes or [],
             host_cwd=layout["project"], auto_mount_cwd=True, persist_across_processes=True,
-            shared_container_key=shared_key)
+            shared_container_key=shared_key, extra_args=extra_args or [])
 
     return build
 
@@ -145,12 +145,27 @@ def test_a_fingerprint_match_is_still_inspected(docker, make_env, layout, path):
 
 
 @PATHS
-@pytest.mark.parametrize("output", [None, "", "not json", '{"Type": "bind"}', "[1]"])
+@pytest.mark.parametrize("output", [
+    None, "", "not json", '{"Type": "bind"}', "[1]", "[{}]",
+    '[{"Type": "bind", "Source": "/x"}]', '[{"Destination": "/workspace", "Source": "/x"}]',
+    '[{"Type": "", "Destination": "/workspace", "Source": "/x"}]'])
 def test_a_candidate_whose_mounts_cannot_be_read_is_skipped(docker, make_env, layout, path, output):
     docker.containers = [("unreadable", "running", output)]
 
     assert _reuse(docker, make_env, path) == "fresh-container"
     assert not docker.ran("rm")
+
+
+@PATHS
+def test_complete_entries_of_other_mount_types_do_not_block_reuse(docker, make_env, layout, path):
+    """A named volume or tmpfs entry has no host source; with its type and destination present the
+    answer is readable and only the cwd bind is judged."""
+    docker.containers = [("good", "running", json.dumps([
+        {"Type": "volume", "Name": "cache", "Source": "/var/lib/docker/volumes/cache/_data", "Destination": "/cache"},
+        {"Type": "tmpfs", "Source": "", "Destination": "/scratch"},
+        {"Type": "bind", "Source": layout["project"], "Destination": "/workspace", "RW": True}]))]
+
+    assert _reuse(docker, make_env, path) == "good"
 
 
 @PATHS
@@ -192,6 +207,23 @@ def test_an_explicit_volume_only_covers_the_same_bind(docker, make_env, layout, 
     env = make_env(volumes=[volume.format(home=layout["home"])])
 
     assert (env._container_id == "old") is reused
+
+
+@pytest.mark.parametrize("extra,reused", [
+    (["-v", "{home}:/workspace"], True),
+    (["--volume", "{home}:/workspace"], False),
+    (["--volume={home}:/workspace"], False),
+    (["--mount", "type=bind,source={home},target=/workspace"], False),
+])
+def test_only_a_separate_v_pair_in_extra_args_counts_as_the_own_request(docker, make_env, layout, extra, reused):
+    """Documented limit: other spellings in docker_extra_args are not parsed, so reuse is skipped and
+    a fresh container starts (use docker_volumes for a bind reuse should accept)."""
+    docker.containers = [("owner", "running", [(layout["home"], "/workspace")])]
+
+    env = make_env(extra_args=[a.format(home=layout["home"]) for a in extra])
+
+    assert (env._container_id == "owner") is reused
+    assert not docker.ran("rm")
 
 
 @pytest.mark.parametrize("reported", [

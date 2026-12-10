@@ -119,7 +119,10 @@ def cwd_bind_refusal(mounts_json: str | None, targets, requested: dict[tuple[str
         mounts = json.loads(mounts_json or "")
     except ValueError:
         mounts = None
-    if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+    if not isinstance(mounts, list) or not all(
+            isinstance(m, dict) and all(isinstance(m.get(k), str) and m.get(k) for k in ("Type", "Destination"))
+            for m in mounts):
+        # An entry without its type or destination cannot be judged, so the whole answer is unreadable.
         return "its mounts could not be read"
     for mount in mounts:
         destination = str(mount.get("Destination") or "").rstrip("/")

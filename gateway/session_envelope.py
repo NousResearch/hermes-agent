@@ -351,6 +351,9 @@ def restore_native(payload, runner=None):
         event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))
     if 'automation' in envelope:
         event.internal = True
+        # A producer's text is never a gateway command. The row keeps no flag; admission already
+        # refused command-shaped text from producers that left it on.
+        event.allow_gateway_control = False
         if envelope['automation'].get('heartbeat'):
             event._heartbeat_session_id = envelope['automation']['heartbeat']
         event.metadata = {'gateway_session_key': envelope['route'],

@@ -1681,7 +1681,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ):
                 self._warn_if_fail_closed_default()
                 return False, False
-            role_authorized = bool(getattr(self, "_allowed_role_ids", set()))
+            role_authorized = self._role_grants(str(message.author.id), message.author, guild=msg_guild, is_dm=is_dm)
         raw_self_mention = self._self_is_explicitly_mentioned(message)
         if not isinstance(message.channel, discord.DMChannel) and (
             message.mentions or raw_self_mention
@@ -3903,27 +3903,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # "*" is the open-mode wildcard (mirrors other DISCORD_* lists; ``claw migrate`` emits it).
         if has_users and ("*" in allowed_users or user_id in allowed_users):
             return True
-        if not has_roles:
-            return False
-        # DM path: roles need explicit opt-in via ``discord.dm_role_auth_guild`` (else cross-guild leakage).
-        if is_dm or guild is None:
-            dm_guild_id = _read_dm_role_auth_guild()
-            if dm_guild_id is None:
-                return False
-            if self._client is None:
-                return False
-            dm_guild = self._client.get_guild(dm_guild_id)
-            if dm_guild is None:
-                return False
-            return self._guild_member_has_role(dm_guild, user_id, allowed_roles)
-        # Guild path: scoped to THIS guild. 1) Prefer the passed Member (correct guild by construction).
-        direct_roles = getattr(author, "roles", None) if author is not None else None
-        author_guild = getattr(author, "guild", None)
-        if direct_roles and (author_guild is None or author_guild.id == guild.id):
-            if any(getattr(r, "id", None) in allowed_roles for r in direct_roles):
-                return True
-        # 2) Fallback: resolve Member in this guild only — NEVER scan other mutual guilds.
-        return self._guild_member_has_role(guild, user_id, allowed_roles)
+        return self._role_grants(user_id, author, guild=guild, is_dm=is_dm)
 
     @staticmethod
     def _guild_member_has_role(guild, user_id: str, allowed_roles: set) -> bool:

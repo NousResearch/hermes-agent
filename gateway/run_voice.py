@@ -421,7 +421,7 @@ class GatewayVoiceMixin:
         if isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client else None
-            source.role_authorized = guild is not None and adapter._is_allowed_user(
+            source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
         if not self._is_user_authorized_for_source(source):
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)

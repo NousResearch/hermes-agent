@@ -1,0 +1,130 @@
+"""``role_authorized`` on a Discord event means a configured role admitted THIS actor.
+
+The gateway trusts the flag before it reads its live allowlist, so a user admitted only by
+``DISCORD_ALLOWED_USERS`` must not carry it: dropping that user from the list (an ``.env`` edit the
+adapter's start-up copy never sees) has to refuse their next message, slash command or voice turn.
+A member holding an allowed role, in the guild or through ``discord.dm_role_auth_guild``, keeps it.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+
+import gateway.run as gateway_run
+from gateway.config import Platform, PlatformConfig
+from gateway.session import SessionSource
+from plugins.platforms.discord.adapter import DiscordAdapter
+
+_ROLE, _GUILD, _CHANNEL, _BOT = 2, 222222, 700, 99
+_LISTED, _MEMBER = 4242, 5151  # in DISCORD_ALLOWED_USERS, no role / holds _ROLE, not listed
+
+
+@pytest.fixture
+def env(monkeypatch):
+    for var in ("DISCORD_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS",
+                "DISCORD_ALLOWED_CHANNELS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", str(_LISTED))
+    monkeypatch.setenv("DISCORD_ALLOWED_ROLES", str(_ROLE))
+    return monkeypatch
+
+
+def _dm_role_guild(monkeypatch, guild_id):
+    import hermes_cli.config as cfg
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: {"discord": {"dm_role_auth_guild": guild_id}})
+
+
+def _setup():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._allowed_user_ids, adapter._allowed_role_ids = {str(_LISTED)}, {_ROLE}
+    guild = SimpleNamespace(id=_GUILD, name="g")
+    members = {
+        _LISTED: SimpleNamespace(id=_LISTED, bot=False, roles=[], guild=guild, display_name="listed"),
+        _MEMBER: SimpleNamespace(id=_MEMBER, bot=False, roles=[SimpleNamespace(id=_ROLE)], guild=guild,
+                                 display_name="member"),
+    }
+    guild.get_member = members.get
+    adapter._client = SimpleNamespace(user=SimpleNamespace(id=_BOT, bot=True),
+                                      get_guild=lambda gid: guild if gid == _GUILD else None,
+                                      get_channel=lambda _id: None)
+    runner = object.__new__(gateway_run.GatewayRunner)
+    runner.adapters = {Platform.DISCORD: adapter}
+    return adapter, guild, members, runner
+
+
+def _admit(adapter, author, *, guild):
+    channel = (SimpleNamespace(id=_CHANNEL, parent_id=None) if guild is not None
+               else MagicMock(spec=discord.DMChannel))
+    message = SimpleNamespace(id=author.id, author=author, type=discord.MessageType.default, content="hi",
+                              mentions=[], webhook_id=None, channel=channel, guild=guild)
+    return adapter._discord_message_admission(message, claim=False)
+
+
+def _source(user_id, role_authorized, chat_type="group"):
+    return SessionSource(platform=Platform.DISCORD, chat_id=str(_CHANNEL), chat_type=chat_type,
+                         user_id=str(user_id), guild_id=str(_GUILD), role_authorized=role_authorized)
+
+
+def test_user_admitted_by_id_is_refused_once_dropped_from_the_live_allowlist(env):
+    adapter, guild, members, runner = _setup()
+    assert _admit(adapter, members[_LISTED], guild=guild) == (True, False)
+    source = _source(_LISTED, False)
+    assert runner._is_user_authorized(source) is True
+    env.setenv("DISCORD_ALLOWED_USERS", "777")  # out-of-process .env edit
+    assert runner._is_user_authorized(source) is False
+
+
+def test_role_member_keeps_the_grant(env):
+    adapter, guild, members, runner = _setup()
+    assert _admit(adapter, members[_MEMBER], guild=guild) == (True, True)
+    assert runner._is_user_authorized(_source(_MEMBER, True)) is True
+
+
+@pytest.mark.parametrize("dm_guild, expected", [(_GUILD, (True, True)), (None, (False, False))])
+def test_dm_role_grant_follows_dm_role_auth_guild(env, dm_guild, expected):
+    _dm_role_guild(env, dm_guild)
+    adapter, _guild, members, _runner = _setup()
+    assert _admit(adapter, members[_MEMBER], guild=None) == expected
+
+
+def test_dm_from_listed_user_carries_no_role_grant(env):
+    _dm_role_guild(env, _GUILD)
+    adapter, _guild, members, _runner = _setup()
+    assert _admit(adapter, members[_LISTED], guild=None) == (True, False)
+
+
+@pytest.mark.parametrize("user_id, expected", [(_LISTED, False), (_MEMBER, True)])
+def test_slash_command_grant_matches_the_message_path(env, user_id, expected):
+    adapter, guild, members, _runner = _setup()
+    interaction = SimpleNamespace(user=members[user_id], guild=guild, channel_id=_CHANNEL,
+                                  channel=SimpleNamespace(id=_CHANNEL, name="general"))
+    assert adapter._evaluate_slash_authorization(interaction)[0] is True
+    assert adapter._slash_role_grant(interaction) is expected
+
+
+@pytest.mark.parametrize("user_id, expected", [(_LISTED, False), (_MEMBER, True)])
+def test_slash_command_in_a_dm_grants_only_through_the_dm_role_guild(env, user_id, expected):
+    _dm_role_guild(env, _GUILD)
+    adapter, _guild, members, _runner = _setup()
+    interaction = SimpleNamespace(user=members[user_id], guild=None, channel_id=None,
+                                  channel=MagicMock(spec=discord.DMChannel))
+    assert adapter._evaluate_slash_authorization(interaction)[0] is True
+    assert adapter._slash_role_grant(interaction) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("speaker, dispatched", [(_LISTED, 0), (_MEMBER, 1)])
+async def test_voice_turn_after_the_speaker_is_dropped_from_the_allowlist(env, speaker, dispatched):
+    adapter, _guild, _members, runner = _setup()
+    adapter._voice_text_channels = {_GUILD: _CHANNEL}
+    adapter._voice_sources = {_GUILD: _source(_MEMBER, True).to_dict()}
+    adapter.handle_message = AsyncMock()
+    runner._voice_mode, runner._session_db, runner.session_store = {}, None, MagicMock()
+    env.setenv("DISCORD_ALLOWED_USERS", "777")  # out-of-process .env edit
+
+    await runner._handle_voice_channel_input(_GUILD, speaker, "status?", adapter=adapter)
+
+    assert adapter.handle_message.await_count == dispatched

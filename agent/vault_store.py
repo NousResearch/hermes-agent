@@ -766,6 +766,20 @@ class VaultStore:
         name = self._external_session_name(backend)
         return isinstance(epoch, int) and epoch >= 0 and self.external_session_epoch(name) == epoch
 
+    @contextmanager
+    def external_session_epoch_guard(self, backend: str, epoch: int):
+        """Hold the vault's cross-process lock while authorising one manager CLI call.
+
+        A revocation must serialize after a manager call that already owns this guard, or win before
+        the call starts. The latter yields ``False`` and the caller must discard its in-memory token
+        without spawning the CLI.
+        """
+        name = self._external_session_name(backend)
+        valid_epoch = isinstance(epoch, int) and epoch >= 0
+        with self._locked():
+            current = self._external_session_epoch(self._read_document(), name)
+            yield valid_epoch and current == epoch
+
     def store_external_session(self, backend: str, token: str, *, expected_epoch: int,
                                ttl_s: int, now: Optional[float] = None) -> bool:
         """Atomically persist a manager token only when its pre-unlock epoch is still current.

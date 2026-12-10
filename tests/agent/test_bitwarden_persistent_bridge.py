@@ -7,12 +7,49 @@ fill targets, even when Bitwarden stores them.
 from __future__ import annotations
 
 import json
+import multiprocessing
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from agent.vault_backends.bitwarden import BitwardenLoginBackend
+from agent.vault_backends.base import UnlockRequired
 from agent.vault_store import ExternalSession, VaultError, VaultStore
+
+
+def _restored_process_attempt(base: str, ready, proceed, result) -> None:
+    """Process A: restore, then attempt an actual backend call after process B revokes."""
+    from agent.vault_backends import bitwarden, unlock
+
+    store = VaultStore(Path(base))
+    backend = BitwardenLoginBackend()
+    backend._bw = lambda: Path("bw")
+    bitwarden.get_vault_store = lambda: store
+    unlock._tokens = unlock._token_store()
+
+    def _bw(args, **_kwargs):
+        if args[1] == "status":
+            return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        result.put("bw_invoked")
+        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+    bitwarden.run_cli = _bw
+    assert backend._restore_persisted_session()
+    session = store.load_external_session("bitwarden")
+    assert session is not None
+    ready.put(session.epoch)
+    proceed.get(timeout=10)
+    try:
+        backend._run("list", "items")
+    except UnlockRequired:
+        result.put("refused")
+
+
+def _revoke_process(base: str, result) -> None:
+    store = VaultStore(Path(base))
+    result.put(store.revoke_external_session("bitwarden"))
 
 
 def test_persisted_session_is_encrypted_expires_and_can_be_revoked(tmp_path):
@@ -55,6 +92,104 @@ def test_session_api_refuses_ttls_over_24_hours(tmp_path):
         store.store_external_session(
             "bitwarden", "token", expected_epoch=0, ttl_s=24 * 60 * 60 + 1, now=2_000_000_000.0
         )
+
+
+def test_real_second_process_revocation_fences_a_restored_session_before_bw(tmp_path):
+    store = VaultStore(tmp_path)
+    now = 2_000_000_000.0
+    epoch = store.external_session_epoch("bitwarden")
+    assert store.store_external_session("bitwarden", "token", expected_epoch=epoch, ttl_s=60, now=now)
+
+    ctx = multiprocessing.get_context("spawn")
+    ready, proceed, result, revoked = (ctx.Queue() for _ in range(4))
+    restored = ctx.Process(target=_restored_process_attempt, args=(str(tmp_path), ready, proceed, result))
+    restored.start()
+    assert ready.get(timeout=10) == epoch
+    locker = ctx.Process(target=_revoke_process, args=(str(tmp_path), revoked))
+    locker.start()
+    locker.join(10)
+    assert locker.exitcode == 0
+    assert revoked.get(timeout=2) is True
+    proceed.put(True)
+    restored.join(10)
+    assert restored.exitcode == 0
+    assert result.get(timeout=2) == "refused"
+
+
+def test_epoch_mismatch_drops_restored_memory_before_bw_invocation(monkeypatch):
+    from agent.vault_backends import bitwarden, unlock
+
+    @contextmanager
+    def _stale_guard(*_args):
+        yield False
+
+    class _Store:
+        def external_session_epoch_guard(self, *_args):
+            return _stale_guard()
+
+    called = []
+    backend = BitwardenLoginBackend()
+    monkeypatch.setattr(bitwarden, "get_vault_store", lambda: _Store())
+    monkeypatch.setattr(bitwarden, "run_cli", lambda *_args, **_kwargs: called.append(True))
+    monkeypatch.setattr(unlock, "_tokens", unlock._token_store())
+    assert unlock.store_session_token("bitwarden", "restored", persistent_epoch=4)
+
+    with pytest.raises(UnlockRequired):
+        backend._run("list", "items")
+
+    assert called == []
+    assert unlock.get_session_token("bitwarden") is None
+
+
+def test_lock_winning_restore_handshake_never_commits_memory(monkeypatch):
+    from agent.vault_backends import bitwarden, unlock
+
+    @contextmanager
+    def _stale_guard(*_args):
+        yield False
+
+    class _Store:
+        def load_external_session(self, _backend):
+            return ExternalSession("restored", epoch=8, expires_at=2_000_000_100.0)
+
+        def external_session_epoch_guard(self, *_args):
+            return _stale_guard()
+
+    called = []
+    monkeypatch.setattr(bitwarden, "get_vault_store", lambda: _Store())
+    monkeypatch.setattr(bitwarden, "run_cli", lambda *_args, **_kwargs: called.append(True))
+    monkeypatch.setattr(unlock, "_tokens", unlock._token_store())
+
+    assert not BitwardenLoginBackend()._restore_persisted_session()
+    assert called == []
+    assert unlock.get_session_token("bitwarden") is None
+
+
+def test_bw_error_redacts_the_known_session_token(monkeypatch):
+    from agent.vault_backends import bitwarden, unlock
+
+    @contextmanager
+    def _current_guard(*_args):
+        yield True
+
+    class _Store:
+        def external_session_epoch_guard(self, *_args):
+            return _current_guard()
+
+    token = "known-bw-session-token"
+    backend = BitwardenLoginBackend()
+    monkeypatch.setattr(bitwarden, "get_vault_store", lambda: _Store())
+    monkeypatch.setattr(bitwarden, "run_cli", lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=1, stdout="", stderr=f"Bitwarden rejected {token}"
+    ))
+    monkeypatch.setattr(unlock, "_tokens", unlock._token_store())
+    assert unlock.store_session_token("bitwarden", token, persistent_epoch=4)
+
+    with pytest.raises(RuntimeError) as exc:
+        backend._run("list", "items")
+
+    assert token not in str(exc.value)
+    assert "[REDACTED]" in str(exc.value)
 
 
 def test_invalid_restored_token_is_revoked_before_bitwarden_is_declared_unlocked(monkeypatch):

@@ -23,7 +23,10 @@ in the background and is reported as such; nothing is killed. Each profile's out
 again by the next update that reaches this step (one that ends earlier, such as a same-code update whose
 restart is skipped, does not, so each such line names the command); one that was rolled back, failed, or
 undone with ``--restore`` is not (the engine's ``backend_migration.json`` remembers those). ``gateway.auto_old_backend_migration: false`` on the default
-profile opts out, and an agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``) is never touched: its
+profile opts out — replacing an already-installed ``serve``/``dashboard`` background service during
+``hermes update`` is a 1-for-1 service swap governed by ``gateway.auto_old_backend_migration``, not by
+fresh-install ``gateway.service_install_choice: decline`` (which governs first-time service installation in
+``gateway_setup_service``). An agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``) is never touched: its
 Portal uses the dashboard. Every failure is reported and swallowed: a committed update never fails here.
 """
 
@@ -92,11 +95,16 @@ def status_command(home: Path) -> str:
 
 def opted_out(default_home: Path) -> bool:
     """``gateway.auto_old_backend_migration: false`` in the DEFAULT profile's effective config (the managed
-    overlay wins, a YAML string ``"false"`` is false). Absent or not a false value: not opted out."""
+    overlay wins, a YAML string ``"false"`` is false). Absent or not a false value: not opted out.
+
+    Fresh-install ``gateway.service_install_choice: decline`` is intentionally ignored here: migrating an
+    already-installed ``serve``/``dashboard`` background service during ``hermes update`` is a 1-for-1 service
+    swap governed by ``gateway.auto_old_backend_migration``, not a fresh login-service install."""
     from hermes_cli.config import load_config_readonly
     from hermes_cli.gateway_migrate import _home_env
     with _home_env(default_home):
         section = load_config_readonly().get("gateway")
+    # Deliberately read only OPT_OUT_KEY (not gateway.service_install_choice).
     value = section.get(OPT_OUT_KEY, True) if isinstance(section, dict) else True
     if isinstance(value, str):
         return value.strip().lower() in {"false", "0", "no", "off"}
@@ -297,7 +305,8 @@ def _follow(home: Path, budget: Budget, since: Optional[float] = None) -> Option
 
 def _interrupted(status: Optional[dict]) -> bool:
     """The run's process is gone with the move half done: nothing more will happen by itself."""
-    return (status or {}).get("state") == "running" and _INTERRUPTED in str(status.get("message") or "")
+    return (status is not None and status.get("state") == "running"
+            and _INTERRUPTED in str(status.get("message") or ""))
 
 
 def _started_at(status: dict) -> float:
@@ -383,7 +392,7 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
     state = (status or {}).get("state")
     if status is not None and state == "done":
         return _moved(home, status, link_only)
-    if _interrupted(status):
+    if status is not None and _interrupted(status):
         print(f"  ⚠ The background move stopped before it finished (at step {status.get('step') or 'unknown'}; log: "
               f"{started.get('log')}). Running this rolls it back: {apply_command(home)}")
         return write_record(home, "interrupted", str(status.get("message") or ""))

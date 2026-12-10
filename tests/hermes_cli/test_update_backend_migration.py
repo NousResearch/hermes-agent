@@ -821,3 +821,52 @@ def test_any_other_install_is_moved_as_before(tmp_path, monkeypatch, capsys, sta
     out = capsys.readouterr().out
     assert engine.applies == [TOKEN] and NOTICE in out and "✓ Moved:" in out
     assert _record(tmp_path)["outcome"] == "moved"
+
+
+def test_declining_fresh_gateway_service_install_does_not_block_replacing_an_old_backend_service(
+    tmp_path, monkeypatch, capsys,
+):
+    """Replacing an already-installed serve/dashboard background service during `hermes update` is a 1-for-1
+    service swap governed by `gateway.auto_old_backend_migration: false`, not fresh-install
+    `gateway.service_install_choice: decline`."""
+    import hermes_constants
+
+    (tmp_path / "config.yaml").write_text("gateway:\n  service_install_choice: decline\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
+    real_opted_out = mig.opted_out
+    engine = Engine(monkeypatch, tmp_path)
+    monkeypatch.setattr(mig, "opted_out", real_opted_out)
+
+    assert mig.opted_out(tmp_path) is False
+    _move(tmp_path)
+    assert engine.applies == [TOKEN]
+    assert "✓ Moved:" in capsys.readouterr().out
+    assert _record(tmp_path)["outcome"] == "moved"
+
+    # Opting out of automatic backend migration still holds the swap even with the same service choice.
+    (tmp_path / "backend_migration.json").unlink()
+    (tmp_path / "config.yaml").write_text(
+        "gateway:\n  service_install_choice: decline\n  auto_old_backend_migration: false\n", encoding="utf-8",
+    )
+    assert mig.opted_out(tmp_path) is True
+    _move(tmp_path)
+    assert engine.applies == [TOKEN]
+    assert "gateway.auto_old_backend_migration is false" in capsys.readouterr().out
+
+
+def test_system_unit_gateway_blocker_leaves_the_backend_alone(tmp_path, monkeypatch, capsys):
+    """When a systemd system unit runs this home's gateway (#167164), the engine's dry run blocks the move
+    with by-hand steps; `hermes update` refuses without starting `--apply` and prints the blocker."""
+    blocker = (
+        "This home's gateway runs as the systemd system unit hermes@agent.service (pid 123), and this "
+        "command changes no system unit. Move by hand: remove the old backend from hermes@agent.service "
+        "(or stop it), set webapp.enabled/host/port to its address, then run `sudo systemctl "
+        "restart hermes@agent.service`. Nothing changed."
+    )
+    engine = Engine(monkeypatch, tmp_path, _plan(blockers=[blocker], steps=[]))
+    _move(tmp_path)
+    assert engine.applies == []
+    out = capsys.readouterr().out
+    assert NOTICE in out and "systemd system unit hermes@agent.service" in out
+    assert _record(tmp_path)["outcome"] == "not_moved"

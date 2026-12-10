@@ -202,6 +202,37 @@ class TestMatrixTextBatching:
         assert await _dispatched_after_flush(adapter) == [
             ("@alice:matrix.org", "alice part one\nalice part two"), ("@bob:matrix.org", "bob text")]
 
+    @pytest.mark.asyncio
+    async def test_key_override_without_sender_keeps_a_senders_batch_whole_after_the_key_frees(self):
+        """A sender batched beside another sender's batch keeps adding to that batch after the
+        other one flushes, instead of starting a second batch for the same burst."""
+        adapter = _make_matrix_adapter()
+        adapter._text_batch_key = lambda event: "shared-slot"
+
+        adapter._enqueue_text_event(_thread_event("alice text", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("bob part one", "@bob:matrix.org"))
+        await adapter._flush_text_batch_now("shared-slot")
+        adapter._enqueue_text_event(_thread_event("bob part two", "@bob:matrix.org"))
+
+        assert [(e.source.user_id, e.text) for e in adapter._pending_text_batches.values()] == [
+            ("@bob:matrix.org", "bob part one\nbob part two")]
+        assert await _dispatched_after_flush(adapter) == [
+            ("@alice:matrix.org", "alice text"), ("@bob:matrix.org", "bob part one\nbob part two")]
+
+    @pytest.mark.asyncio
+    async def test_key_override_never_joins_another_senders_batch_under_a_matching_key(self):
+        """A key that spells another slot's alternate still never merges two senders' text."""
+        adapter = _make_matrix_adapter()
+        adapter._text_batch_key = lambda event: (
+            "k:from:@bob:matrix.org" if event.source.user_id == "@carol:matrix.org" else "k")
+
+        adapter._enqueue_text_event(_thread_event("alice text", "@alice:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("carol text", "@carol:matrix.org"))
+        adapter._enqueue_text_event(_thread_event("bob text", "@bob:matrix.org"))
+
+        assert await _dispatched_after_flush(adapter) == [
+            ("@alice:matrix.org", "alice text"), ("@bob:matrix.org", "bob text"), ("@carol:matrix.org", "carol text")]
+
 
 async def _dispatched_after_flush(adapter) -> list:
     """Wait until every pending batch flushed; return the dispatched (sender, text) pairs, sorted."""

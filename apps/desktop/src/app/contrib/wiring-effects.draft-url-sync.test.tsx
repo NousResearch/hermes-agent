@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NEW_CHAT_ROUTE } from '@/app/routes'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
+import { clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
 import { $committedDraftOwner, _resetDraftUrlSyncForTests } from '@/store/draft-url-sync'
 import type * as GatewayStore from '@/store/gateway'
+import { $gateway } from '@/store/gateway'
 import type * as NotificationsStore from '@/store/notifications'
 import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
 import { deferred } from '@/test/deferred'
@@ -31,10 +33,12 @@ vi.mock('@/store/notifications', async importOriginal => ({
 
 import {
   $activeGatewayProfile,
+  $gatewaySwapTarget,
   $newChatProfile,
   newSessionInAgent,
   newSessionInProfile,
-  resolveNewChatOwnerRoute
+  resolveNewChatOwnerRoute,
+  selectProfile
 } from '@/store/profile'
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 
@@ -156,6 +160,8 @@ function RouteAndDraftSyncHarness({ gatewayState }: { gatewayState: string }) {
 
 beforeEach(() => {
   _resetDraftUrlSyncForTests()
+  clearProfilePick()
+  $gateway.set(null)
   activeConnection.current = 'local'
   activeProfile.current = 'default'
   $activeGatewayProfile.set('default')
@@ -186,6 +192,8 @@ afterEach(async () => {
   })
   cleanup()
   _resetDraftUrlSyncForTests()
+  clearProfilePick()
+  $gateway.set(null)
   delete window.document.documentElement.dataset.hermesDesktopHost
   window.history.replaceState(null, '', '/#/')
 })
@@ -764,9 +772,106 @@ describe('useBrowserDraftUrlSync', () => {
       expect($newChatProfile.get()).toBe('beta')
       expect(resolveNewChatOwnerRoute()).toBeNull()
       expect($profileSwitchFailure.get()).toBeNull()
+      expect(profilePickedInWindow()).toBe(true)
     } finally {
       pickBeta.resolve()
       recoverAlpha.resolve(false)
+    }
+  })
+
+  it('switches gateways on Retry when a failed local pick shares the same non-default profile name as the recovered remote owner', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    const { rerender } = render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="connecting" />
+      </HashRouter>
+    )
+
+    const pickLocalAlpha = deferred<void>()
+    ensureGatewayForProfile.mockImplementationOnce(async () => pickLocalAlpha.promise)
+
+    try {
+      act(() => {
+        newSessionInProfile('alpha')
+      })
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('alpha'))
+
+      // Gateway opens on local/default while local/alpha is pending.
+      $gateway.set({ connectionState: 'open' } as ReturnType<typeof $gateway.get>)
+      rerender(
+        <HashRouter>
+          <RouteAndDraftSyncHarness gatewayState="open" />
+        </HashRouter>
+      )
+
+      // local/alpha fails -> recovery restores foreground to hosted-a/alpha (same profile name!).
+      ensureGatewayForAgent.mockImplementationOnce(async (connectionId: string, profile: string) => {
+        activeConnection.current = connectionId
+        activeProfile.current = profile
+
+        return true
+      })
+
+      await act(async () => {
+        pickLocalAlpha.reject(new Error('local alpha offline'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      await waitFor(() => expect($activeGatewayProfile.get()).toBe('alpha'))
+      expect(activeConnection.current).toBe('hosted-a')
+      expect(activeProfile.current).toBe('alpha')
+      expect($profileSwitchFailure.get()?.profile).toBe('alpha')
+      expect(profilePickedInWindow()).toBe(false)
+
+      // Retry local/alpha must NOT fast-path on hosted-a/alpha — it must dial local and switch activeConnection.
+      ensureGatewayForProfile.mockImplementationOnce(async (profile: string) => {
+        activeConnection.current = 'local'
+        activeProfile.current = profile
+      })
+      act(() => {
+        $profileSwitchFailure.get()?.retry()
+      })
+
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(window.location.search).toBe('?profile=alpha'))
+      expect(window.location.hash).toBe('#/')
+      expect(activeConnection.current).toBe('local')
+      expect(activeProfile.current).toBe('alpha')
+      expect($activeGatewayProfile.get()).toBe('alpha')
+      expect($newChatProfile.get()).toBe('alpha')
+      expect(resolveNewChatOwnerRoute()).toBeNull()
+      expect($profileSwitchFailure.get()).toBeNull()
+      expect(profilePickedInWindow()).toBe(true)
+    } finally {
+      pickLocalAlpha.resolve()
+    }
+  })
+
+  it('keeps the healthy local fast path when reselecting an already-open local profile via selectProfile', async () => {
+    activeConnection.current = 'local'
+    activeProfile.current = 'alpha'
+    $activeGatewayProfile.set('alpha')
+    $gateway.set({ connectionState: 'open' } as ReturnType<typeof $gateway.get>)
+
+    const swapTargets: Array<null | string> = []
+    const stop = $gatewaySwapTarget.listen(value => {
+      swapTargets.push(value)
+    })
+
+    try {
+      await act(async () => {
+        selectProfile('alpha')
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(ensureGatewayForProfile).not.toHaveBeenCalled()
+      expect(swapTargets).toEqual([])
+      expect($activeGatewayProfile.get()).toBe('alpha')
+      expect(profilePickedInWindow()).toBe(true)
+    } finally {
+      stop()
     }
   })
 

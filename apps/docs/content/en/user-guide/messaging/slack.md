@@ -343,7 +343,9 @@ the replies Hermes delivers while the command runs, such as `/plan`'s
 acknowledgement and its answer, also when the answer is slow or other commands
 overlap, and a command that arrives while the gateway starts up and waits in
 memory until it is ready. Each command that waits in the session queue behind
-other turns keeps its own private lane while the gateway runs. A `/steer` that
+other turns keeps its own private lane while the gateway runs, for the text its
+turn sends and for its answer, also when the queue runs it before the command's
+own handler resumes. A `/steer` that
 runs as its own queued turn answers privately to its sender; text steered into
 a turn that is already running is answered in that turn's lane, or in the
 channel when it runs after that turn as a turn of its own. Not covered, and

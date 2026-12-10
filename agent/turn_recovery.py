@@ -698,7 +698,11 @@ def recover_after_classification(
         if agent._try_shrink_image_parts_in_messages(
             api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000
         ):
-            record_shrunk_image_replacements(agent, collect_image_url_replacements(_before_urls, api_messages))
+            record_shrunk_image_replacements(
+                agent,
+                collect_image_url_replacements(_before_urls, api_messages),
+                active_urls=_before_urls.values(),
+            )
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool
         logger.info(

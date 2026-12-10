@@ -415,6 +415,52 @@ class TestEndToEnd413ImageShrinkRecovery:
         assert apply_cached_image_shrinks(agent, other_route_msgs) == 0
         assert other_route_msgs[0]["content"][0]["image_url"]["url"] == orig
 
+    def test_two_pass_shrink_on_many_images_does_not_evict_original_mappings(self):
+        """Regression for review finding: pass-2 chaining must update existing original keys in
+        place without storing dead intermediate pass-1 keys, and a single shrink batch larger than
+        the default LRU cap must not evict its own entries."""
+        from agent.conversation_compression_image_shrink import (
+            apply_cached_image_shrinks,
+            record_shrunk_image_replacements,
+        )
+
+        agent = SimpleNamespace(provider="nous", base_url="https://inference-api.nousresearch.com/v1", model="google/gemini-4-neon")
+        originals = [f"data:image/png;base64,ORIG_{i:02d}_" + "A" * 200 for i in range(20)]
+        pass1 = [f"data:image/jpeg;base64,P1_{i:02d}_" + "B" * 100 for i in range(20)]
+        pass2 = [f"data:image/jpeg;base64,P2_{i:02d}_" + "C" * 50 for i in range(20)]
+
+        record_shrunk_image_replacements(agent, dict(zip(originals, pass1)))
+        assert len(agent._shrunk_image_cache) == 20
+
+        record_shrunk_image_replacements(agent, dict(zip(pass1, pass2)))
+        # Chaining updated the 20 original entries in place without creating 20 dead intermediate keys.
+        assert len(agent._shrunk_image_cache) == 20
+
+        rebuilt = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in originals]}]
+        assert apply_cached_image_shrinks(agent, rebuilt) == 20
+        applied = [p["image_url"]["url"] for p in rebuilt[0]["content"]]
+        assert applied == pass2
+
+        # A single batch with more images than the default 32-entry cap keeps every image in the batch.
+        big_orig = [f"data:image/png;base64,BIG_{i:02d}_" + "X" * 200 for i in range(40)]
+        big_shrunk = [f"data:image/jpeg;base64,SM_{i:02d}_" + "Y" * 50 for i in range(40)]
+        record_shrunk_image_replacements(agent, dict(zip(big_orig, big_shrunk)), active_urls=big_orig)
+        big_rebuilt = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in big_orig]}]
+        assert apply_cached_image_shrinks(agent, big_rebuilt) == 40
+        assert [p["image_url"]["url"] for p in big_rebuilt[0]["content"]] == big_shrunk
+
+        # Adding 15 new images while those 40 shrunk images are still live in api_messages keeps all 55.
+        more_orig = [f"data:image/png;base64,MORE_{i:02d}_" + "M" * 200 for i in range(15)]
+        more_shrunk = [f"data:image/jpeg;base64,MS_{i:02d}_" + "N" * 50 for i in range(15)]
+        record_shrunk_image_replacements(
+            agent,
+            dict(zip(more_orig, more_shrunk)),
+            active_urls=[*big_shrunk, *more_orig],
+        )
+        all_55 = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in (*big_orig, *more_orig)]}]
+        assert apply_cached_image_shrinks(agent, all_55) == 55
+        assert [p["image_url"]["url"] for p in all_55[0]["content"]] == [*big_shrunk, *more_shrunk]
+
     def test_two_pass_shrink_then_bounded_fallthrough_to_compression(self):
         """If 413 persists after two image-shrink passes, recovery stops shrinking
         and falls through to history compression instead of looping."""

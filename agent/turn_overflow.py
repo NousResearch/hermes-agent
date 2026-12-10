@@ -322,7 +322,11 @@ def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str
         allow_partial=True,
     ):
         return None
-    record_shrunk_image_replacements(st.agent, collect_image_url_replacements(before_urls, st.api_messages))
+    record_shrunk_image_replacements(
+        st.agent,
+        collect_image_url_replacements(before_urls, st.api_messages),
+        active_urls=before_urls.values(),
+    )
     new_api_bytes = serialized_messages_bytes(st.api_messages)
     st.agent._buffer_diagnostic_status(
         f"📐 Request payload too large — shrank inline images "

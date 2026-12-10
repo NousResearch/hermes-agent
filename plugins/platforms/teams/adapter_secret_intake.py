@@ -132,7 +132,7 @@ class TeamsSecretIntakeMixin:
         card = AdaptiveCard().with_version("1.4").with_body(body).with_actions(actions)
         sent = False
         try:
-            result = await self._send_card(chat_id, card)
+            result = await self._send_card(chat_id, card)  # ty: ignore[missing-attribute]  # TeamsAdapter mixin
             sent = True
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:  # transport / HTTP status / SDK refusal
             logger.warning("[teams] secret intake card failed: %s", type(exc).__name__)

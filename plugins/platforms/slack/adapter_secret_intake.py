@@ -80,7 +80,7 @@ class SlackSecretIntakeMixin:
     portal_secret_intake_surface = "slack"
 
     def _secret_intake_cards(self) -> dict:
-        return self._lazy_attr("_secret_intake_requests", dict)
+        return self._lazy_attr("_secret_intake_requests", dict)  # ty: ignore[missing-attribute]  # SlackAdapter mixin
 
     def _register_secret_intake_handlers(self, app) -> None:
         app.action(OPEN_ACTION)(self._handle_secret_intake_open)
@@ -91,7 +91,7 @@ class SlackSecretIntakeMixin:
                                         metadata: Optional[dict] = None) -> SendResult:
         correlation = secrets.token_urlsafe(18)
         card = _IntakeCard(request=request, finish=finish, user_id=str(user_id),
-                           team_id=str(self._metadata_team_id(metadata) or ""), expires_at=time.monotonic() + timeout_s)
+                           team_id=str(self._metadata_team_id(metadata) or ""), expires_at=time.monotonic() + timeout_s)  # ty: ignore[missing-attribute]  # SlackAdapter mixin
         title = t("platform.shared.secret_intake.title", env_name=request.env_name or "secret")
         lines = [f"*{_mrkdwn_escape(title)}*"]
         lines += [_mrkdwn_escape(part[:_TEXT_LIMIT]) for part in (request.purpose, request.hint) if part]
@@ -101,18 +101,18 @@ class SlackSecretIntakeMixin:
         def _build() -> tuple[str, list]:
             blocks = [
                 {"type": "section", "text": {"type": "mrkdwn", "text": card.text}},
-                {"type": "actions", "elements": [self._button(
+                {"type": "actions", "elements": [self._button(  # ty: ignore[missing-attribute]  # SlackAdapter mixin
                     t("platform.shared.secret_intake.button")[:75], OPEN_ACTION, correlation, style="primary")]}]
             return title, blocks
 
-        result = await self._send_interactive_prompt(chat_id, metadata, _build, "send_portal_secret_intake",
+        result = await self._send_interactive_prompt(chat_id, metadata, _build, "send_portal_secret_intake",  # ty: ignore[missing-attribute]  # SlackAdapter mixin
                                                      sanitize=False)
         if result.success and result.message_id:
             card.channel_id = str((result.raw_response or {}).get("channel") or chat_id)
             card.message_ts = result.message_id
             cards = self._secret_intake_cards()
             cards[correlation] = card
-            self._trim_oldest_dict_entries(cards, _CARDS_MAX)
+            self._trim_oldest_dict_entries(cards, _CARDS_MAX)  # ty: ignore[missing-attribute]  # SlackAdapter mixin
             asyncio.get_running_loop().call_later(
                 timeout_s, lambda: asyncio.ensure_future(self._retire_secret_intake_card(
                     correlation, t("platform.shared.secret_intake.ended"))))
@@ -140,7 +140,7 @@ class SlackSecretIntakeMixin:
         card = self._secret_intake_cards().pop(correlation, None)
         if card is None:
             return
-        await self._finalize_interactive_message(card.channel_id, card.message_ts, card.text, notice,
+        await self._finalize_interactive_message(card.channel_id, card.message_ts, card.text, notice,  # ty: ignore[missing-attribute]  # SlackAdapter mixin
                                                  "Secret request", "secret intake", card.team_id or None,
                                                  sanitize=False)
 
@@ -151,14 +151,14 @@ class SlackSecretIntakeMixin:
     async def _secret_intake_ephemeral(self, channel_id: str, team_id: str, user_id: str, text: str,
                                        thread_ts: Optional[str] = None) -> None:
         try:
-            await self._get_client(channel_id, team_id=team_id or None).chat_postEphemeral(
+            await self._get_client(channel_id, team_id=team_id or None).chat_postEphemeral(  # ty: ignore[missing-attribute]  # SlackAdapter mixin
                 channel=channel_id, user=user_id, text=text, thread_ts=thread_ts)
         except Exception:  # health: allow BLE001 -- a refused notice must not fail the interaction
             logger.debug("[Slack] secret intake notice failed", exc_info=True)
 
     async def _handle_secret_intake_open(self, ack, body, action) -> None:
         """Open the private modal for the card's author; anyone else is told so, privately."""
-        started = await self._begin_interaction(ack, body, action, "secret intake")
+        started = await self._begin_interaction(ack, body, action, "secret intake")  # ty: ignore[missing-attribute]  # SlackAdapter mixin
         if started is None:
             return
         team_id, _action_id, correlation, message, _msg_ts, channel_id, _name, user_id = started
@@ -166,8 +166,8 @@ class SlackSecretIntakeMixin:
         refusal = ("platform.shared.secret_intake.ended" if card is None
                    else None if self._secret_intake_author_matches(card, user_id, team_id)
                    else "platform.shared.secret_intake.not_author")
-        if refusal is not None:
-            await self._secret_intake_ephemeral(channel_id, team_id, user_id, t(refusal), (message or {}).get("thread_ts"))
+        if refusal is not None or card is None:
+            await self._secret_intake_ephemeral(channel_id, team_id, user_id, t(refusal or "platform.shared.secret_intake.ended"), (message or {}).get("thread_ts"))
             return
         request = card.request
         host = request.portal_host
@@ -187,7 +187,7 @@ class SlackSecretIntakeMixin:
             ],
         }
         try:
-            await self._get_client(channel_id, team_id=team_id or None).views_open(
+            await self._get_client(channel_id, team_id=team_id or None).views_open(  # ty: ignore[missing-attribute]  # SlackAdapter mixin
                 trigger_id=str(body.get("trigger_id") or ""), view=view)
         except Exception:  # health: allow BLE001 -- any Web API failure leaves the card live for a retry
             logger.warning("[Slack] Could not open the secret intake modal", exc_info=True)
@@ -198,7 +198,7 @@ class SlackSecretIntakeMixin:
         values = ((view or {}).get("state") or {}).get("values") or {}
         value = str(((values.get(_BLOCK_ID) or {}).get(_INPUT_ACTION) or {}).get("value") or "")
         user_id = str(((body or {}).get("user") or {}).get("id") or "")
-        team_id = self._event_team_id({}, body or {}, install_set=getattr(self, "_team_clients", None))
+        team_id = self._event_team_id({}, body or {}, install_set=getattr(self, "_team_clients", None))  # ty: ignore[missing-attribute]  # SlackAdapter mixin
         card = self._live_secret_intake_card(correlation)
         if card is None or not self._secret_intake_author_matches(card, user_id, team_id) or card.submitting:
             key = "platform.shared.secret_intake.not_author" if card is not None and not \

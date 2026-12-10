@@ -160,7 +160,7 @@ class TelegramSecretIntakeMixin:
         if dm.success:
             await self._intake_group_notice(chat_id, metadata, _t("platform.shared.secret_intake.private_sent"))
             return dm
-        username = self._current_bot_username()
+        username = self._current_bot_username()  # ty: ignore[missing-attribute]  # TelegramAdapter mixin
         if not username:
             return SendResult(success=False, error="no private chat available for the secret request")
         correlation = secrets.token_urlsafe(12)
@@ -168,7 +168,7 @@ class TelegramSecretIntakeMixin:
         starts[correlation] = _PendingStart(request=request, user_id=user_id, expires_at=time.monotonic() + timeout_s)
         while len(starts) > _PENDING_MAX:
             starts.pop(next(iter(starts)))
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup  # late: test doubles may lack them
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup  # ty: ignore[missing-module-member]  # optional python-telegram-bot
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
             _t("platform.shared.secret_intake.private_button"), url=f"https://t.me/{username}?start={_START_PREFIX}{correlation}")]])
         text = f'<a href="tg://user?id={int(user_id)}">\u2063</a>' + html.escape(
@@ -180,12 +180,12 @@ class TelegramSecretIntakeMixin:
 
     async def _send_intake_prompt(self, chat_id, text, keyboard, metadata, remember=None) -> SendResult:
         from plugins.platforms.telegram.adapter import ParseMode
-        return await self._send_prompt("send_portal_secret_intake", str(chat_id), metadata,
+        return await self._send_prompt("send_portal_secret_intake", str(chat_id), metadata,  # ty: ignore[missing-attribute]  # TelegramAdapter mixin
                                        lambda: (text, keyboard, remember), parse_mode=ParseMode.HTML,
-                                       thread_id=self._metadata_thread_id(metadata))
+                                       thread_id=self._metadata_thread_id(metadata))  # ty: ignore[missing-attribute]  # TelegramAdapter mixin
 
     async def _send_intake_web_app(self, chat_id, request, timeout_s: float, *, metadata) -> SendResult:
-        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo  # ty: ignore[missing-module-member]  # optional python-telegram-bot
         text = _card_text(request)
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
             _t("platform.shared.secret_intake.button"), web_app=WebAppInfo(url=request.url))]])
@@ -232,7 +232,7 @@ class TelegramSecretIntakeMixin:
         match = _START_RE.match((getattr(msg, "text", "") or "").strip())
         if match is None:
             return False
-        self._accept_update()
+        self._accept_update()  # ty: ignore[missing-attribute]  # TelegramAdapter mixin
         chat_id = str(getattr(msg, "chat_id", "") or "")
         user_id = str(getattr(getattr(msg, "from_user", None), "id", "") or "")
         starts = self._secret_intake_starts()

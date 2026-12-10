@@ -213,6 +213,25 @@ def test_replacement_at_departed_machine_url_is_saved_in_one_refresh(gateway, po
         assert {r["cloudMachineId"] for r in _rows(home).values()} == {mid}
 
 
+@pytest.mark.parametrize("new_url", ["https://one.example.test", "https://two.example.test"])
+def test_a_same_name_replacement_never_answers_to_the_departed_rows_id(gateway, portal, new_url):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("old", "https://one.example.test", name="box")]})
+    _refresh(http)
+    [departed] = _rows(home)
+    store.write_tokens(departed, {"accessToken": "signed-in-to-old"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("new", new_url, name="box")]})
+    _refresh(http)
+    [(replacement, row)] = _rows(home).items()
+    assert row["cloudMachineId"] == "new"
+    assert store.read_tokens(replacement) is None  # the departed machine's sign-in went with its row
+    with pytest.raises(store.NoSuchConnection):  # a client still showing the departed row
+        store.remove_connection(departed)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"new"}
+
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [

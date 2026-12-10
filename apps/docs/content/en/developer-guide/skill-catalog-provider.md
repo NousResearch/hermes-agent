@@ -50,7 +50,7 @@ Provider identifiers never enter the public bundle installer. With no catalog co
 
 ## Skill-local provenance
 
-Publish `.hermes-catalog.json` inside each installed skill directory, beside its `SKILL.md`, in the same atomic rename as its files. Only that file is a marker: the same name below a skill root (a reference, a plugin tree kept under `templates/` with its own sidecar) or at the skills root is an ordinary path.
+Publish `.hermes-catalog.json` inside each installed skill directory, beside its `SKILL.md`, in the same atomic rename as its files. Only that file is a marker: the same name below a skill root (a reference, a plugin tree kept under `templates/` with its own sidecar, even beside a nested `SKILL.md`) or at the skills root is an ordinary path. Install provider skills at a skill root, never inside another skill's folder.
 
 ```json
 {"schema_version":1,"plugin_id":"my-plugin","source":"plugin.<digest>.team","identifier":"plugin.<digest>.team:item"}

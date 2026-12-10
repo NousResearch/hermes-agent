@@ -630,6 +630,55 @@ def test_marker_file_at_the_skills_root_is_not_a_marker():
     assert_skill_stays_editable(target, 'references/ok.md')
 
 
+# A SKILL.md beside a nested marker-named file does not make it a marker: a folder inside another skill is that
+# skill's content (a plugin tree with its own root SKILL.md kept under ``templates/``, a managed skill copied in),
+# never a claim on the enclosing skill. The agent can write that SKILL.md itself.
+@pytest.mark.parametrize('plugin_present', [True, False])
+@pytest.mark.parametrize('folder, content, skill_md_by_agent', [
+    ('templates/my-plugin', 'sidecar', False),
+    ('templates/my-plugin', 'sidecar', True),
+    ('references', '{}', True),
+    ('templates/a/b', '{', True),
+    ('templates/team', 'provider-marker', False),
+], ids=['sidecar-copied', 'sidecar-agent-skill-md', 'references-empty', 'deep-brace', 'copied-managed-skill'])
+def test_skill_md_beside_a_nested_marker_name_does_not_lock_the_enclosing_skill(
+        plugin_present, folder, content, skill_md_by_agent):
+    from hermes_cli.plugins_cmd_catalog import CATALOG_SIDECAR, write_catalog_sidecar_record
+    from tools.skill_manager_tool import skill_manage
+    home = get_hermes_home()
+    if plugin_present:
+        make_plugin(home)
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    nested = target / folder
+    nested.mkdir(parents=True, exist_ok=True)
+    if content == 'sidecar':
+        write_catalog_sidecar_record(nested, dict(name='my-plugin', repo='org/my-plugin', tier='community'), 'abc123')
+    else:
+        (nested / CATALOG_SIDECAR).write_text(provider_marker() if content == 'provider-marker' else content)
+    inner = '---\nname: inner\ndescription: Inner\n---\nInner'
+    if skill_md_by_agent:
+        result = json.loads(skill_manage(action='write_file', name='managed', file_path=f'{folder}/SKILL.md',
+                                         file_content=inner))
+        assert result['success'], result
+    else:
+        (nested / 'SKILL.md').write_text(inner)
+    assert_skill_stays_editable(target, f'{folder}/{CATALOG_SIDECAR}')
+
+
+def test_skill_md_and_marker_at_the_skills_root_lock_nothing():
+    home = get_hermes_home()
+    make_plugin(home)
+    (home / 'skills').mkdir(exist_ok=True)
+    (home / 'skills/SKILL.md').write_text('---\nname: flat\ndescription: Flat\n---\nFlat')  # a flat archive
+    (home / 'skills/.hermes-catalog.json').write_text('{')
+    assert create('managed')['success']
+    target = home / 'skills/managed'
+    (target / 'references').mkdir()
+    (target / 'references/ok.md').write_text('ok')
+    assert_skill_stays_editable(target, 'references/ok.md')
+
+
 def provider_marker(local_edits='refuse'):
     return json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
         source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits=local_edits))

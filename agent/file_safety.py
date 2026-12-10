@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.home_data_layout import (
-    CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS, HOME_ENV_FILES, SECRET_CACHE_STORES)
+    CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES)
 from hermes_platform.host.facts import os_family
 
 
@@ -306,7 +306,7 @@ def build_write_denied_paths(home: str) -> set[str]:
     hermes_files = (
         *HOME_ENV_FILES, ".anthropic_oauth.json",
         os.path.join("auth", "google_oauth.json"), *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
-        *SECRET_CACHE_STORES,
+        *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     )
     paths = [
         *(os.path.join(home, *f) for f in home_files),
@@ -498,7 +498,7 @@ _DID_SUFFIX = (
 _CREDENTIAL_FILE_NAMES = (
     "auth.json", "auth.json.corrupt", "auth.lock", ".anthropic_oauth.json", *HOME_ENV_FILES,
     "webhook_subscriptions.json",
-    os.path.join("auth", "google_oauth.json"), *SECRET_CACHE_STORES,
+    os.path.join("auth", "google_oauth.json"), *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
     *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
 )
 

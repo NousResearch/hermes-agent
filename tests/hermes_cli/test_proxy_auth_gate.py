@@ -362,3 +362,38 @@ def test_the_keys_page_offers_the_pin_as_a_secret_setting_before_it_is_set():
     row = client.get("/api/env").json()["HERMES_PROXY_TOKEN"]
     assert (row["is_set"], row["is_password"], row["category"]) == (False, True, "setting")
     assert "hermes proxy" in row["description"]
+
+
+def test_published_proxy_token_is_protected_by_credential_file_guards(tmp_path, monkeypatch):
+    """The live proxy_token file must not be readable/writable by file tools, mountable into
+    sandboxes via skill credential_files, deliverable as gateway MEDIA:, or exposed in Files API."""
+    pytest.importorskip("fastapi")
+    import json
+
+    import agent.file_safety as fs
+    from gateway.platforms import base as gw_base
+    from hermes_cli.ssh_workspace_fs import _ssh_rename_payload
+    from hermes_cli.web_routers.files import _is_sensitive_path
+    from terminal_backends.credential_files import clear_credential_files, register_credential_file
+
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+    token_path = hermes_home / proxy_cli.PROXY_TOKEN_FILE
+    token_path.write_text("live-proxy-token\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "false")
+    monkeypatch.setattr(fs, "_hermes_home_path", lambda: hermes_home)
+    monkeypatch.setattr(fs, "_hermes_root_path", lambda: hermes_home)
+    monkeypatch.setattr(gw_base, "_HERMES_HOME", hermes_home)
+    monkeypatch.setattr(gw_base, "_HERMES_ROOT", hermes_home)
+    clear_credential_files()
+    try:
+        assert fs.get_read_block_error(str(token_path))
+        assert fs.is_write_denied(str(token_path))
+        assert not register_credential_file(proxy_cli.PROXY_TOKEN_FILE)
+        assert gw_base.validate_media_delivery_path(str(token_path)) is None
+        assert _is_sensitive_path(token_path)
+        guard = json.loads(_ssh_rename_payload("a", "b", "/home/u"))  # what the remote rename refuses
+        assert proxy_cli.PROXY_TOKEN_FILE in guard["hermes_protected_subpaths"]
+    finally:
+        clear_credential_files()

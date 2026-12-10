@@ -59,8 +59,7 @@ def _git_request(style: str, family: str, tmp_path: Path) -> str:
          str(ROOT), str(tmp_path / "home")],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False)
     lines = [line for line in result.stdout.splitlines() if line.startswith("git-request ")]
-    assert lines, result.stdout + result.stderr
-    return lines[0]
+    return lines[0] if lines else "no git request\n" + result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("style", ["by-path", "module"])
@@ -75,8 +74,8 @@ def test_other_hosts_leave_the_environment_alone(style, tmp_path):
     assert _git_request(style, "linux", tmp_path) == expected
 
 
-@pytest.mark.platforms("linux", "macos")  # os.name decides when hermes_platform is absent
-def test_without_hermes_platform_other_hosts_still_reach_git(tmp_path):
-    """A partial checkout without ``hermes_platform`` (which the subprocess layer tolerates) still
-    runs the check off Windows instead of failing at the switch."""
-    assert _git_request("by-path", "absent", tmp_path) == "git-request switch=False bootstrap=False"
+def test_without_hermes_platform_the_entry_stops_before_git(tmp_path):
+    """Without ``hermes_platform`` the entry cannot tell whether the switch is needed, so it stops
+    before any ``git`` request instead of guessing."""
+    outcome = _git_request("by-path", "absent", tmp_path)
+    assert outcome.startswith("no git request\n") and "ModuleNotFoundError" in outcome, outcome

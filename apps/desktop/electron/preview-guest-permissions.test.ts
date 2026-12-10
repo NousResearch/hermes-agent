@@ -59,7 +59,7 @@ describe('installPreviewGuestPermissionPolicy', () => {
     expect(session.setPermissionCheckHandler).toHaveBeenCalledTimes(1)
   })
 
-  it('grants only fullscreen through the request handler', () => {
+  it('grants fullscreen and refuses capture through the request handler', () => {
     const { session, request } = fakeSession()
     installPreviewGuestPermissionPolicy(session)
 

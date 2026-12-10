@@ -17,6 +17,7 @@ Contract under test:
   OS-assigned port.
 """
 
+import contextlib
 import os
 import socket
 import subprocess
@@ -150,9 +151,13 @@ def _serve_on_free_explicit_port(tmp_path: Path, token: str, merge_stderr: bool 
         probe.close()
         proc = _spawn_serve(port, tmp_path, merge_stderr=merge_stderr)
         ready, lines = _read_until(proc, token.format(port=port))
-        if ready or proc.poll() != 75:
+        if not ready:
+            # Stdout can reach EOF before the exit status exists: wait for it, or a conflict exit
+            # still finishing reads as "running" and skips the retry.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)
+        if ready or proc.returncode != 75:
             return proc, port, ready, lines
-        proc.wait(timeout=30)
     pytest.fail("every picked port was taken before serve could bind it")
 
 

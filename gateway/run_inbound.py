@@ -1848,10 +1848,10 @@ class GatewayInboundMixin(
     def _reply_is_private(self, event: Optional[MessageEvent]) -> bool:
         """True when the adapter answering *event* says its reply has a private lane only this
         process holds; restart recovery would re-run the turn into the public lane."""
-        return reply_is_private(self._delivery_adapter_for(getattr(event, "source", None)), event)
+        return reply_is_private(self._delivery_adapter_for(getattr(event, "source", None)), event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _running_turn_reply_is_private(self, session_key: str) -> bool:
-        state = self._peek_session_state(session_key)
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return state is not None and self._reply_is_private(state.turn.event)
 
     async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:

@@ -3875,10 +3875,10 @@ def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:
 
     Only when api_server is enabled: with the platform off, a foreign listener on the default
     port is nobody's race and must not delay the restart."""
-    from gateway.platforms.api_server import listen_address
     pconfig = gateway_service_owner.api_server_config(load_gateway_config)
     if pconfig is None or not pconfig.enabled:
         return True
+    from gateway.platforms.api_server import listen_address
     host, port = listen_address(pconfig.extra or {})
     freed = _wait_for_tcp_port_free(host, port, timeout=timeout)
     if not freed:

@@ -8,6 +8,7 @@ save config there as the invoking account.
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 import subprocess
@@ -218,6 +219,14 @@ def test_restart_all_in_the_service_homes_skips_the_api_port_wait_without_loadin
 
 def test_restart_all_on_a_unit_naming_no_account_judges_by_the_callers_home(service_account, monkeypatch):
     target = service_account.target_home
+    real_import = builtins.__import__
+
+    def checked_import(name, *args, **kwargs):
+        if name == "gateway.platforms.api_server" and gso.adopted_foreign_service_account():
+            pytest.fail("foreign-home restart imported the API adapter before skipping its port wait")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", checked_import)
     with (target / "config.yaml").open("a", encoding="utf-8") as fh:
         fh.write("platforms:\n  api_server:\n    enabled: true\n    port: 18765\n")
     _install(False)

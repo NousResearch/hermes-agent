@@ -230,39 +230,44 @@ def test_read_nous_provider_state_falls_back_to_global_root_for_share_auth_profi
 
 
 @pytest.fixture
-def signed_in(tmp_path, monkeypatch):
-    """Store a Nous sign-in whose token expires in the given number of seconds; returns the refresh double."""
+def refresh(tmp_path, monkeypatch):
+    """A signed-out Hermes home with the portal token refresh replaced by a double."""
     monkeypatch.delenv("TOOL_GATEWAY_USER_TOKEN", raising=False)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with patch("hermes_cli.auth.resolve_nous_access_token") as double:
+        yield double
+
+
+@pytest.fixture
+def signed_in(tmp_path, refresh):
+    """Store a Nous sign-in whose token expires in the given number of seconds."""
 
     def _store(expires_in, **state):
         expires_at = (datetime.now(UTC) + timedelta(seconds=expires_in)).isoformat()
         nous = {"access_token": " cached-token ", "expires_at": expires_at, **state}
         (tmp_path / "auth.json").write_text(json.dumps({"providers": {"nous": nous}}))
 
-    with patch("hermes_cli.auth.resolve_nous_access_token") as refresh:
-        _store.refresh = refresh
-        yield _store
+    return _store
 
 
-def test_a_valid_cached_token_is_used_without_a_refresh(signed_in):
+def test_a_valid_cached_token_is_used_without_a_refresh(signed_in, refresh):
     signed_in(expires_in=3600)
     assert managed_tool_gateway.read_nous_access_token() == "cached-token"
-    signed_in.refresh.assert_not_called()
+    refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("outcome", [None, "   ", 42, RuntimeError("portal unreachable")])
-def test_a_failed_refresh_keeps_the_cached_token(signed_in, outcome):
+def test_a_failed_refresh_keeps_the_cached_token(signed_in, refresh, outcome):
     signed_in(expires_in=30)
-    signed_in.refresh.side_effect = [outcome]
+    refresh.side_effect = [outcome]
     assert managed_tool_gateway.read_nous_access_token() == "cached-token"
-    signed_in.refresh.assert_called_once_with(refresh_skew_seconds=120)
+    refresh.assert_called_once_with(refresh_skew_seconds=120)
 
 
-def test_without_a_nous_identity_nothing_is_refreshed(signed_in):
+def test_without_a_nous_identity_nothing_is_refreshed(refresh):
     assert managed_tool_gateway.read_nous_access_token() is None
     assert managed_tool_gateway.peek_nous_access_token() is None
-    signed_in.refresh.assert_not_called()
+    refresh.assert_not_called()
 
 
 @pytest.mark.parametrize("identity,exchanged", [
@@ -271,9 +276,9 @@ def test_without_a_nous_identity_nothing_is_refreshed(signed_in):
     ([{"auth_method": "anonymous"}], RuntimeError("exchange failed")),
     ([{"auth_method": "anonymous"}], "   "),
 ])
-def test_a_dead_guest_token_is_not_handed_out_when_replacing_it_fails(signed_in, identity, exchanged):
+def test_a_dead_guest_token_is_not_handed_out_when_replacing_it_fails(signed_in, refresh, identity, exchanged):
     signed_in(expires_in=-30, auth_method="anonymous", anon_token="anon_dead")
-    signed_in.refresh.side_effect = [AnonCredentialDead("retired", code="anon_credential_dead"), exchanged]
+    refresh.side_effect = [AnonCredentialDead("retired", code="anon_credential_dead"), exchanged]
     with patch("hermes_cli.anon_auth.guest_allowed", return_value=True), \
          patch("hermes_cli.anon_auth.clear_dead_guest") as retire, \
          patch("hermes_cli.anon_auth.ensure_portal_identity", side_effect=identity) as mint:

@@ -11859,6 +11859,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "terminal_backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Backend"
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -30151,6 +30163,55 @@
         "title": "PluginActivation",
         "type": "object"
       },
+      "PluginCapabilityConsent": {
+        "additionalProperties": false,
+        "properties": {
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha",
+          "hash"
+        ],
+        "title": "PluginCapabilityConsent",
+        "type": "object"
+      },
+      "PluginCapabilityDisclosure": {
+        "additionalProperties": false,
+        "properties": {
+          "declared": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Declared",
+            "type": "array"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "descriptions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Descriptions",
+            "type": "object"
+          }
+        },
+        "required": [
+          "declared",
+          "hash",
+          "descriptions"
+        ],
+        "title": "PluginCapabilityDisclosure",
+        "type": "object"
+      },
       "PluginCardDirectivePayload": {
         "additionalProperties": false,
         "properties": {
@@ -30973,6 +31034,17 @@
             "default": null,
             "title": "Inspected Sha"
           },
+          "capability_consent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityConsent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "accept_capabilities": {
             "anyOf": [
               {
@@ -31210,6 +31282,17 @@
             ],
             "default": null,
             "title": "Python Dependencies"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCapabilityDisclosure"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "known_issues": {
             "anyOf": [

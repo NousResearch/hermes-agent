@@ -19,6 +19,7 @@ interface MockBackendCheck {
   branch?: null | string
   can_apply: boolean
   channel?: null | string
+  channel_selectable?: boolean
   current_version: string
   install_method: string
   message: string
@@ -195,6 +196,62 @@ test('Classic About page shows backend update track across tracks and themes', a
         },
         'classic'
       )
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+test('Webapp About page switches remote backend between Every commit, Canary, and Stable releases', async () => {
+  await withWebapp('backend-update-channel-switch', async (sandbox, _provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, { 'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN) })
+    const context = await browser.newContext({
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      viewport: { width: 1280, height: 860 }
+    })
+
+    try {
+      const selectableMain: MockBackendCheck = { ...MAIN_TRACK, channel_selectable: true }
+      const selectableCanary: MockBackendCheck = { ...CANARY_TRACK, channel_selectable: true }
+      const selectableStable: MockBackendCheck = { ...AHEAD_STABLE, channel_selectable: true }
+      let currentPayload: MockBackendCheck = selectableMain
+      const postedChannels: string[] = []
+      const page = await context.newPage()
+
+      await page.route('**/api/hermes/update/check*', route =>
+        route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(currentPayload) })
+      )
+      await page.route('**/api/hermes/update/channel*', async route => {
+        const body = route.request().postDataJSON() as { channel?: string }
+        const next = body?.channel ?? ''
+        postedChannels.push(next)
+        currentPayload = next === 'canary' ? selectableCanary : next === 'stable' ? selectableStable : selectableMain
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(currentPayload) })
+      })
+
+      await openAboutPage(page, webappLaunchLink(sandbox))
+      await expect(page.getByText('Update channel')).toBeVisible({ timeout: 60_000 })
+      await expect(page.getByRole('button', { name: 'Every commit' })).toHaveAttribute('aria-pressed', 'true')
+
+      // Switch to Canary — applies directly with no confirmation modal.
+      await page.getByRole('button', { name: 'Canary' }).click()
+      await expect(page.getByRole('button', { name: 'Canary' })).toHaveAttribute('aria-pressed', 'true', {
+        timeout: 30_000
+      })
+      await expect(page.getByText('Canary v0.24.0', { exact: false })).toBeVisible({ timeout: 30_000 })
+      expect(postedChannels).toEqual(['canary'])
+      await maybeShot(page, 'channel-switch-canary-dark')
+
+      // Switch to Stable releases — confirms first, then persists and updates the track line.
+      await page.getByRole('button', { name: 'Stable releases' }).click()
+      await expect(page.getByRole('button', { name: 'Switch to stable' })).toBeVisible({ timeout: 15_000 })
+      await page.getByRole('button', { name: 'Switch to stable' }).click()
+      await expect(page.getByRole('button', { name: 'Stable releases' })).toHaveAttribute('aria-pressed', 'true', {
+        timeout: 30_000
+      })
+      await expect(page.getByText('Stable v0.23.6', { exact: false })).toBeVisible({ timeout: 30_000 })
+      expect(postedChannels).toEqual(['canary', 'stable'])
     } finally {
       await context.close()
     }

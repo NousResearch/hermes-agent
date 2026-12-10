@@ -586,7 +586,14 @@ class AuthorityConnection:
         hidden = params.pop('hidden', False)
         if type(hidden) is not bool:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
-        ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        held = None
+        try:
+            ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+        except AuthorityRefusal as exc:
+            from gateway.session_bot import unadoptable_bot_chat
+            if exc.reason != 'not_found' or (held := unadoptable_bot_chat(self.authority, self.actor, title)) is None:
+                raise
+            ref = None  # moved aside below, once the replacement request has been validated
         if (not ref and title == 'Bot Chat'
                 and not any(params.get(name) is True for name in BYPASS_FIELDS)
                 and staged_creation_follows(self.authority, self.actor, params.get('request_id'))):
@@ -609,6 +616,12 @@ class AuthorityConnection:
             ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
                                       client_local=self.native_owner,
                                       desktop_local=getattr(self.transport, 'desktop_local', False))
+            if held is not None:
+                from gateway.session_bot import _displace_bot_chat
+                logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)
+                if (not await tracked_write(self.authority, partial(_displace_bot_chat, store, held))
+                        and store.sessions.get_by_title(title) is not None):
+                    raise AuthorityRefusal('not_found')
             if isinstance(ref, dict):
                 # The creation commit runs off the owner loop: a held writer must not freeze
                 # every session behind one new chat (N50).
@@ -683,7 +696,13 @@ class AuthorityConnection:
             # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
             from gateway.session_local_title import resolve_titled_session
-            found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+            try:
+                found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+            except AuthorityRefusal as exc:
+                from gateway.session_bot import unadoptable_bot_chat
+                if exc.reason != 'not_found' or unadoptable_bot_chat(self.authority, self.actor, params['title']) is None:
+                    raise
+                found = None  # its titled create moves the holder aside and mints the bound Bot Chat
             if found is None:
                 return {'sessions': [], 'scope': 'stored'}
             store = authority_persistence(self.authority)

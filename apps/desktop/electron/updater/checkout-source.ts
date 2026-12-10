@@ -13,15 +13,17 @@ import type { UpdaterStatusWire } from './index'
 
 export interface SourceUpdate extends UpdaterStatusWire {}
 
+export type SourceChannelName = 'stable' | 'canary' | 'main'
+
 export interface SourceUpdateProbe {
   python: string | null
   git: string | null
   updateRoot: string
   hermesHome: string
   branch?: string
-  channel?: 'main' | 'stable' | 'canary'
+  channel?: SourceChannelName
   /** Persist this install's channel first (the About selector); the check then reports it. */
-  setChannel?: 'main' | 'stable'
+  setChannel?: SourceChannelName
   force?: boolean
   cachePath?: string
   branchConfigPath?: string
@@ -29,10 +31,10 @@ export interface SourceUpdateProbe {
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 
-/** The two channels a source checkout can select from Settings. */
-export function sourceChannelName(name: unknown): 'main' | 'stable' {
-  if (name !== 'stable' && name !== 'main') {
-    throw new Error('The update channel must be stable or main.')
+/** The channels a source checkout can select from Settings. */
+export function sourceChannelName(name: unknown): SourceChannelName {
+  if (name !== 'stable' && name !== 'canary' && name !== 'main') {
+    throw new Error('The update channel must be stable, canary, or main.')
   }
 
   return name

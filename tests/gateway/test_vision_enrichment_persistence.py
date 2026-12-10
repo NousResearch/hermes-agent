@@ -44,9 +44,8 @@ def _image(tmp_path):
     return image
 
 
-async def _prepare(monkeypatch, tmp_path, text, outcome, timestamps=False, **event_fields):
+async def _prepare(monkeypatch, tmp_path, text, outcome, **event_fields):
     monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", _vision(outcome))
-    monkeypatch.setattr("gateway.run._message_timestamps_enabled", lambda _cfg=None: timestamps)
     image = _image(tmp_path)
     media = event_fields.pop("media", [(str(image), "image/jpeg")])
     source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
@@ -138,7 +137,12 @@ def _user_inputs(payload):
 @pytest.mark.parametrize("text", ["ios-7 image attached", ""])
 async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
         monkeypatch, tmp_path, chat_agent, outcome, text, timestamps):
-    image, message_text, persist, ts = await _prepare(monkeypatch, tmp_path, text, outcome, timestamps)
+    from agent.message_timestamps import format_message_timestamp
+    from hermes_cli.config import get_config_path
+    from hermes_time import get_timezone
+
+    get_config_path().write_text(f"message_timestamps:\n  enabled: {str(timestamps).lower()}\n", encoding="utf-8")
+    image, message_text, persist, ts = await _prepare(monkeypatch, tmp_path, text, outcome)
     make_agent, captured, db, sid = chat_agent
     assert message_text.startswith("[") and (message_text != persist)
 
@@ -147,6 +151,8 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert result["completed"]
     first_user = _user_inputs(captured[0])
     assert len(first_user) == 1 and NOTE_MARKERS[outcome] in json.dumps(first_user[0])
+    stamp = format_message_timestamp(ts, tz=get_timezone())
+    assert (stamp in json.dumps(first_user[0])) is timestamps
 
     rows = conversation(db, sid)
     user_row = next(row for row in rows if row["role"] == "user")
@@ -164,9 +170,16 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert captured[1]["input"][:len(captured[0]["input"])] == captured[0]["input"]
 
 
+def _request_bytes(entry, field="api_content"):
+    """What build_api_messages sends for a replayed user row: stamping happens on the request copy."""
+    from agent.message_timestamps import render_user_request_content
+    from hermes_time import get_timezone
+    return render_user_request_content(entry["content"], entry[field], entry.get("timestamp"), tz=get_timezone())
+
+
 def test_an_image_sidecar_sent_without_the_row_stamp_is_restamped_not_dropped():
     """Turned on after the turn, or another stamp: the description stays, under the row's own stamp."""
-    from gateway.message_timestamps import format_message_timestamp, render_user_content_with_timestamp
+    from agent.message_timestamps import format_message_timestamp, render_user_content_with_timestamp
     from hermes_time import get_timezone
     note = "[The user sent an image~ Here's what I can see:\nA red bicycle.]"
     row = {"role": "user", "content": "caption\n@image:/x.png", "timestamp": STAMP,
@@ -176,25 +189,27 @@ def test_an_image_sidecar_sent_without_the_row_stamp_is_restamped_not_dropped():
     no_ref = dict(row, content="caption")  # a relay URL that was never localized gets no @image: ref
     for stored in (row, other, no_ref):
         replay, _ = _build_gateway_agent_history([stored], inject_timestamps=True)
-        assert replay[0]["api_content"] == f"{stamp} {note}\n\ncaption"
-        assert replay[0]["content"] == f"{stamp} {stored['content']}"
+        assert replay[0]["api_content"] == stored["api_content"]  # stored bytes stay clean
+        assert _request_bytes(replay[0]) == f"{stamp} {note}\n\ncaption"
+        assert _request_bytes(replay[0], "content") == f"{stamp} {stored['content']}"
     replay, _ = _build_gateway_agent_history([row], inject_timestamps=False)
     assert replay[0]["api_content"] == row["api_content"]
-    for text in ("hi", "```\n@image:/x.png\n```"):  # text rows keep main's drop
+    for text in ("hi", "```\n@image:/x.png\n```"):  # a text sidecar is what was sent: it is stamped, not dropped
         plain = {"role": "user", "content": text, "timestamp": STAMP, "api_content": f"[System note: stale.]\n\n{text}"}
         replay, _ = _build_gateway_agent_history([plain], inject_timestamps=True)
-        assert "api_content" not in replay[0]
+        assert _request_bytes(replay[0]) == f"{stamp} {plain['api_content']}"
 
 
 def test_a_recovery_wrapped_sidecar_replays_its_sent_bytes():
     """Recovery turns now store the durable text; the stamped text they sent sits after the system note."""
-    from gateway.message_timestamps import render_user_content_with_timestamp
+    from agent.message_timestamps import render_user_content_with_timestamp
     from hermes_time import get_timezone
     stamped = render_user_content_with_timestamp("[The user sent an image~ ...]\n\ncaption", STAMP, tz=get_timezone())
     row = {"role": "user", "content": "caption\n@image:/x.png", "timestamp": STAMP,
            "api_content": f"[System note: The previous turn was interrupted.]\n\n{stamped}"}
     replay, _ = _build_gateway_agent_history([row], inject_timestamps=True)
     assert replay[0]["api_content"] == row["api_content"]
+    assert _request_bytes(replay[0]) == row["api_content"]
 
 
 @pytest.mark.asyncio
@@ -210,13 +225,13 @@ async def test_queued_follow_up_keeps_the_description_on_stamped_replay(monkeypa
     make_agent, _captured, db, sid = chat_agent
     assert make_agent().run_conversation(message, conversation_history=[], task_id="t1",
                                          persist_user_message=durable_user_text(event, message))["completed"]
-    from gateway.message_timestamps import format_message_timestamp
+    from agent.message_timestamps import format_message_timestamp
     from hermes_time import get_timezone
     rows = conversation(db, sid)
     replay, _ = _build_gateway_agent_history(rows, inject_timestamps=True)
     stamp = format_message_timestamp(next(r for r in rows if r["role"] == "user")["timestamp"], tz=get_timezone())
     assert "A red bicycle against a brick wall." in message
-    assert replay[0]["api_content"] == f"{stamp} {message}"
+    assert _request_bytes(replay[0]) == f"{stamp} {message}"
 
 
 @pytest.mark.asyncio

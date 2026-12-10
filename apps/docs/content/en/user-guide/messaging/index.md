@@ -617,10 +617,12 @@ temporal reasoning ("you asked this morning…", noticing a long gap). It is
 **not** added to assistant messages or the system prompt.
 
 ```yaml
-gateway:
-  message_timestamps:
-    enabled: false   # set true to show send-times to the model
+message_timestamps:
+  enabled: true   # show send-times to the model across surfaces
 ```
+
+An explicit `false` overrides the legacy `gateway.message_timestamps.enabled` setting.
+When the global option is absent or null, the legacy setting applies (off by default).
 
 Persisted transcripts always stay clean — the timestamp is stored as message
 metadata regardless of this toggle, so enabling it later also surfaces

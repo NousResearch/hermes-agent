@@ -1060,7 +1060,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     from agent.context_compressor import user_originated_turn_view
     from agent.conversation_compression_scaffolding import has_scaffolding_flag, is_user_role_scaffolding
     from agent.prompt_builder import STEER_MARKER_OPEN
-    from gateway.message_timestamps import strip_leading_message_timestamps
+    from agent.message_timestamps import strip_leading_message_timestamps
 
     for message in reversed(conversation_history or []):
         if not isinstance(message, dict) or message.get("role") != "user":
@@ -1544,6 +1544,13 @@ def build_api_messages(
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
 
     api_messages = []
+    from agent.message_metadata import is_compaction_scaffolding
+    from agent.message_timestamps import message_timestamps_enabled, render_user_request_content
+    from hermes_cli.config import load_config_readonly
+    from hermes_time import get_timezone
+
+    stamp_request = message_timestamps_enabled(load_config_readonly())
+    tz = get_timezone() if stamp_request else None
     for idx, msg in enumerate(canonical_messages):
         # Structural clone, NOT msg.copy(): in-place transforms below must not reach
         # persisted history via nested containers; see _clone_message_for_send.
@@ -1584,6 +1591,11 @@ def build_api_messages(
             # prefix stays byte-stable. User rows carry the injection sidecar; user
             # and assistant rows may carry a sanitize-divergence sidecar.
             api_msg["content"] = _api_content
+
+        # Render after sidecar substitution; never touch the canonical row or its receipt.
+        if stamp_request and isinstance(api_msg, dict) and msg.get("role") == "user" and not is_compaction_scaffolding(msg):
+            api_msg["content"] = render_user_request_content(
+                msg.get("content"), api_msg.get("content"), msg.get("timestamp"), tz=tz)
 
         # Replay stored reasoning on every carrier the active route reads (and strip the
         # rest): message_sanitization.reasoning_replay_route owns the decision.

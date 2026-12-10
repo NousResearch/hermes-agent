@@ -41,7 +41,7 @@ from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_templ
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import _is_ssh_remote_tilde_cwd, config_exists
@@ -1206,17 +1206,8 @@ def _is_slack_ignored_channel(config: Any, chat_id: Any, adapter: Any = None) ->
 
 
 def _message_timestamps_enabled(user_config: Optional[dict]) -> bool:
-    """True when gateway.message_timestamps.enabled is opted in (default OFF: changes what the model sees)."""
-    if not isinstance(user_config, dict):
-        return False
-    gw = user_config.get("gateway")
-    if not isinstance(gw, dict):
-        return False
-    mt = gw.get("message_timestamps")
-    if isinstance(mt, dict):
-        return bool(mt.get("enabled", False))
-    # Allow a bare ``message_timestamps: true`` shorthand.
-    return bool(mt)
+    from agent.message_timestamps import message_timestamps_enabled
+    return message_timestamps_enabled(user_config)
 
 
 def _has_replayable_sidecar(role: Any, content: Any, msg: dict[str, Any]) -> bool:
@@ -1240,7 +1231,7 @@ def _build_gateway_agent_history(
 
     Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
     from hermes_time import get_timezone as _get_msg_tz
-    from gateway.message_timestamps import (
+    from agent.message_timestamps import (
         render_user_content_with_timestamp as _render_msg_ts,
         strip_leading_message_timestamps as _strip_msg_ts,
     )
@@ -1283,16 +1274,8 @@ def _build_gateway_agent_history(
                     continue
             # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
-            if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
-                rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.
-                sidecar, stamp = entry.get("api_content"), rendered.removesuffix(content)
-                if rendered != content and sidecar and not (sidecar == rendered or sidecar.startswith(
-                        rendered + "\n\n") or (stamp != rendered and stamp in sidecar)):
-                    entry.pop("api_content", None)
-                    if "[The user sent an image" in sidecar:  # run_inbound._enrich_message_with_vision
-                        entry["api_content"] = _render_msg_ts(_strip_msg_ts(sidecar, tz=_msg_tz)[0], replay_timestamp, tz=_msg_tz)
-                entry["content"] = rendered
+            if role == "user" and replay_timestamp is not None:
+                entry["timestamp"] = replay_timestamp
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
                 entry["content"] = f"[Delivered from {mirror_src}] {entry['content']}"

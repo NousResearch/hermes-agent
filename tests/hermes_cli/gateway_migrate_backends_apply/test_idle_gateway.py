@@ -262,3 +262,33 @@ def test_the_host_reads_the_gateways_work_live_and_only_from_that_process(home, 
     stray = SystemHost(home).stray_gateway(_ME)
 
     assert (stray["chats"], stray["kinds"]) == expected
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force-interrupt"])
+def test_a_gateway_run_by_a_custom_system_unit_needs_manual_steps_never_force_interrupt(home, capsys, force):
+    """#160209: a custom system unit (``hermes@agent.service``) runs the gateway as its MainPID and the old
+    dashboard in its cgroup. The move must name the unit and refuse, even with --force-interrupt, never offer to
+    stop the gateway and replace it with a user service."""
+    host = _host(home, idle_exit=False, system_unit="hermes@agent.service")
+    before = _config_files(home)
+
+    code, out = _plan(host, capsys, force_interrupt=force)
+    (blocker,) = out["plan"]["blockers"]
+    assert code == engine.EXIT_BLOCKED and out["plan"]["forceable_blockers"] == [] and out["plan"]["takes_over"] == []
+    assert "systemd system unit hermes@agent.service" in blocker and "--force-interrupt" not in blocker
+    assert "sudo systemctl restart hermes@agent.service" in blocker
+
+    assert engine.cmd_apply(host, _args(force_interrupt=force)) == engine.EXIT_BLOCKED
+    _nothing_applied(host, home, before)
+    assert host.stray_pid == _GW
+
+
+def test_the_host_names_the_system_unit_whose_main_pid_the_gateway_is(home, monkeypatch):
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    owners = {_ME: ("hermes@agent.service", "system"), _ME + 1: ("hermes-gateway.service", "user")}
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", owners.get)
+    monkeypatch.setattr(SystemHost, "_stray_work", lambda self, pid: (0, []))
+
+    assert SystemHost(home).stray_gateway(_ME)["system_unit"] == "hermes@agent.service"
+    assert SystemHost(home).stray_gateway(_ME + 1)["system_unit"] is None

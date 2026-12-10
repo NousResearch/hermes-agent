@@ -891,18 +891,22 @@ class SystemHost:
         running outside its service. ``idle_exit``: it was started to end itself once idle (a chat client's own
         start, ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: everything it is running now, chats
         and other work alike, None when that cannot be read; ``kinds``: the kinds of that work that are not chats
-        (``cron``, ``delegation``, ...); ``unit``: the systemd service whose cgroup it is in; ``parent``: the pid
-        of the process that started it while that process lives, None when unreadable."""
+        (``cron``, ``delegation``, ...); ``unit``: the systemd service whose cgroup it is in; ``system_unit``: the
+        systemd system unit whose ``MainPID`` it is, else None; ``parent``: the pid of the process that started it
+        while that process lives, None when unreadable."""
         import psutil
         argv, parent = [], None
         with contextlib.suppress(psutil.Error, OSError):
             process = psutil.Process(pid)
             argv, parent = process.cmdline(), process.ppid()
+        from hermes_cli.main_dashboard import _systemd_owner_for_pid
         from hermes_cli.update_cmd_posix_pause import _pid_cgroup
         chats, kinds = self._stray_work(pid)
+        owner = _systemd_owner_for_pid(pid)
         units = [part for part in (_pid_cgroup(pid) or "").split("/") if part.endswith(".service")]
         return {"pid": pid, "start_time": self.start_time(pid), "idle_exit": "--idle-exit" in argv, "chats": chats,
-                "kinds": kinds, "unit": units[-1] if units else None, "parent": parent}
+                "kinds": kinds, "unit": units[-1] if units else None, "parent": parent,
+                "system_unit": owner[0] if owner and owner[1] == "system" else None}
 
     def _stray_work(self, pid: int) -> tuple[Optional[int], list[str]]:
         """What gateway *pid* is running now, asked live (``gateway_lifecycle_guards.live_work``: its control

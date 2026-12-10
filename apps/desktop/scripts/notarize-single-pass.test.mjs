@@ -23,7 +23,7 @@ afterEach(() => {
  * Drive electron-builder's real MacPackager.packageInDistributableFormat +
  * AsyncTaskManager + Packager.eventEmitter scheduling for macOS zip + dmg targets.
  */
-async function runScheduledBuild(f, { env, run, dmgBehavior = 'emit', buildBlockMap }) {
+async function runScheduledBuild(f, { env, run, dmgBehavior = 'emit', includeZip = true, buildBlockMap }) {
   const appOutDir = path.join(f.outDir, 'mac-arm64')
   const appPath = path.join(appOutDir, `${f.packager.appInfo.productFilename}.app`)
   const ticketFile = path.join(appPath, 'Contents', 'CodeResources')
@@ -86,9 +86,9 @@ async function runScheduledBuild(f, { env, run, dmgBehavior = 'emit', buildBlock
     }
   }
 
-  const zipTarget = new StubZipTarget(f.outDir)
+  const zipTarget = includeZip ? new StubZipTarget(f.outDir) : null
   const dmgTarget = new StubDmgTarget(f.outDir)
-  const targets = [dmgTarget, zipTarget]
+  const targets = zipTarget ? [dmgTarget, zipTarget] : [dmgTarget]
 
   await f.info.emitAfterSign({
     electronPlatformName: 'darwin',
@@ -102,7 +102,9 @@ async function runScheduledBuild(f, { env, run, dmgBehavior = 'emit', buildBlock
   const taskManager = new AsyncTaskManager(f.info.cancellationToken)
   f.packager.packageInDistributableFormat(appOutDir, Arch.arm64, targets, taskManager)
   // Mirrors packager.js:382-391: async targets' finishBuild() runs in the same taskManager.
-  taskManager.addTask(zipTarget.finishBuild())
+  if (zipTarget) {
+    taskManager.addTask(zipTarget.finishBuild())
+  }
 
   const bounded = Promise.race([
     taskManager.awaitTasks(),
@@ -112,11 +114,9 @@ async function runScheduledBuild(f, { env, run, dmgBehavior = 'emit', buildBlock
   return { appPath, ticketFile, events, zipSawStapledTicket }
 }
 
-test('single-pass notarization activates only for canary DMG builds without channel or two-pass override', () => {
+test('single-pass notarization activates only for canary DMG builds without a channel request', () => {
   const dmgAndZip = [{ name: 'dmg' }, { name: 'zip' }]
   expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: CANARY_TAG }, dmgAndZip)).toBe(true)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: CANARY_TAG, HERMES_MAC_NOTARIZE_MODE: 'two-pass' }, dmgAndZip)).toBe(false)
-  expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: CANARY_TAG, HERMES_CHANNEL_BUILD: '1' }, dmgAndZip)).toBe(false)
   expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: CANARY_TAG, _HERMES_CHANNEL_REQUEST_JSON: '{}' }, dmgAndZip)).toBe(false)
   expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: CANARY_TAG }, [{ name: 'zip' }])).toBe(false)
   expect(isSinglePassNotarize({ HERMES_PAYLOAD_TAG: 'v1.0.0' }, dmgAndZip)).toBe(false)
@@ -178,6 +178,16 @@ test('real electron-builder scheduling fails promptly without deadlocking zip wh
 
   await expect(
     runScheduledBuild(f, { env, run: vi.fn(), dmgBehavior: 'return-early' })
+  ).rejects.toThrow(/DMG target finished without stapling/)
+})
+
+test('real electron-builder scheduling fails on a canary DMG-only build when DMG returns early without artifactBuildCompleted', async () => {
+  const f = await createBuilderFixture(roots)
+  await signAppWith(f)
+  const env = { ...f.signedEnv, HERMES_PAYLOAD_TAG: CANARY_TAG }
+
+  await expect(
+    runScheduledBuild(f, { env, run: vi.fn(), dmgBehavior: 'return-early', includeZip: false })
   ).rejects.toThrow(/DMG target finished without stapling/)
 })
 

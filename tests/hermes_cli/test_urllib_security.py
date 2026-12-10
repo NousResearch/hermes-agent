@@ -14,6 +14,7 @@ import pytest
 from hermes_cli.urllib_security import (
     NoRedirectHandler,
     SafeCredentialRedirectHandler,
+    dials_loopback,
     open_credentialed_url,
     open_tls_or_loopback_url,
     url_origin,
@@ -533,3 +534,18 @@ def test_loopback_redirect_keeps_remote_https_proxy(monkeypatch):
     finally:
         source.shutdown()
         source.server_close()
+
+
+@pytest.mark.parametrize(("url", "direct"), [
+    ("http://localhost:9/relay", True),
+    ("http://LOCALHOST:9/relay", True),
+    ("http://localhost.:9/relay", True),
+    ("http://127.0.0.1:9/relay", True),
+    ("http://[::1]:9/relay", True),
+    ("http://localhost..:9/relay", False),
+    ("http://127.0.0.1.:9/relay", False),
+    ("http://relay.example.test/relay", False),
+])
+def test_dials_loopback_accepts_only_localhost_with_at_most_one_trailing_dot_or_an_exact_literal(url, direct):
+    # The resolver sees the name unchanged; only these spellings are dialled on this machine directly.
+    assert dials_loopback(url) is direct

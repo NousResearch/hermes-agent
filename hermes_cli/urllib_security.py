@@ -51,7 +51,7 @@ def dials_loopback(url: str) -> bool:
     """True when ``url``'s host reaches loopback as urllib dials it: ``localhost`` (``localhost.``
     too) or an exact loopback IP literal. ``127.0.0.1.`` is not a literal: it goes to the resolver."""
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    return host.rstrip(".") == "localhost" or is_loopback_host(host)
+    return host in ("localhost", "localhost.") or is_loopback_host(host)
 
 
 def _strip_headers(request, keep: frozenset[str]) -> None:

@@ -39,6 +39,19 @@ fallback_providers:
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
 
+A fallback entry can set `service_tier_override: normal` to send no premium `service_tier` or
+`speed` selector (top level or in `extra_body`, including a `/fast` window) while that fallback is
+active. Your configured tier and request overrides stay as they are: the primary route, and any
+fallback without the key, keep sending them. Omit the field or set it to `null` to leave the
+request unchanged; any other value is ignored with a warning.
+
+```yaml
+fallback_providers:
+  - provider: openrouter
+    model: anthropic/claude-sonnet-4
+    service_tier_override: normal
+```
+
 When a rate-limit response names its reset time, the primary is benched until exactly then (a provider that says nothing gets the exponential 60 s → 4 h backoff). Optionally, skip the switch when the primary reopens soon:
 
 ```yaml

@@ -1451,5 +1451,7 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             if failure := primary_auth_failure_from_exc(primary_exc, resolve_requested_provider(requested),
                                                         runtime["provider"]):
                 runtime[RUNTIME_KEY] = failure
-            return runtime, entry
+            # The entry's tier policy travels with its credentials to the agent constructor.
+            from agent.fallback_policy import runtime_with_fallback_service_tier_override
+            return runtime_with_fallback_service_tier_override(runtime, entry), entry
         raise primary_exc

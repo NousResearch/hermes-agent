@@ -995,8 +995,8 @@ def restore_primary_runtime(agent) -> bool:
             agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
         )
         logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
-        agent._provider_fallback_active = False
-        agent._provider_fallback_route = None
+        agent._provider_fallback_active, agent._provider_fallback_route = False, None
+        agent._active_fallback_service_tier_override = rt.get("fallback_service_tier_override")
         if provider_fallback_active:
             from agent.fallback_notice import announce_primary_restored
             announce_primary_restored(agent, previous_model, previous_provider)
@@ -1869,7 +1869,7 @@ def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
     agent._provider_fallback_active = False
-    agent._provider_fallback_route = agent._explicit_route_api_key = None
+    agent._provider_fallback_route = agent._explicit_route_api_key = agent._active_fallback_service_tier_override = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
     # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;

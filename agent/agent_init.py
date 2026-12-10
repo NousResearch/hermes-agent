@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- a fallback entry's service_tier_override crosses the existing construction boundary: one constructor parameter and one primary-snapshot field; the policy lives in agent/fallback_policy.py
 """Implementation of :meth:`AIAgent.__init__` as ``init_agent(agent, ...)``.
 
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase
@@ -2050,6 +2051,7 @@ def init_agent(
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+    fallback_service_tier_override=None,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
@@ -2130,7 +2132,7 @@ def init_agent(
     _init_turn_state(agent, run_budget_seconds)
     _set_defaults(agent, _STREAM_STATE)
     _build_client(agent, api_key, base_url, fallback_model)
-    _init_fallback_chain(agent, fallback_model)
+    _init_fallback_chain(agent, fallback_model, fallback_service_tier_override)
     _load_tools(agent, enabled_toolsets, disabled_toolsets)
     persistence = persistence if persistence is not None else stand_in_interface(session_db)
     _init_session_state(
@@ -2171,6 +2173,7 @@ def init_agent(
     _clamp_compressor_to_ollama_num_ctx(agent)
     _emit_compression_summary(agent, cs)
     _snapshot_primary_runtime(agent)
+    agent._primary_runtime["fallback_service_tier_override"] = agent._active_fallback_service_tier_override
 
 
 __all__ = ["init_agent"]

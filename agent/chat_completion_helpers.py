@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- a fallback entry's service_tier_override is applied at the existing request-overrides consumption point and activated with its route; the policy lives in agent/fallback_policy.py
 """API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
 request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
@@ -37,6 +38,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.fallback_policy import activate_fallback_service_tier_override, apply_fallback_service_tier_override
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -1498,8 +1500,10 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     if tools_for_api is None:
         tools_for_api = agent.tools
     # The one place request_overrides are consumed: static /fast values are already pinned
-    # in agent.request_overrides; auto/cold windows layer the fast override per request.
-    request_overrides = effective_request_overrides(agent)
+    # in agent.request_overrides; auto/cold windows layer the fast override per request; the
+    # active fallback entry's tier policy filters a copy last.
+    request_overrides = apply_fallback_service_tier_override(
+        effective_request_overrides(agent), getattr(agent, "_active_fallback_service_tier_override", None))
     if agent.api_mode == "anthropic_messages":
         return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
     if agent.api_mode == "bedrock_converse":
@@ -2013,6 +2017,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             # provenance so the restore path only emits a recovery notice after a real fallback.
             agent._provider_fallback_active = True
             agent._provider_fallback_route = (str(fb_model), str(fb_provider))
+            activate_fallback_service_tier_override(agent, fb)
             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
             from hermes_cli.observability.shared_metrics_events import record_fallback
             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)

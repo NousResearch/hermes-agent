@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
+from agent.fallback_policy import activate_fallback_service_tier_override
+
 logger = logging.getLogger("run_agent")
 
 
@@ -20,7 +22,7 @@ def _fallback_entries(fallback_model) -> list[dict[str, Any]]:
     ]
 
 
-def _init_fallback_chain(agent, fallback_model):
+def _init_fallback_chain(agent, fallback_model, service_tier_override=None):
     # Stable pool-entry identity: OAuth refreshes can replace the token before a failed
     # request is recovered, so the key value alone can't attribute the failure.
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
@@ -30,6 +32,10 @@ def _init_fallback_chain(agent, fallback_model):
     agent._fallback_chain = _fallback_entries(fallback_model)
     agent._fallback_index = 0
     agent._fallback_activated = getattr(agent, "_fallback_activated", False)
+    if not agent._fallback_activated:
+        # A caller that resolved a fallback entry before construction (gateway, cron, TUI) passes
+        # that entry's tier policy; an init-time chain walk already activated its own rung's.
+        activate_fallback_service_tier_override(agent, {"service_tier_override": service_tier_override})
     # Legacy attribute kept for backward compat (tests, external callers)
     agent._fallback_model = agent._fallback_chain[0] if agent._fallback_chain else None
     chain = agent._fallback_chain
@@ -76,6 +82,7 @@ def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
             refused.append((fb_provider, "no usable credentials"))
             continue
         agent._fallback_activated = True
+        activate_fallback_service_tier_override(agent, fb)
         if fb_provider.strip().lower() == "moa":
             # The chokepoint handed back the preset's aggregator client, which only proves the
             # preset resolves and its aggregator has credentials. A MoA entry means the preset

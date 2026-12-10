@@ -64,3 +64,32 @@ class TestResolveRuntimeWithFallback:
             _, entry = resolve_runtime_with_fallback(_CFG, requested="openai-codex")
         assert entry["provider"] == "openai"
         assert any(r.levelname == "WARNING" and "anthropic" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("field,policy", [({"service_tier_override": " NORMAL "}, "normal"),
+                                          ({}, None), ({"service_tier_override": "unsupported-private-marker"}, None)])
+def test_resolved_fallback_policy_is_validated_without_logging_the_bad_value(monkeypatch, caplog, field, policy):
+    """The shared resolution-time walker (gateway, ``-z``, frozen session routes) carries the selected
+    entry's tier policy with its credentials; an unsupported value is refused without echoing it."""
+    from tests.agent.fallback_policy_wire import first_wire_from_runtime
+
+    def resolve(**kwargs):
+        if kwargs.get("requested") == "primary":
+            raise AuthError("no key")
+        return {"provider": "custom", "api_key": "fixture-key", "base_url": "https://fallback.example/v1"}
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", resolve)
+    cfg = {"fallback_providers": [{"provider": "custom", "model": "fallback", **field}]}
+    with caplog.at_level("WARNING"):
+        runtime, entry = resolve_runtime_with_fallback(cfg, requested="primary")
+    assert entry is not None
+    assert entry["model"] == "fallback"
+    assert runtime.get("fallback_service_tier_override") == policy
+    if field and policy is None:
+        assert "Ignoring unsupported fallback service_tier_override" in caplog.text
+        assert "unsupported-private-marker" not in caplog.text
+    wire, snapshot = first_wire_from_runtime({**runtime, "model": entry["model"]})
+    assert snapshot["fallback_service_tier_override"] == policy
+    assert ("service_tier" in wire) is (policy is None)
+    assert ("speed" in wire) is (policy is None)
+    assert ("service_tier" in wire["extra_body"]) is (policy is None)

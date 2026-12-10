@@ -4,10 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { $awaitingResponse, $busy, $connection } from '@/store/session'
 import { $activeTip, $nextTipAt, $retiredTips, $tipsEnabled, $tipShownAt } from '@/store/tips'
 
 import { useTipRotation } from './use-tip-rotation'
+
+// Onboarding's due check answered "not due": first-run surfaces are free to show.
+markOnboardingDecided()
 
 vi.mock('@/store/tutorial-lifetime', () => ({ checkTutorialLifetime: vi.fn() }))
 
@@ -42,6 +46,8 @@ beforeEach(() => {
   vi.spyOn(Math, 'random').mockReturnValue(0)
   vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 160, 32))
+  // jsdom has no hit testing: nothing covers the pill, so the pill is what a point on it hits.
+  window.document.elementFromPoint = () => window.document.querySelector('[data-tour="model-pill"]')
   $connection.set({ mode: 'local' } as never)
   $localModelsEnabled.set(true)
   $tipsEnabled.set(true)

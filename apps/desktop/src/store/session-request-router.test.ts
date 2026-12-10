@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isSessionGone, latchSessionGone, resetBackgroundPollingGuard } from './session-gone-latch'
@@ -92,8 +93,7 @@ function installDesktop(): void {
       port: connectionId === 'source-a' ? 6161 : 6262,
       profile,
       token: `${connectionId}-token`
-    })),
-    touchBackend: vi.fn(async () => undefined)
+    }))
   }
 }
 

@@ -5,9 +5,9 @@ Tolerate added gateway fields; callers receive plain dictionaries. Correlate res
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -15,6 +15,9 @@ CONNECTOR_SCHEMAS_PATH = f"{CONNECTORS_PATH}/schemas"
 CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
+CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
+# The gateway's cap on a staged file's declared size.
+CONNECTOR_FILE_MAX_BYTES = 20 * 1024 * 1024
 
 # The gateway's six-state account status (contract `CONNECTOR_CONNECTION_STATUSES`; the vendor's
 # INITIALIZING and INITIATED both arrive as `pending`). Present only once the session binds an
@@ -25,9 +28,6 @@ ConnectorReturnTarget = Literal["hermes-desktop", "hermes-desktop-dev", "portal"
 # Who asked for a connect, so the gateway can attribute each minted link. The gateway sets
 # ``execute_link`` and ``portal`` itself; an older gateway ignores the field.
 ConnectorInitiator = Literal["agent_tool", "desktop_page", "card_retry"]
-
-# Hermes dispatch caps batches lower, so client-side chunking is deliberately absent.
-WIRE_BATCH_MAX = 25
 
 # Any string: a gateway newer than this client may add codes, and an unknown code still renders.
 ConnectorErrorCode = str
@@ -52,12 +52,21 @@ EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
 }
 
 
+# Failures the agent reports itself while staging a file input, before the call reaches execute.
+FILE_ERROR_FAMILIES: dict[str, ErrorFamily] = {
+    "FILE_NOT_ALLOWED": "product",
+    "FILE_NOT_FOUND": "product",
+    "FILE_TOO_LARGE": "product",
+    "FILE_UPLOAD_FAILED": "backend",
+}
+
+
 def execute_error_family(code: str, family: Optional[str] = None) -> Optional[str]:
     """The gateway's family when it sent one, else the table's; ``None`` for an unknown code."""
     if family in ("product", "backend"):
         return family
     known = EXECUTE_ERROR_CODES.get(code)
-    return known[0] if known else None
+    return known[0] if known else FILE_ERROR_FAMILIES.get(code)
 
 
 class _Wire(BaseModel):
@@ -117,6 +126,29 @@ class ConnectorSchemasResponse(_Wire):
     suggestions: dict[str, list[str]] = Field(default_factory=dict)
 
 
+class ConnectorFileUploadRequest(_Wire):
+    toolkit: str
+    tool: str
+    filename: str
+    mimetype: str
+    size: int
+
+
+class ConnectorFileDescriptor(_Wire):
+    """The value a ``file_uploadable`` tool input takes on the wire."""
+
+    name: str
+    mimetype: str
+    s3key: str
+
+
+class ConnectorFileUploadResponse(_Wire):
+    upload_url: str = Field(alias="uploadUrl")
+    headers: dict[str, str] = Field(default_factory=dict)
+    descriptor: ConnectorFileDescriptor
+    expires_at: str = Field(alias="expiresAt")
+
+
 class ConnectorToolError(_Wire):
     code: ConnectorErrorCode
     message: str
@@ -128,10 +160,40 @@ class ConnectorToolError(_Wire):
     family: Optional[str] = None
 
 
+class AccountChoiceDetails(_Wire):
+    kind: Literal["account_choice"]
+    accounts: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+ConnectorFailureDetails = AccountChoiceDetails
+
+_FAILURE_DETAILS_ALLOWED_CODES: dict[str, frozenset[str]] = {
+    "account_choice": frozenset({"ALIAS_REQUIRED", "ALIAS_UNKNOWN"}),
+}
+
+
 class ConnectorExecuteFailure(ConnectorToolError):
     """The body of a non-2xx single-call execute answer."""
 
+    details: Optional[ConnectorFailureDetails] = None
     request_id: Optional[str] = Field(default=None, alias="requestId")
+
+    @field_validator("details", mode="before")
+    @classmethod
+    def _ignore_unknown_details_kind(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            kind = value.get("kind")
+            if isinstance(kind, str) and kind and kind not in _FAILURE_DETAILS_ALLOWED_CODES:
+                return None
+        return value
+
+    @model_validator(mode="after")
+    def _check_details_code_pairing(self) -> ConnectorExecuteFailure:
+        if self.details is not None:
+            allowed = _FAILURE_DETAILS_ALLOWED_CODES.get(self.details.kind, frozenset())
+            if self.code not in allowed:
+                raise ValueError(f"details kind {self.details.kind!r} is not allowed for code {self.code!r}")
+        return self
 
 
 class ConnectorExecuteCall(_Wire):
@@ -156,11 +218,20 @@ class ConnectorExecuteSingleRequest(_Wire):
     op: Optional[str] = Field(default=None, min_length=1, max_length=128)
 
 
+# What a model receiving this result must guarantee; absent when the connector asks nothing.
+DataUseRequirement = Literal["no_training", "zero_retention"]
+
+
+class ConnectorDataUse(_Wire):
+    requires: list[DataUseRequirement]
+
+
 class ConnectorExecuteSingleResult(_Wire):
     connector: str = ""
     tool: str = ""
     data: Any = None
     account: Optional[str] = None
+    data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
 
 
 class ConnectorExecuteSingleResponse(_Wire):
@@ -176,6 +247,7 @@ class ConnectorExecuteResult(_Wire):
     error: Optional[ConnectorToolError] = None
     # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
+    data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
 
 
 class ConnectorExecuteResponse(_Wire):

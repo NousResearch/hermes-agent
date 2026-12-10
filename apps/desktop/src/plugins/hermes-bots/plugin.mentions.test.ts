@@ -19,7 +19,7 @@
  * composes no CLI handoff and delivers nothing itself.
  */
 
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
@@ -137,13 +137,15 @@ interface Fixture {
   /** Profile owning the chat on screen; a bot never @s itself. */
   focused?: string
   profiles?: Array<Record<string, unknown>> | null
+  t?: (key: string) => string
 }
 
 /** Register the plugin and hand back its composer contributions. */
 async function contributions({
   cacheKeyConnection = 'local',
   focused = 'default',
-  profiles = ROSTER.profiles
+  profiles = ROSTER.profiles,
+  t
 }: Fixture = {}) {
   vi.resetModules()
   cache.clear()
@@ -164,7 +166,7 @@ async function contributions({
 
   try {
     plugin.register({
-      i18n: { register: () => () => undefined },
+      i18n: { register: () => () => undefined, ...(t ? { t } : {}) },
       onDispose: () => undefined,
       register: (contribution: Contribution) => registered.push(contribution),
       storage: { get: async () => undefined, remove: async () => undefined, set: async () => undefined }
@@ -537,5 +539,72 @@ describe('the mention middleware', () => {
     const untouched = 'mail user@example.com and ping @nosuchbot'
 
     expect((await handler({ text: untouched })).text).toBe(untouched)
+  })
+})
+
+describe('the local default when a real hermes profile exists', () => {
+  const RAW = ['default', 'hermes', 'researcher'].map(name => ({
+    connectionId: 'local',
+    connectionKind: 'local',
+    connectionLabel: 'This device',
+    name
+  }))
+
+  afterEach(() => {
+    hostMock.request.mockImplementation(async () => ({}))
+  })
+
+  it.each([
+    ['a warm roster cache', 'warm'],
+    ['a cold cache primed from the raw backend rows', 'cold']
+  ])('hands the agent a target that reaches the profile the user tagged (%s)', async (_label, cache) => {
+    if (cache === 'cold') {
+      // What the backend's profiles.list and Electron's union roster report: raw names, bare handles.
+      hostMock.request.mockImplementation(async () => ({ profiles: RAW }))
+      hostMock.agents.mockResolvedValueOnce({
+        agents: RAW.map(({ name, ...row }) => ({ ...row, handle: name, profile: name, targetProfile: name })),
+        sources: [{ connectionId: 'local', kind: 'local' }]
+      })
+    }
+
+    const { claimDefaultHandles } = await import('./data')
+
+    const { handler } = await contributions({
+      focused: 'researcher',
+      profiles: cache === 'warm' ? (claimDefaultHandles(RAW as RosterRow[]) as never) : null
+    })
+
+    const toDefault = (await handler({ text: 'please ask @default to review' })).text
+    const toHermes = (await handler({ text: 'please ask @hermes to review' })).text
+
+    // message_agent maps 'hermes' to the real hermes profile, so the default must never be handed it.
+    expect(toDefault).toMatch(/@default = agent profile "default"/)
+    expect(toDefault).not.toMatch(/message_agent target: "hermes"/)
+    expect(toHermes).toMatch(/@hermes = agent profile "hermes"/)
+    expect(toHermes).not.toMatch(/agent profile "default"/)
+  })
+})
+
+describe('@-mention completion wording (HADESK-642)', () => {
+  it('uses the active shell wording (Agent in Portal) instead of hardcoded Bot in completion meta', async () => {
+    const { provide } = await contributions({
+      profiles: [
+        {
+          connectionId: 'girt',
+          connectionKind: 'remote',
+          connectionLabel: 'Girt Aesthetics',
+          handle: 'john',
+          name: 'john',
+          remoteSource: true,
+          sourceScoped: true
+        }
+      ],
+      t: key => (key === 'screen.holderAgent' ? 'Agent' : key)
+    })
+
+    expect(provide('john')[0]).toMatchObject({
+      insert: '@john',
+      meta: 'Agent · John · Girt Aesthetics'
+    })
   })
 })

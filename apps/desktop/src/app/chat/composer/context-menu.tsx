@@ -53,7 +53,7 @@ export function ContextMenu({
               aria-label={state.tools.label}
               className={cn(
                 GHOST_ICON_BTN,
-                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground'
+                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground aria-[expanded=true]:bg-(--chrome-action-hover) aria-[expanded=true]:text-foreground'
               )}
               disabled={!state.tools.enabled}
               size="icon"
@@ -139,7 +139,7 @@ function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippe
             return (
               <li key={key}>
                 <button
-                  className="group/snippet flex w-full cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-(--ui-stroke-tertiary) hover:bg-(--ui-control-hover-background) focus-visible:border-(--ui-stroke-tertiary) focus-visible:bg-(--ui-control-hover-background) focus-visible:outline-none"
+                  className="group/snippet flex w-full cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-(--ui-stroke-tertiary) hover:bg-(--ui-control-hover-background) focus-visible:border-(--ui-stroke-tertiary) focus-visible:bg-(--ui-control-hover-background) focus-visible:outline-hidden"
                   onClick={() => {
                     onInsertText(snippet.text)
                     onOpenChange(false)

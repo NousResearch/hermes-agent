@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * The cross-connection bot relay — the Desktop-as-router loops that let a bot
  * on one gateway reach a bot on another (Aug 2026 ruling: connections ARE the
@@ -88,6 +89,7 @@ interface RelayCall {
   connectionId: string
   method: string
   params: Record<string, unknown>
+  route: ProfileRoute
 }
 
 function respondWith(handler: (call: RelayCall) => unknown) {
@@ -95,7 +97,7 @@ function respondWith(handler: (call: RelayCall) => unknown) {
 
   ;(hostMock.requestProfile as ReturnType<typeof vi.fn>).mockImplementation(
     async (target: ProfileRoute, method: string, params: Record<string, unknown>) => {
-      const call = { connectionId: target.connectionId, method, params: structuredClone(params ?? {}) }
+      const call = { connectionId: target.connectionId, method, params: structuredClone(params ?? {}), route: structuredClone(target) }
 
       calls.push(call)
 
@@ -379,8 +381,18 @@ describe('relay-route socket retention (#93594)', () => {
     await vi.advanceTimersByTimeAsync(0)
     await pushAndSettle()
 
-    // Only the sole remaining connection's one-time roster clear goes out; the local source is never polled.
-    expect(calls).toEqual([{ connectionId: 'remote-primary', method: 'bot_relay.roster.sync', params: { agents: [] } }])
+    // Only the sole remaining connection's one-time roster clear goes out — once per profile
+    // route, since each profile home holds its own roster; the local source is never polled.
+    // Two profiles of one connection are not peers: no profiles.list, nothing pinned.
+    expect(calls).toEqual([
+      { connectionId: 'remote-primary', method: 'bot_relay.roster.sync', params: { agents: [] }, route: route('remote-primary', { primary: true }) },
+      {
+        connectionId: 'remote-primary',
+        method: 'bot_relay.roster.sync',
+        params: { agents: [] },
+        route: route('remote-primary', { primary: true, profile: 'research' })
+      }
+    ])
     expect(pins).toHaveLength(0)
 
     stopBotRelay()
@@ -418,7 +430,11 @@ describe('relay-route socket retention (#93594)', () => {
       await pushAndSettle()
 
       expect(new Set(calls.map(call => call.connectionId))).toEqual(new Set(routes.map(item => item.connectionId)))
-      expect(pins.map(pin => pin.route.connectionId)).toEqual([...new Set(routes.map(item => item.connectionId))])
+      // One profiles.list per connection, however many of its profiles are routed.
+      const lists = calls.filter(call => call.method === 'profiles.list').map(call => call.connectionId)
+      expect(lists.sort()).toEqual([...new Set(routes.map(item => item.connectionId))].sort())
+      // Every eligible profile route (its own socket scope and outbox) is pinned exactly once.
+      expect(pins.map(pin => pin.route)).toEqual(routes)
 
       stopBotRelay()
     }
@@ -726,8 +742,8 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     [{ registry: true }, 'This Mac'],
     [{ registry: false }, 'a']
   ])('names the machine by its registry label (%o -> %s)', async ({ registry }, expected) => {
-    // tools/bot_mode_probe.py injects "@handle on <connection_label or connection_id>" into every
-    // bot's roster, and tools/bot_relay.py names the machine the same way when it refuses a target
+    // bots/roster_probe.py injects "@handle on <connection_label or connection_id>" into every
+    // bot's roster, and bots/relay.py names the machine the same way when it refuses a target
     // as offline. The route carries identity only, so the label has to come from the registry —
     // without it every peer bot addresses its teammates by raw connection id. A Desktop build with
     // no registry rejects the call, and the id stays.
@@ -837,7 +853,7 @@ describe('the drain loop wires drain → deliver → reply', () => {
       }
 
       if (call.method === 'bot_relay.deliver') {
-        return { reply: 'all green' }
+        return { status: 'settled', delivery_id: envelope.id, admission_id: 'admission-1', reply: 'all green' }
       }
 
       return {}
@@ -850,7 +866,7 @@ describe('the drain loop wires drain → deliver → reply', () => {
 
     expect(calls.find(call => call.method === 'bot_relay.deliver')).toMatchObject({
       connectionId: 'b',
-      params: { message: 'status?', profile: 'ops' }
+      params: { id: envelope.id, message: 'status?', profile: 'ops' }
     })
 
     // #93911: the deliver deadline must outlive the backend's own turn bound.
@@ -866,6 +882,103 @@ describe('the drain loop wires drain → deliver → reply', () => {
     // A delivered background DM is this bot's "good turn".
     expect(clearBotAttentionMock).toHaveBeenCalledWith('b::ops')
 
+    stopBotRelay()
+  })
+
+  it('drains every sender profile and delivers on the exact target profile', async () => {
+    const ops = { ...route('a'), profile: 'ops', targetProfile: 'ops' }
+    hostMock.profileRoutes = vi.fn(async () => [route('a'), ops, route('b')])
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.route.profile === 'ops' ? [envelope] : [] }}
+
+      if (call.method === 'bot_relay.deliver') {return {status: 'settled', delivery_id: envelope.id, admission_id: 'admission', reply: 'isolated'}}
+
+      return {}
+    })
+
+    const {startBotRelay, stopBotRelay} = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.find(call => call.method === 'bot_relay.deliver')?.route).toEqual({...route('b'), profile: 'ops', targetProfile: 'ops'})
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.route).toEqual(ops)
+    stopBotRelay()
+  })
+
+  it('retries the same envelope after pending or lost ACK without replying early', async () => {
+    let attempts = 0
+    let drained = false
+
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {
+        if (call.connectionId !== 'a' || drained) {return { envelopes: [] }}
+        drained = true
+
+        return { envelopes: [envelope] }
+      }
+
+      if (call.method === 'bot_relay.deliver') {
+        attempts += 1
+
+        if (attempts === 1) {throw new Error('socket lost after commit')}
+
+        return { status: attempts === 2 ? 'queued' : 'settled', delivery_id: envelope.id,
+          admission_id: 'exact-admission', reply: attempts === 2 ? '' : 'exact reply' }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
+    await pushAndSettle()
+    const deliveries = calls.filter(call => call.method === 'bot_relay.deliver')
+    expect(deliveries).toHaveLength(3)
+    expect(deliveries.every(call => call.params.id === envelope.id)).toBe(true)
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({id: envelope.id, reply: 'exact reply'})
+    stopBotRelay()
+  })
+
+  it('posts a refused receipt back as the sender’s terminal answer, without an admission', async () => {
+    // A same-id resend after the FIFO refused the delivery (nothing committed) answers the
+    // declared refused result: terminal, so the refusal reaches the sender instead of staying retained.
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+
+      if (call.method === 'bot_relay.deliver') {
+        return { status: 'failed', refused: true, delivery_id: envelope.id, error: 'Bot Chat delivery refused',
+          reason: 'agent_blocked', reply: '' }
+      }
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
+      id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
+    })
+    stopBotRelay()
+  })
+
+  it('retains an answer with neither an admission nor a refusal', async () => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain') {return { envelopes: call.connectionId === 'a' ? [envelope] : [] }}
+
+      if (call.method === 'bot_relay.deliver') {return { status: 'failed', delivery_id: envelope.id, error: 'lost' }}
+
+      return {}
+    })
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    startBotRelay()
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.reply')).toHaveLength(0)
     stopBotRelay()
   })
 
@@ -1153,20 +1266,17 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
   // and the sender's waiter is finite.
   type RelayEnvelopeFixture = { id: string; message: string; target_connection: string; target_profile: string }
   const toB: RelayEnvelopeFixture = { id: 'env-1', message: 'long job', target_connection: 'b', target_profile: 'ops' }
-
-  const toA: RelayEnvelopeFixture = {
-    id: 'env-2',
-    message: 'quick one',
-    target_connection: 'a',
-    target_profile: 'default'
-  }
+  const toA: RelayEnvelopeFixture = { id: 'env-2', message: 'quick one', target_connection: 'a', target_profile: 'default' }
+  // Canonical `bot_relay.deliver` answers carry the exact delivery identity;
+  // a reply without it is retained for recovery, never ACKed to the sender.
+  const settled = (id: string, reply: string) => ({ status: 'settled', delivery_id: id, admission_id: `adm-${id}`, reply })
 
   it('claims every outbox first and delivers to different targets concurrently', async () => {
     let releaseB!: (value: { reply: string }) => void
 
     const pendingB = new Promise<{ reply: string }>(resolve => {
       releaseB = resolve
-    })
+    }).then(res => settled(toB.id, res.reply))
 
     const calls = respondWith(call => {
       if (call.method === 'bot_relay.outbox.drain') {
@@ -1174,7 +1284,7 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
       }
 
       if (call.method === 'bot_relay.deliver') {
-        return call.connectionId === 'b' ? pendingB : { reply: 'done' }
+        return call.connectionId === 'b' ? pendingB : settled(toA.id, 'done')
       }
 
       return {}
@@ -1216,7 +1326,7 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
 
     const pendingB = new Promise<{ reply: string }>(resolve => {
       releaseB = resolve
-    })
+    }).then(res => settled(toB.id, res.reply))
 
     const outbox: Record<string, RelayEnvelopeFixture[]> = { a: [toB], b: [] }
 
@@ -1226,7 +1336,9 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
       }
 
       if (call.method === 'bot_relay.deliver') {
-        return call.params.message === 'long job' ? pendingB : { reply: `${call.params.message} done` }
+        return call.params.message === 'long job'
+          ? pendingB
+          : settled(String(call.params.id), `${call.params.message} done`)
       }
 
       return {}
@@ -1265,5 +1377,51 @@ describe('the drain loop does not let one delivery hold every other gateway’s 
     ])
 
     stopBotRelay()
+  })
+
+  it('does not start the cross-connection relay inside a relayed browser pop-out window', async () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).not.toHaveBeenCalled()
+      expect(hostMock.requestProfile).not.toHaveBeenCalled()
+      expect(hostMock.onEvent).not.toHaveBeenCalled()
+      stopBotRelay()
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
+
+  it('keeps the cross-connection relay running in native Electron secondary session windows', async () => {
+    delete document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default#/m1')
+    hostMock.profileRoutes = vi.fn(async () => [
+      { connectionId: 'local', profile: 'default' },
+      { connectionId: 'mini', profile: 'default' }
+    ])
+    hostMock.requestProfile = vi.fn(async () => ({}))
+
+    try {
+      const { startBotRelay, stopBotRelay } = await loadRelay()
+      startBotRelay()
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      expect(hostMock.profileRoutes).toHaveBeenCalled()
+      expect(hostMock.onEvent).toHaveBeenCalledWith('bot_relay.outbox.pending', expect.any(Function))
+      stopBotRelay()
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
   })
 })

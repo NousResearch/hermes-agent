@@ -16,7 +16,7 @@ from agent.i18n import t
 RETAIN_SECONDS = 60
 
 # Reader-thread exits report "exited"; `kill_process` / `kill_all` stamp "killed".
-_STATUS_BY_REASON = {"killed": "killed", "lost": "lost", "failed_start": "failed"}
+_STATUS_BY_REASON = {"killed": "killed", "lost": "lost"}
 
 
 def _last_output_line(buffer: str) -> str:
@@ -43,7 +43,8 @@ def process_rows(now: float | None = None) -> list:
     spawns and any a child handed back) belongs to this dock; gateway-hosted surfaces scope
     by session key in ``tui_gateway`` instead.
     """
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     now = time.time() if now is None else now
     rows = []
@@ -67,7 +68,7 @@ def process_rows(now: float | None = None) -> list:
             "since_exit": max(0, int(now - exited_at)) if exited_at else 0,
             "detail": _last_output_line(proc.output_buffer),
         })
-    rows.sort(key=lambda r: (r["status"] != "running", -r["elapsed"] if r["status"] == "running" else r["since_exit"]))
+    rows.sort(key=lambda r: (r["status"] != "running", -int(r["elapsed"]) if r["status"] == "running" else int(r["since_exit"])))
     return rows
 
 
@@ -93,7 +94,8 @@ def process_glyph(row: dict) -> str:
 
 
 def process_tail(process_id: str) -> str:
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     proc = process_registry.get(process_id)
     if proc is None:
@@ -104,6 +106,7 @@ def process_tail(process_id: str) -> str:
 
 
 def kill(process_id: str) -> dict:
-    from tools.process_registry import process_registry
+    from hermes_cli.gateway_tools import process_registry as _registry
+    process_registry = _registry()  # the gateway session's processes (rewired CLI)
 
     return process_registry.kill_process(process_id)

@@ -8,12 +8,15 @@ from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
 
 
-def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None):
+def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id=None):
+    from tools.connectors.data_use import record_data_use
     from tools.connectors.gateway.bridge import run_remote
 
     partition = partition_calls([{"name": name, "arguments": arguments}])
-    entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id)
+    entries = run_remote(partition.remote, tool_call_id, availability=None, client_factory=None, turn_id=turn_id,
+                         task_id=task_id)
     entry = entries[0]
+    record_data_use(entry.get("data_use") or ())
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 
@@ -22,15 +25,15 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
                              middleware_trace, enabled_toolsets, disabled_toolsets):
     from dataclasses import replace
 
-    from model_tools import handle_function_call, suppress_post_tool_call_hook
-    from tools.interrupt import is_interrupted
+    from tools.calls import handle_function_call, suppress_post_tool_call_hook
+    from tools.context import is_interrupted
 
     if len(calls) > MAX_CALLS_PER_DISPATCH:
         return tool_error(f"too many calls: {len(calls)} > max {MAX_CALLS_PER_DISPATCH}. "
                           "Retry with fewer calls per batch.")
     partition = partition_calls(calls)
     if partition.local:
-        from tools.tool_search_validation import local_batch_error
+        from tools.deferral import local_batch_error
         return tool_error(local_batch_error(calls))
     entries = list(partition.errors)
     for offset, plan in enumerate(partition.remote):

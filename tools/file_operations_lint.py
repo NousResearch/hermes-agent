@@ -6,16 +6,18 @@ linters are pure functions importable from this module.
 
 import ast
 import json
+import logging
 import os
 import tomllib
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from tools.file_operations_common import ExecuteResult, LintResult
+
+logger = logging.getLogger(__name__)
 
 # Shell linters by extension (external toolchain). ``.tsx`` is deliberately absent:
 # it hits the "No linter" skip and LSP covers it when enabled.
 LINTERS = {
-    '.py': 'python -m py_compile {file} 2>&1',
     '.js': 'node --check {file} 2>&1',
     '.ts': 'npx tsc --noEmit {file} 2>&1',
     '.go': 'go vet {file} 2>&1',
@@ -29,8 +31,8 @@ _MANAGED_NODE_LINTERS = {'.js': ('node', '--check'), '.ts': ('npx', 'tsc', '--no
 
 # Per-file shell linters that flood phantom errors on real projects (single-file
 # ``tsc`` ignores tsconfig, ``go vet`` fails outside a module, ``rustfmt --check``
-# is style-only): skipped when an LSP server claims the file. py_compile /
-# node --check are file-local and correct so always run.
+# is style-only): skipped when an LSP server claims the file. node --check is
+# file-local and correct so always runs.
 _SHELL_LINTER_LSP_REDUNDANT = frozenset({'.ts', '.go', '.rs'})
 
 # Shell linters that resolve the toolchain from the checkout they run in: ``npx tsc`` runs the
@@ -140,6 +142,16 @@ class LintMixin:
     ``_has_command``, ``_escape_shell_arg``, ``_escape_native_tool_arg`` and
     ``env`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+
     def _check_lint(self, path: str, content: Optional[str] = None) -> LintResult:
         """Syntax-check ``path``: in-process linter when one matches the
         extension (``content`` avoids a re-read), else the shell linter table."""
@@ -184,7 +196,7 @@ class LintMixin:
             # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
             result = self._exec(linter_cmd.replace("{file}", self._escape_native_tool_arg(path)), timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
-            from tools.ansi_strip import strip_ansi
+            from utils.text import strip_ansi
             cleaned = strip_ansi(result.stdout).strip()
             # Collapse to one line — the npx banner is multi-line ASCII art.
             first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), cleaned[:120])
@@ -198,7 +210,7 @@ class LintMixin:
 
         from hermes_cli._subprocess_compat import windows_hide_flags
         from hermes_constants import with_hermes_node_path
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
 
         tool, *args = _MANAGED_NODE_LINTERS[ext]
         executable = shutil.which(tool, path=with_hermes_node_path({"PATH": ""})["PATH"])
@@ -240,16 +252,11 @@ class LintMixin:
         ))
 
     def _lsp_local_only(self) -> bool:
-        """True iff wired to a local backend. LSP servers run on the host and
-        can't see files inside Docker/Modal/SSH/Daytona sandboxes."""
-        env = getattr(self, "env", None)  # tests may build via __new__ without __init__
-        if env is None:
-            return False
-        try:
-            from tools.environments.local import LocalEnvironment
-        except Exception:
-            return False
-        return isinstance(env, LocalEnvironment)
+        """True iff the backend's files are the host's (``uses_host_filesystem``). LSP servers run on
+        the host and can't see files inside Docker/Modal/SSH/Daytona or a confining local sandbox."""
+        from terminal_backends.environment import env_uses_host_filesystem
+
+        return env_uses_host_filesystem(getattr(self, "env", None))  # tests may build via __new__
 
     def _local_workspace_untrusted(self) -> bool:
         """True iff on a local backend the linter's cwd lies outside every trusted workspace
@@ -324,35 +331,104 @@ class LintMixin:
         False so the shell linter still runs."""
         return bool(self._lsp_call("enabled_for", path, False))
 
-    def _snapshot_lsp_baseline(self, path: str) -> None:
-        """Capture pre-edit LSP diagnostics so the post-write delta is correct. Silent on failure."""
-        self._lsp_call("snapshot_baseline", path, None)
+    def _record_tool_write(self, path: str, content: str) -> None:
+        """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
+        verdict about the file is dropped only once it changes outside the file tools
+        (``agent.lsp.deferred.pop_notes``)."""
+        if self._lsp_local_only():
+            from agent.lsp import deferred  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+            deferred.record_write(os.path.abspath(path), content)
 
     def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
-                               post_content: Optional[str] = None) -> str:
-        """Formatted LSP diagnostics introduced by this edit, or "" when LSP is
-        unavailable/disabled/clean. With both pre and post content a line-shift map
-        remaps baseline diagnostics into post-edit coordinates; otherwise every
-        pre-existing diagnostic below an inserted line would look new."""
+                               post_content: Optional[str] = None, started: Optional[float] = None) -> str:
+        """Formatted LSP diagnostics this edit introduced, or "" when LSP is unavailable/disabled/clean
+        OR the verdict is not ready yet.  Never blocks the write on the language server: the check
+        (``agent.lsp.edit_check``) diagnoses ``post_content`` (the bytes this write produced) against
+        ``pre_content`` (None = new file) on the LSP loop: those snapshots, not a later read of the
+        file, which another session may already have rewritten.  The write waits for the verdict only until ``inline_deadline(started)`` (what is
+        left of the write's latency budget; ``started`` = ``time.monotonic()`` at write entry); a slower
+        verdict reaches the model with a later tool result of the same session (``agent.lsp.deferred``)."""
         svc = self._lsp_service()
         if svc is None or not self._lsp_will_handle(path):
             return ""
-        line_shift = None
-        if pre_content is not None and post_content is not None and pre_content != post_content:
-            try:
-                from agent.lsp.range_shift import build_line_shift
-                line_shift = build_line_shift(pre_content, post_content)
-            except Exception:
-                line_shift = None
         try:
-            diagnostics = svc.get_diagnostics_sync(path, delta=True, line_shift=line_shift)
+            from agent.lsp import deferred
+            from agent.lsp.edit_check import inline_wait
+            abs_path = os.path.abspath(path)
+            owner = deferred.current_owner()
+            # This session's undelivered verdict for the file: the new check takes it over (diffs
+            # against its baseline) and hands it back in ``result.carry`` only if it gets no verdict.
+            older = deferred.take(owner, abs_path)
+            carry = (older,) if older is not None else ()
+            future = svc.start_edit_check(path, pre_text=pre_content, post_text=post_content, owner=owner,
+                                          carry=carry)
         except Exception:
             return ""
-        if not diagnostics:
+        if future is None:
+            deferred.restore(owner, abs_path, carry)
             return ""
+        import concurrent.futures
         try:
-            from agent.lsp.reporter import report_for_file, truncate
-            block = report_for_file(path, diagnostics)
-            return truncate("LSP diagnostics introduced by this edit:\n" + block) if block else ""
-        except Exception:
+            result = future.result(timeout=inline_wait(started))
+        except concurrent.futures.TimeoutError:
+            if owner:
+                token = deferred.track_pending(owner)
+                future.add_done_callback(lambda f: _post_deferred(owner, abs_path, f, carry, token))
             return ""
+        except Exception:  # LSP never breaks a write
+            logger.debug("LSP edit check failed for %s", path, exc_info=True)
+            deferred.restore(owner, abs_path, carry)
+            return ""
+        if result.superseded:
+            return ""
+        if result.diagnostics is None:
+            deferred.restore(owner, abs_path, result.carry)
+            return ""
+        return _format_lsp_block(path, result.diagnostics, "LSP diagnostics introduced by this edit:\n")
+
+
+def _format_lsp_block(path: str, diagnostics, header: str) -> str:
+    if not diagnostics:
+        return ""
+    try:
+        from agent.lsp.reporter import report_for_file, truncate
+        block = report_for_file(path, diagnostics)
+        return truncate(header + block) if block else ""
+    except Exception:  # LSP never breaks a write
+        logger.debug("formatting LSP diagnostics for %s failed", path, exc_info=True)
+        return ""
+
+
+def _post_deferred(owner: str, abs_path: str, future, carry, token) -> None:
+    """Done-callback (LSP loop thread): queue a late verdict for the session that made the edit, then
+    release a turn end waiting on it (``agent.lsp.deferred.settle_for_agent``)."""
+    from agent.lsp import deferred
+    try:
+        _queue_late_verdict(owner, abs_path, future, carry)
+    finally:
+        deferred.settled(owner, token)
+
+
+def _queue_late_verdict(owner: str, abs_path: str, future, carry) -> None:
+    """A superseded check posts nothing: the newer check owns its verdict AND the notes it carried.
+    No verdict hands back only what the check still holds (``result.carry``), never the caller's copy."""
+    from agent.lsp import deferred
+    try:
+        result = None if future.cancelled() else future.result()
+    except Exception:  # a failed check reports nothing; the older note goes back
+        logger.debug("deferred LSP edit check failed for %s", abs_path, exc_info=True)
+        deferred.restore(owner, abs_path, carry)
+        return
+    if result is None:
+        deferred.restore(owner, abs_path, carry)
+        return
+    if result.superseded:
+        return
+    if result.diagnostics is None:
+        deferred.restore(owner, abs_path, result.carry)
+        return
+    text = _format_lsp_block(abs_path, result.diagnostics, (
+        f"LSP diagnostics introduced by your earlier edit of {abs_path} "
+        "(the language server answered after that tool result returned):\n"))
+    if text:
+        deferred.post(owner, abs_path, text, result.baseline_text)

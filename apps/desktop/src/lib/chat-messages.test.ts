@@ -263,6 +263,15 @@ describe('toChatMessages', () => {
     expect(bare.attachmentRefs).toEqual([paste])
   })
 
+  it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:Media/clip.mp4', '@file:Media/report.pdf', '@image:/tmp/shot.png'])
+  })
+
   it('hides a persisted Discord triggering-message note but keeps the reply pointer (#114719)', () => {
     const note =
       '[Triggering message id: `1550380365858865156` — use as `message_id` for reply/react/pin via the discord tools.]'
@@ -327,6 +336,23 @@ describe('toChatMessages', () => {
     expect(toolPart?.result).toMatchObject({ image: 'https://cdn.example/cat.png', success: true })
     // The duplicated image is stripped, but the agent's words survive.
     expect(chatMessageText(message)).toBe('Here you go.\n\n')
+  })
+
+  it('hydrates canonical native image suffixes without changing durable history or caption prose', () => {
+    const caption = 'Explain [Image attached at: /not/an/attachment.png] in this sentence.'
+    const paths = ['/cache/native-inputs/hash/a [1].png', 'https://example.test/image.png']
+    const content = `${caption}\n\n[Image attached at: ${paths[0]}]\n[Image attached: ${paths[1]}]\n[screenshot]\n[screenshot]`
+    const stored = { role: 'user' as const, content, timestamp: 1, row_id: 23 }
+    const [message] = toChatMessages([stored])
+
+    expect(chatMessageText(message)).toBe(caption)
+    expect(message.attachmentRefs).toEqual([`@image:\`${paths[0]}\``, `@image:${paths[1]}`])
+    expect(stored.content).toBe(content)
+    const [prose] = toChatMessages([{ ...stored, content: `${caption}\n\n[Image attached at: /literal.png]` }])
+    expect(chatMessageText(prose)).toBe(`${caption}\n\n[Image attached at: /literal.png]`)
+    expect(prose.attachmentRefs).toBeUndefined()
+    const [assistant] = toChatMessages([{ ...stored, role: 'assistant' }])
+    expect(chatMessageText(assistant)).toBe(content)
   })
 
   it('lifts @image directive lines into attachmentRefs instead of inline text', () => {
@@ -572,6 +598,69 @@ describe('toChatMessages', () => {
 
     expect(messages.map(message => message.role)).toEqual(['user', 'system'])
     expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
+  })
+
+  it('captures the failed prompt and its attachments for the notice retry', () => {
+    const messages = toChatMessages([
+      {
+        role: 'user',
+        content: '@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nsummarize these',
+        timestamp: 1
+      },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(messages[1].failedTurnRetry).toEqual({
+      prompt: 'summarize these',
+      attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png']
+    })
+  })
+
+  it('leaves the failed notice plain when the prompt it closed was hidden', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'user', content: 'background wake', display_kind: 'hidden', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('does not retry a prompt whose turn already has a completed reply above the notice', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'first ask', timestamp: 1 },
+      { role: 'assistant', content: 'a normal reply', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('leaves a failed notice without the resend phrase as plain informational text', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
+    ])
+
+    expect(messages[1].failedTurnRetry).toBeUndefined()
   })
 
   it('redraws the failed turn error card kept on the boundary row', () => {

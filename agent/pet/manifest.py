@@ -97,14 +97,14 @@ class ManifestError(RuntimeError):
 def fetch_manifest(*, timeout: float = _DEFAULT_TIMEOUT, force: bool = False) -> list[ManifestEntry]:
     """Every approved pet from the public manifest; cached for ``_MANIFEST_TTL`` s unless *force*. Raises :class:`ManifestError`."""
     global _cache
-    if not force and _cache_is_warm():
+    if not force and _cache_is_warm() and _cache is not None:
         return _cache[1]
     try:
         import httpx
     except ImportError as exc:  # pragma: no cover - httpx is a core dep
         raise ManifestError("httpx is required to fetch the petdex manifest") from exc
     try:
-        from tools.url_safety import create_ssrf_safe_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_client, is_safe_url
 
         if not is_safe_url(MANIFEST_URL):
             raise ManifestError(f"Pet manifest URL failed the SSRF safety check: {MANIFEST_URL}")

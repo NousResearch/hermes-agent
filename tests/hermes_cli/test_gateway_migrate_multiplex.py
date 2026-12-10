@@ -390,9 +390,60 @@ def test_secondary_port_binder_is_notice_with_ingress_and_blocker_without(fleet,
     assert not plan.blocked, plan.blockers
     assert any("api_server" in n and "/p/ops/" in n for n in plan.notices), plan.notices
 
-    monkeypatch.setattr(gm, "platform_serves_profile_prefix", lambda value: False)
+    monkeypatch.setattr(gm, "platform_serves_profile_prefix", lambda value, home=None: False)
     plan = gm.build_migration_plan()
     assert plan.blocked and "api_server" in plan.blockers[0] and "/p/ops/" in plan.blockers[0]
+
+
+def test_a_plugin_only_the_secondary_installed_moves_onto_the_listener(fleet):
+    """Both capabilities are read in the owning profile's plugin scope: a port-binding plugin platform
+    that only ``ops`` has is a URL-change notice, not a blocker."""
+    (fleet.root / ".env").write_text(
+        "TELEGRAM_BOT_TOKEN=111111:default-token\nAPI_SERVER_KEY=default-api-key-abcdef\n", encoding="utf-8")
+    (fleet.root / "config.yaml").write_text(
+        "model:\n  default: x\nplatforms:\n  api_server:\n    enabled: true\n", encoding="utf-8")
+    ops = fleet.root / "profiles/ops"
+    (ops / ".env").write_text("DISCORD_BOT_TOKEN=ops-discord-333333\n", encoding="utf-8")
+    (ops / "config.yaml").write_text(
+        "plugins:\n  enabled: [seamcb]\nplatforms:\n  seamcb:\n    enabled: true\n", encoding="utf-8")
+    plugin = ops / "plugins/seamcb"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: seamcb\nkind: platform\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        "from gateway.platforms.base import BasePlatformAdapter\n\n"
+        "class SeamAdapter(BasePlatformAdapter):\n    serves_profile_prefix = True\n\n"
+        "def register(ctx):\n"
+        "    ctx.register_platform(name='seamcb', label='Seam', adapter_factory=SeamAdapter,\n"
+        "                          check_fn=lambda: True, listen_port=('port', 8645))\n", encoding="utf-8")
+    from hermes_cli.plugins import _reset_plugin_managers_for_tests
+    _reset_plugin_managers_for_tests()
+    try:
+        plan = gm.build_migration_plan()
+    finally:
+        _reset_plugin_managers_for_tests()
+    assert not any("seamcb" in b for b in plan.blockers), plan.blockers
+    assert any("seamcb" in n and "/p/ops/" in n for n in plan.notices), plan.notices
+
+
+def test_a_secondary_port_binder_needs_a_default_listener(fleet):
+    """Its /p/<profile>/ app hangs off the default's api_server/webhook: with neither enabled on the
+    default, folding a secondary whose own gateway serves it today is refused (it would be served
+    nowhere); with the default's api_server on, it is the URL-change notice."""
+    (fleet.root / "profiles/ops/.env").write_text(
+        "DISCORD_BOT_TOKEN=ops-discord-333333\nLINE_CHANNEL_ACCESS_TOKEN=t\nLINE_CHANNEL_SECRET=s\n",
+        encoding="utf-8")
+    (fleet.root / "profiles/ops/config.yaml").write_text(
+        "platforms:\n  line:\n    enabled: true\n", encoding="utf-8")
+    plan = gm.build_migration_plan()
+    assert any("line" in b and "api_server" in b for b in plan.blockers), plan.blockers
+
+    (fleet.root / ".env").write_text(
+        "TELEGRAM_BOT_TOKEN=111111:default-token\nAPI_SERVER_KEY=default-api-key-abcdef\n", encoding="utf-8")
+    (fleet.root / "config.yaml").write_text(
+        "model:\n  default: x\nplatforms:\n  api_server:\n    enabled: true\n", encoding="utf-8")
+    plan = gm.build_migration_plan()
+    assert not any("line" in b for b in plan.blockers), plan.blockers
+    assert any("line" in n and "/p/ops/" in n for n in plan.notices), plan.notices
 
 
 def test_serves_profile_prefix_is_read_from_adapter_classes():
@@ -433,6 +484,20 @@ def test_update_hook_never_touches_single_profile_or_already_multiplexed(fleet, 
     fleet.services.clear(); fleet.pids.clear()  # secondaries exist but run no gateway of their own
     gm.maybe_auto_migrate_after_update()
     assert capsys.readouterr().out == "" and _config_flag(fleet.root) is None
+
+
+def test_update_hook_reads_a_masked_default_unit_as_an_opt_out(fleet, capsys, monkeypatch, tmp_path):
+    """`systemctl mask hermes-gateway` is the operator's "never start this": no refusal, no change (#139324)."""
+    from hermes_cli import gateway as gw
+    unit = tmp_path / "systemd/user/hermes-gateway.service"
+    unit.parent.mkdir(parents=True)
+    unit.symlink_to(os.devnull)  # exactly what `systemctl --user mask` leaves on disk
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit if not system else tmp_path / "none")
+    fleet.services["default"] = ("systemd", False)
+    gm.maybe_auto_migrate_after_update()
+    out = capsys.readouterr().out
+    assert "masked" in out and "refused" not in out and gm.MIGRATE_COMMAND in out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None
 
 
 @pytest.mark.parametrize(
@@ -615,6 +680,60 @@ def test_failed_default_bringup_compensates_to_one_detached_gateway(fleet, monke
     # One gateway, no fleet left: a re-run is a clean convergence, never a refusal or a rollback.
     after = gm.build_migration_plan()
     assert not after.blocked and after.standalone_secondaries == []
+
+
+@pytest.mark.platforms("linux")
+def test_failed_legacy_disable_during_default_install_runs_migration_recovery(fleet, tmp_path, monkeypatch, capsys):
+    """When the default profile has no service and ``systemd_install()`` aborts with ``SystemExit(1)``
+    because disabling a legacy ``hermes.service`` failed after stopping it, ``_service_op`` must convert
+    that exit into a caught failure on both the apply and recovery install paths so ``apply_migration``
+    compensates to a detached host gateway instead of leaving zero gateways running."""
+    from subprocess import CompletedProcess
+    from hermes_cli import gateway as gw
+
+    legacy_dir = tmp_path / "legacy-user"
+    legacy_dir.mkdir()
+    legacy_unit = legacy_dir / "hermes.service"
+    legacy_unit.write_bytes(
+        b"[Unit]\nDescription=Hermes Gateway\n[Service]\n"
+        b"ExecStart=/usr/bin/python -m hermes_cli.main gateway run --replace\n"
+    )
+    new_unit = tmp_path / "user-units" / "hermes-gateway.service"
+    monkeypatch.setattr(gw, "_legacy_unit_search_paths", lambda: [(False, legacy_dir)])
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: new_unit)
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **kw: "[Service]\n")
+    monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **kw: None)
+    monkeypatch.setattr(gw, "_ensure_linger_enabled", lambda: None)
+    monkeypatch.setattr(gw, "print_systemd_scope_conflict_warning", lambda: None)
+    # Stopping the legacy unit succeeds, but disabling it fails: systemd_install() exits 1.
+    monkeypatch.setattr(
+        gw,
+        "_run_systemctl",
+        lambda args, **kw: CompletedProcess(args, 1 if args[0] == "disable" else 0),
+    )
+
+    real_fake_op = gm._service_op
+    install_attempts: list[tuple[str, bool]] = []
+
+    def _op(kind, system, verb, home, *, run_as_user=None):
+        if verb == "install" and _name(home) == "default":
+            install_attempts.append((kind, system))
+            return _REAL_SERVICE_OP(kind, system, verb, home, run_as_user=run_as_user)
+        return real_fake_op(kind, system, verb, home, run_as_user=run_as_user)
+
+    monkeypatch.setattr(gm, "_service_op", _op)
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is False
+    out = capsys.readouterr().out
+    # Both apply and rollback attempted the real systemd_install() and converted SystemExit(1).
+    assert install_attempts == [("systemd", False), ("systemd", False)]
+    assert "Restoring one host gateway" in out
+    assert "falling back to a detached gateway" in out
+    assert "Compensated: one host gateway is running" in out
+    assert legacy_unit.exists() and not new_unit.exists()
+    assert _config_flag(fleet.root) is False
+    assert (fleet.root / "gateway.pid").exists()
+    assert not (fleet.root / gm.MANIFEST_NAME).exists()
 
 
 def test_interrupted_apply_is_resumed_from_the_manifest_not_short_circuited(fleet, monkeypatch, capsys):

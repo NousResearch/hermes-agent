@@ -20,7 +20,9 @@ class CapabilitySpec:
     """One declarable capability and the legacy gate it maps to."""
 
     id: str
-    legacy_path: tuple[str, ...]  # deprecated boolean under plugins.entries.<id>, e.g. ("llm", "allow_model_override")
+    # Deprecated boolean under plugins.entries.<id>, e.g. ("llm", "allow_model_override"); empty for a
+    # capability born after the consent flow, whose only gate is declare + consent.
+    legacy_path: tuple[str, ...]
     description: str  # one-line risk description shown on the consent screen
 
 
@@ -42,6 +44,15 @@ _CAPABILITY_ROWS = (
     ("llm.task_override", ("llm", "allow_task_override"),
      "Route its LLM calls through the host's built-in auxiliary "
      "task lanes"),
+    ("llm.side_question", (),
+     "Ask your agent a short question after each turn. It sees the "
+     "whole session, including memory, and spends your main model's tokens."),
+    ("llm.session_fork", (),
+     "Run a background copy of your agent after a turn. It sees the whole session, including "
+     "memory, can use the plugin's own tools, and spends your main model's tokens."),
+    ("conversation.cards", (),
+     "Post display-only cards into your conversations (no model call; the model is told a card "
+     "was posted, never its text; the card renders in Desktop or as a system line)."),
     ("gateway.platform_actions", ("allow_platform_actions",),
      "Act on connected chat platforms as the gateway bot "
      "(add reactions, rename threads) via ctx.platform_actions"))
@@ -83,6 +94,27 @@ def parse_declared_capabilities(raw: Any, plugin_name: str = "?") -> list[str]:
     return out
 
 
+def capability_disclosure(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The known declaration and registry risk descriptions shown by the install dialog."""
+    declared = parse_declared_capabilities(manifest.get("capabilities"), manifest.get("name", "?"))
+    return {"declared": declared, "hash": capability_set_hash(declared),
+            "descriptions": {c: CAPABILITY_REGISTRY[c].description for c in declared}}
+
+
+def validate_install_consent(manifest: Mapping[str, Any], sha: str, consent: Mapping[str, Any]) -> None:
+    """Reject a stale commit or declaration review before publication."""
+    disclosure = capability_disclosure(manifest)
+    if (
+        not isinstance(consent, Mapping)
+        or not isinstance(sha, str)
+        or not sha.strip()
+        or consent.get("sha") != sha
+        or consent.get("hash") != disclosure["hash"]
+    ):
+        from hermes_cli.plugins_cmd import PluginSourceMoved
+        raise PluginSourceMoved("The source or capability review changed. Re-open the install dialog to review it again.")
+
+
 def _known(capabilities: Iterable[str]) -> list[str]:
     """Deduplicated (order-preserving) subset of *capabilities* with a registry entry."""
     return [c for c in dict.fromkeys(capabilities) if c in VALID_CAPABILITY_IDS]
@@ -118,7 +150,9 @@ def granted_capabilities(plugin_id: str, config: Optional[Mapping[str, Any]] = N
 
 
 def _legacy_gate_set(entry: Mapping[str, Any], spec: CapabilitySpec) -> bool:
-    """True when the deprecated ``allow_*`` key for *spec* is truthy."""
+    """True when the deprecated ``allow_*`` key for *spec* is truthy (never for a consent-only one)."""
+    if not spec.legacy_path:
+        return False
     node: Any = entry
     for part in spec.legacy_path:
         if not isinstance(node, Mapping):
@@ -174,6 +208,8 @@ def record_consent(plugin_id: str, granted: Iterable[str], declared: Iterable[st
     }
     # Bridge: mirror each grant into its legacy gate (enforcement sites still read allow_*).
     for cap in entry[GRANTED_KEY]:
+        if not CAPABILITY_REGISTRY[cap].legacy_path:
+            continue
         *parents, leaf = CAPABILITY_REGISTRY[cap].legacy_path
         node = entry
         for part in parents:

@@ -47,14 +47,46 @@ def _creation_time(pid: int) -> str:
     return f'{int(out) / 1000:.3f}'
 
 
-def _alive(pid: int) -> bool:
-    return str(pid) in subprocess.run(['tasklist', '/FI', f'PID eq {pid}', '/NH'],
-                                      capture_output=True, text=True, check=False).stdout
+class _ProcessWatch:
+    """A SYNCHRONIZE handle on a process, opened while it lives. The handle pins the pid (Windows
+    cannot hand it to a new process while it is open) and is signalled exactly when the process
+    has exited, so a death that lands asynchronously (a job's kill-on-close) is awaited, not
+    guessed at with a sleep and a pid probe that a recycled pid or a lingering entry fools."""
+
+    def __init__(self, pid: int) -> None:
+        import ctypes
+        from ctypes import wintypes
+        self._k = ctypes.WinDLL('kernel32', use_last_error=True)
+        self._k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        self._k.OpenProcess.restype = wintypes.HANDLE
+        self._k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self._k.WaitForSingleObject.restype = wintypes.DWORD
+        self._k.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._handle = self._k.OpenProcess(0x00100000 | 0x1000, False, pid)   # SYNCHRONIZE | QUERY_LIMITED
+        assert self._handle, f'could not open pid {pid} (winerror={ctypes.get_last_error()})'
+
+    def exited_within(self, seconds: float) -> bool:
+        return self._k.WaitForSingleObject(self._handle, int(seconds * 1000)) == 0   # WAIT_OBJECT_0
+
+    def close(self) -> None:
+        self._k.CloseHandle(self._handle)
+
+
+_PINNED_DEAD: list[_ProcessWatch] = []
 
 
 def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
-    proc.wait()
+    """A pid whose process has exited and that stays unassigned for the rest of the run.
+
+    A reaped pid alone is free: Windows hands it to the next process it starts (a survivor
+    the test spawns next, or any short-lived process on a busy runner), and a marker naming it
+    then probes as a live process. When that process's creation time cannot be read (it exits
+    between ``Get-Process`` and the CIM query), the marker code fails closed and reads the
+    young marker as ``live <pid>``. An open handle keeps the exited process object, and with
+    it the pid, out of reuse."""
+    proc = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
+    _PINNED_DEAD.append(_ProcessWatch(proc.pid))
+    proc.communicate()
     return proc.pid
 
 
@@ -131,3 +163,28 @@ def _wait_for_log(home: Path, needle: str, timeout: int = 90) -> str:
         assert time.monotonic() < deadline, f'{needle!r} never logged: {_log(home)}'
         time.sleep(0.1)
     return _log(home)
+
+
+def _hold_against_writers(path: Path) -> int:
+    """Open ``path`` the way a scanner or a .NET reader does: read access, shared for reading only,
+    so every append fails with a sharing violation until the handle closes."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    generic_read, file_share_read, open_existing = 0x80000000, 0x1, 3
+    handle = kernel32.CreateFileW(str(path), generic_read, file_share_read, None, open_existing, 0, None)
+    assert handle not in (None, wintypes.HANDLE(-1).value), ctypes.get_last_error()
+    return handle
+
+
+def _release(handle: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    assert kernel32.CloseHandle(handle)

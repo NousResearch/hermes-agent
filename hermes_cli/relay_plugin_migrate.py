@@ -16,7 +16,7 @@ from typing import Any, Mapping, Optional
 
 from hermes_cli.relay_plugin_cutover import (
     LEGACY_RELAY_EXPORT_ENV_VARS, RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
-from utils import is_truthy_value
+from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
 

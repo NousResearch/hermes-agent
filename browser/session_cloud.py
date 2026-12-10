@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 from agent.browser_provider import BrowserProvider
 from hermes_constants import get_hermes_home_override, hermes_home_key
 from tools.tool_backend_helpers import normalize_browser_cloud_provider
-from utils import is_truthy_value
+from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
 

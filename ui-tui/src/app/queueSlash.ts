@@ -7,7 +7,8 @@ import {
   pendingInputRecord,
   removePendingInput,
   savedPendingInput,
-  savePendingInput
+  savePendingInput,
+  withPendingInputLock
 } from '../lib/pendingInputs.js'
 
 const LIST_VERBS = new Set(['list', 'ls', 'show'])
@@ -257,49 +258,61 @@ const editItem = (plan: Extract<QueuePlan, { kind: 'edit' }>, surface: QueueSurf
 type Rewrite = { item: QueueItem; previous?: QueueItem; unsaved: boolean; written: string }
 
 // `rewrites` gets each row whose record this restamp saved, including one whose save then threw.
+// Each row's read and save share one lock, so `previous` is the record the save replaced.
 const restamp = (items: QueueItem[], rewrites: Rewrite[]) => {
   const base = Date.now()
 
   for (const [index, item] of items.entries()) {
-    const previous = savedPendingInput(item)
-    const unsaved = isPendingInputUnsaved(item.submissionId)
     item.createdAt = base + index
     const written = pendingInputRecord(item)
-    const rewrite = written === undefined ? undefined : { item, previous, unsaved, written }
 
-    try {
-      savePendingInput(item)
-    } catch (error) {
-      if (rewrite && pendingInputPublished(error)) {
-        rewrites.push(rewrite)
+    if (written === undefined) {
+      continue // savePendingInput saves nothing for this row
+    }
+
+    withPendingInputLock(item.destination?.profileHome, () => {
+      const rewrite = {
+        item,
+        previous: savedPendingInput(item),
+        unsaved: isPendingInputUnsaved(item.submissionId),
+        written
       }
 
-      throw error
-    }
+      try {
+        savePendingInput(item)
+      } catch (error) {
+        if (pendingInputPublished(error)) {
+          rewrites.push(rewrite)
+        }
 
-    if (rewrite) {
+        throw error
+      }
+
       rewrites.push(rewrite)
-    }
+    })
   }
 }
 
 // Put back what disk held before the move, but only over a record still exactly as this move
 // wrote it: any other save since (another client's move, /queue edit, send or removal) is
-// theirs and stays. False if any rollback write failed or had nothing it could save.
+// theirs and stays. The check and the write share one journal lock, so no other client's write
+// lands between them. False if any rollback write failed or had nothing it could save.
 const rollBack = (rewrites: Rewrite[]) => {
   let restored = true
 
   for (const { item, previous, unsaved, written } of rewrites) {
     try {
-      if (!pendingInputMatches(item, written)) {
-        continue
-      }
+      withPendingInputLock(item.destination?.profileHome, () => {
+        if (!pendingInputMatches(item, written)) {
+          return
+        }
 
-      if (!previous) {
-        removePendingInput(item, unsaved)
-      } else if (!savePendingInput(previous)) {
-        restored = false // a saved record without a live session: savePendingInput cannot write it back
-      }
+        if (!previous) {
+          removePendingInput(item, unsaved)
+        } else if (!savePendingInput(previous)) {
+          restored = false // a saved record without a live session: savePendingInput cannot write it back
+        }
+      })
     } catch {
       restored = false
     }

@@ -1,6 +1,7 @@
+import { spawn, spawnSync } from 'node:child_process'
 import type * as Fs from 'node:fs'
-import { fsyncSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, fsyncSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -10,17 +11,29 @@ import type { SubmissionDestination } from '../app/submissionDestination.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import {
   isPendingInputUnsaved,
+  journalLockTiming,
   loadPendingInputs,
   markPendingInputUnsaved,
+  migratePendingInputs,
   removePendingInput,
-  savePendingInput
+  savePendingInput,
+  withPendingInputLock
 } from '../lib/pendingInputs.js'
 
-// Lets a test fail the Nth save before (renameSync) or after (fsyncSync) its rename publishes the record.
+// Lets a test fail the Nth save before (renameSync) or after (fsyncSync) its rename publishes the
+// record, act on a record or lock read (readFileSync), or fail publishing the lock (linkSync) or
+// removing its temporary file (unlinkSync).
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof Fs>()
 
-  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), renameSync: vi.fn(fs.renameSync) }
+  return {
+    ...fs,
+    fsyncSync: vi.fn(fs.fsyncSync),
+    linkSync: vi.fn(fs.linkSync),
+    readFileSync: vi.fn(fs.readFileSync),
+    renameSync: vi.fn(fs.renameSync),
+    unlinkSync: vi.fn(fs.unlinkSync)
+  }
 })
 
 const real = await vi.importActual<typeof Fs>('node:fs')
@@ -31,9 +44,15 @@ beforeEach(() => {
   destination = Object.freeze({ profile: 'default', profileHome: home, sid: 'live', storedSid: null })
 })
 
+const timing = { ...journalLockTiming }
+
 afterEach(() => {
   vi.mocked(renameSync).mockReset().mockImplementation(real.renameSync)
   vi.mocked(fsyncSync).mockReset().mockImplementation(real.fsyncSync)
+  vi.mocked(linkSync).mockReset().mockImplementation(real.linkSync)
+  vi.mocked(readFileSync).mockReset().mockImplementation(real.readFileSync)
+  vi.mocked(unlinkSync).mockReset().mockImplementation(real.unlinkSync)
+  Object.assign(journalLockTiming, timing)
   rmSync(destination.profileHome, { force: true, recursive: true })
 })
 
@@ -224,4 +243,362 @@ it('keeps a successful move', () => {
   expect(move(items, '/queue move 3 1')).toBe('Moved queue item 3 to 1.')
   expect(items.map(item => item.text)).toEqual(['C', 'A', 'B'])
   expect(onDisk()).toEqual(['C', 'A', 'B'])
+})
+
+// ── the journal lock, against another TUI client in a separate process ──────────────────────────
+
+const journal = () => join(destination.profileHome, 'tui-pending-inputs')
+const lockFile = () => join(journal(), '.lock')
+const recordPath = (item: QueueItem) => join(journal(), `${item.submissionId}.json`)
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+// Another TUI process removes the record with this text (its /queue rm or send), or edits it to
+// `<text>2` (/queue edit). Called from inside this client's write, it returns once that write
+// finished or, while this client's lock keeps it waiting, after `patience` ms; `exited` settles
+// when the other process exits.
+const otherClient = (action: 'edit' | 'remove', text: string, patience = 500) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'ink-queue-client-'))
+  const [ready, done] = [join(scratch, 'ready'), join(scratch, 'done')]
+
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      `
+    import { writeFileSync } from 'node:fs';
+    import { loadPendingInputs, removePendingInput, savePendingInput } from './src/lib/pendingInputs.ts';
+    const item = loadPendingInputs(JSON.parse(process.env.DESTINATION)).find(row => row.text === process.env.TEXT);
+    writeFileSync(process.env.READY, '');
+    if (process.env.ACTION === 'remove') removePendingInput(item);
+    else savePendingInput({ ...item, display: item.text + '2', text: item.text + '2' });
+    writeFileSync(process.env.DONE, '');
+  `
+    ],
+    {
+      cwd: process.cwd(),
+      env: { ...process.env, ACTION: action, DESTINATION: JSON.stringify(destination), DONE: done, READY: ready, TEXT: text },
+      stdio: ['ignore', 'ignore', 'pipe']
+    }
+  )
+
+  let stderr = ''
+  child.stderr.on('data', chunk => (stderr += chunk))
+  const exited = new Promise<string>(resolve =>
+    child.on('exit', code => resolve(code === 0 ? 'ok' : `exit ${code}: ${stderr}`))
+  )
+
+  for (const deadline = Date.now() + 30_000; !existsSync(ready) && child.exitCode === null;) {
+    if (Date.now() > deadline) {
+      throw new Error('the other client never started')
+    }
+
+    sleep(5)
+  }
+
+  for (const deadline = Date.now() + patience; !existsSync(done) && Date.now() < deadline;) {
+    sleep(5)
+  }
+
+  return { exited, finishedMeanwhile: existsSync(done) }
+}
+
+// Runs `act` once, just after this client's `nth` read of `item`'s record.
+const afterRead = (item: QueueItem, nth: number, act: () => void) => {
+  let reads = 0
+
+  vi.mocked(readFileSync).mockImplementation(((...args: Parameters<typeof real.readFileSync>) => {
+    const result = real.readFileSync(...args)
+
+    if (args[0] === recordPath(item) && ++reads === nth) {
+      act()
+    }
+
+    return result
+  }) as never)
+}
+
+// Mark S.'s regression (r4872916893): another client removes C after the rollback's exact-match
+// check, before its restore is published. The restore runs first and the removal after it.
+it.each([
+  ['just after the rollback reads C', 'read'],
+  ['while the rollback publishes C', 'rename']
+] as const)(
+  'a rollback does not resurrect C another client removes %s',
+  async (_, when) => {
+    const items = saved('A', 'B', 'C')
+    let other: ReturnType<typeof otherClient> | undefined
+
+    if (when === 'read') {
+      afterRead(items[2]!, 2, () => (other = otherClient('remove', 'C'))) // read 1 is restamp's, 2 the rollback's check
+    }
+
+    // C and A saved, B fails
+    vi.mocked(renameSync)
+      .mockClear()
+      .mockImplementation(((source: string, target: string) => {
+        const calls = vi.mocked(renameSync).mock.calls.length
+
+        if (calls === 3) {
+          throw new Error('disk full')
+        }
+
+        if (calls === 4 && when === 'rename') {
+          other = otherClient('remove', 'C') // rolling C back
+        }
+
+        real.renameSync(source, target)
+      }) as never)
+
+    expect(move(items, '/queue move 3 1')).toMatch(/queue kept$/)
+    expect(await other?.exited).toBe('ok')
+    expect(onDisk()).toEqual(['A', 'B'])
+    expect(other?.finishedMeanwhile).toBe(false) // it waited for this client's lock
+  },
+  60_000
+)
+
+it('a resume migration does not save back a record another client removes meanwhile', async () => {
+  const items = saved('A', 'B', 'C')
+  let other: ReturnType<typeof otherClient> | undefined
+  afterRead(items[2]!, 1, () => (other = otherClient('remove', 'C'))) // the migration's load
+
+  migratePendingInputs(destination, 'next')
+
+  expect(await other?.exited).toBe('ok')
+  expect(loadPendingInputs({ ...destination, sid: 'next' }).map(item => item.text)).toEqual(['A', 'B'])
+  expect(other?.finishedMeanwhile).toBe(false) // it waited for this client's lock
+}, 60_000)
+
+it('a move does not overwrite an edit another client saves after the move read the record', async () => {
+  const items = saved('A', 'B', 'C')
+  let other: ReturnType<typeof otherClient> | undefined
+  afterRead(items[2]!, 1, () => (other = otherClient('edit', 'C'))) // restamp's read of C
+  failNth('rename', [3]) // C and A saved, B fails
+
+  expect(move(items, '/queue move 3 1')).toMatch(/queue kept$/)
+  expect(await other?.exited).toBe('ok')
+  expect(onDisk()).toEqual(['A', 'B', 'C2'])
+  expect(other?.finishedMeanwhile).toBe(false) // it waited for this client's lock
+}, 60_000)
+
+const holdLock = (owner: { at?: number; host?: string; pid?: number; token?: string }) => {
+  real.mkdirSync(journal(), { recursive: true })
+  real.writeFileSync(
+    lockFile(),
+    JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, token: 'other', ...owner })
+  )
+}
+
+it('releases the lock after every write and leaves it out of a load', () => {
+  const [a] = saved('A', 'B')
+  expect(existsSync(lockFile())).toBe(false)
+
+  removePendingInput(a!)
+  expect(existsSync(lockFile())).toBe(false)
+
+  holdLock({})
+  real.writeFileSync(`${lockFile()}.break`, '')
+  real.writeFileSync(`${lockFile()}.${crypto.randomUUID()}.tmp`, '{}')
+  expect(onDisk()).toEqual(['B'])
+})
+
+it('is reentrant within a process', () => {
+  const [a, b] = saved('A', 'B')
+
+  withPendingInputLock(destination.profileHome, () => {
+    expect(existsSync(lockFile())).toBe(true)
+    savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+    removePendingInput(b!)
+  })
+
+  expect(existsSync(lockFile())).toBe(false)
+  expect(onDisk()).toEqual(['A2'])
+})
+
+it('throws on a lock another live client keeps, leaving the record and the lock alone', () => {
+  const [a, b] = saved('A', 'B')
+  journalLockTiming.wait = 50
+  holdLock({})
+  const lock = real.readFileSync(lockFile(), 'utf8')
+
+  expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+  expect(() => removePendingInput(b!)).toThrow(/another TUI client is still writing/)
+  expect(move([a!, b!], '/queue move 2 1')).toMatch(
+    /^input not saved: another TUI client is still writing .* — queue kept$/
+  )
+  expect(onDisk()).toEqual(['A', 'B'])
+  expect(real.readFileSync(lockFile(), 'utf8')).toBe(lock)
+})
+
+it('takes over a lock whose owner process is gone', () => {
+  const [a] = saved('A')
+  const { pid } = spawnSync(process.execPath, ['-e', ''])
+  holdLock({ pid })
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(onDisk()).toEqual(['A2'])
+  expect(existsSync(lockFile())).toBe(false)
+})
+
+it('takes over a lock older than the stale bound even when its pid is alive', () => {
+  const [a] = saved('A')
+  holdLock({ at: Date.now() - journalLockTiming.stale - 1 })
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(onDisk()).toEqual(['A2'])
+  expect(existsSync(lockFile())).toBe(false)
+})
+
+const lockText = () => real.readFileSync(lockFile(), 'utf8')
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid
+// The journal directory holds these records and nothing else: no lock, guard or temporary file.
+const onlyRecords = (...items: QueueItem[]) =>
+  expect(real.readdirSync(journal()).sort()).toEqual(items.map(item => `${item.submissionId}.json`).sort())
+
+// Runs `act` once, just before this client's `nth` read of the lock file.
+const beforeLockRead = (nth: number, act: () => void) => {
+  let reads = 0
+
+  vi.mocked(readFileSync).mockImplementation(((...args: Parameters<typeof real.readFileSync>) => {
+    if (args[0] === lockFile() && ++reads === nth) {
+      act()
+    }
+
+    return real.readFileSync(...args)
+  }) as never)
+}
+
+it('leaves the lock another client took over from it in place on release', () => {
+  let theirs = ''
+
+  withPendingInputLock(destination.profileHome, () => {
+    // This client ran past the stale bound and another took the lock over.
+    real.rmSync(lockFile())
+    holdLock({ token: 'theirs' })
+    theirs = lockText()
+  })
+
+  expect(lockText()).toBe(theirs)
+})
+
+it('leaves a lock that replaced the stale one it judged before it could break it', () => {
+  const [a] = saved('A')
+  journalLockTiming.wait = 50
+  holdLock({ pid: deadPid() })
+  let theirs = ''
+
+  // Read 1 is the staleness check, 2 the breaker's: meanwhile another waiter broke it and took it.
+  beforeLockRead(2, () => {
+    real.rmSync(lockFile())
+    holdLock({ token: 'theirs' })
+    theirs = lockText()
+  })
+
+  expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+  expect(onDisk()).toEqual(['A'])
+  expect(lockText()).toBe(theirs)
+})
+
+it('keeps off a stale lock while another waiter is breaking it', () => {
+  const [a] = saved('A')
+  journalLockTiming.wait = 50
+  holdLock({ pid: deadPid() })
+  const stale = lockText()
+  real.writeFileSync(`${lockFile()}.break`, '')
+
+  expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+  expect(onDisk()).toEqual(['A'])
+  expect(lockText()).toBe(stale)
+  expect(existsSync(`${lockFile()}.break`)).toBe(true)
+})
+
+it('leaves a fresh empty lock that replaced the stale empty one it judged', () => {
+  const [a] = saved('A')
+  journalLockTiming.wait = 50
+  // Left by a client that crashed between creating and writing it (the no-hard-link fallback).
+  real.writeFileSync(lockFile(), '')
+  const old = Date.now() / 1000 - 60
+  real.utimesSync(lockFile(), old, old)
+
+  // Before the breaker's read, another waiter broke it and a new owner created it, not yet written.
+  beforeLockRead(2, () => {
+    real.rmSync(lockFile())
+    real.writeFileSync(lockFile(), '')
+  })
+
+  expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+  expect(onDisk()).toEqual(['A'])
+  expect(lockText()).toBe('')
+})
+
+it('publishes the lock whole: linked in from a file already holding its owner', () => {
+  const [a] = saved('A')
+  const published: string[] = []
+
+  vi.mocked(linkSync).mockImplementation(((source: string, target: string) => {
+    published.push(real.readFileSync(source, 'utf8'))
+    real.linkSync(source, target)
+  }) as never)
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(published).toHaveLength(1)
+  expect(JSON.parse(published[0]!)).toMatchObject({ host: hostname(), pid: process.pid, token: expect.any(String) })
+  expect(onDisk()).toEqual(['A2'])
+  onlyRecords(a!)
+})
+
+it('falls back to an exclusive create on a filesystem without hard links', () => {
+  const [a] = saved('A')
+
+  vi.mocked(linkSync).mockImplementation(() => {
+    throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' })
+  })
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(onDisk()).toEqual(['A2'])
+  onlyRecords(a!)
+})
+
+it('throws, leaving no lock or temporary file, when it cannot publish the lock', () => {
+  const [a] = saved('A')
+
+  vi.mocked(linkSync).mockImplementation(() => {
+    throw Object.assign(new Error('i/o error'), { code: 'EIO' })
+  })
+
+  expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/i\/o error/)
+  expect(onDisk()).toEqual(['A'])
+  onlyRecords(a!)
+})
+
+it('holds and releases the lock when it cannot remove the temporary file it linked from', () => {
+  const [a] = saved('A')
+
+  vi.mocked(unlinkSync).mockImplementationOnce(() => {
+    throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+  })
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(onDisk()).toEqual(['A2'])
+  expect(existsSync(lockFile())).toBe(false)
+})
+
+it('reports the write\'s own error, not a failed release after it', () => {
+  expect(() =>
+    withPendingInputLock(destination.profileHome, () => {
+      vi.mocked(readFileSync).mockImplementation(() => {
+        throw Object.assign(new Error('release read failed'), { code: 'EIO' })
+      })
+
+      throw new Error('write failed')
+    })
+  ).toThrow('write failed')
 })

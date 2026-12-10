@@ -33,7 +33,8 @@ def _cli():
 _REASONING_TAGS = THINK_TAG_NAMES
 
 
-_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
+_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls",
+                   "function_results", "toolcall")
 
 
 def _strip_reasoning_tags(text: str) -> str:
@@ -61,8 +62,12 @@ def _strip_reasoning_tags(text: str) -> str:
         r'(?:(?<=^)|(?<=[\n\r.!?:]))[ \t]*<function\b[^>]*\bname\s*=[^>]*>(?:(?:(?!</function>).)*)</function>\s*',
         '', cleaned, flags=re.DOTALL | re.IGNORECASE,
     )
+    from agent.agent_runtime_helpers import (
+        _NAMED_INVOKE_BLOCK_PATTERN, _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN,
+    )
+    # <invoke name="..."> — same boundary + attribute gate (Anthropic-style leaked call markup).
+    cleaned = _NAMED_INVOKE_BLOCK_PATTERN.sub('', cleaned)
     # Stray closers and cut tool-call fragments share storage's compiled patterns (#101899, #102303).
-    from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
     return cleaned.strip()

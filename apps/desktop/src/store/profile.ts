@@ -391,6 +391,10 @@ export function currentNewChatIntent(): number {
   return $newChatIntentRevision.get()
 }
 
+export function subscribeNewChatIntent(listener: (revision: number) => void): () => void {
+  return $newChatIntentRevision.listen(listener)
+}
+
 /** Revoke delayed draft work without changing the draft's captured destination. */
 export function invalidateNewChatIntent(): void {
   $newChatIntentRevision.set($newChatIntentRevision.get() + 1)

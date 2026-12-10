@@ -329,3 +329,22 @@ def test_held_and_behind_rest_checks_include_track_metadata(checkout_env, monkey
     assert behind_body["branch"] is None
     assert behind_body["source_version"] == "0.24.0"
     assert behind_body["ahead_of_release"] is False
+
+
+def test_uncomparable_rest_check_keeps_the_checker_reason(checkout_env, monkeypatch):
+    env = checkout_env
+    client = _rest_client(env.repo, env.root, env.worker, monkeypatch)
+    reason = "Branch 'feat/local' has never been pushed; keeping it instead of switching to main."
+
+    monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {
+        "behind": None, "error": "branch-local-only", "localOnly": True, "message": reason,
+    })
+    body = client.get("/api/hermes/update/check?profile=worker&force=true").json()
+    assert (body["behind"], body["message"]) == (None, reason)
+
+    def raise_outage(**kw):
+        raise OSError("network down")
+
+    monkeypatch.setattr("hermes_cli.source_check.check_for_updates", raise_outage)
+    body = client.get("/api/hermes/update/check?profile=worker&force=true").json()
+    assert (body["behind"], body["message"]) == (None, "Couldn't reach the update source — try again later.")

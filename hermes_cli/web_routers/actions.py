@@ -521,7 +521,8 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
 
     payload["behind"] = behind
     if behind is None:
-        payload["message"] = "Couldn't reach the update source — try again later."
+        # A check that ran but could not compare (e.g. branch-local-only) explains why; keep that.
+        payload["message"] = status.get("message") or "Couldn't reach the update source — try again later."
     else:
         payload.update(
             channel=status.get("channel"),

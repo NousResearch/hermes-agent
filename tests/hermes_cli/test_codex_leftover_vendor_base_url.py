@@ -159,6 +159,17 @@ def test_metadata_claim_does_not_hide_another_providers_inference_host(monkeypat
     )
 
 
+def test_profile_endpoint_counts_when_its_hostname_names_the_parent_domain(monkeypatch, catalog_profile):
+    """``hostname`` is the reverse-mapping domain; the profile still serves inference on its base_url host."""
+    import providers
+    from providers.base import ProviderProfile
+
+    vendor = ProviderProfile(name="codex-test-hostname-vendor", base_url="https://api.hostname-vendor.example.test/v1",
+                             hostname="hostname-vendor.example.test")
+    providers.register_provider(vendor)
+    assert _routes(monkeypatch, vendor.base_url) == {"chat_pool": CHATGPT, "aux_pool": CHATGPT, "singleton": CHATGPT}
+
+
 def test_ignored_leftover_url_is_logged_by_host_once(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
         _routes(monkeypatch, "https://openrouter.ai/api/v1?k=sentinel-query")

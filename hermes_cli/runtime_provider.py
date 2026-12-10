@@ -448,7 +448,8 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
         return False
     # By row id, not key: a user copy of a profile mirrors its aliases onto the provider's own row.
     hosts = {base_url_hostname(pc.inference_base_url or "").lower() for pc in PROVIDER_REGISTRY.values() if pc.id != provider}
-    hosts.update(p.get_hostname().lower() for p in list_providers() if p.name != provider)
+    hosts.update(h.lower() for p in list_providers() if p.name != provider
+                 for h in (p.get_hostname(), base_url_hostname(p.base_url or "")))
     if host in hosts:
         return True
     return provider_owns_route(provider, base_url, {}, metadata=False) is False

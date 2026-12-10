@@ -1117,8 +1117,12 @@ class TestContextFileReadTimeout:
 
         with caplog.at_level(logging.WARNING, logger=pb_mod.__name__):
             def load_context():
-                result_holder["result"] = build_context_files_prompt(cwd=str(tmp_path))
-                load_finished.set()
+                try:
+                    result_holder["result"] = build_context_files_prompt(cwd=str(tmp_path))
+                except BaseException as exc:  # re-raised on the test thread, not read as a hang
+                    result_holder["error"] = exc
+                finally:
+                    load_finished.set()
 
             worker = threading.Thread(target=load_context, daemon=True)
             worker.start()
@@ -1133,6 +1137,8 @@ class TestContextFileReadTimeout:
                 worker.join(timeout=2.0)
 
         assert not worker.is_alive(), "context loader thread did not terminate"
+        if "error" in result_holder:
+            raise result_holder["error"]
         result = result_holder["result"]
         assert "Agent fallback rules" in result
         assert "Hermes project rules" not in result

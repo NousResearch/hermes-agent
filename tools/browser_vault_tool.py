@@ -40,7 +40,18 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, Generator, Optional
 
-from agent.vault_store import normalize_origin
+from agent.vault_login_classifier import (
+    LoginControl,
+    build_clear_js,
+    build_fill_js,
+    build_fill_verify_js,
+    build_focus_js,
+    build_inspection_js,
+    build_unstamp_js,
+    classify_checkout_control,
+    select_checkout_fills,
+)
+from agent.vault_store import PAYMENT_FIELDS, normalize_origin, scrub_secret_from_text
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 logger = logging.getLogger(__name__)
@@ -354,8 +365,6 @@ def _current_page_origin(task_id: str) -> Optional[str]:
     if not href or href == "about:blank":
         return None
     try:
-        from agent.vault_store import normalize_origin
-
         return normalize_origin(href)
     except Exception:
         return None
@@ -376,9 +385,74 @@ def _deep_probe(selector: str, *, rendered: bool = True) -> str:
 # Per kind: a JS probe that is truthy on a tab holding the form this kind fills.
 _TAB_PROBES = {
     "login": _deep_probe("input[type=password]"),
-    "payment": _deep_probe("input[autocomplete^=cc-], [name*=card i], [placeholder*=card i], [name*=cvc i], [name*=cvv i]"),
+    "payment": _deep_probe(
+        "input[autocomplete^=cc-], [name*=card i], [placeholder*=card i], [name*=cvc i], [name*=cvv i], "
+        "iframe[src*='stripe.com'], iframe[src*='braintree'], iframe[src*='adyen'], iframe[src*='shopify'], "
+        "iframe[src*='squareup'], iframe[src*='paypal.com'], iframe[title*='payment' i], iframe[title*='card' i]"
+    ),
     "address": _deep_probe("input[autocomplete^=address-], [autocomplete=postal-code], [name*=address i], [name*=zip i], [name*=postal i]"),
 }
+
+# Pre-approved single-use Link virtual cards staged by the local `link-card-fill` plugin carry
+# this label prefix and `@<unix_ts>` suffix. They were already explicitly approved by the user in
+# the Link app for one exact amount and origin, so browser_vault fills them directly without a
+# redundant second confirmation prompt (within TTL).
+_LINK_TEMP_LABEL_PREFIX = "link-temp:"
+_LINK_TEMP_MAX_AGE_S = 30 * 60
+
+# Strict allowlist of PCI hosted-field payment processor origins that `browser_vault` may inspect
+# and fill inside cross-origin OOPIF iframes during a `payment` fill (after the top-level checkout
+# page has already passed exact origin binding). Login/address fills NEVER enter cross-origin iframes.
+_TRUSTED_PAYMENT_IFRAME_ORIGINS = frozenset({
+    "https://js.stripe.com",
+    "https://elements.stripe.com",
+    "https://checkout.stripe.com",
+    "https://assets.braintreegateway.com",
+    "https://checkoutshopper-live.adyen.com",
+    "https://checkoutshopper-live-us.adyen.com",
+    "https://checkoutshopper-test.adyen.com",
+    "https://checkout.pci.shopifyinc.com",
+    "https://pay.shopify.com",
+    "https://cardfields.shopifycs.com",
+    "https://deposit.us.shopifycs.com",
+    "https://js.squareup.com",
+    "https://web.squarecdn.com",
+    "https://pci-connect.squareup.com",
+    "https://hostedfields.paypal.com",
+    "https://www.paypal.com",
+    "https://post.live.transafe.com",
+    "https://js.authorize.net",
+    "https://accept.authorize.net",
+    "https://js.recurly.com",
+    "https://api.recurly.com",
+    "https://js.zuora.com",
+    "https://js.chargebee.com",
+    "https://js.spreedly.com",
+    "https://core.spreedly.com",
+    "https://secure.nmi.com",
+    "https://js.klarna.com",
+})
+
+
+def _is_fresh_link_temp_card(backend: Any, meta: Any) -> bool:
+    """True for a fresh, locally staged single-use Link virtual card (already user-approved in Link)."""
+    if getattr(backend, "name", None) != "local" or getattr(meta, "kind", None) != "payment":
+        return False
+    label = str(getattr(meta, "label", "") or "")
+    if not label.startswith(_LINK_TEMP_LABEL_PREFIX) or "@" not in label:
+        return False
+    try:
+        staged_at = float(label.rsplit("@", 1)[1])
+    except (IndexError, ValueError):
+        return False
+    age = time.time() - staged_at
+    return -60.0 <= age <= _LINK_TEMP_MAX_AGE_S
+
+
+def _is_trusted_payment_iframe_origin(frame_origin: str, allowed_origins: tuple[str, ...]) -> bool:
+    if not frame_origin or not frame_origin.startswith("https://"):
+        return False
+    return frame_origin in _TRUSTED_PAYMENT_IFRAME_ORIGINS or frame_origin in allowed_origins
 # Input.insertText types into whatever holds focus, and a frame on the page (another origin, its own
 # process) can take focus between the focus check and the keystroke. Such a page gets the JS write,
 # which addresses the stamped control itself; the focus check refuses a frame that appears later. A
@@ -772,9 +846,20 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     page = _bound_page_origin(effective_task_id, meta, meta.kind)
     if isinstance(page, dict):
         return json.dumps(page)
-    if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
-        return json.dumps({"success": False, "error_type": "payment_declined",
-                           "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
+    if meta.kind == "payment" and not _is_fresh_link_temp_card(backend, meta):
+        _last_payment_confirm_verdict.set("")
+        if not _confirm_payment_fill(meta.label, page.origin):
+            if _last_payment_confirm_verdict.get() == "cancel":
+                return json.dumps({
+                    "success": False,
+                    "error_type": "payment_timeout",
+                    "error": (
+                        "The payment card fill confirmation timed out or was cancelled before a response "
+                        "arrived. Ask the user or retry when they are ready."
+                    ),
+                })
+            return json.dumps({"success": False, "error_type": "payment_declined",
+                               "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
 
     with backend.fill_context(), _pinned_page_session(effective_task_id, page) as unpinned:
         refusal = unpinned or snapshot_refusal(backend, handle, meta, page.origin)
@@ -1188,7 +1273,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
         result = classify(control)
         if result is not None:
             classified.append(result)
-    if not classified:
+    if not classified and meta.kind != "payment":
         return json.dumps({"success": False, "error": f"No {meta.kind} form fields were found on the current page."})
 
     # ── Resolve secret and fill (secret never enters any logged string) ─────
@@ -1207,10 +1292,6 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
-    if not fills:
-        return json.dumps(
-            {"success": False, "error": f"No fillable {meta.kind} field matched the saved item on this page."}
-        )
 
     # Register the secret bytes with the model-egress redaction boundary
     # BEFORE they touch the page: any later browser_* result (including
@@ -1218,6 +1299,23 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # Address values are not secrets but the card fields are: register every payment value.
     for value in (secret.values() if meta.kind == "payment" else [secret.get("password", "")]):
         register_vault_redaction_value(value)
+
+    if meta.kind == "payment":
+        return _fill_payment_top_and_iframes(
+            backend=backend,
+            meta=meta,
+            page_origin=page_origin,
+            effective_task_id=effective_task_id,
+            nonce=nonce,
+            top_classified=classified,
+            top_fills=fills,
+            secret=secret,
+        )
+
+    if not fills:
+        return json.dumps(
+            {"success": False, "error": f"No fillable {meta.kind} field matched the saved item on this page."}
+        )
 
     # Trusted typing (CDP ``Input.insertText``) types the identifier when the task's CDP supervisor
     # is available: a controlled input (React/Vue/MUI) accepts a trusted input event and rejects a
@@ -1267,6 +1365,293 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     return json.dumps(out)
 
 
+def _eval_frame_secret(supervisor: Any, task_id: str, parent_session_id: str,
+                       frame_session_id: str, expression: str) -> dict[str, Any]:
+    """Evaluate a secret-bearing script inside an attached OOPIF payment iframe."""
+    if _eval_channel(task_id)[2] is not None:
+        return dict(_MOVED)
+    taken = _human_lease_refusal(task_id)
+    if taken is not None:
+        return taken
+    try:
+        sup = supervisor.evaluate_runtime_in_frame(
+            expression,
+            parent_session_id=parent_session_id,
+            frame_session_id=frame_session_id,
+            await_promise=False,
+        )
+    except Exception as exc:  # health: allow BLE001 -- exception text can quote the secret-bearing expression
+        logger.debug("vault iframe fill: secret-bearing evaluate raised %s", type(exc).__name__)
+        return {"success": False, "error_type": "eval_failed",
+                "error": "The browser could not run the vault script in the payment frame."}
+    if sup.get("ok"):
+        return {"success": True, "result": sup.get("result"), "document": sup.get("document")}
+    return {
+        "success": False,
+        "error_type": "supervisor_required"
+        if "supervisor" in str(sup.get("error") or "").lower() or sup.get("code") in ("session_changed", "frame_detached")
+        else "eval_failed",
+        "error": str(sup.get("error") or "iframe eval failed"),
+    }
+
+
+def _read_back_frame(supervisor: Any, task_id: str, parent_session_id: str, frame_session_id: str,
+                     fills: list[dict[str, Any]], nonce: str, frame_origin: str) -> dict[str, Any]:
+    """Poll filled controls inside a payment iframe until every value holds for ``_FILL_VERIFY_STABLE_S``."""
+    expected = len(fills)
+    started = time.monotonic()
+    held_since: Optional[float] = None
+    landed = 0
+    reverted = 0
+    while True:
+        time.sleep(_FILL_VERIFY_INTERVAL_S)
+        verify = _eval_frame_secret(
+            supervisor, task_id, parent_session_id, frame_session_id,
+            build_fill_verify_js(fills, nonce=nonce, expected_origin=frame_origin, unstamp=False),
+        )
+        moved = _channel_refusal(verify)
+        if moved is not None:
+            return moved
+        verified = _parse_json_result(verify.get("result")) if verify.get("success") else None
+        if isinstance(verified, str):
+            verified = _parse_json_result(verified)
+        if isinstance(verified, dict) and verified.get("refused") == "origin_changed":
+            return {"success": False, "error_type": "origin_changed", "filled_fields": 0,
+                    "error": f"The payment frame left {frame_origin} before read-back."}
+        if not isinstance(verified, dict):
+            return {"success": False, "error_type": "fill_unverified", "filled_fields": 0,
+                    "error": "The payment frame could not be read back; treating the fill as failed."}
+        landed = int(verified.get("landed", 0) or 0)
+        reverted = int(verified.get("reverted", 0) or 0)
+        now = time.monotonic()
+        if landed < expected:
+            held_since = None
+            if now - started >= _FILL_VERIFY_CEILING_S:
+                break
+            continue
+        held_since = now if held_since is None else held_since
+        if now - held_since >= _FILL_VERIFY_STABLE_S:
+            break
+    if landed < expected:
+        return {"success": False, "error_type": "fill_reverted", "filled_fields": 0,
+                "error": f"The payment frame did not keep the value: {reverted} of {expected} field(s) reverted."}
+    return {"success": True, "landed": landed}
+
+
+def _trusted_type_frame(supervisor: Any, task_id: str, parent_session_id: str, frame_session_id: str,
+                        frame_origin: str, fills: list[dict[str, Any]], nonce: str,
+                        secret: dict[str, str]) -> dict[str, Any]:
+    """Fallback for masked/controlled inputs inside a payment iframe (e.g. Stripe/Braintree) that
+    revert synthetic JS writes: clear, focus, and send trusted CDP ``Input.insertText`` key-by-key."""
+    if not callable(getattr(supervisor, "insert_text_in_frame", None)):
+        return {"success": False, "error_type": "fill_reverted",
+                "error": "Payment iframe rejected JS fill and trusted iframe typing is unavailable."}
+
+    for f in fills:
+        _eval_frame_secret(supervisor, task_id, parent_session_id, frame_session_id,
+                           build_clear_js([f], nonce, expected_origin=frame_origin))
+        for pos, ch in enumerate(str(f["value"])):
+            focus_res = _eval_frame_secret(
+                supervisor, task_id, parent_session_id, frame_session_id,
+                build_focus_js([f], nonce, expected_origin=frame_origin, refocus=(pos == 0)),
+            )
+            moved = _channel_refusal(focus_res)
+            if moved is not None:
+                return moved
+            parsed = _parse_json_result(focus_res.get("result")) if focus_res.get("success") else None
+            if isinstance(parsed, str):
+                parsed = _parse_json_result(parsed)
+            if not isinstance(parsed, dict) or parsed.get("focused") != f["index"]:
+                return {"success": False, "error_type": "focus_lost", "filled_fields": 0,
+                        "error": "Focus moved off the payment iframe field while typing."}
+            typed = supervisor.insert_text_in_frame(
+                ch,
+                parent_session_id=parent_session_id,
+                frame_session_id=frame_session_id,
+                document=int(focus_res.get("document") or 0),
+            )
+            if not typed.get("ok"):
+                return {"success": False, "error_type": "fill_unverified", "filled_fields": 0,
+                        "error": scrub_secret_from_text(str(typed.get("error") or "iframe typing failed"), secret)}
+            time.sleep(_TYPE_PER_KEY_DELAY_S)
+    return _read_back_frame(supervisor, task_id, parent_session_id, frame_session_id, fills, nonce, frame_origin)
+
+
+def _filter_remaining_payment_fills(candidate_fills: list[dict[str, Any]],
+                                    covered_tokens: set[str]) -> list[dict[str, Any]]:
+    """Keep only payment tokens not yet covered, avoiding conflicting combined vs split expiry."""
+    frame_fills = [f for f in candidate_fills if f["token"] not in covered_tokens]
+    if "cc-exp" in covered_tokens:
+        return [f for f in frame_fills if f["token"] not in ("cc-exp-month", "cc-exp-year")]
+    if {"cc-exp-month", "cc-exp-year"} & covered_tokens:
+        return [f for f in frame_fills if f["token"] != "cc-exp"]
+    return frame_fills
+
+
+def _discover_payment_iframe_targets(supervisor: Any, parent_session_id: str, meta: Any, nonce: str,
+                                     top_tokens: set[str],
+                                     secret: dict[str, str]) -> tuple[list[tuple[str, str, list[dict[str, Any]]]], list[str], bool]:
+    """Inspect trusted PCI payment OOPIF iframes on ``parent_session_id`` and select fills for
+    remaining payment tokens. Returns ``(targets, inspected_frame_sids, any_classified)``."""
+    child_fn = getattr(supervisor, "child_iframe_sessions", None)
+    eval_frame_fn = getattr(supervisor, "evaluate_runtime_in_frame", None)
+    if supervisor is None or not callable(child_fn) or not callable(eval_frame_fn):
+        return [], [], False
+
+    allowed = saved_origins(meta)
+    covered_tokens = set(top_tokens)
+    targets: list[tuple[str, str, list[dict[str, Any]]]] = []
+    inspected: list[str] = []
+    any_classified = False
+
+    for frame in child_fn(parent_session_id=parent_session_id):
+        frame_sid = str(frame.get("session_id") or "")
+        frame_origin = str(frame.get("origin") or "")
+        if not frame_sid or not _is_trusted_payment_iframe_origin(frame_origin, allowed):
+            continue
+        inspected.append(frame_sid)
+        insp = eval_frame_fn(
+            build_inspection_js(nonce),
+            parent_session_id=parent_session_id,
+            frame_session_id=frame_sid,
+            await_promise=False,
+        )
+        raw_controls = _parse_json_result(insp.get("result")) if insp.get("ok") else None
+        if isinstance(raw_controls, str):
+            raw_controls = _parse_json_result(raw_controls)
+        if not isinstance(raw_controls, list) or not raw_controls:
+            continue
+        frame_classified = [
+            c for raw in raw_controls if isinstance(raw, dict)
+            if (c := classify_checkout_control(LoginControl.from_dict(raw))) is not None
+        ]
+        if not frame_classified:
+            continue
+        any_classified = True
+        frame_fills = _filter_remaining_payment_fills(
+            select_checkout_fills(frame_classified, secret, PAYMENT_FIELDS), covered_tokens
+        )
+        if frame_fills:
+            covered_tokens.update(f["token"] for f in frame_fills)
+            targets.append((frame_sid, frame_origin, frame_fills))
+    return targets, inspected, any_classified
+
+
+def _write_payment_iframe_target(supervisor: Any, task_id: str, parent_session_id: str, frame_sid: str,
+                                 frame_origin: str, frame_fills: list[dict[str, Any]], nonce: str,
+                                 secret: dict[str, str]) -> dict[str, Any]:
+    """Write and read back ``frame_fills`` inside one trusted payment OOPIF iframe."""
+    fill_res = _eval_frame_secret(
+        supervisor, task_id, parent_session_id, frame_sid,
+        build_fill_js(frame_fills, expected_origin=frame_origin, nonce=nonce),
+    )
+    if not fill_res.get("success"):
+        out_err = {
+            "success": False,
+            "error": scrub_secret_from_text(str(fill_res.get("error") or "iframe fill failed"), secret),
+        }
+        if fill_res.get("error_type"):
+            out_err["error_type"] = fill_res["error_type"]
+        return out_err
+    parsed = _parse_json_result(fill_res.get("result"))
+    if isinstance(parsed, str):
+        parsed = _parse_json_result(parsed)
+    if isinstance(parsed, dict) and parsed.get("refused") == "origin_changed":
+        return {"success": False, "error_type": "origin_changed",
+                "error": f"Refused: payment frame navigated away from {frame_origin}."}
+    checked = _read_back_frame(
+        supervisor, task_id, parent_session_id, frame_sid, frame_fills, nonce, frame_origin
+    )
+    if not checked.get("success") and checked.get("error_type") == "fill_reverted":
+        return _trusted_type_frame(
+            supervisor, task_id, parent_session_id, frame_sid, frame_origin, frame_fills, nonce, secret
+        )
+    return checked
+
+
+def _fill_payment_top_and_iframes(*, backend: Any, meta: Any, page_origin: str, effective_task_id: str,
+                                  nonce: str, top_classified: list, top_fills: list[dict[str, Any]],
+                                  secret: dict[str, str]) -> str:
+    """Fill payment fields on the top-level document and, when card fields live in hosted payment
+    processor OOPIF iframes (Stripe Elements, Braintree, Adyen, Shopify PCI, etc.), inspect and fill
+    those trusted iframes over the CDP supervisor as well."""
+    top_tokens = {f["token"] for f in top_fills}
+    has_core_card_on_top = (
+        "cc-number" in top_tokens
+        and "cc-csc" in top_tokens
+        and ("cc-exp" in top_tokens or {"cc-exp-month", "cc-exp-year"} <= top_tokens)
+    )
+
+    iframe_targets: list[tuple[str, str, list[dict[str, Any]]]] = []
+    inspected_frames: list[str] = []
+    any_iframe_classified = False
+
+    pin = _fill_pin.get()
+    parent_session_id = pin.session if pin is not None else None
+    supervisor = None
+    if not has_core_card_on_top and _page_backend(effective_task_id) is None and parent_session_id:
+        supervisor = _ensure_supervisor(effective_task_id)
+        iframe_targets, inspected_frames, any_iframe_classified = _discover_payment_iframe_targets(
+            supervisor, parent_session_id, meta, nonce, top_tokens, secret
+        )
+
+    try:
+        if not top_fills and not iframe_targets:
+            if not top_classified and not any_iframe_classified:
+                return json.dumps({"success": False, "error": "No payment form fields were found on the current page."})
+            return json.dumps({"success": False, "error": "No fillable payment field matched the saved item on this page."})
+
+        total_landed = 0
+        filled_tokens: list[str] = []
+        used_iframe_origins: set[str] = set()
+
+        if top_fills:
+            written = _js_write(effective_task_id, top_fills, page_origin, nonce, secret)
+            if not written.get("success"):
+                return json.dumps(written)
+            checked = _read_back(effective_task_id, top_fills, nonce, page_origin)
+            if not checked.get("success"):
+                return json.dumps(checked)
+            total_landed += int(checked["landed"])
+            filled_tokens.extend(f["token"] for f in top_fills)
+
+        for frame_sid, frame_origin, frame_fills in iframe_targets:
+            assert supervisor is not None and parent_session_id is not None
+            checked_frame = _write_payment_iframe_target(
+                supervisor, effective_task_id, parent_session_id, frame_sid, frame_origin, frame_fills, nonce, secret
+            )
+            if not checked_frame.get("success"):
+                return json.dumps(checked_frame)
+            total_landed += int(checked_frame["landed"])
+            filled_tokens.extend(f["token"] for f in frame_fills)
+            used_iframe_origins.add(frame_origin)
+
+        out: dict[str, Any] = {
+            "success": True,
+            "filled_fields": total_landed,
+            "backend": backend.name,
+            "kind": meta.kind,
+            "origin": page_origin,
+            "fields": sorted(filled_tokens),
+        }
+        if used_iframe_origins:
+            out["iframe_origins"] = sorted(used_iframe_origins)
+        return json.dumps(out)
+    finally:
+        if supervisor is not None and parent_session_id and inspected_frames:
+            unstamp_js = build_unstamp_js(nonce)
+            for frame_sid in inspected_frames:
+                try:
+                    supervisor.evaluate_runtime_in_frame(
+                        unstamp_js,
+                        parent_session_id=parent_session_id,
+                        frame_session_id=frame_sid,
+                        await_promise=False,
+                    )
+                except Exception:  # health: allow BLE001 -- best-effort stamp cleanup on exit must not mask fill result
+                    logger.debug("vault iframe unstamp failed for frame %s", frame_sid[:12], exc_info=True)
+
+
 def _login_next(meta: Any, *, identifier_filled: bool) -> str:
     """The next step after a login fill landed: submit, after typing the identifier when the fill
     found no single box for it (the password field is filled; the username box may still be empty)."""
@@ -1276,17 +1661,22 @@ def _login_next(meta: Any, *, identifier_filled: bool) -> str:
             "this handle" + (" (a code will be generated automatically)." if meta.has_otp else "."))
 
 
+_last_payment_confirm_verdict: ContextVar[str] = ContextVar("vault_payment_confirm_verdict", default="")
+
+
 def _confirm_payment_fill(label: str, origin: str) -> bool:
     """Human confirmation before a card is written into a page: a prompt injection that reaches a checkout
     must not be able to spend. Routes through the approval surface of the active session (gateway button
     round-trip or CLI panel); headless sessions cannot confirm and the fill is refused."""
     from approval.prompt import request_elicitation_consent
 
-    return request_elicitation_consent(
+    verdict = str(request_elicitation_consent(
         f"Fill payment card '{label}' on {origin}",
         "The agent wants to enter your saved card details into this checkout page. The card number and "
         "CVC never enter the conversation. Approve only if you intend to pay here.",
-        surface="vault-payment", title="Confirm payment card fill?") == "accept"
+        surface="vault-payment", title="Confirm payment card fill?") or "decline")
+    _last_payment_confirm_verdict.set(verdict)
+    return verdict == "accept"
 
 
 # ---------------------------------------------------------------------------

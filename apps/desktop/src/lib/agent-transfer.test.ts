@@ -346,6 +346,25 @@ describe('failureText', () => {
     expect(failureText(lines)).toBe('Warnings (1 files skipped):\nmemories/MEMORY.md: [Errno 13] Permission denied')
     expect(failureText(['a', 'b', 'c', 'Error: bad archive'])).toBe('b\nc\nError: bad archive')
   })
+
+  it('stops at the end of the warning list and says a retry finishes an import that must run twice', () => {
+    const lines = [
+      '  Warnings (1 files skipped):',
+      "  _external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
+      '',
+      'Note: The hermes-agent codebase was not included in the backup.',
+      '  If this is a fresh install, run: hermes update',
+      'Import incomplete: 1 file(s) were not restored (see Warnings above). 1 file(s) wait for memory providers this import installed.',
+      'Run the same import again to restore them:',
+      '  hermes import /cloud/backups/transfer-upload.zip --force --keep-host'
+    ]
+
+    expect(failureText(lines).split('\n')).toEqual([
+      'Warnings (1 files skipped):',
+      "_external/.honcho/config.json: left out because memory provider 'honcho' was not installed when this import started",
+      'Retry finishes the transfer: this run installed the memory providers these files wait for, and the next run restores them.'
+    ])
+  })
 })
 
 describe('createUndoLedger', () => {

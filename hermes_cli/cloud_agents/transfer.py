@@ -285,16 +285,22 @@ def copy_archive(dashboard: AgentDashboard, archive: Path, on_fraction: Callable
     return size, upload_id
 
 
+_RERUN_LINE = "the same import again to restore them:"  # the import's closing line when it must run twice
+
+
 def failure_text(lines: list[str]) -> str:
     """What went wrong, from an action's log: the import's own list of files it could not restore
-    when it printed one, else the last lines."""
+    (up to the blank line that ends it) when it printed one, else the last lines; plus that running
+    the transfer again finishes an import that must run twice."""
     start = next((i for i, line in enumerate(lines) if line.strip().startswith("Warnings (")
                   and "skipped):" in line), -1)
-    if start >= 0:
-        listed = [line.strip() for line in lines[start + 1:]
-                  if line[:1].isspace() and line.strip() and not line.strip().startswith("Target:")]
-        return "\n".join([lines[start].strip(), *listed[:5]])
-    return "\n".join(lines[-3:])
+    end = next((i for i in range(start + 1, len(lines)) if not lines[i].strip()), len(lines))
+    text = ([lines[start].strip(), *[line.strip() for line in lines[start + 1:end] if line[:1].isspace()][:5]]
+            if start >= 0 else lines[-3:])
+    if any(_RERUN_LINE in line for line in lines):
+        text.append("Run the transfer again to finish it: this run installed the memory providers these "
+                    "files wait for, and the next run restores them.")
+    return "\n".join(text)
 
 
 def wait_for_action(dashboard: AgentDashboard, name: str, progress: Progress, *,

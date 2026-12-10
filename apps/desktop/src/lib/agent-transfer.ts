@@ -176,18 +176,35 @@ export async function waitForAction(
   }
 }
 
-/** What went wrong, from an action's log: the import's own warning list when it printed one (the
- *  files it could not restore), else the last lines. */
+/** The import's closing line when it must run twice (a memory provider arrived with it). */
+const RERUN_LINE = 'the same import again to restore them:'
+
+/** What went wrong, from an action's log: the import's own warning list (the files it could not
+ *  restore, up to the blank line that ends it) when it printed one, else the last lines; plus that a
+ *  retry finishes an import that must run twice. */
 export function failureText(lines: string[]): string {
   const start = lines.findIndex(line => /^\s*Warnings \(\d+ files? skipped\):/.test(line))
+  const end = lines.findIndex((line, index) => index > start && !line.trim())
 
-  if (start >= 0) {
-    const listed = lines.slice(start + 1).filter(line => /^\s+\S/.test(line) && !/^\s+Target:/.test(line))
+  const text =
+    start >= 0
+      ? [
+          lines[start].trim(),
+          ...lines
+            .slice(start + 1, end < 0 ? undefined : end)
+            .filter(line => /^\s+\S/.test(line))
+            .slice(0, 5)
+            .map(line => line.trim())
+        ]
+      : lines.slice(-3)
 
-    return [lines[start].trim(), ...listed.slice(0, 5).map(line => line.trim())].join('\n')
+  if (lines.some(line => line.includes(RERUN_LINE))) {
+    text.push(
+      'Retry finishes the transfer: this run installed the memory providers these files wait for, and the next run restores them.'
+    )
   }
 
-  return lines.slice(-3).join('\n')
+  return text.join('\n')
 }
 
 interface BackupOptions {

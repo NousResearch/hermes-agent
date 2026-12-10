@@ -23,14 +23,14 @@ import time
 
 import pytest
 
-from persistence.sqlite._state import dbfile
-from persistence.sqlite._state.dbfile import (
+from persistence.sqlite._state import darwinfds
+from persistence.sqlite._state.darwinfds import (
     _DARWIN_FD_INO_OFFSET,
     _DARWIN_FD_PATH_OFFSET,
     _DARWIN_FD_DEV_OFFSET,
     _DARWIN_FD_RECORD_SIZE,
-    _iter_darwin_sidecar_holders,
 )
+from persistence.sqlite._state.dbfile import _iter_darwin_sidecar_holders
 
 # Far below the 5s production budget so the suite stays fast; far above zero
 # so scheduling jitter cannot flake it.
@@ -90,21 +90,21 @@ def _run_guarded(func, *args):
 @pytest.fixture(autouse=True)
 def _fresh_scan_state(monkeypatch):
     """Each test starts with no walk in flight, no retry window and a short budget."""
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_FLIGHT", None, raising=False)
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_TIMEOUT_SECONDS", BUDGET)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_FLIGHT", None, raising=False)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_TIMEOUT_SECONDS", BUDGET)
 
 
 def _join_flight():
-    flight = getattr(dbfile, "_DARWIN_FD_SCAN_FLIGHT", None)
+    flight = getattr(darwinfds, "_DARWIN_FD_SCAN_FLIGHT", None)
     if flight is not None:
         flight.thread.join(2.0)
 
 
 def test_hung_vnode_scan_fails_open_within_budget(monkeypatch, tmp_path, caplog):
     release = threading.Event()
-    monkeypatch.setattr(dbfile, "_darwin_libproc", lambda: _HungLibproc(release))
-    monkeypatch.setattr(dbfile, "_darwin_all_pids", lambda _lib: [4242])
+    monkeypatch.setattr(darwinfds, "_darwin_libproc", lambda: _HungLibproc(release))
+    monkeypatch.setattr(darwinfds, "_darwin_all_pids", lambda _lib: [4242])
     try:
         with caplog.at_level(logging.WARNING, logger="hermes_state"):
             worker, elapsed, outcome = _run_guarded(
@@ -127,8 +127,8 @@ def test_healthy_scan_still_reports_holder(monkeypatch, tmp_path, caplog):
     # The watched path names nothing: stat fails, so the fd's identity is
     # judged a retired generation and the holder is reported.
     lib = _HealthyLibproc(watched, (0xDEAD, 0xBEEF))
-    monkeypatch.setattr(dbfile, "_darwin_libproc", lambda: lib)
-    monkeypatch.setattr(dbfile, "_darwin_all_pids", lambda _lib: [4242])
+    monkeypatch.setattr(darwinfds, "_darwin_libproc", lambda: lib)
+    monkeypatch.setattr(darwinfds, "_darwin_all_pids", lambda _lib: [4242])
     with caplog.at_level(logging.WARNING, logger="hermes_state"):
         worker, elapsed, outcome = _run_guarded(
             _iter_darwin_sidecar_holders, tmp_path / "state.db"
@@ -149,14 +149,13 @@ def test_fail_open_window_expires_instead_of_disabling_the_scan(monkeypatch, tmp
     would never be checked for an orphaned WAL generation again.
     """
     walks = []
-    monkeypatch.setattr(
-        dbfile, "_iter_darwin_fd_targets", lambda: walks.append(True) or iter(())
+    monkeypatch.setattr(darwinfds, "_iter_darwin_fd_targets", lambda: walks.append(True) or iter(())
     )
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_NEXT_RETRY", time.monotonic() + 60.0)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_NEXT_RETRY", time.monotonic() + 60.0)
     assert _iter_darwin_sidecar_holders(tmp_path / "state.db") == []
     assert walks == [], "a caller inside the fail-open window must not walk libproc"
 
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
     assert _iter_darwin_sidecar_holders(tmp_path / "state.db") == []
     assert walks == [True], "an expired window must let the guard walk again"
 
@@ -183,9 +182,9 @@ def test_concurrent_caller_gets_the_shared_walk_verdict(monkeypatch, tmp_path):
         release.wait()
         yield 4242, 7, orphan, (0xDEAD, 0xBEEF)
 
-    monkeypatch.setattr(dbfile, "_iter_darwin_fd_targets", walk)
+    monkeypatch.setattr(darwinfds, "_iter_darwin_fd_targets", walk)
     # The recheck after the walk finds the descriptor still open on the same vnode.
-    monkeypatch.setattr(dbfile, "_darwin_libproc", lambda: _HealthyLibproc(orphan, (0xDEAD, 0xBEEF)))
+    monkeypatch.setattr(darwinfds, "_darwin_libproc", lambda: _HealthyLibproc(orphan, (0xDEAD, 0xBEEF)))
     results = {}
     first = threading.Thread(
         target=lambda: results.__setitem__("other", _iter_darwin_sidecar_holders(other)), daemon=True
@@ -218,13 +217,13 @@ def test_holder_that_closed_after_the_walk_read_it_is_not_reported(monkeypatch, 
     """
     db = tmp_path / "state.db"
     wal = os.path.realpath(os.path.abspath(db)) + "-wal"  # gone: the holder closed and SQLite removed it
-    monkeypatch.setattr(dbfile, "_iter_darwin_fd_targets", lambda: iter([(4242, 7, wal, (0xDEAD, 0xBEEF))]))
+    monkeypatch.setattr(darwinfds, "_iter_darwin_fd_targets", lambda: iter([(4242, 7, wal, (0xDEAD, 0xBEEF))]))
 
     class _ClosedLibproc:
         def proc_pidfdinfo(self, pid, fd, flavor, record, size):
             return 0  # the descriptor is no longer open
 
-    monkeypatch.setattr(dbfile, "_darwin_libproc", lambda: _ClosedLibproc())
+    monkeypatch.setattr(darwinfds, "_darwin_libproc", lambda: _ClosedLibproc())
     assert _iter_darwin_sidecar_holders(db) == []
 
 
@@ -240,7 +239,7 @@ def test_stuck_scan_is_single_flight_across_callers(monkeypatch, tmp_path, caplo
         release.wait()
         return iter(())
 
-    monkeypatch.setattr(dbfile, "_iter_darwin_fd_targets", blocked_scan)
+    monkeypatch.setattr(darwinfds, "_iter_darwin_fd_targets", blocked_scan)
     results = []
     path = tmp_path / "state.db"
 
@@ -261,7 +260,7 @@ def test_stuck_scan_is_single_flight_across_callers(monkeypatch, tmp_path, caplo
 
         # Past the retry window, the overrun walk is still alive: later callers fail open at
         # once, start nothing, and say so in the log.
-        monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
+        monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_NEXT_RETRY", 0.0)
         with caplog.at_level(logging.WARNING, logger="hermes_state"):
             started = time.monotonic()
             assert _iter_darwin_sidecar_holders(path) == []
@@ -285,11 +284,11 @@ def test_fork_child_starts_without_the_parents_walk(monkeypatch):
     """A forked child has no walk thread; a lock held at fork must not wedge its first scan."""
     held = threading.Lock()
     held.acquire()
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_LOCK", held)
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_FLIGHT", object())
-    monkeypatch.setattr(dbfile, "_DARWIN_FD_SCAN_NEXT_RETRY", time.monotonic() + 60.0)
-    dbfile._reset_darwin_fd_scan_after_fork()
-    assert dbfile._DARWIN_FD_SCAN_FLIGHT is None
-    assert dbfile._DARWIN_FD_SCAN_NEXT_RETRY == 0.0
-    assert dbfile._DARWIN_FD_SCAN_LOCK.acquire(blocking=False)
-    dbfile._DARWIN_FD_SCAN_LOCK.release()
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_LOCK", held)
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_FLIGHT", object())
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_NEXT_RETRY", time.monotonic() + 60.0)
+    darwinfds._reset_darwin_fd_scan_after_fork()
+    assert darwinfds._DARWIN_FD_SCAN_FLIGHT is None
+    assert darwinfds._DARWIN_FD_SCAN_NEXT_RETRY == 0.0
+    assert darwinfds._DARWIN_FD_SCAN_LOCK.acquire(blocking=False)
+    darwinfds._DARWIN_FD_SCAN_LOCK.release()

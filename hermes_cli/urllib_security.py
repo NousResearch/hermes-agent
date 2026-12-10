@@ -47,6 +47,13 @@ def require_tls_or_loopback(url: str) -> str:
     )
 
 
+def dials_loopback(url: str) -> bool:
+    """True when ``url``'s host reaches loopback as urllib dials it: ``localhost`` (``localhost.``
+    too) or an exact loopback IP literal. ``127.0.0.1.`` is not a literal: it goes to the resolver."""
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host.rstrip(".") == "localhost" or is_loopback_host(host)
+
+
 def _strip_headers(request, keep: frozenset[str]) -> None:
     """Drop every header on *request* whose lowercased name is not in *keep*."""
     for name, _value in list(request.header_items()):
@@ -144,8 +151,7 @@ def _with_loopback_bypass(handler):
         proxy_http_open = cloned.http_open
 
         def http_open(request):
-            # The normalized host, as the bearer gates read it (``localhost.`` is ``localhost``).
-            if is_loopback_host(url_origin(request.full_url)[1]):
+            if dials_loopback(request.full_url):
                 return None
             return proxy_http_open(request)
 

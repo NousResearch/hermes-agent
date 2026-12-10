@@ -93,6 +93,25 @@ async def test_media_download_from_loopback_plaintext_skips_the_installed_proxy(
     os.unlink(path)
 
 
+@pytest.mark.asyncio
+async def test_media_download_from_dotted_numeric_loopback_keeps_the_proxy_without_the_bearer(monkeypatch):
+    # ``127.0.0.1.`` is a name for the resolver, not an IP literal: the installed proxy
+    # still routes it, so the bearer must not go with it.
+    proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
+    connector, connector_port, direct = await _capture_server(_BAD_GATEWAY)
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
+    client = RelayMediaClient(media_base_url(f"ws://127.0.0.1:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
+    try:
+        assert await client.download(f"http://127.0.0.1.:{connector_port}/relay/media/abc") is None
+    finally:
+        proxy.close()
+        connector.close()
+
+    assert direct == []
+    assert len(via_proxy) == 1 and b"Authorization" not in via_proxy[0]
+
+
 @pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")
 @pytest.mark.asyncio
 async def test_credentialed_ws_dial_to_loopback_plaintext_skips_the_env_proxy(monkeypatch):

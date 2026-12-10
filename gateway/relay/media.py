@@ -94,7 +94,7 @@ class RelayMediaClient:
         any host that names that path. Userinfo is refused outright so a parser
         differential (``https://evil\\@connector/…``) cannot split host and target.
         """
-        from hermes_cli.urllib_security import url_origin
+        from hermes_cli.urllib_security import dials_loopback, url_origin
 
         try:
             candidate = urllib.parse.urlsplit(url or "")
@@ -105,6 +105,10 @@ class RelayMediaClient:
         if "@" in candidate.netloc or "\\" in candidate.netloc or origin[0] not in ("http", "https"):
             return False
         if not origin[1] or origin != base_origin:
+            return False
+        # Plaintext only to a host the credentialed opener dials directly (``127.0.0.1.``
+        # matches the origin but keeps the installed proxy, which would see the bearer).
+        if origin[0] == "http" and not dials_loopback(url):
             return False
         # A normalizing proxy in front of a multi-tenant connector would resolve `..`
         # (also `%2e%2e`, `..%5c`) out of this base path with this tenant's bearer.

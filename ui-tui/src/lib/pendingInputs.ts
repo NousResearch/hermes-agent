@@ -1,15 +1,20 @@
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  writeFileSync
+  statSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync
 } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import type { SubmissionDestination } from '../app/submissionDestination.js'
@@ -29,6 +34,228 @@ export let pendingInputRevision = 0
 const unsaved = new Set<string>()
 // Errors a save threw after its rename (see pendingInputPublished).
 const published = new WeakSet<object>()
+
+// One lock per profile journal, shared by every TUI client on this machine: each save and removal,
+// and each read a write depends on (a move's rollback check), runs under it, so no other client's
+// write lands in between. Reads alone take no lock: a record is published whole by rename, so a
+// reader sees the old file, the new one, or none. The lock is a file holding its owner's host, pid,
+// start time and a unique token, published whole (see createLock). A waiter takes it over once that
+// pid is gone (same host) or it is older than `stale` ms, and gives up after `wait` ms: the write
+// then throws like any failed save. Reentrant within a process. Exported for tests only.
+export const journalLockTiming = { poll: 5, stale: 10_000, wait: 5_000 }
+const heldLocks = new Set<string>()
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+function readText(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined
+    }
+
+    throw error
+  }
+}
+
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+// The lock's content when it is stale (its owner gone, or older than `stale` ms), else undefined.
+function staleLock(lock: string): string | undefined {
+  const content = readText(lock)
+
+  if (content === undefined) {
+    return undefined
+  }
+
+  let owner: { at?: unknown; host?: unknown; pid?: unknown } = {}
+
+  try {
+    owner = JSON.parse(content)
+  } catch {
+    // Empty: only the no-hard-link fallback in createLock leaves one, between creating and writing
+    // it (or a crash there). Judged by the file's age alone.
+  }
+
+  const at = typeof owner.at === 'number' ? owner.at : statSync(lock, { throwIfNoEntry: false })?.mtimeMs
+
+  if (at === undefined) {
+    return undefined
+  }
+
+  const dead = owner.host === hostname() && typeof owner.pid === 'number' && !isAlive(owner.pid)
+
+  return dead || Date.now() - at > journalLockTiming.stale ? content : undefined
+}
+
+// Removes `lock` if it still holds `content`. Breakers take turns under a guard so that one cannot
+// remove the lock another has just taken over. False if another breaker holds the guard.
+function breakLock(lock: string, content: string): boolean {
+  const guard = `${lock}.break`
+  let fd: number
+
+  try {
+    fd = openSync(guard, 'wx', 0o600)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error
+    }
+
+    // A breaker holds it for a read and an unlink; one left behind by a killed breaker ages out.
+    const guardTime = statSync(guard, { throwIfNoEntry: false })?.mtimeMs
+
+    if (guardTime !== undefined && Date.now() - guardTime > journalLockTiming.stale) {
+      rmSync(guard, { force: true })
+    }
+
+    return false
+  }
+
+  try {
+    // Still the lock judged stale, and still stale: a lock that replaced it meanwhile (another
+    // breaker's, or a fresh empty one from the fallback) has another token or a fresh age.
+    if (staleLock(lock) === content) {
+      rmSync(lock, { force: true })
+    }
+  } finally {
+    closeSync(fd)
+    rmSync(guard, { force: true })
+  }
+
+  return true
+}
+
+// Errors from a filesystem without hard links (FAT, exFAT, some network shares).
+const noHardLinks = new Set(['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV'])
+
+// Creates `lock` holding `owner`; false if it exists. The content is written to a private file
+// first and hard-linked into place, so a lock is never seen empty or half written. Without hard
+// links it falls back to an exclusive create and a write, empty until the write lands.
+function createLock(lock: string, owner: string, token: string): boolean {
+  const temporary = `${lock}.${token}.tmp`
+
+  try {
+    writeFileSync(temporary, owner, { flag: 'wx', mode: 0o600 })
+    linkSync(temporary, lock)
+
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+
+    if (code === 'EEXIST') {
+      return false
+    }
+
+    if (!code || !noHardLinks.has(code)) {
+      throw error
+    }
+  } finally {
+    // Best effort: a leftover is inert (loads skip it), and failing here must neither leak the lock
+    // just linked nor hide the error that stopped the link.
+    try {
+      unlinkSync(temporary)
+    } catch {
+      // Never created, or not removable.
+    }
+  }
+
+  let fd: number
+
+  try {
+    fd = openSync(lock, 'wx', 0o600)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return false
+    }
+
+    throw error
+  }
+
+  try {
+    writeSync(fd, owner)
+  } catch (error) {
+    closeSync(fd)
+    rmSync(lock, { force: true })
+
+    throw error
+  }
+
+  closeSync(fd)
+
+  return true
+}
+
+/** Run `run` holding the journal lock of the profile at `home`. */
+export function withPendingInputLock<T>(home: string | undefined, run: () => T): T {
+  const dir = directory(home)
+  const lock = join(dir, '.lock')
+
+  if (heldLocks.has(lock)) {
+    return run()
+  }
+
+  mkdirUnderHome(dir, dirname(dir), 0o700)
+  const deadline = performance.now() + journalLockTiming.wait
+  let owner: string
+
+  for (;;) {
+    const token = randomUUID()
+    owner = JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, token })
+
+    if (createLock(lock, owner, token)) {
+      break
+    }
+
+    const stale = staleLock(lock)
+
+    if (stale !== undefined && breakLock(lock, stale)) {
+      continue
+    }
+
+    if (performance.now() > deadline) {
+      throw new Error(`another TUI client is still writing the pending inputs (${lock})`)
+    }
+
+    sleepSync(journalLockTiming.poll)
+  }
+
+  heldLocks.add(lock)
+
+  // Only our own lock: one taken over from us (we ran past the stale bound) is another's now.
+  const release = () => {
+    heldLocks.delete(lock)
+
+    if (readText(lock) === owner) {
+      rmSync(lock, { force: true })
+    }
+  }
+
+  let result: T
+
+  try {
+    result = run()
+  } catch (error) {
+    try {
+      release()
+    } catch {
+      // The write's own error is the one to report, not a failed release after it.
+    }
+
+    throw error
+  }
+
+  release()
+
+  return result
+}
 
 export function markPendingInputUnsaved(submissionId?: string): void {
   if (submissionId) {
@@ -70,16 +297,23 @@ export function migratePendingInputs(previous: SubmissionDestination, successorS
 
   const successor = Object.freeze({ ...previous, sid: successorSid, storedSid: successorStoredSid ?? null })
 
-  for (const item of loadPendingInputs(previous, true)) {
-    // Cold resume knows the stored ID, not the prior process's runtime handle.
-    successors.set(pendingDestinationKey(item.ownerDestination ?? item.destination!), successor)
-    item.ownerDestination = successor
+  const migrate = () => {
+    for (const item of loadPendingInputs(previous, true)) {
+      // Cold resume knows the stored ID, not the prior process's runtime handle.
+      successors.set(pendingDestinationKey(item.ownerDestination ?? item.destination!), successor)
+      item.ownerDestination = successor
 
-    if (!item.failed) {
-      item.destination = successor
+      if (!item.failed) {
+        item.destination = successor
+      }
+
+      savePendingInput(item)
     }
+  }
 
-    savePendingInput(item)
+  // Locked from the load on, so a record another client removes meanwhile is not saved back.
+  if (existsSync(directory(previous.profileHome))) {
+    withPendingInputLock(previous.profileHome, migrate)
   }
 
   successors.set(pendingDestinationKey(previous), successor)
@@ -136,26 +370,29 @@ export function savePendingInput(item: QueueItem): boolean {
     return false
   }
 
-  const dir = directory(item.destination?.profileHome)
-  mkdirUnderHome(dir, dirname(dir), 0o700)
-  const path = join(dir, `${item.submissionId}.json`)
-  const temporary = `${path}.${process.pid}.tmp`
-  writeFileSync(temporary, record, { mode: 0o600, flush: true })
-  renameSync(temporary, path)
-  // The rename published the record; a directory sync error below still escapes to the caller.
-  unsaved.delete(item.submissionId!)
+  const home = item.destination?.profileHome
+  const dir = directory(home)
 
-  try {
-    syncDirectory(dir)
-  } catch (error) {
-    if (error instanceof Object) {
-      published.add(error)
+  return withPendingInputLock(home, () => {
+    const path = join(dir, `${item.submissionId}.json`)
+    const temporary = `${path}.${process.pid}.tmp`
+    writeFileSync(temporary, record, { mode: 0o600, flush: true })
+    renameSync(temporary, path)
+    // The rename published the record; a directory sync error below still escapes to the caller.
+    unsaved.delete(item.submissionId!)
+
+    try {
+      syncDirectory(dir)
+    } catch (error) {
+      if (error instanceof Object) {
+        published.add(error)
+      }
+
+      throw error
     }
 
-    throw error
-  }
-
-  return true
+    return true
+  })
 }
 
 /** Whether `error`, thrown by savePendingInput, came after its rename had already published the record. */
@@ -166,19 +403,29 @@ export function removePendingInput(item: QueueItem, retainInMemory = false): voi
     return
   }
 
-  const dir = directory(item.destination?.profileHome)
-  const present = existsSync(dir)
-  if (present) {
-    rmSync(join(dir, `${item.submissionId}.json`), { force: true })
+  const home = item.destination?.profileHome
+  const dir = directory(home)
+  const submissionId = item.submissionId
+
+  const mark = () => {
+    if (retainInMemory) {
+      unsaved.add(submissionId)
+    } else {
+      unsaved.delete(submissionId)
+    }
   }
-  if (retainInMemory) {
-    unsaved.add(item.submissionId)
-  } else {
-    unsaved.delete(item.submissionId)
+
+  if (!existsSync(dir)) {
+    mark()
+
+    return
   }
-  if (present) {
+
+  withPendingInputLock(home, () => {
+    rmSync(join(dir, `${submissionId}.json`), { force: true })
+    mark()
     syncDirectory(dir)
-  }
+  })
 }
 
 type StoredRecord = Omit<QueueItem, 'failed' | 'inFlight' | 'settle'> & { attempted?: boolean }

@@ -887,6 +887,20 @@ def _discover_launchd_services(
     return found, has_foreign
 
 
+def _windows_startup_effective_text(text: str) -> str:
+    """Include chained ``target = "..."`` launcher text when inspecting a Windows Startup wrapper."""
+    chained = _parse_windows_startup_target(text)
+    if not chained:
+        return text
+    candidate = Path(chained)
+    if candidate.is_file():
+        try:
+            return f"{text}\n{_read_windows_script_text(candidate)}"
+        except (OSError, UnicodeError):
+            pass
+    return text
+
+
 def _discover_windows_services(
     hermes_home: Path,
     *,
@@ -937,10 +951,11 @@ def _discover_windows_services(
                 text = _read_windows_script_text(entry)
             except (OSError, UnicodeError):
                 continue
+            effective_text = _windows_startup_effective_text(text)
             matches = (
-                _text_references_source(text, source_root, hermes_home, platform="win32")
+                _text_references_source(effective_text, source_root, hermes_home, platform="win32")
                 if source_root is not None
-                else _is_dangling_source_text(text, hermes_home)
+                else _is_dangling_source_text(effective_text, hermes_home)
             )
             if not matches:
                 continue

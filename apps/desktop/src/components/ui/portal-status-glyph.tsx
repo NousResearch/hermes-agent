@@ -63,7 +63,11 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
 
   if (state === 'done') {
     return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-done', className)} viewBox="0 0 10 10">
+      <svg
+        aria-hidden="true"
+        className={cn('portal-indicator-glyph portal-indicator-done', className)}
+        viewBox="0 0 10 10"
+      >
         <path
           d="M2 5.2l2 2 4-4.4"
           fill="none"
@@ -78,24 +82,34 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
 
   if (state === 'failed') {
     return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-error', className)} viewBox="0 0 10 10">
-        <path
-          d="M2.5 2.5l5 5M7.5 2.5l-5 5"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="1.6"
-        />
+      <svg
+        aria-hidden="true"
+        className={cn('portal-indicator-glyph portal-indicator-error', className)}
+        viewBox="0 0 10 10"
+      >
+        <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
       </svg>
     )
   }
 
   if (state === 'needs-input') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--attention', className)} data-glyph="dot" />
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('portal-indicator-dot portal-indicator-dot--attention', className)}
+        data-glyph="dot"
+      />
+    )
   }
 
   if (state === 'unread') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--unread', className)} data-glyph="dot" />
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('portal-indicator-dot portal-indicator-dot--unread', className)}
+        data-glyph="dot"
+      />
+    )
   }
 
   return null

@@ -385,8 +385,14 @@ export function rewriteSystemdBundlePayloadPaths(
  */
 export async function refreshLinuxBundledGatewayService(
   newPayloadRoot: string,
-  opts: { homeDir?: string; env?: NodeJS.ProcessEnv; previousPayloadDir?: string | null; log: (message: string) => void }
-): Promise<void> {
+  opts: {
+    homeDir?: string
+    env?: NodeJS.ProcessEnv
+    previousPayloadDir?: string | null
+    reloadDaemon?: () => Promise<void>
+    log: (message: string) => void
+  }
+): Promise<boolean> {
   const env = opts.env ?? process.env
   const homeDir = opts.homeDir ?? os.homedir()
   const configHome = env.XDG_CONFIG_HOME || path.join(homeDir, '.config')
@@ -396,11 +402,20 @@ export async function refreshLinuxBundledGatewayService(
 
   try {
     entries = await fs.promises.readdir(unitDir, { withFileTypes: true })
-  } catch {
-    return
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+
+    if (code === 'ENOENT') {
+      return true
+    }
+
+    opts.log(`[install] could not read systemd user unit dir ${unitDir}: ${String(error)}`)
+
+    return false
   }
 
   let updatedAny = false
+  let failedAny = false
 
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.startsWith('hermes-gateway') || !entry.name.endsWith('.service')) {
@@ -433,15 +448,22 @@ export async function refreshLinuxBundledGatewayService(
         opts.log(`[install] updated systemd unit ${entry.name} to ${newPayloadRoot}`)
       }
     } catch (error) {
+      failedAny = true
       opts.log(`[install] could not refresh systemd unit ${entry.name}: ${String(error)}`)
     }
   }
 
   if (updatedAny) {
     try {
-      await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })
+      if (opts.reloadDaemon) {
+        await opts.reloadDaemon()
+      } else {
+        await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })
+      }
     } catch {
       // systemctl may be unavailable in headless containers.
     }
   }
+
+  return !failedAny
 }

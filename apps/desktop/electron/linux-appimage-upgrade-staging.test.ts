@@ -217,9 +217,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     expect(stopSpy).not.toHaveBeenCalled()
     expect(replaceSpy).not.toHaveBeenCalled()
 
-    // 2. Activation marker failure must NOT refresh CLI links, refresh gateway, prune, or report completion.
-    const refreshCli = vi.fn()
-    const refreshSvc = vi.fn()
+    // 2. Activation marker failure must NOT prune the old payload or report completion/relaunch.
     const pruneSpy = vi.fn()
     const relaunchSpy = vi.fn()
     const activateFailed = await guardLinuxAppImageLaunch({
@@ -236,14 +234,10 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       setCompletedBuildStaged: async () => true,
       stopInstalledApp: async () => ({ stopped: true }),
       updateCompletedAppImagePath: async () => false,
-      refreshCliLinks: refreshCli,
-      refreshGatewayService: refreshSvc,
       pruneStalePayloads: pruneSpy,
       relaunchTarget: relaunchSpy
     })
     expect(activateFailed).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
-    expect(refreshCli).not.toHaveBeenCalled()
-    expect(refreshSvc).not.toHaveBeenCalled()
     expect(pruneSpy).not.toHaveBeenCalled()
     expect(relaunchSpy).not.toHaveBeenCalled()
   })
@@ -403,7 +397,8 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     expect('staged' in adoptedMarker).toBe(false)
   })
 
-  it('resumes CLI link, gateway service refresh, and payload prune on retry when activation failed after deleting an old versioned AppImage', async () => {
+  it('keeps stagedUpgrade durable across post-swap pre-refresh failure using real refreshLinuxBundledGatewayService until retry succeeds', async () => {
+    const { refreshLinuxBundledGatewayService } = await import('./bundle-process-handoff')
     const homeDir = makeTempDir()
     const oldVersioned = path.join(homeDir, 'Downloads', 'HermesBundled-0.24.0-linux-x86_64.AppImage')
     const newVersioned = path.join(homeDir, 'Downloads', 'HermesBundled-0.25.0-linux-x86_64.AppImage')
@@ -411,7 +406,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     fs.writeFileSync(oldVersioned, 'old-0.24.0-binary')
     fs.writeFileSync(newVersioned, 'new-0.25.0-binary')
 
-    // Installed 0.24.0 versioned build WITHOUT a ~/.local/bin/hermes CLI link.
+    // Installed 0.24.0 versioned build WITHOUT a ~/.local/bin/hermes CLI link, plus a stopped named-profile systemd unit.
     const bundlesRoot = path.join(homeDir, '.local', 'share', 'hermes', 'bundles')
     const oldDir = path.join(bundlesRoot, '0.24.0-installed')
     const oldPayloadDir = path.join(oldDir, 'agent-payload')
@@ -420,6 +415,15 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     fs.writeFileSync(
       path.join(oldDir, 'complete.json'),
       JSON.stringify({ key: '0.24.0-installed', version: '0.24.0', appImagePath: oldVersioned, channel: 'stable' })
+    )
+
+    const unitDir = path.join(homeDir, '.config', 'systemd', 'user')
+    fs.mkdirSync(unitDir, { recursive: true })
+    const namedUnit = path.join(unitDir, 'hermes-gateway-work.service')
+    fs.writeFileSync(
+      namedUnit,
+      `[Service]\nExecStart=${oldPayloadDir}/tools/python/bin/python3 -m hermes_cli.main gateway run\n`,
+      'utf8'
     )
 
     const newDir = path.join(bundlesRoot, '0.25.0-new')
@@ -442,92 +446,126 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       return { payloadRoot: newPayloadDir, buildDir: newDir }
     }
 
-    // Attempt 1: deletes old versioned AppImage, then activation write fails.
-    const refreshCli1 = vi.fn()
-    const refreshSvc1 = vi.fn()
-    const prune1 = vi.fn()
-    const attempt1 = await guardLinuxAppImageLaunch({
-      dialog: { showMessageBox: vi.fn().mockResolvedValue({ response: 0 }) },
-      appName: 'Hermes',
-      isPackaged: true,
-      installStamp: makeStableStamp('v0.25.0'),
-      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
-      homeDir,
-      platform: 'linux',
-      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
-      argv: ['hermes-desktop'],
-      runningBuildKey: '0.25.0-new',
-      prepareNewPayload,
-      stopInstalledApp: async () => ({ stopped: true }),
-      updateCompletedAppImagePath: async () => false,
-      refreshCliLinks: refreshCli1,
-      refreshGatewayService: refreshSvc1,
-      pruneStalePayloads: prune1,
-      log: () => undefined
-    })
-    expect(attempt1).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
-    expect(fs.existsSync(oldVersioned)).toBe(false)
-    expect(refreshCli1).not.toHaveBeenCalled()
-    expect(refreshSvc1).not.toHaveBeenCalled()
-    expect(prune1).not.toHaveBeenCalled()
+    const reloadCalls: number[] = []
+    const realRefreshGateway = (payloadRoot: string, previousPayloadDir?: string | null) =>
+      refreshLinuxBundledGatewayService(payloadRoot, {
+        homeDir,
+        env: { XDG_CONFIG_HOME: path.join(homeDir, '.config') },
+        previousPayloadDir,
+        reloadDaemon: async () => {
+          reloadCalls.push(1)
+        },
+        log: () => undefined
+      })
 
-    // Attempt 2: gateway refresh throws -> MUST keep staged/pending upgrade state for the next retry.
-    const attempt2 = await guardLinuxAppImageLaunch({
-      dialog: { showMessageBox: vi.fn() },
-      appName: 'Hermes',
-      isPackaged: true,
-      installStamp: makeStableStamp('v0.25.0'),
-      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
-      homeDir,
-      platform: 'linux',
-      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
-      argv: ['hermes-desktop'],
-      runningBuildKey: '0.25.0-new',
-      refreshCliLinks: vi.fn(),
-      refreshGatewayService: async () => {
-        throw new Error('systemd transient failure')
-      },
-      pruneStalePayloads: vi.fn(),
-      log: () => undefined
-    })
-    expect(attempt2).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
-    const stillStaged = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as {
-      staged?: boolean
-      stagedUpgrade?: { previousBuildKey: string; previousPayloadDir: string | null }
+    // Inject EACCES only for namedUnit writes on the first two attempts (works identically under root or non-root runners).
+    let failUnitWrite = true
+    const origWriteFile = fs.promises.writeFile.bind(fs.promises)
+    const writeSpy = vi.spyOn(fs.promises, 'writeFile').mockImplementation(((file, data, options) => {
+      if (failUnitWrite && String(file) === namedUnit) {
+        return Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
+      }
+
+      return origWriteFile(file, data, options)
+    }) as typeof fs.promises.writeFile)
+
+    try {
+      // Attempt 1: deletes old versioned AppImage, then real gateway unit rewrite fails BEFORE marker activation!
+      const prune1 = vi.fn()
+      const attempt1 = await guardLinuxAppImageLaunch({
+        dialog: { showMessageBox: vi.fn().mockResolvedValue({ response: 0 }) },
+        appName: 'Hermes',
+        isPackaged: true,
+        installStamp: makeStableStamp('v0.25.0'),
+        execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+        homeDir,
+        platform: 'linux',
+        env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
+        argv: ['hermes-desktop'],
+        runningBuildKey: '0.25.0-new',
+        prepareNewPayload,
+        stopInstalledApp: async () => ({ stopped: true }),
+        refreshCliLinks: vi.fn(),
+        refreshGatewayService: realRefreshGateway,
+        pruneStalePayloads: prune1,
+        log: () => undefined
+      })
+      expect(attempt1).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
+      expect(fs.existsSync(oldVersioned)).toBe(false)
+      expect(prune1).not.toHaveBeenCalled()
+      // A1: Marker was NEVER cleared before refresh succeeded, so staged + stagedUpgrade remain durable on disk.
+      const afterAttempt1 = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as {
+        staged?: boolean
+        stagedUpgrade?: { previousBuildKey: string | null; previousPayloadDir: string | null }
+      }
+      expect(afterAttempt1.staged).toBe(true)
+      expect(afterAttempt1.stagedUpgrade).toEqual({
+        previousBuildKey: '0.24.0-installed',
+        previousPayloadDir: oldPayloadDir
+      })
+
+      // Attempt 2 (relaunch from post-swap, pre-refresh state while unit writes STILL fail):
+      // A2: Real refreshLinuxBundledGatewayService returns false -> adoption MUST NOT clear stagedUpgrade!
+      const prune2 = vi.fn()
+      const attempt2 = await guardLinuxAppImageLaunch({
+        dialog: { showMessageBox: vi.fn() },
+        appName: 'Hermes',
+        isPackaged: true,
+        installStamp: makeStableStamp('v0.25.0'),
+        execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+        homeDir,
+        platform: 'linux',
+        env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
+        argv: ['hermes-desktop'],
+        runningBuildKey: '0.25.0-new',
+        refreshCliLinks: vi.fn(),
+        refreshGatewayService: realRefreshGateway,
+        pruneStalePayloads: prune2,
+        log: () => undefined
+      })
+      expect(attempt2).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
+      expect(prune2).not.toHaveBeenCalled()
+      const afterAttempt2 = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as {
+        staged?: boolean
+        stagedUpgrade?: { previousBuildKey: string | null; previousPayloadDir: string | null }
+      }
+      expect(afterAttempt2.staged).toBe(true)
+      expect(afterAttempt2.stagedUpgrade).toEqual({
+        previousBuildKey: '0.24.0-installed',
+        previousPayloadDir: oldPayloadDir
+      })
+
+      // Allow real write -> Attempt 3 rewrites the stopped named-profile unit, reloads stubbed daemon, activates marker, and prunes!
+      failUnitWrite = false
+      const refreshCli3 = vi.fn()
+      const prune3 = vi.fn()
+      const attempt3 = await guardLinuxAppImageLaunch({
+        dialog: { showMessageBox: vi.fn() },
+        appName: 'Hermes',
+        isPackaged: true,
+        installStamp: makeStableStamp('v0.25.0'),
+        execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+        homeDir,
+        platform: 'linux',
+        env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
+        argv: ['hermes-desktop'],
+        runningBuildKey: '0.25.0-new',
+        refreshCliLinks: refreshCli3,
+        refreshGatewayService: realRefreshGateway,
+        pruneStalePayloads: prune3,
+        log: () => undefined
+      })
+      expect(attempt3).toEqual({ action: 'continue', reason: 'upgraded' })
+      expect(refreshCli3).toHaveBeenCalledWith(newPayloadDir)
+      expect(prune3).toHaveBeenCalledWith(bundlesRoot, newDir, '0.24.0-installed')
+      expect(reloadCalls).toEqual([1])
+      expect(fs.readFileSync(namedUnit, 'utf8')).toContain(`${newPayloadDir}/tools/python/bin/python3`)
+      const finalized = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as Record<string, unknown>
+      expect(finalized.appImagePath).toBe(newVersioned)
+      expect('staged' in finalized).toBe(false)
+      expect('stagedUpgrade' in finalized).toBe(false)
+    } finally {
+      writeSpy.mockRestore()
     }
-    expect(stillStaged.staged).toBe(true)
-    expect(stillStaged.stagedUpgrade).toEqual({
-      previousBuildKey: '0.24.0-installed',
-      previousPayloadDir: oldPayloadDir
-    })
-
-    // Attempt 3: retry succeeds -> resumes CLI link, gateway refresh with oldPayloadDir, prune, and clears staged!
-    const refreshCli3 = vi.fn()
-    const refreshSvc3 = vi.fn()
-    const prune3 = vi.fn()
-    const attempt3 = await guardLinuxAppImageLaunch({
-      dialog: { showMessageBox: vi.fn() },
-      appName: 'Hermes',
-      isPackaged: true,
-      installStamp: makeStableStamp('v0.25.0'),
-      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
-      homeDir,
-      platform: 'linux',
-      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: newVersioned },
-      argv: ['hermes-desktop'],
-      runningBuildKey: '0.25.0-new',
-      refreshCliLinks: refreshCli3,
-      refreshGatewayService: refreshSvc3,
-      pruneStalePayloads: prune3,
-      log: () => undefined
-    })
-    expect(attempt3).toEqual({ action: 'continue', reason: 'upgraded' })
-    expect(refreshCli3).toHaveBeenCalledWith(newPayloadDir)
-    expect(refreshSvc3).toHaveBeenCalledWith(newPayloadDir, oldPayloadDir)
-    expect(prune3).toHaveBeenCalledWith(bundlesRoot, newDir, '0.24.0-installed')
-    const finalized = JSON.parse(fs.readFileSync(path.join(newDir, 'complete.json'), 'utf8')) as Record<string, unknown>
-    expect(finalized.appImagePath).toBe(newVersioned)
-    expect('staged' in finalized).toBe(false)
-    expect('stagedUpgrade' in finalized).toBe(false)
   })
 })

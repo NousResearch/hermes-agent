@@ -24,6 +24,7 @@ from awareness.people import people_status
 from awareness.people import view as people_view
 from awareness.queue import QueuedChange, Verdict
 from awareness.settings import AwarenessSettings, awareness_settings
+from awareness.watchers import BODY_EXCERPT_CHARS
 from hermes_time import get_timezone_name
 from hermes_time import now as hermes_now
 
@@ -115,7 +116,8 @@ _PLAIN_LABELS = frozenset({"INBOX", "UNREAD"})
 
 
 def _fields(summary: Mapping[str, str]) -> dict[str, str]:
-    fields = {key: str(value)[:200] for key, value in summary.items() if key not in _CODE_ONLY}
+    fields = {key: str(value)[:BODY_EXCERPT_CHARS if key == "body_excerpt" else 200]
+              for key, value in summary.items() if key not in _CODE_ONLY}
     if "labels" in fields:
         kept = ",".join(label for label in fields.pop("labels").split(",") if label.strip() not in _PLAIN_LABELS)
         fields.update({"labels": kept} if kept else {})

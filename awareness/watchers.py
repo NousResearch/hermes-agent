@@ -20,7 +20,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
-__all__ = ["DEFINITIONS", "Call", "CursorFrom", "WatcherDefinition", "path_get", "path_values"]
+__all__ = ["BODY_EXCERPT_CHARS", "DEFINITIONS", "Call", "CursorFrom", "WatcherDefinition", "path_get", "path_values"]
 
 Path = tuple[Any, ...]
 
@@ -76,6 +76,9 @@ class WatcherDefinition:
     item_time: tuple[Path, ...] = ()
 
 
+# How much of a mail's own text its summary keeps (``awareness.pull.body_excerpt``).
+BODY_EXCERPT_CHARS = 1500
+
 _GMAIL_ID = (("id",), ("messageId",), ("message_id",))
 _GMAIL_SUMMARY = {
     "from": (("sender",), ("payload", "headers", {"name": "From"}, "value")),
@@ -86,6 +89,9 @@ _GMAIL_SUMMARY = {
     # The receiving server's verdict on the sender (the topmost Authentication-Results header, which
     # the provider adds); reduced to its DMARC passes, important_senders trusts an address only with one.
     "dmarc_pass": (("payload", "headers", {"name": "Authentication-Results"}, "value"),),
+    # The message's own words (``awareness.pull.body_excerpt``: quoted history and signature cut,
+    # at most BODY_EXCERPT_CHARS), so triage and the wake read the mail, not its 200-char snippet.
+    "body_excerpt": (("messageText",), ("message_text",), ("text",)),
 }
 
 DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
@@ -102,9 +108,10 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
         items=("messagesAdded", "*", "message"),
         next_page=("nextPageToken",), page_arg="page_token",
         cursor_from=CursorFrom.response, cursor_path=("historyId",),
+        # The full message: its headers (the sender check) and its text, cut to a body excerpt.
         detail=Call("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", {"user_id": "me", "message_id": "{id}",
-                                                          "format": "metadata"}),
-        detail_unless="subject",
+                                                          "format": "full"}),
+        detail_unless="messageText",
         trusted_authserv=("mx.google.com",),
         item_time=(("internalDate",), ("messageTimestamp",), ("date",)),
         item_id=(_GMAIL_ID,),

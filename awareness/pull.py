@@ -20,7 +20,7 @@ from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, ca
 from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
                              record_event, resume_key, write_state)
-from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
+from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
@@ -218,8 +218,31 @@ def _dmarc_pass_domains(definition: WatcherDefinition, value: str) -> str:
     return ",".join(domain.strip().strip('"').lower().rstrip(".") for domain in _DMARC_PASS.findall(value))
 
 
+# Where a reply's quoted history starts, or a signature: everything from that line on is cut.
+_QUOTE_START = re.compile(r"^(on .{4,200} wrote:|-{2,} ?original message ?-{2,}|_{8,}|from: .+|sent from my .+|-- ?)$",
+                          re.IGNORECASE)
+
+
+def body_excerpt(text: str) -> str:
+    """The message's own new words: quoted lines (``>``), the quoted history after "On ... wrote:"
+    or "Original Message", and the signature after "-- " cut; whitespace folded; at most
+    ``BODY_EXCERPT_CHARS``, cut at a word with "…" so a reader knows it is not the whole message."""
+    kept: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        if _QUOTE_START.match(stripped):
+            break
+        if not stripped.startswith(">"):
+            kept.append(stripped)
+    folded = " ".join(" ".join(kept).split())
+    if len(folded) <= BODY_EXCERPT_CHARS:
+        return folded
+    return folded[:BODY_EXCERPT_CHARS].rsplit(" ", 1)[0] + " …"
+
+
 def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
-    """Short string fields only: a summary is for triage, never a copy of the item."""
+    """Short string fields, plus a bounded body excerpt: a summary is for triage and the wake, never a
+    copy of the item."""
     summary: dict[str, str] = {}
     for name, candidates in definition.summary.items():
         value = next((v for v in (path_get(item, path) for path in candidates) if v not in (None, "", [])), None)
@@ -228,8 +251,9 @@ def summarize(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[st
         text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
         if name == "dmarc_pass":
             text = _dmarc_pass_domains(definition, text)
+        text = body_excerpt(text) if name == "body_excerpt" else text[:200]
         if text:
-            summary[name] = text[:200]
+            summary[name] = text
     if definition.trusted_authserv and isinstance(path_get(item, ("payload", "headers")), list):
         # The headers were read, so the sender was checked: no pass is a failed check (an empty
         # dmarc_pass), which awareness.senders shows as an unverified sender. Unread headers record none.

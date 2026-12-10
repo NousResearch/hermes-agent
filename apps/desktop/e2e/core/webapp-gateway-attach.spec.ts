@@ -25,7 +25,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   appLogTail,
@@ -39,6 +39,7 @@ import {
   freePort,
   hermesCli,
   launchCoreApp,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -114,7 +115,7 @@ test('the gateway serves the Webapp and runs every turn its browser sends', asyn
   try {
     const link = webappLaunchLink(sandbox)
     expect(new URL(link).port).toBe(String(port))
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(link)
@@ -232,7 +233,7 @@ test('a Webapp tab opened on a named profile runs and reads that profile', async
   try {
     webappLaunchLink(sandbox)
     const link = webappLaunchLink(sandbox, 'p2')
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(link)
@@ -311,7 +312,7 @@ test("the Webapp and Electron Desktop answer and stop each other's turns on one 
   let desktop: Awaited<ReturnType<typeof launchCoreApp>> | null = null
 
   try {
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
     await page.goto(webappLaunchLink(sandbox))
@@ -475,7 +476,7 @@ test('signing out of a Webapp behind sign-in signs the browser out', async () =>
     const started = hermesWebapp(sandbox, '--no-open', '--skip-build')
     expect(started.code, started.output).toBe(0)
     expect(started.output).toContain('sign in with your dashboard account')
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page: Page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
 

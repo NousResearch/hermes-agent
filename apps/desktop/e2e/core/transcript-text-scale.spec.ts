@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 const ROUTE = '/transcript-text-scale-test'
@@ -67,7 +69,7 @@ test.beforeAll(async () => {
     ]
   })
   await server.listen()
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
   page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
   await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
   // The settled turn's edit, command and search sit in its "Worked for" fold (532a8133ae01).

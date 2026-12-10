@@ -50,13 +50,57 @@ const LONG_PARAGRAPHS = (marker: string, count: number) =>
       `${i === 0 ? `${marker} ` : ''}Synthetic paragraph ${i + 1}: verifying compact sticky prompt layout and scroll clip alignment.\n\n`
   )
 
-async function settleFrames(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>(resolve => {
-        requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-      })
-  )
+async function scrollLastTurnBy(page: Page, offsetPx: number) {
+  await page.evaluate(offset => {
+    const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+    const lastTurn = groups[groups.length - 1]!
+    const delta = lastTurn.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+
+    scroller.scrollTop += delta + offset
+    scroller.dispatchEvent(new Event('scroll'))
+  }, offsetPx)
+}
+
+async function measureClearanceExtraPx(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
+    const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
+    const composerSurfaceMeasured =
+      Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
+
+    return clearance.getBoundingClientRect().height - composerSurfaceMeasured
+  })
+}
+
+async function measureBottomGapPx(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
+    const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+    const lastTurn = groups[groups.length - 1]!
+    const composerSurface = surface.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
+    const prevScrollTop = scroller.scrollTop
+
+    scroller.scrollTop = scroller.scrollHeight
+    const bottomGapPx = composerSurface.getBoundingClientRect().top - lastTurn.getBoundingClientRect().bottom
+
+    scroller.scrollTop = prevScrollTop
+    scroller.dispatchEvent(new Event('scroll'))
+
+    return bottomGapPx
+  })
+}
+
+async function measureEdgeDeltaPx(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
+    const groups = document.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+    const prompt = groups[groups.length - 1]!.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
+
+    return Math.abs(edge.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom)
+  })
 }
 
 test('compact sticky prompt preserves visibility while keeping >=640px desktop DESIGN.md contract unchanged', async () => {
@@ -98,7 +142,9 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         )
         .toBe(true)
 
-      // Turn 2: ~160-char synthetic prompt (wraps to 4 lines at 416px and 3-4 lines at 639/640px).
+      // Turn 2: ~138-char synthetic prompt (wraps to 3 lines at 416px/639px/640px — overflows
+      // the 1-line compact clamp while staying comfortably inside desktop's 4-line clamp for
+      // any random nonce width).
       // Step 0 runs a tool call with no prose yet; Step 1 holds on a reasoning chunk before any
       // visible text arrives so `aui_msg-actions` is not mounted and we observe the real live
       // tool-only turn's `aui_message-group` bottom padding (8px compact vs 18px desktop).
@@ -123,79 +169,70 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         }
       ])
 
-      const wrappedPrompt = `${U2} Review the synthetic workspace verification report, inspect every compact mobile viewport measurement, and confirm all layout checks pass cleanly before release.`
+      const wrappedPrompt = `${U2} Review the synthetic workspace verification report and confirm compact mobile layout checks pass cleanly before release.`
 
       await send(page, wrappedPrompt, 'Enter', ws)
       await provider.streamStarted(U2, 1)
-      await expect(page.locator('[data-slot="aui_message-group"]').last()).toContainText(U2, { timeout: 60_000 })
-      await settleFrames(page)
+
+      const turn2Group = page.locator('[data-slot="aui_message-group"]').last()
+      const turn2Prompt = turn2Group.locator('[data-slot="aui_user-message-root"]')
+      const turn2Clamp = turn2Group.locator('.sticky-human-clamp')
+      const turn2Reply = turn2Group.locator('[data-slot="aui_response-group"]')
+      const stickyEdge = page.locator('[data-slot="aui_sticky-prompt-edge"]')
+
+      await expect(turn2Group).toContainText(U2, { timeout: 60_000 })
 
       // 1) Compact live tool-only turn (no msg-actions yet): verify 1-line clamp, touch expand toggle,
       // Portal surface-relative bottom clearance (+0.5rem / 8px), and compact group padding-bottom (8px vs 18px).
-      const liveToolTurn = await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
-        const groups = [...scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')]
-        const turn2 = groups[groups.length - 1]!
-        const prompt2 = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-        const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
-        const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerSurfaceMeasured =
-          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
+      await expect(
+        turn2Group.locator('[data-slot="aui_msg-actions"]'),
+        'tool-only live turn has no msg-actions bar yet'
+      ).toHaveCount(0)
+      await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
 
-        return {
-          clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
-          clampMask: getComputedStyle(clamp).maskImage,
-          clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
-          clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
-          hasMsgActions: Boolean(turn2.querySelector('[data-slot="aui_msg-actions"]')),
-          promptHeight: prompt2.getBoundingClientRect().height,
-          turn2PaddingBottom: Number.parseFloat(getComputedStyle(turn2).paddingBottom)
-        }
-      })
-
-      expect(liveToolTurn.hasMsgActions, 'tool-only live turn has no msg-actions bar yet').toBe(false)
-      expect(liveToolTurn.clampedAttr).toBe('true')
       // One line (plus the clamp's 0.15rem) and no second: the fade runs along the line, not down it.
-      expect(liveToolTurn.clampMaxHeight).toBeGreaterThanOrEqual(liveToolTurn.clampLineHeight)
-      expect(liveToolTurn.clampMaxHeight).toBeLessThan(liveToolTurn.clampLineHeight * 1.5)
-      expect(liveToolTurn.clampMask).toMatch(/^linear-gradient\((90deg|to right),/)
-      expect(liveToolTurn.clearanceExtraPx).toBeGreaterThanOrEqual(4)
-      expect(liveToolTurn.clearanceExtraPx).toBeLessThanOrEqual(12)
-      expect(liveToolTurn.turn2PaddingBottom).toBeGreaterThan(0)
-      expect(liveToolTurn.turn2PaddingBottom).toBeLessThanOrEqual(10)
+      const compactClampLineHeight = await turn2Clamp.evaluate(el =>
+        Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight)
+      )
+      await expect
+        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
+        .toBeGreaterThanOrEqual(compactClampLineHeight)
+      await expect
+        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
+        .toBeLessThan(compactClampLineHeight * 1.5)
+      await expect
+        .poll(() => turn2Clamp.evaluate(el => getComputedStyle(el).maskImage))
+        .toMatch(/^linear-gradient\((90deg|to right),/)
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
+      await expect
+        .poll(() => turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom)))
+        .toBeGreaterThan(0)
+      await expect
+        .poll(() => turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom)))
+        .toBeLessThanOrEqual(10)
 
       // Desktop (>= 640px) keeps the original 1.125rem (18px) bottom padding on a tool-only live turn.
       await page.setViewportSize({ height: 800, width: 640 })
-      await settleFrames(page)
-      const desktopLivePaddingBottom = await page
-        .locator('[data-slot="aui_message-group"]')
-        .last()
-        .evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom))
-      expect(desktopLivePaddingBottom).toBeGreaterThanOrEqual(16)
+      await expect
+        .poll(() => turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom)))
+        .toBeGreaterThanOrEqual(16)
       await page.setViewportSize({ height: 657, width: 416 })
-      await settleFrames(page)
+      await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
 
       // Touch expand/collapse toggle works on the clamped compact prompt.
-      const expandToggle = page
-        .locator('[data-slot="aui_message-group"]')
-        .last()
-        .locator('[data-slot="aui_user-touch-expand"]')
+      const expandToggle = turn2Group.locator('[data-slot="aui_user-touch-expand"]')
       await expect(expandToggle).toBeVisible()
       await expect(expandToggle).toHaveAttribute('aria-expanded', 'false')
-      const collapsedHeight = liveToolTurn.promptHeight
+      const collapsedHeight = await turn2Prompt.evaluate(el => el.getBoundingClientRect().height)
       await expandToggle.click()
       await expect(expandToggle).toHaveAttribute('aria-expanded', 'true')
-      await settleFrames(page)
-      const expandedHeight = await page
-        .locator('[data-slot="aui_message-group"]')
-        .last()
-        .locator('[data-slot="aui_user-message-root"]')
-        .evaluate(el => el.getBoundingClientRect().height)
-      expect(expandedHeight).toBeGreaterThan(collapsedHeight + 16)
+      await expect
+        .poll(() => turn2Prompt.evaluate(el => el.getBoundingClientRect().height))
+        .toBeGreaterThan(collapsedHeight + 16)
       await expandToggle.click()
       await expect(expandToggle).toHaveAttribute('aria-expanded', 'false')
+      await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
 
       // Release Turn 2 so it streams all 20 paragraphs for non-straddling and straddling scroll checks.
       holdLiveTurn.open()
@@ -209,62 +246,33 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       // 2) Compact non-straddling pinned prompt (416x657): position Turn 2 at stickyTop (1px inside
       // viewport) so Turn 1 still intersects the top of the viewport completely hidden behind Turn 2's
       // sticky prompt while Turn 2's tool card and reply sit cleanly below exclusionBottom.
-      await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta - 1
-        scroller.dispatchEvent(new Event('scroll'))
-      })
-      await settleFrames(page)
+      await scrollLastTurnBy(page, -1)
 
-      const nonStraddleCompact = await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = [...scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')]
-        const turn1 = groups[0]!
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+              const turn1 = scroller.querySelector<HTMLElement>('[data-slot="aui_message-group"]')!
 
-        return {
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          turn1Clipped: [...turn1.children].some(child => child.hasAttribute('data-sticky-prompt-clip'))
-        }
-      })
-
-      expect(nonStraddleCompact.turn1Clipped, 'earlier turn hidden above sticky prompt remains clipped').toBe(true)
-      expect(nonStraddleCompact.edgeActive, 'edge fade stays OFF when nothing straddles exclusionBottom').toBe(false)
+              return [...turn1.children].some(child => child.hasAttribute('data-sticky-prompt-clip'))
+            }),
+          { message: 'earlier turn hidden above sticky prompt remains clipped' }
+        )
+        .toBe(true)
+      await expect(stickyEdge, 'edge fade stays OFF when nothing straddles exclusionBottom').not.toHaveAttribute(
+        'data-sticky-prompt-edge',
+        /.*/
+      )
 
       // 3) Compact straddling scroll (390x664): edge activates with compact 1rem (16px) fade, NOT desktop 44.8px.
       await page.setViewportSize({ height: 664, width: 390 })
-      await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta + 180
-        scroller.dispatchEvent(new Event('scroll'))
-      })
-      await settleFrames(page)
+      await scrollLastTurnBy(page, 180)
 
-      const straddleCompact = await page.evaluate(() => {
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-        const groups = document.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const reply = turn2.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
-        const prompt = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-
-        return {
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          edgeDelta: Math.abs(edge.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
-          edgeHeight: edge.getBoundingClientRect().height,
-          replyClipped: reply.hasAttribute('data-sticky-prompt-clip')
-        }
-      })
-
-      expect(straddleCompact.replyClipped).toBe(true)
-      expect(straddleCompact.edgeActive).toBe(true)
-      expect(straddleCompact.edgeHeight).toBeLessThanOrEqual(20)
-      expect(straddleCompact.edgeDelta).toBeLessThanOrEqual(3)
+      await expect(turn2Reply).toHaveAttribute('data-sticky-prompt-clip', '')
+      await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
+      await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(20)
+      await expect.poll(() => measureEdgeDeltaPx(page)).toBeLessThanOrEqual(3)
 
       // 3) Tight unobscured transcript height (< 144 CSS px between sticky prompt and composer dock):
       // edge fade suppresses completely while reply clipping stays active.
@@ -273,205 +281,105 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
         const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
         scroller.dispatchEvent(new Event('scroll'))
       })
-      await settleFrames(page)
 
-      const tightCompact = await page.evaluate(() => {
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-        const groups = document.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const reply = groups[groups.length - 1]!.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
-
-        return {
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          replyClipped: reply.hasAttribute('data-sticky-prompt-clip')
-        }
-      })
-
-      expect(tightCompact.replyClipped).toBe(true)
-      expect(tightCompact.edgeActive, 'edge fade suppresses when remaining unobscured space is tight').toBe(false)
+      await expect(turn2Reply).toHaveAttribute('data-sticky-prompt-clip', '')
+      await expect(stickyEdge, 'edge fade suppresses when remaining unobscured space is tight').not.toHaveAttribute(
+        'data-sticky-prompt-edge',
+        /.*/
+      )
 
       // 4) 639 -> 640 boundary: 639 stays compact; 640 restores exact DESIGN.md desktop contract.
       await page.setViewportSize({ height: 800, width: 639 })
-      await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta + 180
-        scroller.dispatchEvent(new Event('scroll'))
-      })
-      await settleFrames(page)
+      await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
+      await scrollLastTurnBy(page, 180)
 
-      const at639 = await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-        const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerSurface = surface.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
-        const composerSurfaceMeasured =
-          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
-        const prevScrollTop = scroller.scrollTop
-        scroller.scrollTop = scroller.scrollHeight
-        const bottomGapPx = composerSurface.getBoundingClientRect().top - turn2.getBoundingClientRect().bottom
-        scroller.scrollTop = prevScrollTop
-        scroller.dispatchEvent(new Event('scroll'))
-
-        return {
-          bottomGapPx,
-          clampLineHeight: Number.parseFloat(getComputedStyle(clamp.firstElementChild!).lineHeight),
-          clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
-          clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          edgeHeight: edge.getBoundingClientRect().height
-        }
-      })
-
-      expect(at639.clampMaxHeight).toBeLessThan(at639.clampLineHeight * 1.5)
-      expect(at639.clampedAttr).toBe('true')
-      expect(at639.edgeActive).toBe(true)
-      expect(at639.edgeHeight).toBeLessThanOrEqual(20)
-      expect(at639.clearanceExtraPx).toBeGreaterThanOrEqual(4)
-      expect(at639.clearanceExtraPx).toBeLessThanOrEqual(12)
-      expect(at639.bottomGapPx, 'last message clears the composer surface at 639px').toBeGreaterThanOrEqual(8)
+      const clampLineHeight639 = await turn2Clamp.evaluate(el =>
+        Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight)
+      )
+      await expect
+        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
+        .toBeLessThan(clampLineHeight639 * 1.5)
+      await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
+      await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(20)
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
+      await expect
+        .poll(() => measureBottomGapPx(page), { message: 'last message clears the composer surface at 639px' })
+        .toBeGreaterThanOrEqual(8)
 
       await page.setViewportSize({ height: 800, width: 640 })
-      await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta + 180
-        scroller.dispatchEvent(new Event('scroll'))
-      })
-      await settleFrames(page)
-
-      const at640 = await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const surface = scroller.closest<HTMLElement>('[data-chat-surface]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const clamp = turn2.querySelector<HTMLElement>('.sticky-human-clamp')!
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-        const clearance = scroller.querySelector<HTMLElement>('[data-slot="aui_composer-clearance"]')!
-        const composerSurface = surface.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
-        const composerSurfaceMeasured =
-          Number.parseFloat(surface.style.getPropertyValue('--composer-surface-measured-height')) || 0
-        const prevScrollTop = scroller.scrollTop
-        scroller.scrollTop = scroller.scrollHeight
-        const bottomGapPx = composerSurface.getBoundingClientRect().top - turn2.getBoundingClientRect().bottom
-        scroller.scrollTop = prevScrollTop
-        scroller.dispatchEvent(new Event('scroll'))
-
-        return {
-          bottomGapPx,
-          clampMaxHeight: Number.parseFloat(getComputedStyle(clamp).maxHeight),
-          clampedAttr: clamp.dataset.clamped ?? null,
-          clearanceExtraPx: clearance.getBoundingClientRect().height - composerSurfaceMeasured,
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          edgeHeight: edge.getBoundingClientRect().height,
-          edgeMask: getComputedStyle(edge).maskImage
-        }
-      })
 
       // Desktop (>= 640px) preserves 4-line clamp (~92px), unclamps the 3-line prompt,
       // keeps the full 2.8rem (44.8px) 3-stop DESIGN.md fade, and keeps Portal's tightened
       // surface-relative clearance (+0.5rem, with the dock's top fade band outside the scroller).
-      expect(at640.clampMaxHeight).toBeGreaterThan(84)
-      expect(at640.clampedAttr).toBeNull()
-      expect(at640.edgeActive).toBe(true)
-      expect(at640.edgeHeight).toBeGreaterThan(40)
-      expect(at640.edgeMask).toContain('50%')
-      expect(at640.clearanceExtraPx).toBeGreaterThanOrEqual(4)
-      expect(at640.clearanceExtraPx).toBeLessThanOrEqual(12)
-      expect(at640.bottomGapPx, 'last message clears the composer surface at 640px').toBeGreaterThanOrEqual(16)
+      await expect
+        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
+        .toBeGreaterThan(84)
+      await expect(turn2Clamp).not.toHaveAttribute('data-clamped', /.*/)
+
+      await scrollLastTurnBy(page, 180)
+      await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
+      await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(40)
+      await expect.poll(() => stickyEdge.evaluate(el => getComputedStyle(el).maskImage)).toContain('50%')
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
+      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
+      await expect
+        .poll(() => measureBottomGapPx(page), { message: 'last message clears the composer surface at 640px' })
+        .toBeGreaterThanOrEqual(16)
 
       // 5) Compact under 125% Webapp UI scale: sticky clip and edge stay aligned.
       await page.setViewportSize({ height: 800, width: 520 })
-      await page.evaluate(async () => {
+      await page.evaluate(() => {
         const desktop = (window as Window & { hermesDesktop?: { zoom?: { setPercent: (percent: number) => void } } })
           .hermesDesktop
 
         desktop!.zoom!.setPercent(125)
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta + 180
-        scroller.dispatchEvent(new Event('scroll'))
       })
-      await settleFrames(page)
+      await expect
+        .poll(() => page.evaluate(() => Number(document.documentElement.style.getPropertyValue('--browser-ui-scale'))))
+        .toBe(1.25)
+      await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
+      await scrollLastTurnBy(page, 180)
 
-      const scaledCompact = await page.evaluate(() => {
-        const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
-        const groups = document.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const prompt = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-        const reply = turn2.querySelector<HTMLElement>('[data-slot="aui_response-group"]')!
-
-        return {
-          edgeActive: edge.hasAttribute('data-sticky-prompt-edge'),
-          edgeDelta: Math.abs(edge.getBoundingClientRect().top - prompt.getBoundingClientRect().bottom),
-          replyClipped: reply.hasAttribute('data-sticky-prompt-clip'),
-          uiScale: Number(document.documentElement.style.getPropertyValue('--browser-ui-scale'))
-        }
-      })
-
-      expect(scaledCompact.uiScale).toBe(1.25)
-      expect(scaledCompact.replyClipped).toBe(true)
-      expect(scaledCompact.edgeActive).toBe(true)
-      expect(scaledCompact.edgeDelta).toBeLessThanOrEqual(4)
+      await expect(turn2Reply).toHaveAttribute('data-sticky-prompt-clip', '')
+      await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
+      await expect.poll(() => measureEdgeDeltaPx(page)).toBeLessThanOrEqual(4)
 
       // 6) The prompt's pin unpins every prompt: in flow, unclamped, nothing clipped, and it scrolls
       // away with its turn. Pinning again puts the clamp and the clip back.
-      const lastPrompt = page
-        .locator('[data-slot="aui_message-group"]')
-        .last()
-        .locator('[data-slot="aui_user-message-root"]')
-      const pin = lastPrompt.locator('[data-slot="aui_user-touch-pin"]')
+      const pin = turn2Prompt.locator('[data-slot="aui_user-touch-pin"]')
       await expect(pin).toHaveAttribute('aria-pressed', 'true')
       await pin.click()
       await expect(pin).toHaveAttribute('aria-pressed', 'false')
-      await settleFrames(page)
+      await expect(turn2Prompt).toHaveCSS('position', 'relative')
+      await expect(turn2Prompt.locator('.sticky-human-clamp')).toHaveCount(0)
 
-      const unpinned = await page.evaluate(() => {
-        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
-        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
-        const turn2 = groups[groups.length - 1]!
-        const prompt = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
-        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-        scroller.scrollTop += delta + 400
-        scroller.dispatchEvent(new Event('scroll'))
-        const style = getComputedStyle(prompt)
+      await scrollLastTurnBy(page, 400)
 
-        return {
-          clampCount: prompt.querySelectorAll('.sticky-human-clamp').length,
-          clipped: document.querySelectorAll('[data-sticky-prompt-clip]').length,
-          edgeActive: document
-            .querySelector('[data-slot="aui_sticky-prompt-edge"]')!
-            .hasAttribute('data-sticky-prompt-edge'),
-          position: style.position,
-          promptBelowTop: prompt.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top,
-          stored: localStorage.getItem('hermes.desktop.promptPinned')
-        }
-      })
+      await expect(page.locator('[data-sticky-prompt-clip]')).toHaveCount(0)
+      await expect(stickyEdge).not.toHaveAttribute('data-sticky-prompt-edge', /.*/)
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+              const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+              const prompt = groups[groups.length - 1]!.querySelector<HTMLElement>(
+                '[data-slot="aui_user-message-root"]'
+              )!
 
-      expect(unpinned.position).toBe('relative')
-      expect(unpinned.clampCount).toBe(0)
-      expect(unpinned.clipped).toBe(0)
-      expect(unpinned.edgeActive).toBe(false)
-      expect(unpinned.promptBelowTop, 'an unpinned prompt scrolls out of view with its turn').toBeLessThan(0)
-      expect(unpinned.stored).toBe('false')
+              return prompt.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top
+            }),
+          { message: 'an unpinned prompt scrolls out of view with its turn' }
+        )
+        .toBeLessThan(0)
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('hermes.desktop.promptPinned'))).toBe('false')
 
-      await lastPrompt.scrollIntoViewIfNeeded()
+      await turn2Prompt.scrollIntoViewIfNeeded()
       await pin.click()
       await expect(pin).toHaveAttribute('aria-pressed', 'true')
-      await settleFrames(page)
-      await expect(lastPrompt).toHaveCSS('position', 'sticky')
-      await expect(lastPrompt.locator('.sticky-human-clamp')).toHaveAttribute('data-clamped', 'true')
+      await expect(turn2Prompt).toHaveCSS('position', 'sticky')
+      await expect(turn2Prompt.locator('.sticky-human-clamp')).toHaveAttribute('data-clamped', 'true')
     } finally {
       holdLiveTurn.open()
       await context.close()
@@ -518,8 +426,6 @@ test('a mouse at the compact width reaches the prompt pin in the bubble', async 
           { timeout: 120_000 }
         )
         .toBe(true)
-      await settleFrames(page)
-
       // The bubble fills the narrow column, so the seat beside it is off screen. The pin sits in the
       // bubble's own end corner, and a click there lands on it.
       const prompt = page
@@ -528,27 +434,32 @@ test('a mouse at the compact width reaches the prompt pin in the bubble', async 
         .locator('[data-slot="aui_user-message-root"]')
       const pin = prompt.locator('[data-slot="aui_user-prompt-pin"]')
 
+      await expect(prompt.locator('.sticky-human-clamp')).toHaveAttribute('data-clamped', 'true')
       await prompt.hover()
       await expect(pin).toHaveAttribute('aria-pressed', 'true')
 
-      const reach = await pin.evaluate(element => {
-        const box = element.getBoundingClientRect()
-        const column = document.querySelector('[data-slot="aui_thread-viewport"]')!.getBoundingClientRect()
-        const text = element
-          .parentElement!.querySelector('[data-slot="aui_user-message-text"]')!
-          .getBoundingClientRect()
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      await expect
+        .poll(() =>
+          pin.evaluate(element => {
+            const box = element.getBoundingClientRect()
+            const column = document.querySelector('[data-slot="aui_thread-viewport"]')!.getBoundingClientRect()
+            const text = element
+              .parentElement!.querySelector('[data-slot="aui_user-message-text"]')!
+              .getBoundingClientRect()
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
 
-        return {
-          clearOfText: text.right <= box.left,
-          hit: Boolean(hit && element.contains(hit)),
-          onScreen: box.left >= column.left && box.right <= column.right
-        }
-      })
-
-      expect(reach.onScreen, 'the mouse pin sits inside the thread column').toBe(true)
-      expect(reach.hit, 'a click at the pin lands on the pin').toBe(true)
-      expect(reach.clearOfText, 'the bubble keeps its end corner clear of the prompt text').toBe(true)
+            return {
+              clearOfText: text.right <= box.left,
+              hit: Boolean(hit && element.contains(hit)),
+              onScreen: box.left >= column.left && box.right <= column.right
+            }
+          })
+        )
+        .toEqual({
+          clearOfText: true,
+          hit: true,
+          onScreen: true
+        })
 
       await pin.click()
       await expect(pin).toHaveAttribute('aria-pressed', 'false')
@@ -613,21 +524,23 @@ test('a compact RTL prompt in an LTR UI fades at the end of its own line', async
           .toBe(true)
       }
 
-      await settleFrames(page)
+      const clamps = page.locator('[data-slot="aui_message-group"] .sticky-human-clamp')
 
-      const clamps = await page.locator('[data-slot="aui_message-group"] .sticky-human-clamp').evaluateAll(elements =>
-        elements.map(element => ({
-          clamped: (element as HTMLElement).dataset.clamped ?? null,
-          mask: getComputedStyle(element).maskImage
-        }))
-      )
+      await expect(clamps).toHaveCount(3)
+      await expect(clamps.nth(0)).toHaveAttribute('data-clamped', 'true')
+      await expect(clamps.nth(1)).toHaveAttribute('data-clamped', 'true')
+      await expect(clamps.nth(2)).toHaveAttribute('data-clamped', 'true')
 
-      expect(clamps).toHaveLength(3)
-      expect(clamps.map(clamp => clamp.clamped)).toEqual(['true', 'true', 'true'])
       // An RTL line starts on the right, so its end (and the fade) is on the left.
-      expect(clamps[0]!.mask).toMatch(/^linear-gradient\((270deg|to left),/)
-      expect(clamps[1]!.mask).toMatch(/^linear-gradient\((90deg|to right),/)
-      expect(clamps[2]!.mask).toMatch(/^linear-gradient\((270deg|to left),/)
+      await expect
+        .poll(() => clamps.nth(0).evaluate(element => getComputedStyle(element).maskImage))
+        .toMatch(/^linear-gradient\((270deg|to left),/)
+      await expect
+        .poll(() => clamps.nth(1).evaluate(element => getComputedStyle(element).maskImage))
+        .toMatch(/^linear-gradient\((90deg|to right),/)
+      await expect
+        .poll(() => clamps.nth(2).evaluate(element => getComputedStyle(element).maskImage))
+        .toMatch(/^linear-gradient\((270deg|to left),/)
     } finally {
       await context.close()
     }
@@ -685,28 +598,32 @@ test('a compact prompt that opens with a fence shows its first code line whole',
           { timeout: 120_000 }
         )
         .toBe(true)
-      await settleFrames(page)
+      const fenceGroup = page.locator('[data-slot="aui_message-group"]').last()
+      const fenceLocator = fenceGroup.locator('[data-slot="aui_user-fence"]')
 
-      const fence = await page
-        .locator('[data-slot="aui_message-group"]')
-        .last()
-        .locator('[data-slot="aui_user-fence"]')
-        .evaluate(pre => {
-          const clamp = pre.closest('.sticky-human-clamp')!.getBoundingClientRect()
-          const code = pre.querySelector('code')!.firstChild!
-          const range = document.createRange()
+      await expect(fenceGroup.locator('.sticky-human-clamp')).toHaveAttribute('data-clamped', 'true')
+      await expect(fenceLocator).toBeVisible()
 
-          range.setStart(code, 0)
-          range.setEnd(code, 5)
-          const line = range.getBoundingClientRect()
+      await expect
+        .poll(
+          () =>
+            fenceLocator.evaluate(pre => {
+              const clamp = pre.closest('.sticky-human-clamp')!.getBoundingClientRect()
+              const code = pre.querySelector('code')!.firstChild!
+              const range = document.createRange()
 
-          return { clampBottom: clamp.bottom, clampTop: clamp.top, lineBottom: line.bottom, lineTop: line.top }
-        })
+              range.setStart(code, 0)
+              range.setEnd(code, 5)
+              const line = range.getBoundingClientRect()
 
-      expect(fence.lineTop).toBeGreaterThanOrEqual(fence.clampTop)
-      expect(fence.lineBottom, 'the first code line ends inside the one-line clamp').toBeLessThanOrEqual(
-        fence.clampBottom
-      )
+              return {
+                insideBottom: line.bottom <= clamp.bottom,
+                insideTop: line.top >= clamp.top
+              }
+            }),
+          { message: 'the first code line fits whole inside the one-line clamp' }
+        )
+        .toEqual({ insideBottom: true, insideTop: true })
     } finally {
       await context.close()
     }

@@ -99,7 +99,8 @@ async function openChatsSheet(page: Page): Promise<void> {
 async function setUiScale(page: Page, percent: number): Promise<void> {
   const expected = percent / 100
   const applied = await page.evaluate(async value => {
-    const zoom = (window as unknown as { hermesDesktop?: { zoom?: { setPercent?: (p: number) => void } } }).hermesDesktop?.zoom
+    const zoom = (window as unknown as { hermesDesktop?: { zoom?: { setPercent?: (p: number) => void } } })
+      .hermesDesktop?.zoom
 
     if (typeof zoom?.setPercent !== 'function') {
       throw new Error('window.hermesDesktop.zoom.setPercent is unavailable')
@@ -202,31 +203,41 @@ test('compact & touch Portal Chats sheet fits under UI scale, avoids collisions,
     })
 
     expect(scaledGeometry.sheetRight, '125%-scaled sheet stays inside 412px viewport').toBeLessThanOrEqual(412 - 54)
-    expect(scaledGeometry.scrimPx, 'tappable 56px dismiss scrim remains exposed at 125% UI scale').toBeGreaterThanOrEqual(
-      54
-    )
+    expect(
+      scaledGeometry.scrimPx,
+      'tappable 56px dismiss scrim remains exposed at 125% UI scale'
+    ).toBeGreaterThanOrEqual(54)
     expect(scaledGeometry.scrimPx, 'dismiss scrim stays near 56px at 125% UI scale').toBeLessThanOrEqual(58)
 
     // Extreme compact zoom (360px at 200%): header action buttons wrap internally and stay contained.
     await page.setViewportSize({ height: 844, width: 360 })
     await setUiScale(page, 200)
-    const extremeHeader = await page.evaluate(() => {
-      const sidebar = document.querySelector<HTMLElement>('.portal-sidebar')!
-      const actions = document.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')!
-      const sbr = sidebar.getBoundingClientRect()
-      const buttons = [...actions.querySelectorAll<HTMLElement>('button')]
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => {
+            const sidebar = document.querySelector<HTMLElement>('.portal-sidebar')
+            const actions = document.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')
 
-      return {
-        buttonCount: buttons.length,
-        buttonsContained: buttons.every(button => {
-          const br = button.getBoundingClientRect()
+            if (!sidebar || !actions) {
+              return null
+            }
 
-          return br.right <= sbr.right + 1 && br.left >= sbr.left - 1
-        })
-      }
-    })
-    expect(extremeHeader.buttonCount).toBeGreaterThanOrEqual(3)
-    expect(extremeHeader.buttonsContained, '360px @ 200% header buttons wrap inside sidebar').toBe(true)
+            const sbr = sidebar.getBoundingClientRect()
+            const buttons = [...actions.querySelectorAll<HTMLElement>('button')]
+
+            return {
+              buttonCountOk: buttons.length >= 3,
+              buttonsContained: buttons.every(button => {
+                const br = button.getBoundingClientRect()
+
+                return br.right <= sbr.right + 1 && br.left >= sbr.left - 1
+              })
+            }
+          }),
+        { message: '360px @ 200% header buttons wrap inside sidebar' }
+      )
+      .toEqual({ buttonCountOk: true, buttonsContained: true })
 
     // Return to 412px @ 125% and confirm tapping the visible 56px scrim edge dismisses the sheet.
     await page.setViewportSize({ height: 915, width: 412 })
@@ -243,32 +254,43 @@ test('compact & touch Portal Chats sheet fits under UI scale, avoids collisions,
       await page.setViewportSize({ height: 844, width })
       await openChatsSheet(page)
 
-      const metrics = await page.evaluate(() => {
-        const sidebar = document.querySelector<HTMLElement>('.portal-sidebar')!
-        const wordmark = document.querySelector<HTMLElement>('.portal-sidebar-wordmark')!
-        const actions = document.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')!
-        const status = document.querySelector<HTMLElement>('.portal-machine-status')
-        const machineName = document.querySelector<HTMLElement>('.portal-machine-name')
-        const sbr = sidebar.getBoundingClientRect()
-        const wr = wordmark.getBoundingClientRect()
-        const ar = actions.getBoundingClientRect()
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const sidebar = document.querySelector<HTMLElement>('.portal-sidebar')
+              const wordmark = document.querySelector<HTMLElement>('.portal-sidebar-wordmark')
+              const actions = document.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')
+              const status = document.querySelector<HTMLElement>('.portal-machine-status')
+              const machineName = document.querySelector<HTMLElement>('.portal-machine-name')
 
-        return {
-          actionsContained: ar.right <= sbr.right + 1 && ar.left >= sbr.left - 1,
-          headerNoOverlap: wr.right <= ar.left + 1 || wr.bottom <= ar.top + 1,
-          machineNameFits: machineName ? machineName.scrollWidth <= machineName.clientWidth + 1 : false,
-          machineNameWidth: machineName ? Math.round(machineName.getBoundingClientRect().width) : 0,
-          statusWidth: status ? Math.round(status.getBoundingClientRect().width) : 0
-        }
-      })
+              if (!sidebar || !wordmark || !actions) {
+                return null
+              }
 
-      expect(metrics.headerNoOverlap, `${width}px header wordmark/actions non-overlap`).toBe(true)
-      expect(metrics.actionsContained, `${width}px header actions stay inside sidebar`).toBe(true)
-      expect(metrics.statusWidth, `${width}px touch machine-status collapses from 88px`).toBeLessThanOrEqual(36)
-      expect(metrics.machineNameWidth, `${width}px machine name gets readable width`).toBeGreaterThanOrEqual(50)
-      if (width >= 412) {
-        expect(metrics.machineNameFits, `${width}px machine name fits without truncation`).toBe(true)
-      }
+              const sbr = sidebar.getBoundingClientRect()
+              const wr = wordmark.getBoundingClientRect()
+              const ar = actions.getBoundingClientRect()
+              const statusWidth = status ? Math.round(status.getBoundingClientRect().width) : 0
+              const machineNameWidth = machineName ? Math.round(machineName.getBoundingClientRect().width) : 0
+
+              return {
+                actionsContained: ar.right <= sbr.right + 1 && ar.left >= sbr.left - 1,
+                headerNoOverlap: wr.right <= ar.left + 1 || wr.bottom <= ar.top + 1,
+                machineNameFits: machineName ? machineName.scrollWidth <= machineName.clientWidth + 1 : false,
+                machineNameReadable: machineNameWidth >= 50,
+                statusCollapsed: statusWidth <= 36
+              }
+            }),
+          { message: `${width}px compact chats sheet layout settles cleanly` }
+        )
+        .toEqual({
+          actionsContained: true,
+          headerNoOverlap: true,
+          machineNameFits: width >= 412 ? true : expect.any(Boolean),
+          machineNameReadable: true,
+          statusCollapsed: true
+        })
 
       await page.mouse.click(width - 8, 200)
       await expect(page.locator('.portal-sidebar')).not.toBeVisible()

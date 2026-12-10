@@ -34,8 +34,8 @@ __all__ = ["FetchResult", "unquote_dotenv_value"]
 _COMMAND_TIMEOUT_SECONDS = 3.0
 _MAX_OUTPUT_BYTES = 1024 * 1024  # a misbehaving helper can't OOM us
 
-# Anchored; `.` does not cross newlines, so a multi-line blob never matches.
-_ENV_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+# Valid POSIX env-var identifier for keys emitted by a helper.
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _is_windows() -> bool:
@@ -120,15 +120,13 @@ def _run_helper(command: str, secret_key: str, timeout_seconds: float, max_outpu
 
 
 def _parse_dotenv_map(stdout: str) -> dict[str, str]:
-    """Parse a KEY=VALUE blob; comments and non-env-shaped lines are skipped."""
+    """Parse a KEY=VALUE blob via ``dotenv_parser``; comments and non-env lines are skipped."""
+    from hermes_cli.dotenv_parser import parse_dotenv_text
+
     out: dict[str, str] = {}
-    for raw in stdout.replace("\r\n", "\n").split("\n"):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = _ENV_LINE.match(line)
-        if m:
-            out[m.group(1)] = unquote_dotenv_value(m.group(2))
+    for key, value in parse_dotenv_text(stdout):
+        if value is not None and _ENV_KEY.match(key):
+            out[key] = value
     return out
 
 

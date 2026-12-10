@@ -439,6 +439,14 @@ class TestEditSnapshotFileLimits:
         assert extract_edit_diff("write_file", '{"bytes_written": 6}',
                                  function_args={"path": str(shrunk)}, snapshot=snapshot) is None
 
+    @pytest.mark.platforms("linux")
+    def test_file_that_reports_size_zero_is_capped_by_what_is_read(self, monkeypatch):
+        monkeypatch.setattr(display_module, "_MAX_SNAPSHOT_BYTES", 64)  # /proc/self/status: st_size 0, ~1 KiB read
+
+        snapshot = capture_local_edit_snapshot("write_file", {"path": "/proc/self/status"}, task_id="default")
+
+        assert list(snapshot.before.values()) == [None] and len(snapshot.skipped) == 1
+
     def test_new_file_is_still_shown_as_all_new(self, tmp_path):
         created = tmp_path / "created.txt"
         snapshot = capture_local_edit_snapshot("write_file", {"path": str(created)}, task_id="default")

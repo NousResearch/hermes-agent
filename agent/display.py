@@ -640,7 +640,9 @@ def _snapshot_text(path: Path) -> str | None:
         # A FIFO or device read can block or never end, and a huge file stalls the diff renderer.
         if not path.is_file() or path.stat().st_size > _MAX_SNAPSHOT_BYTES:
             return None
-        return path.read_text(encoding="utf-8-sig")
+        with path.open(encoding="utf-8-sig") as handle:
+            text = handle.read(_MAX_SNAPSHOT_BYTES + 1)  # st_size can lie: /proc files report 0
+        return None if len(text) > _MAX_SNAPSHOT_BYTES else text
     except (FileNotFoundError, IsADirectoryError, UnicodeDecodeError, OSError):
         return None
 

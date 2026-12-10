@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
+from weakref import WeakValueDictionary
 
 from hermes_constants import hermes_home_key, normalize_scope
 from tools.context import hosted_tool_refusal, run_async
@@ -222,10 +223,18 @@ _check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = set()  # once-
 _check_fn_cache_lock = threading.Lock()
 CHECK_FN_CACHE_BYPASS = ""
 _NO_CACHE_CHECK_FNS: set[Callable] = set()
-# Bumped by invalidate_check_fn_cache(): anything derived from the dropped verdicts is void.
-_check_fn_epoch = 0
 # Earliest expiry of the verdicts consulted inside check_fn_verdict_window() (None outside one).
 _verdict_expiry: ContextVar[Optional[list]] = ContextVar("check_fn_verdict_expiry", default=None)
+
+
+class _CheckFnEpoch:
+    """Identity shared by the schemas and probes derived from a profile's verdicts."""
+
+    __slots__ = ("__weakref__",)
+
+
+# Only live schema keys and probes can need an epoch. Departed profiles leave no epoch behind.
+_check_fn_epochs: WeakValueDictionary[Optional[str], _CheckFnEpoch] = WeakValueDictionary()
 
 
 def no_cache_check_fn(fn: Callable) -> Callable:
@@ -234,9 +243,18 @@ def no_cache_check_fn(fn: Callable) -> Callable:
     return fn
 
 
-def check_fn_cache_epoch() -> int:
-    """Changes whenever ``invalidate_check_fn_cache()`` drops the cached verdicts."""
-    return _check_fn_epoch
+def _check_fn_epoch_locked(scope: Optional[str]) -> _CheckFnEpoch:
+    epoch = _check_fn_epochs.get(scope)
+    if epoch is None:
+        epoch = _CheckFnEpoch()
+        _check_fn_epochs[scope] = epoch
+    return epoch
+
+
+def check_fn_cache_epoch(scope: Optional[str]) -> _CheckFnEpoch:
+    """Changes whenever invalidation drops verdicts in the supplied cache scope."""
+    with _check_fn_cache_lock:
+        return _check_fn_epoch_locked(scope)
 
 
 @contextmanager
@@ -307,9 +325,10 @@ _ProbeThread = threading.Thread
 class _Probe:
     """One in-flight ``check_fn`` run, shared by every caller that asks for the same key meanwhile."""
 
-    __slots__ = ("before", "ctx", "done", "outcome", "timed_out")
+    __slots__ = ("before", "ctx", "done", "epoch", "outcome", "timed_out")
 
-    def __init__(self) -> None:
+    def __init__(self, epoch: Optional[_CheckFnEpoch]) -> None:
+        self.epoch = epoch
         self.ctx, self.done, self.outcome, self.timed_out = copy_context(), threading.Event(), {}, False
         # What the starter's context held: only the probe's OWN writes are published, so a caller
         # that joined this run never adopts the starter's session-bound values.
@@ -325,7 +344,18 @@ class CheckFnTimeout(Exception):
     """A ``check_fn`` did not answer within ``_CHECK_FN_PROBE_TIMEOUT_SECONDS``."""
 
 
-def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
+def _wait_for_check_fn_probe(probe: _Probe, key: tuple[Callable, str], deadline: float) -> None:
+    if probe.done.wait(max(0.0, deadline - time.monotonic())):
+        return
+    with _check_fn_inflight_lock:
+        probe.timed_out = True
+        if not probe.done.is_set():
+            # Park it so later calls answer at once instead of starting another worker.
+            _check_fn_inflight.setdefault(key, probe)
+    raise CheckFnTimeout(f"did not answer within {_CHECK_FN_PROBE_TIMEOUT_SECONDS:.0f}s")
+
+
+def _call_check_fn(fn: Callable, *, shared: bool = True, epoch: Optional[_CheckFnEpoch] = None) -> bool:
     """``bool(fn())`` on a daemon worker under the caller's contextvars, bounded. The probe's
     contextvar writes are published back (``memory_tool`` hands its availability snapshot to the
     schema build that follows). ``shared`` callers for one key (cached probes: profile-invariant by
@@ -333,16 +363,23 @@ def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
     (``no_cache_check_fn`` or an unresolved cache scope) answers for its own caller's context only,
     and is recorded only once it times out. Raises what the probe raised, or ``CheckFnTimeout``."""
     key = (fn, hermes_home_key())
-    with _check_fn_inflight_lock:
-        current = _check_fn_inflight.get(key)
-        if current is not None and current.timed_out:
-            raise CheckFnTimeout("is still not answering")
-        if shared and current is not None:
-            probe, start = current, False
-        else:
-            probe, start = _Probe(), True
-            if shared:
-                _check_fn_inflight[key] = probe
+    deadline = time.monotonic() + _CHECK_FN_PROBE_TIMEOUT_SECONDS
+    while True:
+        with _check_fn_inflight_lock:
+            current = _check_fn_inflight.get(key)
+            if current is not None and current.timed_out:
+                raise CheckFnTimeout("is still not answering")
+            if shared and current is not None:
+                probe, start = current, False
+            else:
+                probe, start = _Probe(epoch), True
+                if shared:
+                    _check_fn_inflight[key] = probe
+        if start or probe.epoch is epoch:
+            break
+        # A previous epoch cannot answer this lookup. Let it settle before starting another
+        # worker, within the same timeout, so repeated reloads cannot multiply a stuck probe.
+        _wait_for_check_fn_probe(probe, key, deadline)
 
     def _settle() -> None:
         # A settled probe leaves the table (MCP refreshes register a fresh check_fn each time, so a
@@ -368,13 +405,7 @@ def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
             probe.outcome["error"] = exc
             _settle()
             raise
-    if not probe.done.wait(_CHECK_FN_PROBE_TIMEOUT_SECONDS):
-        with _check_fn_inflight_lock:
-            probe.timed_out = True
-            if not probe.done.is_set():
-                # Park it so later calls answer at once instead of starting another worker.
-                _check_fn_inflight.setdefault(key, probe)
-        raise CheckFnTimeout(f"did not answer within {_CHECK_FN_PROBE_TIMEOUT_SECONDS:.0f}s")
+    _wait_for_check_fn_probe(probe, key, deadline)
     caller = copy_context()
     for var, value in probe.ctx.items():
         if probe.before.get(var, _UNSET) is not value and caller.get(var, _UNSET) is not value:
@@ -432,10 +463,11 @@ def _check_fn_cached(fn: Callable) -> bool:
         if cached is not None:
             _note_verdict_expiry(cached[0] + _CHECK_FN_TTL_SECONDS)
             return cached[1]
+        epoch = _check_fn_epoch_locked(scope)
     exc_info = None
     timed_out = False
     try:
-        value, outcome = _call_check_fn(fn), "returned False"
+        value, outcome = _call_check_fn(fn, epoch=epoch), "returned False"
     except CheckFnTimeout as exc:
         value, outcome, timed_out = False, str(exc), True
     except Exception as exc:
@@ -449,6 +481,9 @@ def _check_fn_cached(fn: Callable) -> bool:
     # measured from its start would already be over when it returns, so every read would re-probe.
     now = time.monotonic()
     with _check_fn_cache_lock:
+        if _check_fn_epochs.get(scope) is not epoch:
+            # The pre-invalidation caller can finish, but its verdict no longer belongs in the cache.
+            return value
         _prune_check_fn_caches(now)
         if value:
             _check_fn_last_good[cache_key] = now
@@ -504,15 +539,25 @@ def _memo_check(fn: Callable, memo: dict[Callable, bool]) -> bool:
     return memo[fn]
 
 
-def invalidate_check_fn_cache() -> None:
-    """Drop all cached ``check_fn`` results (after config changes like ``hermes tools enable``)."""
-    global _check_fn_epoch
+def invalidate_check_fn_cache(*, current_profile_only: bool = False) -> None:
+    """Drop cached availability for the active profile, or for every profile by default."""
+    scope = check_fn_cache_scope() if current_profile_only else None
+    if scope == CHECK_FN_CACHE_BYPASS:
+        return
     with _check_fn_cache_lock:
-        _check_fn_epoch += 1
-        _check_fn_cache.clear()
-        _check_fn_last_good.clear()
-        _check_fn_ever_good.clear()
-        _check_fn_core_drop_warned.clear()
+        if current_profile_only:
+            _check_fn_epochs.pop(scope, None)
+            for cache in (_check_fn_cache, _check_fn_last_good):
+                for key in [key for key in cache if key[1] == scope]:
+                    cache.pop(key)
+            for history in (_check_fn_ever_good, _check_fn_core_drop_warned):
+                history.difference_update({key for key in history if key[1] == scope})
+        else:
+            _check_fn_epochs.clear()
+            _check_fn_cache.clear()
+            _check_fn_last_good.clear()
+            _check_fn_ever_good.clear()
+            _check_fn_core_drop_warned.clear()
 
 
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:

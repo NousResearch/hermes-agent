@@ -483,3 +483,106 @@ def test_windows_manual_steps_omit_webapp_build_only_for_headless_serve(home, ar
     assert len(plan.unsupported) == 1
     _item, _why, steps = plan.unsupported[0]
     assert any("--build-only" in step for step in steps) is expect_build, steps
+
+
+# ---- Startup-folder scripts in UTF-16, and starters that cannot be read ----------------------------------
+
+_VBS = f'CreateObject("WScript.Shell").Run "{_EXE} {_TASK_ARGS}", 0\r\n'
+_ENCODINGS = {
+    "utf-8": lambda text: text.encode("utf-8"),
+    "utf-16-le-bom": lambda text: b"\xff\xfe" + text.encode("utf-16-le"),  # Notepad "Unicode", Out-File (5.1)
+    "utf-16-be-bom": lambda text: b"\xfe\xff" + text.encode("utf-16-be"),
+}
+
+
+def _starter_drive(argv, *, supervisor="manual", unit=None, unit_path=None, home=r"C:\Users\u\.hermes"):
+    item = BackendItem(supervisor=supervisor, running=True, pid=6248, unit=unit, unit_path=unit_path)
+    item.argv = list(argv)
+    host = SimpleNamespace(home=home, windows_store_autostart=lambda: None,
+                           windows_caller=lambda: {"elevated": False, "session": 1},
+                           windows_process=lambda pid: {"elevated": False, "session": 1},
+                           windows_task_writable=lambda name: True)
+    return gw.drive_kind(item, host)
+
+
+@pytest.mark.parametrize("encoding", sorted(_ENCODINGS))
+@pytest.mark.parametrize("name", ["dash.vbs", "dash.ps1"])
+def test_a_startup_script_in_any_launcher_encoding_is_the_backends_starter(system, encoding, name):
+    entry = system["startup"] / name
+    entry.write_bytes(_ENCODINGS[encoding](_VBS if name.endswith(".vbs") else f"{_EXE} {_TASK_ARGS}\r\n"))
+    assert gw.startup_entries_running(_RELAUNCHED) == [entry]
+    assert gw.supervisor(6248, list(_RELAUNCHED)) == ("startup-folder", name, str(entry))
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le-bom", "utf-16-be-bom"])
+def test_a_utf16_startup_script_beside_the_task_keeps_the_printed_steps(system, encoding):
+    system["tasks"] = [_task(r"\Hermes Dashboard", _EXE, _TASK_ARGS)]
+    entry = system["startup"] / "dash.vbs"
+    entry.write_bytes(_ENCODINGS[encoding](_VBS))
+    sup, unit, path = gw.supervisor(6248, list(_RELAUNCHED))
+    assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", str(entry))
+    assert _starter_drive(_RELAUNCHED, supervisor=sup, unit=unit, unit_path=path)[0] == "windows"
+
+
+def test_a_utf16_startup_script_for_this_home_is_left_for_the_operator(system):
+    """A bare ``hermes`` whose install is not provable, setting HERMES_HOME to this home: never parked, listed."""
+    home = r"C:\Users\u\.hermes"
+    text = (f'Set sh = CreateObject("WScript.Shell")\r\nsh.Environment("Process")("HERMES_HOME") = "{home}"\r\n'
+            f'sh.Run "hermes {_TASK_ARGS}", 0\r\n')
+    entry = system["startup"] / "dash.vbs"
+    entry.write_bytes(_ENCODINGS["utf-16-le-bom"](text))
+    assert gw.startup_entries_left(_RELAUNCHED, home) == [entry]
+
+
+def _unreadable(path):
+    path.write_bytes(_VBS.encode())
+    path.chmod(0)
+
+
+@pytest.mark.parametrize("make", [
+    lambda p: p.write_bytes(_VBS.encode("utf-16-le")),  # UTF-16LE with no BOM (wscript reads it as ANSI)
+    lambda p: p.write_bytes(b"\xff\xfe" + _VBS.encode("utf-16-le") + b"\x00"),  # a BOM, then no valid UTF-16
+    lambda p: p.write_bytes(_VBS.encode() + b"\xff\xfe\x80"),  # mentions hermes, neither UTF-16 nor UTF-8
+    lambda p: p.write_bytes(b"L\x00\x00\x00" + b"\x00" * 0x48 + "hermes".encode("utf-16-le")),  # a broken .lnk
+    _unreadable,  # cannot be opened
+], ids=["utf16-no-bom", "bad-utf16", "bad-utf8", "bad-lnk", "no-access"])
+@pytest.mark.parametrize("supervisor", ["manual", "task"])
+def test_a_startup_starter_that_cannot_be_read_refuses_the_automatic_move(system, make, supervisor, request):
+    if request.node.callspec.id.startswith("bad-lnk"):
+        entry = system["startup"] / "dash.lnk"
+    else:
+        entry = system["startup"] / "dash.vbs"
+    make(entry)
+    if supervisor == "task":
+        system["tasks"] = [_task(r"\Hermes Dashboard", _EXE, _TASK_ARGS)]
+    try:
+        sup, unit, path = gw.supervisor(6248, list(_RELAUNCHED))
+        assert sup == ("scheduled-task" if supervisor == "task" else "manual") and path is None
+        kind, why = _starter_drive(_RELAUNCHED, supervisor=sup, unit=unit, unit_path=path)
+    finally:
+        entry.chmod(0o600)
+    assert kind == "windows" and str(entry) in why
+
+
+def test_files_that_cannot_start_the_backend_do_not_refuse_the_move(system):
+    startup = system["startup"]
+    (startup / "desktop.ini").write_bytes(b"\xff\xfe" + "[.ShellClassInfo]\r\n".encode("utf-16-le"))
+    (startup / "notes.txt").write_bytes(_VBS.encode("utf-16-le"))  # not a starter suffix
+    (startup / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+    _unreadable(startup / "locked.txt")
+    (startup / "Jos\xe9.bat").write_bytes('@start "" "C:\\Users\\Jos\xe9\\tool.exe"\r\n'.encode("cp1252"))  # ANSI
+    (startup / "app.lnk").write_bytes(b"L\x00\x00\x00" + b"\x00" * 0x48)  # a shell-namespace link: no path
+    try:
+        assert gw.supervisor(6248, list(_RELAUNCHED)) == ("manual", None, None)
+        assert _starter_drive(_RELAUNCHED) == ("manual", None)
+    finally:
+        (startup / "locked.txt").chmod(0o600)
+
+
+def test_a_startup_folder_that_cannot_be_listed_refuses_the_automatic_move(system):
+    system["startup"].chmod(0)
+    try:
+        kind, why = _starter_drive(_RELAUNCHED)
+    finally:
+        system["startup"].chmod(0o700)
+    assert kind == "windows" and str(system["startup"]) in why

@@ -468,36 +468,71 @@ def _script_commands(text: str) -> list[list[str]]:
     return found
 
 
+def _startup_entry(entry: Path) -> tuple[str, list[list[str]]]:
+    """``(text, command lines)`` of a Startup-folder entry: a script decoded as launchers are (UTF-16 with
+    a BOM, else UTF-8), a ``.lnk`` by its target and arguments. Raises ``OSError`` / ``ValueError`` when
+    it cannot be read and may start ``hermes`` (its bytes name it): nothing then shows what it starts. One
+    that never names ``hermes`` (an ANSI script, a link to a shell item) is no starter of a backend."""
+    from hermes_cli.gateway_runtime_service_identity import launcher_text, read_definition
+    raw = read_definition(entry)
+    names_hermes = b"hermes" in raw.lower().replace(b"\x00", b"")  # ANSI, UTF-8 and UTF-16 alike
+    if entry.suffix.lower() == ".lnk":
+        command = lnk_command(raw)
+        if command is None:
+            if names_hermes:
+                raise ValueError("it is not a shell link this can read")
+            return "", []
+        return raw.decode("latin-1") + "\n" + " ".join(command), [command]
+    try:
+        text = launcher_text(raw)
+        if "\x00" in text:  # UTF-16 with no BOM reads as UTF-8 with NULs in it
+            raise ValueError("it is UTF-16 without a byte order mark")
+    except ValueError:
+        if names_hermes:
+            raise
+        return "", []
+    return text, _script_commands(text)
+
+
 def startup_entries_running(argv: list[str], dirs: Optional[list[Path]] = None, *,
-                            other_installs: Optional[list[Path]] = None) -> list[Path]:
+                            other_installs: Optional[list[Path]] = None,
+                            unread: Optional[list[Path]] = None) -> list[Path]:
     """Startup-folder entries that start THIS installation's ``hermes`` (the same ``hermes.exe`` or
     interpreter path as the backend) with exactly the backend's arguments: a ``.lnk`` by its target and
     arguments, a script by a command line in it. Same rule as for tasks: every argument after the ``hermes``
     entry token must match, so ``dashboard --port 9200`` is not ``dashboard``. An entry with the same
     arguments whose program is another installation's, or a bare ``hermes`` whose installation is not known,
-    goes to *other_installs* (when given): it may start this backend, but the move cannot prove it."""
+    goes to *other_installs* (when given): it may start this backend, but the move cannot prove it. A
+    possible starter (or a Startup folder) that cannot be read goes to *unread* (when given)."""
     argv = backend_argv(argv)
     want, install = _hermes_args(argv), _install(argv)
     if not want:
         return []
     hits: list[Path] = []
     for folder in (startup_dirs() if dirs is None else dirs):
-        with contextlib.suppress(OSError):
-            for entry in sorted(folder.iterdir()):
-                if entry.suffix.lower() not in _STARTUP_SUFFIXES or not entry.is_file():
-                    continue
-                with contextlib.suppress(OSError):
-                    raw = entry.read_bytes()[:65536]
-                    if entry.suffix.lower() == ".lnk":
-                        commands = [c for c in [lnk_command(raw)] if c]
-                    else:
-                        commands = _script_commands(raw.decode("utf-8", "replace"))
-                    same = [c for c in commands if _starts_backend(c, argv)]
-                    sets_home = b"hermes_home" in raw.lower()  # its own home: not provably this backend's
-                    if install is not None and not sets_home and any(_entry_install(c) == install for c in same):
-                        hits.append(entry)
-                    elif same and other_installs is not None:
-                        other_installs.append(entry)
+        try:
+            entries = sorted(folder.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            if unread is not None:
+                unread.append(folder)
+            continue
+        for entry in entries:
+            if entry.suffix.lower() not in _STARTUP_SUFFIXES or not entry.is_file():
+                continue
+            try:
+                text, commands = _startup_entry(entry)
+            except (OSError, ValueError):
+                if unread is not None:
+                    unread.append(entry)
+                continue
+            same = [c for c in commands if _starts_backend(c, argv)]
+            sets_home = "hermes_home" in text.lower()  # its own home: not provably this backend's
+            if install is not None and not sets_home and any(_entry_install(c) == install for c in same):
+                hits.append(entry)
+            elif same and other_installs is not None:
+                other_installs.append(entry)
     return hits
 
 
@@ -513,20 +548,21 @@ def startup_entries_left(argv: list[str], home, dirs: Optional[list[Path]] = Non
     install, mine = _install(argv), _resolve(home)
     left = []
     for entry in others:
-        with contextlib.suppress(OSError):
-            raw = entry.read_bytes()[:65536]
-            text = raw.decode("utf-8", "replace")
-            if homes := service_definition_homes(text):
-                if mine is None or any(_resolve(h.strip().strip('"')) == mine for h in homes):
-                    left.append(entry)
-                continue
-            if b"hermes_home" in raw.lower():  # it sets a home this cannot read
+        try:
+            text, commands = _startup_entry(entry)
+        except (OSError, ValueError):  # read a moment ago, unreadable now: it may still run this home
+            left.append(entry)
+            continue
+        if homes := service_definition_homes(text):
+            if mine is None or any(_resolve(h.strip().strip('"')) == mine for h in homes):
                 left.append(entry)
-                continue
-            commands = [lnk_command(raw)] if entry.suffix.lower() == ".lnk" else _script_commands(text)
-            same = [c for c in commands if c and _starts_backend(c, argv)]
-            if any(_entry_install(c) in (None, install) for c in same):
-                left.append(entry)
+            continue
+        if "hermes_home" in text.lower():  # it sets a home this cannot read
+            left.append(entry)
+            continue
+        same = [c for c in commands if _starts_backend(c, argv)]
+        if any(_entry_install(c) in (None, install) for c in same):
+            left.append(entry)
     return left
 
 
@@ -671,6 +707,14 @@ def drive_kind(item, host) -> tuple[str, Optional[str]]:
         return "windows", (f"The Startup-folder entry {item.unit_path} is in the all-users Startup folder: this "
                            f"user cannot move it, and moving it would change sign-in for every user of this "
                            f"computer. Move it from an administrator window, with the steps below.")
+    unread: list[Path] = []
+    if item.argv:
+        startup_entries_running(item.argv, unread=unread)
+    if unread:
+        return "windows", (f"The Startup-folder entry {unread[0]} cannot be read, so whether it starts this backend "
+                           f"at sign-in is unknown: the move would leave it, and it could start the old backend "
+                           f"beside the gateway at the next sign-in. Check it (shell:startup), remove or move it "
+                           f"out of the Startup folder if it starts this backend, then follow the steps below.")
     store = host.windows_store_autostart()
     if store:
         return "windows", store

@@ -86,7 +86,8 @@ export function InboxView(props: InboxViewProps) {
   const senderName = (name: string) => {
     const info = profiles.find(candidate => candidate.name === name)
 
-    return info ? profileLabel(info) : defaultAgentDisplayName(name)
+    // The chat identity's rung: the Bot Mode title, then the profile's label.
+    return info ? (info.bot_title || '').trim() || profileLabel(info) : defaultAgentDisplayName(name)
   }
   const [refreshing, setRefreshing] = useState(false)
 
@@ -191,15 +192,11 @@ export function InboxView(props: InboxViewProps) {
                   )}
                   role={item.unread ? 'status' : undefined}
                 />
-                {item.kind === 'message' && (
-                  <AgentOrb className="mt-0.5 size-7 shrink-0" profile={item.profile || profile} />
-                )}
+                <AgentOrb className="mt-0.5 size-7 shrink-0" profile={item.profile || profile} />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  {item.kind === 'message' && (
-                    <span className="min-w-0 truncate text-[0.6875rem] font-medium text-(--ui-text-secondary)">
-                      {senderName(item.profile || profile)}
-                    </span>
-                  )}
+                  <span className="min-w-0 truncate text-[0.6875rem] font-medium text-(--ui-text-secondary)">
+                    {senderName(item.profile || profile)}
+                  </span>
                   <span className="flex min-w-0 items-center gap-2">
                     <span
                       className={cn(

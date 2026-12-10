@@ -408,6 +408,20 @@ function renderSettlingReasoning() {
   return { container, settle: () => act(() => setRunning?.(false)) }
 }
 
+function SettledMessageHarness({ message }: { message: ThreadMessage }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: [message],
+    isRunning: false,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread />
+    </AssistantRuntimeProvider>
+  )
+}
+
 function GroupedReasoningHarness() {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages: [assistantMultiReasoningMessage([' First thought.', ' Second thought.'])],
@@ -742,6 +756,27 @@ describe('assistant-ui streaming renderer', () => {
       'The user is asking what this file is.'
     )
   })
+
+  // Some providers send the `<think>` wrapper inside their reasoning channel.
+  it.each(['<think>Let me check the files.</think>', '<think>\nLet me check the files.'])(
+    'expands reasoning wrapped in think tags (%j) to its text',
+    text => {
+      const { container } = render(<SettledMessageHarness message={assistantReasoningMessage(text)} />)
+
+      fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+      expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toBe('Let me check the files.')
+    }
+  )
+
+  it.each(['\u200b', '<think>\n\n</think>', '\u200b<think></think>\ufeff'])(
+    'draws no Thought row for reasoning with nothing readable (%j)',
+    text => {
+      const { container } = render(<SettledMessageHarness message={assistantReasoningMessage(text)} />)
+
+      expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).toBeNull()
+    }
+  )
 
   it('groups consecutive reasoning parts under one thinking disclosure', () => {
     const { container } = render(<GroupedReasoningHarness />)

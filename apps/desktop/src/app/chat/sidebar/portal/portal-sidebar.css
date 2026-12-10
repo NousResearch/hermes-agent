@@ -571,14 +571,22 @@ button.portal-section-title:hover {
 .portal-sidebar [data-slot='agent-section'] .portal-section-scroll {
   flex: 1 1 auto;
   /* An open machine's card is wider than the rows by its pad on each side: the scroller takes that
-     pad itself, so the card is neither clipped nor scrollable sideways. Hiding the scrollbar keeps
-     the card flush against both edges so the 12px top radius clips BOTH top corners cleanly while
-     scrolling without clipping a scrollbar thumb. */
+     pad itself, so the card is neither clipped nor scrollable sideways. The bar sits inside that
+     pad, so the card stays flush against both edges and the 12px top radius still clips both top
+     corners cleanly while scrolling.
+
+     The bar is `thin` rather than hidden: with 20-odd sessions the list ends at the fold and, with
+     no bar at all, reads as the end of the list — the rows below it were only findable by wheeling
+     over the panel. `scrollbar-width`/`scrollbar-color` are the standard properties, so Chromium
+     121+ honours them over `::-webkit-scrollbar`; macOS keeps its own overlay bar. The thumb is a
+     fixed neutral, not `--portal-sidebar-meta`: that token is `--ui-text-quaternary` and resolves
+     too faint to read as a thumb on the light theme. */
   margin-inline: calc(-1 * var(--portal-sidebar-machine-pad));
   padding-inline: var(--portal-sidebar-machine-pad);
   padding-bottom: 1.25rem;
   border-radius: var(--portal-sidebar-machine-radius) var(--portal-sidebar-machine-radius) 0 0;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(115 115 115 / 0.55) transparent;
   /* Only the bottom edge fades: an open machine's header sticks to the top edge and must stay
      legible over the agents scrolling under it. */
   mask-image: linear-gradient(
@@ -588,8 +596,8 @@ button.portal-section-title:hover {
   );
 }
 
-.portal-sidebar [data-slot='agent-section'] .portal-section-scroll::-webkit-scrollbar {
-  display: none;
+.portal-sidebar [data-slot='agent-section'] .portal-section-scroll:hover {
+  scrollbar-color: rgb(90 90 90 / 0.85) transparent;
 }
 
 /* ── Rows: pinned chats, group chats and machines (item 16292:15532 / 16292:15572) ────────────── */

@@ -368,6 +368,111 @@ async def test_idle_timeout_stops_the_server_and_the_broker(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
+async def test_idle_server_is_stopped_while_other_clients_keep_the_broker_alive(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    async with running_broker(tmp_path, idle_timeout=0.5) as h:
+        ca = make_client(h.broker.socket_path, ws, server_id="mock-a")
+        cb = make_client(h.broker.socket_path, ws, server_id="mock-b", script="errors")
+        await asyncio.gather(ca.start(), cb.start())
+        try:
+            srv_a, srv_b = h.broker.servers["mock-a"], h.broker.servers["mock-b"]
+            await ca.shutdown()
+            await assert_eventually(lambda: "mock-a" not in h.broker.servers, "idle server A was never stopped")
+            await assert_eventually(lambda: srv_a.proc.returncode is not None, "idle server A was not reaped")
+            assert srv_a.dead
+            # B still has a client: its server and the broker keep running, and it still answers.
+            await asyncio.sleep(1.5)
+            assert h.broker.servers.get("mock-b") is srv_b and srv_b.proc.returncode is None
+            assert not h.task.done()
+            assert cb.is_running
+            doc = ws / "b.py"
+            doc.write_text("b = 1\n", encoding="utf-8")
+            v = await cb.open_file(str(doc), language_id="python")
+            assert await cb.wait_for_diagnostics(str(doc), v, timeout=10)
+            assert [s["server_id"] for s in h.broker.snapshot()["servers"]] == ["mock-b"]
+        finally:
+            await asyncio.gather(ca.shutdown(), cb.shutdown(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_reattach_before_the_idle_timeout_keeps_the_same_server(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    async with running_broker(tmp_path, idle_timeout=1.0) as h:
+        keeper = make_client(h.broker.socket_path, ws, server_id="mock-b")
+        c1 = make_client(h.broker.socket_path, ws, server_id="mock-a")
+        await asyncio.gather(keeper.start(), c1.start())
+        c2 = make_client(h.broker.socket_path, ws, server_id="mock-a")
+        try:
+            srv = h.broker.servers["mock-a"]
+            pid = srv.proc.pid
+            await c1.shutdown()
+            await assert_eventually(lambda: srv.idle_since is not None, "server A never became idle")
+            await c2.start()  # well inside the 1 s timeout
+            assert srv.idle_since is None
+            await asyncio.sleep(2.5)  # several timeouts' worth of watchdog ticks
+            assert h.broker.servers.get("mock-a") is srv and not srv.dead
+            assert srv.proc.pid == pid and srv.proc.returncode is None
+            assert c2.is_running
+        finally:
+            await asyncio.gather(keeper.shutdown(), c1.shutdown(), c2.shutdown(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_attach_after_an_idle_reap_spawns_a_fresh_server(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = ws / "a.py"
+    doc.write_text("a = 1\n", encoding="utf-8")
+    async with running_broker(tmp_path, idle_timeout=0.5) as h:
+        keeper = make_client(h.broker.socket_path, ws, server_id="mock-b")
+        first = make_client(h.broker.socket_path, ws, server_id="mock-a", script="errors")
+        await asyncio.gather(keeper.start(), first.start())
+        fresh = make_client(h.broker.socket_path, ws, server_id="mock-a", script="errors")
+        try:
+            old = h.broker.servers["mock-a"]
+            await first.shutdown()
+            await assert_eventually(lambda: old.proc.returncode is not None, "idle server A was never reaped")
+            await fresh.start()
+            new = h.broker.servers["mock-a"]
+            assert new is not old and new.proc.pid != old.proc.pid and not new.dead
+            v = await fresh.open_file(str(doc), language_id="python")
+            assert await fresh.wait_for_diagnostics(str(doc), v, timeout=10)
+            assert fresh.diagnostics_for(str(doc))
+        finally:
+            await asyncio.gather(keeper.shutdown(), first.shutdown(), fresh.shutdown(), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_attach_while_an_idle_server_is_stopping_gets_a_fresh_server(tmp_path: Path) -> None:
+    """The reaper claims the server synchronously, so an attach racing the stop never reuses it."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    async with running_broker(tmp_path, idle_timeout=600.0) as h:
+        first = make_client(h.broker.socket_path, ws, server_id="mock-a")
+        await first.start()
+        old = h.broker.servers["mock-a"]
+        await first.shutdown()
+        await assert_eventually(lambda: not h.broker.clients, "client never detached")
+        # Make the reap decision deterministic instead of waiting on watchdog ticks.
+        old.idle_since = time.monotonic() - h.broker.idle_timeout - 1
+        h.broker._reap_idle_servers()  # what the watchdog tick does
+        assert old.dead and "mock-a" not in h.broker.servers
+        assert h.broker._stopping, "the stop should still be in flight"
+        fresh = make_client(h.broker.socket_path, ws, server_id="mock-a")
+        try:
+            await fresh.start()
+            new = h.broker.servers["mock-a"]
+            assert new is not old and new.proc.pid != old.proc.pid
+            assert fresh.is_running
+            await assert_eventually(lambda: old.proc.returncode is not None, "stopping server was never reaped")
+            assert new.proc.returncode is None
+        finally:
+            await fresh.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_crashed_server_is_reported_reaped_and_respawned(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()

@@ -280,3 +280,119 @@ def test_live_listen_override_falls_back_to_dashboard_public_url(tmp_path, monke
         asyncio.run(exercise())
     finally:
         clear_providers()
+
+
+def test_loopback_provisioned_token_mints_redeemable_socket_and_file_tickets(tmp_path, monkeypatch):
+    """Live ungated loopback listener with ``HERMES_DASHBOARD_SESSION_TOKEN``:
+    - Socket tickets (``/api/webapp/socket-ticket?socket=gateway`` -> ``/api/ws``) and file tickets
+      (``/api/files/ticket`` -> ``/api/fs/download``) minted with the provisioned token redeem cleanly
+      both before and after ``browser_credential.rotate()``.
+    - Tickets minted with the Webapp's rotatable browser credential are revoked on rotation.
+    - A stale browser token racing rotation still binds to its presented token and fails closed.
+    """
+    from gateway import webapp_listener as wl
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from hermes_cli import browser_credential
+    from hermes_cli.web_server_boundary import loopback_browser_token
+
+    home = _home(tmp_path, json.dumps({
+        "gateway": {"multiplex_profiles": False},
+        "model": {"provider": "custom", "default": "test-model", "base_url": "http://127.0.0.1:1/v1"},
+        "auxiliary": {"title_generation": {"enabled": False}},
+    }))
+    files_root = tmp_path / "files"
+    files_root.mkdir()
+    sample = files_root / "note.txt"
+    sample.write_bytes(b"provisioned-ticket-payload")
+
+    provisioned = "loopback-provisioned-ticket-token-0123456789"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", provisioned)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(files_root))
+
+    port = _free_port()
+    mount = wl.WebappMount(dist=tmp_path / "missing-dist-webapp", home=home, public_url=None)
+
+    async def ws_rpc_list(ws_url: str) -> dict:
+        async with connect(ws_url) as ws:
+            await ws.send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.list", "params": {}}))
+            for _ in range(10):
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+                if msg.get("id") == 1:
+                    return msg
+            return {}
+
+    async def exercise():
+        runner = GatewayRunner()
+        runner.session_runtime_descriptor = {
+            "runtime_protocol": 1, "state": "ready", "capabilities": [], "served_profiles": [],
+        }
+        await initialize_session_authority(runner, profile_id=str(home), instance_id="loopback-tickets-test")
+        handle = await run_api.start_gateway_api(runner, host="127.0.0.1", port=port, webapp=mount)
+        try:
+            origin = handle.api_origin
+            ws_origin = origin.replace("http:", "ws:")
+            browser_tok = browser_credential.current()
+            assert browser_tok != provisioned
+            prov_headers = {"Authorization": f"Bearer {provisioned}"}
+            browser_headers = {"X-Hermes-Session-Token": browser_tok}
+
+            # Stale browser token racing rotation must still bind (fail closed) even when provisioned token is configured.
+            stale_req = SimpleNamespace(
+                app=SimpleNamespace(state=handle.app.state),
+                headers={"X-Hermes-Session-Token": "stale-browser-token-before-rotate"},
+            )
+            assert loopback_browser_token(
+                stale_req, browser_tok, "X-Hermes-Session-Token"
+            ) == "stale-browser-token-before-rotate"
+
+            async with httpx.AsyncClient(base_url=origin, timeout=15) as client:
+                # 1. Mint socket + file tickets with the provisioned token.
+                prov_ws_now = await client.post("/api/webapp/socket-ticket?socket=gateway", headers=prov_headers)
+                assert prov_ws_now.status_code == 200, prov_ws_now.text
+                assert "result" in await ws_rpc_list(f"{ws_origin}/api/ws?ticket={prov_ws_now.json()['ticket']}")
+
+                prov_ws_later = await client.post("/api/webapp/socket-ticket?socket=gateway", headers=prov_headers)
+                assert prov_ws_later.status_code == 200, prov_ws_later.text
+                prov_ws_ticket = prov_ws_later.json()["ticket"]
+
+                prov_file = await client.post(
+                    "/api/files/ticket", json={"route": "download", "path": str(sample)}, headers=prov_headers,
+                )
+                assert prov_file.status_code == 200, prov_file.text
+                prov_file_params = {"path": str(sample), "ticket": prov_file.json()["ticket"]}
+                dl_before = await client.get("/api/fs/download", params=prov_file_params)
+                assert (dl_before.status_code, dl_before.content) == (200, b"provisioned-ticket-payload")
+
+                # 2. Mint socket + file tickets with the rotatable browser credential.
+                brow_ws = await client.post("/api/webapp/socket-ticket?socket=gateway", headers=browser_headers)
+                assert brow_ws.status_code == 200, brow_ws.text
+                brow_ws_ticket = brow_ws.json()["ticket"]
+
+                brow_file = await client.post(
+                    "/api/files/ticket", json={"route": "download", "path": str(sample)}, headers=browser_headers,
+                )
+                assert brow_file.status_code == 200, brow_file.text
+                brow_file_params = {"path": str(sample), "ticket": brow_file.json()["ticket"]}
+                brow_dl_before = await client.get("/api/fs/download", params=brow_file_params)
+                assert (brow_dl_before.status_code, brow_dl_before.content) == (200, b"provisioned-ticket-payload")
+
+                # 3. Rotate the browser credential (sign-out).
+                browser_credential.rotate(wl.browser_session_token(home, rotate=True))
+
+                # Provisioned tickets survive rotation.
+                assert "result" in await ws_rpc_list(f"{ws_origin}/api/ws?ticket={prov_ws_ticket}")
+                dl_after = await client.get("/api/fs/download", params=prov_file_params)
+                assert (dl_after.status_code, dl_after.content) == (200, b"provisioned-ticket-payload")
+
+                # Browser-credential tickets are revoked on rotation.
+                with pytest.raises(InvalidStatus) as revoked_ws:
+                    async with connect(f"{ws_origin}/api/ws?ticket={brow_ws_ticket}"):
+                        pass
+                assert revoked_ws.value.response.status_code == 403
+                assert (await client.get("/api/fs/download", params=brow_file_params)).status_code == 401
+        finally:
+            await run_api.stop_gateway_api(handle)
+
+    asyncio.run(exercise())

@@ -384,8 +384,10 @@ Simple mode brings it back from one floating 44×40 button at the stage's top-le
 band (1061:7816, `app/shell/panel-reveal.tsx`), and Advanced from the band's sidebar button; below wide
 the band's button is the sheet's menu in both. Dragging the sidebar's sash 72px under its 280px minimum
 (`--sessions-pane-collapse-width`) folds it live as the pointer crosses and on release, writing no
-width, so it returns at the width it had; a drag that stops short rests at the minimum. Classic defines
-no fold width, so its sash never folds.
+width, so it returns at the width it had; a drag that stops short rests at the minimum. The zone
+menu's Minimize folds it the same way rather than leaving a restore rail, so both gestures end in one
+state with the same ways back. Classic defines no fold width, so its sash never folds and its
+Minimize keeps the rail.
 
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
@@ -1943,7 +1945,8 @@ Top-edge panels extend into the native titlebar band. Their tab strips remain
 inside their own zones so tab drops, focus, and split boundaries use the same
 geometry. Panels without room beside the measured window controls place their
 tabs on a full-width row below the controls. Minimized row groups use vertical
-restore rails, including groups with multiple tabs. Sidebar buttons and shortcuts
+restore rails, including groups with multiple tabs; a zone that folds on a deep sash drag (the
+redesign's chat sidebar) minimizes to that fold instead. Sidebar buttons and shortcuts
 restore minimized or fully hidden side groups without changing the selected tab.
 Lower panels keep local headers. Empty header space moves the window;
 tabs and actions remain no-drag, with native-control space reserved from the

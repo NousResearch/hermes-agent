@@ -1,7 +1,6 @@
 """``_external/`` archive members: memory-provider state outside HERMES_HOME, captured from the
 provider's ``backup_paths()`` and restored to its home-relative location."""
 
-import os
 import zipfile
 from argparse import Namespace
 from pathlib import Path
@@ -92,7 +91,7 @@ class TestMemoryProviderExternalPaths:
         # External state did NOT leak into HERMES_HOME.
         assert not (hermes_home / "_external").exists()
 
-    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+    @pytest.mark.platforms("posix")
     def test_import_restores_external_members_only_under_declared_paths(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
         """An `_external/` member outside every installed provider's backup_paths() is not written

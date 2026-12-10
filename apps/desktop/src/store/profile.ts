@@ -3,6 +3,7 @@ import { atom, batch, computed } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
 import { getProfiles, hermesApi, setApiRequestProfile, STARTUP_REQUEST_TIMEOUT_MS } from '@/hermes'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { hostHas } from '@/lib/host-capabilities'
 import { persistStore } from '@/lib/persist-store'
 import { initialGatewayProfile } from '@/lib/platform'
@@ -1155,7 +1156,12 @@ export function selectProfile(name: string): void {
 // rail square's spinner, a rejection leaves a retryable failure in the chat's
 // switch indicator beside the toast. Retry re-runs only the activation — the
 // fresh draft and pins from the original pick still stand.
-function runRailSwitch(target: string, failedTitle: string, onActivated?: () => Promise<void>): void {
+function runRailSwitch(
+  target: string,
+  failedTitle: string,
+  onActivated?: () => Promise<void>,
+  onFailed?: () => void
+): void {
   const connectionId = profilePickConnectionId(target)
 
   const attempt = (): void => {
@@ -1166,6 +1172,8 @@ function runRailSwitch(target: string, failedTitle: string, onActivated?: () => 
     void trackProfileSwitch(target, activation, attempt)
       .then(onActivated)
       .catch((error: unknown) => {
+        onFailed?.()
+
         if (!notifyRemoteOverrideAuthFailure(target, error)) {
           notifyError(error, failedTitle)
         }
@@ -1248,20 +1256,43 @@ export function pinNewChatProfile(name: string): string {
 // session list, where switching scope would throw away the browse state the user
 // is in. Points new chats at the profile and opens its backend so the next
 // message lands in the right place.
+function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
+  const profile = normalizeProfileKey(owner.profile)
+  $newChatProfile.set(profile)
+  $newChatRoute.set({ connectionId: owner.connectionId, profile })
+  $newChatConnectionId.set(owner.connectionId)
+}
+
 export function newSessionInProfile(name: string): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
+  const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession()
+  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   const connectionId = profilePickConnectionId(target) ?? LOCAL_CONNECTION_ID
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`, async () => {
-    commitPick()
-    noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
-  })
+  runRailSwitch(
+    target,
+    `Failed to open profile "${target}"`,
+    async () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        $newChatProfile.set(target)
+        $newChatRoute.set(null)
+        $newChatConnectionId.set(profilePickConnectionId(target))
+      }
+
+      commitPick()
+      noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
+    },
+    () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        restorePreservedDraftOwner(preservedDraftOwner)
+      }
+    }
+  )
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1290,9 +1321,10 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 export function newSessionInAgent(route: AgentProfileRoute): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
+  const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession()
+  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   // #81094: surface the failed dial instead of failing silently.
@@ -1302,6 +1334,10 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
       noteCommittedDraftOwner(captured, intent, request)
     })
     .catch((error: unknown) => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        restorePreservedDraftOwner(preservedDraftOwner)
+      }
+
       notifyError(error, `Failed to open profile "${captured.profile}"`)
     })
 }

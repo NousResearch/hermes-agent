@@ -19,7 +19,7 @@ import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
-import { routeNewChatOwnerFromHash } from '@/lib/browser-session-url'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -211,7 +211,7 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
  * origin's saved default, is selected on top of the primary instead of becoming it.
  */
 async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
-  const profile = routeNewChatOwnerFromHash()
+  const profile = browserDraftOwnerFromHash()
     ? null
     : (windowProfileOverride() ??
       (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))

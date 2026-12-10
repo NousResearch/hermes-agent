@@ -48,6 +48,7 @@ interface HarnessProps {
           preserveProfileSwitch?: boolean
           preserveRoute?: boolean
           replaceRoute?: boolean
+          revealWorkspace?: boolean
           rotateFreshDraftKey?: boolean
         }
   ) => unknown
@@ -286,6 +287,7 @@ describe('useRouteResume URL owner routing', () => {
       preserveProfileSwitch: true,
       preserveRoute: true,
       replaceRoute: true,
+      revealWorkspace: false,
       rotateFreshDraftKey: false
     })
     expect(adoptRoutedNewChatOwner).toHaveBeenCalledWith({
@@ -301,6 +303,7 @@ describe('useRouteResume URL owner routing', () => {
     const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
     const creatingSessionRef = { current: false }
     const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
     isRoutedDraftOwnerActive.mockReturnValue(true)
 
     const { rerender } = render(
@@ -368,5 +371,226 @@ describe('useRouteResume URL owner routing', () => {
       connectionId: 'hosted',
       profile: 'ReviewerMain'
     })
+  })
+
+  it('adopts outer ?profile= on browser Back traversal to a bare main Webapp draft, but not on programmatic navigation', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/#/?connection=hosted&profile=Reviewer')
+    isRoutedDraftOwnerActive.mockReturnValue(true)
+
+    const { rerender } = render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch="?connection=hosted&profile=Reviewer"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    // Programmatic navigate('/') while outer ?profile=work is present must not hijack an in-flight pick.
+    isRoutedDraftOwnerActive.mockReturnValue(false)
+    window.history.replaceState(null, '', '/?profile=work#/')
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+    expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
+
+    // Browser Back/Forward (popstate) to /?profile=work#/ adopts local work.
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).toHaveBeenCalledExactlyOnceWith({
+      connectionId: 'local',
+      profile: 'work'
+    })
+  })
+
+  it('discards a Back-to-Settings popstate so a later programmatic New chat pick does not adopt stale outer ?profile=', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(null, '', '/?profile=work#/')
+
+    const { rerender } = render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    // Browser Back lands on Settings (currentView !== 'chat').
+    window.history.replaceState(null, '', '/?profile=work#/settings')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="settings"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/settings"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    // Subsequent programmatic New chat pick from Settings returns to `/` while outer `?profile=work` is still present.
+    window.history.replaceState(null, '', '/?profile=work#/')
+    rerender(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={true}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch=""
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
+  })
+
+  it('ignores draft-owner hashes and leaves routes unreplaced on native Electron and secondary pop-out windows', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    const startFreshSessionDraft = vi.fn()
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const creatingSessionRef = { current: false }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+
+    // Native Electron (no hermesDesktopHost=browser)
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', '/#/?connection=hosted&profile=Reviewer')
+
+    const { unmount } = render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch="?connection=hosted&profile=Reviewer"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
+    expect(startFreshSessionDraft).toHaveBeenCalledWith(expect.objectContaining({ preserveRoute: true }))
+    expect(window.location.hash).toBe('#/?connection=hosted&profile=Reviewer')
+    unmount()
+
+    // Secondary pop-out window in Webapp
+    startFreshSessionDraft.mockReset()
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    window.history.replaceState(
+      null,
+      '',
+      '/?win=secondary&connectionId=other&profile=ops#/?connection=hosted&profile=Reviewer'
+    )
+
+    render(
+      <RouteResumeUrlHarness
+        activeSessionId={null}
+        activeSessionIdRef={activeSessionIdRef}
+        creatingSessionRef={creatingSessionRef}
+        currentView="chat"
+        freshDraftReady={false}
+        gatewayState="open"
+        locationPathname="/"
+        locationSearch="?connection=hosted&profile=Reviewer"
+        resumeSession={resumeSession}
+        routedSessionId={null}
+        runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+        selectedStoredSessionId={null}
+        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
+        startFreshSessionDraft={startFreshSessionDraft}
+      />
+    )
+
+    expect(adoptRoutedNewChatOwner).not.toHaveBeenCalled()
+    expect(startFreshSessionDraft).toHaveBeenCalledWith(expect.objectContaining({ preserveRoute: true }))
+    expect(window.location.hash).toBe('#/?connection=hosted&profile=Reviewer')
   })
 })

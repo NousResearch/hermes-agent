@@ -2,7 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
-import { routeNewChatOwnerFromHash } from '@/lib/browser-session-url'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -503,7 +503,7 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * active workspace.
  */
 function hasExplicitStartupTarget(): boolean {
-  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || routeNewChatOwnerFromHash())
+  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
 }
 
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {

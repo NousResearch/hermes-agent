@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useRef } from 'react'
+import { type MutableRefObject, useEffect, useRef, useState } from 'react'
 
 import {
   isNewChatRoute,
@@ -8,7 +8,13 @@ import {
   sessionRouteOwner
 } from '@/app/routes'
 import { adoptRoutedNewChatOwner, isRoutedDraftOwnerActive } from '@/app/session/routed-draft-owner'
-import { clearStaleBrowserProfileSearch, routeNewChatOwnerFromHash } from '@/lib/browser-session-url'
+import {
+  browserDraftOwnerFromHash,
+  browserOuterLocalDraftOwner,
+  clearStaleBrowserProfileSearch,
+  routeNewChatOwnerFromHash,
+  supportsBrowserDraftUrl
+} from '@/lib/browser-session-url'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
@@ -56,6 +62,7 @@ interface RouteResumeOptions {
           preserveProfileSwitch?: boolean
           preserveRoute?: boolean
           replaceRoute?: boolean
+          revealWorkspace?: boolean
           rotateFreshDraftKey?: boolean
         }
   ) => unknown
@@ -89,12 +96,21 @@ function routeOwnerForSession(
   return routeSessionId(raw) === routedSessionId ? routeSessionOwnerFromHash() : null
 }
 
-function routeOwnerForNewChat(locationSearch: string | undefined): SessionProfileRoute | null {
-  if (locationSearch !== undefined) {
-    return sessionRouteOwner(locationSearch)
+function routeOwnerForNewChat(
+  locationSearch: string | undefined,
+  allowOuterLocalFallback = false
+): SessionProfileRoute | null {
+  if (!supportsBrowserDraftUrl()) {
+    return null
   }
 
-  return routeNewChatOwnerFromHash()
+  const hashOwner = locationSearch !== undefined ? sessionRouteOwner(locationSearch) : browserDraftOwnerFromHash()
+
+  if (hashOwner) {
+    return hashOwner
+  }
+
+  return allowOuterLocalFallback ? browserOuterLocalDraftOwner() : null
 }
 
 function routeOwnerKeyFor(owner: SessionProfileRoute | null): string {
@@ -239,6 +255,7 @@ function syncNewChatDraftRoute({
   draftOwner,
   freshDraftReady,
   gatewayBecameOpen,
+  preserveUnhandledHash,
   pathnameChanged,
   selectedStoredSessionId,
   startFreshSessionDraft
@@ -248,16 +265,23 @@ function syncNewChatDraftRoute({
   draftOwner: SessionProfileRoute | null
   freshDraftReady: boolean
   gatewayBecameOpen: boolean
+  preserveUnhandledHash: boolean
   pathnameChanged: boolean
   selectedStoredSessionId: string | null
   startFreshSessionDraft: RouteResumeOptions['startFreshSessionDraft']
 }): void {
   const needsDraftReset = Boolean(selectedStoredSessionId || activeSessionId || !freshDraftReady)
+  const isColdRestore = bootResumeRef.current && !selectedStoredSessionId && !activeSessionId
 
   if (!draftOwner) {
     if (needsDraftReset) {
       bootResumeRef.current = false
-      startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
+      startFreshSessionDraft({
+        ...(preserveUnhandledHash ? { preserveRoute: true } : {}),
+        replaceRoute: true,
+        ...(isColdRestore ? { revealWorkspace: false } : {}),
+        rotateFreshDraftKey: false
+      })
     }
 
     return
@@ -273,6 +297,7 @@ function syncNewChatDraftRoute({
       preserveProfileSwitch: true,
       preserveRoute: true,
       replaceRoute: true,
+      ...(isColdRestore ? { revealWorkspace: false } : {}),
       rotateFreshDraftKey: false
     })
   }
@@ -280,6 +305,30 @@ function syncNewChatDraftRoute({
   if (!isRoutedDraftOwnerActive(draftOwner)) {
     adoptRoutedNewChatOwner(draftOwner)
   }
+}
+
+function browserLocationKey(): string {
+  return typeof window === 'undefined' || !window.location ? '' : `${window.location.search}|${window.location.hash}`
+}
+
+function readMatchingPopstateTraversal(popstateTargetRef: MutableRefObject<null | string>): boolean {
+  const pending = popstateTargetRef.current
+
+  if (!pending) {
+    return false
+  }
+
+  if (pending === browserLocationKey()) {
+    return true
+  }
+
+  popstateTargetRef.current = null
+
+  return false
+}
+
+function shouldPreserveUnhandledDraftHash(locationSearch: string | undefined): boolean {
+  return !supportsBrowserDraftUrl() && Boolean(locationSearch || routeNewChatOwnerFromHash())
 }
 
 export function useRouteResume({
@@ -322,12 +371,33 @@ export function useRouteResume({
   // never touches this latch, so it can't spuriously trigger the reset).
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
+  const popstateTargetRef = useRef<null | string>(null)
+  const [popstateTick, setPopstateTick] = useState(0)
   const routeOwner = routeOwnerForSession(routedSessionId, locationSearch)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot browser history traversal target, not an atom mirror
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return
+    }
+
+    const onPopstate = () => {
+      popstateTargetRef.current = browserLocationKey()
+      setPopstateTick(tick => tick + 1)
+    }
+
+    window.addEventListener('popstate', onPopstate)
+
+    return () => window.removeEventListener('popstate', onPopstate)
+  }, [])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    const traversedHistory = readMatchingPopstateTraversal(popstateTargetRef)
     const currentRouteOwner = routeOwnerForSession(routedSessionId, locationSearch)
-    const currentDraftOwner = isNewChatRoute(locationPathname) ? routeOwnerForNewChat(locationSearch) : null
+    const currentDraftOwner = isNewChatRoute(locationPathname)
+      ? routeOwnerForNewChat(locationSearch, traversedHistory && lastPathnameRef.current !== null)
+      : null
     const currentRouteOwnerKey = routeOwnerKeyFor(currentRouteOwner ?? currentDraftOwner)
     const gatewayOpen = gatewayState === 'open'
     const { ownerChangedOnSamePath, pathnameChanged } = routeTransition(
@@ -359,9 +429,17 @@ export function useRouteResume({
       explicitlyRequested
     )
 
-    if (currentView !== 'chat' || !gatewayOpen) {
+    if (currentView !== 'chat') {
+      popstateTargetRef.current = null
+
       return
     }
+
+    if (!gatewayOpen) {
+      return
+    }
+
+    popstateTargetRef.current = null
 
     if (routedSessionId) {
       const cachedRuntime = runtimeIdByStoredSessionIdRef.current.get(routedSessionId)
@@ -458,6 +536,7 @@ export function useRouteResume({
         freshDraftReady,
         gatewayBecameOpen,
         pathnameChanged,
+        preserveUnhandledHash: shouldPreserveUnhandledDraftHash(locationSearch),
         selectedStoredSessionId,
         startFreshSessionDraft
       })
@@ -471,6 +550,7 @@ export function useRouteResume({
     gatewayState,
     locationPathname,
     locationSearch,
+    popstateTick,
     resumeSession,
     sessionResumeRequest,
     routedSessionId,

@@ -169,7 +169,7 @@ def bake_bytecode(root: Path, python: Path) -> dict:
         # -f: compileall keeps a timestamp pyc whose mtime still matches (uv's, the build's
         # own imports'), and those ship stale once packaging moves the sources' mtimes.
         subprocess.run(
-            [str(python), "-I", "-m", "compileall", "-q", "-f",
+            [str(python), "-I", "-m", "compileall", "-q", "-f", "-j", "0",
              "--invalidation-mode", "unchecked-hash", str(source_root)],
             check=True, timeout=30 * 60, stdin=subprocess.DEVNULL)
         missing, _unparseable = _uncovered(source_root, python)

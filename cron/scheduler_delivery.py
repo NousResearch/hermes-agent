@@ -20,6 +20,7 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from cron import inbox as _inbox
+from cron.bot_chat_fallback import with_existing_bot_chats
 
 
 # Log-record parity with the origin module.
@@ -1922,7 +1923,7 @@ def _deliver_result(
     delivery_errors = list(skipped)
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
-    for target in targets:
+    for target in with_existing_bot_chats(job, targets, _resolve_single_delivery_target):
         # A failure notice for a platform that hides warning notifications is a suppressed
         # disposition, not a send; requested (non-failure) results are never gated.
         from gateway.warning_notifications import warning_notifications_enabled

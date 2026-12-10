@@ -148,6 +148,36 @@ def test_a_rejection_is_stored_and_reloaded_through_the_writer_handle(tmp_path):
         ["nous", "inference-api.nousresearch.com", "z-ai/glm-5.3-flash:US", ["reasoning", "reasoning_details"]]]
 
 
+def test_a_managed_worker_stores_and_reloads_a_rejection(tmp_path):
+    """A managed worker's store forwards the learned rejection as ``session.sidecars``; a refused key
+    would poison the store and fail the worker at close while it recovers from the 400 (#165313)."""
+    from agent.runtime_session_store import RuntimeSessionStore
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "cli", model="z-ai/glm-5.3-flash:US")
+    scope = dict(epoch=db.runtime.begin_epoch(instance_id="fixture"), execution_id="w", session_id="s1", generation=0)
+    db.worker_executions.register(**scope, kind="compute", adoption_secret="secret")
+    store = RuntimeSessionStore(lambda method, **p: db.worker_executions.persist_operation(**p), scope,
+                                tmp_path / "outbox")
+    sent = [{"role": "user", "content": "hi"}, deepcopy(_TURN)]
+    sent[1].pop("tool_calls")
+    body = "Extra inputs are not permitted, field: 'messages[1].reasoning_details'"
+    try:
+        # A worker's store is a client of the owner: the agent has no writer handle beside it.
+        lane = _agent("z-ai/glm-5.3-flash:US", store)
+        lane.persistence = None
+        assert _recover(lane, body, sent) is True
+        assert store.failure is None
+        resumed = _agent(lane.model, store)
+        resumed.persistence = None
+        assert rejected_reasoning_carriers(resumed) == {"reasoning", "reasoning_details"}
+    finally:
+        store.close()
+
+    assert db.sessions.get_model_config_value("s1", "reasoning_rejected_carriers") == [
+        ["nous", "inference-api.nousresearch.com", "z-ai/glm-5.3-flash:US", ["reasoning", "reasoning_details"]]]
+
+
 def test_route_shaping_keeps_private_native_carrier_for_the_transport():
     """A resumed Gemini/Copilot row carries its signature only as a private reasoning_details record;
     route shaping must leave it for ``shape_wire_carriers`` even on routes that never read the array."""

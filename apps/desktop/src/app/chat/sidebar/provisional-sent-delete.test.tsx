@@ -6,10 +6,20 @@ import type { ComposerScope } from '@/app/chat/composer/scope'
 import { useSessionTileActions } from '@/app/chat/session-tile-actions'
 import { upsertUnlistedSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { createComposerAttachmentScope } from '@/store/composer'
+import { type ComposerAttachment, createComposerAttachmentScope } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $connection, $sessions, setUnlistedSessionOwnerRows } from '@/store/session'
-import { $sessionStates, $sessionTiles, type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
+import {
+  $sessionStates,
+  $sessionTiles,
+  dropSessionState,
+  resetRouteOwnedTileRuntimeBindings,
+  resetTileRuntimeBindings,
+  type SessionTileDelegate,
+  setSessionTileDelegate,
+  unbindTileRuntime
+} from '@/store/session-states'
 
 import { collectCurrentProvisionalChats, deleteProvisionalChat } from './provisional-chats'
 
@@ -60,12 +70,54 @@ function createScope(): ComposerScope {
   }
 }
 
+const REMOTE_OWNER: SessionOwnerRoute = { connectionId: 'remote-1', profile: 'default' }
+
 function openDraftTab(workspaceMode: 'bots' | 'sessions') {
   upsertUnlistedSessionOwner({ info: {}, session_id: RUNTIME_ID, stored_session_id: STORED_ID }, STORED_ID, null)
   $sessionTiles.set([{ runtimeId: RUNTIME_ID, storedSessionId: STORED_ID, workspaceMode }])
 }
 
+const urlAttachment = (): ComposerAttachment => ({
+  id: 'url:https://example.com',
+  kind: 'url',
+  label: 'a link',
+  refText: '@url:https://example.com'
+})
+
 const draftRow = () => collectCurrentProvisionalChats(LABEL).find(row => row.id === STORED_ID)
+
+/** An attachment-only first send: accepted, but it lists no real row. */
+async function sendAttachmentOnly() {
+  const scope = createScope()
+  scope.attachments.add(urlAttachment())
+
+  const { result } = renderHook(() =>
+    useSessionTileActions({ requestGateway, runtimeId: RUNTIME_ID, scope, storedSessionId: STORED_ID })
+  )
+
+  await act(async () => {
+    await expect(result.current.submitText('')).resolves.toBe(true)
+  })
+}
+
+/** Delete must wait for the shared confirmation, then remove the row. */
+async function expectConfirmedDelete() {
+  const row = draftRow()
+  expect(row?.provisional).toBe(true)
+
+  const remove = vi.fn(async () => undefined)
+  deleteProvisionalChat(row!, remove)
+
+  expect(remove).not.toHaveBeenCalled()
+  const pending = $confirmRequest.get()
+  expect(pending).toMatchObject({ destructive: true, title: 'Delete chat?' })
+
+  await act(async () => {
+    await runConfirm(pending!)
+  })
+
+  expect(remove).toHaveBeenCalledWith(STORED_ID, row)
+}
 
 describe('deleting a draft tab row after its first send', () => {
   beforeEach(() => {
@@ -107,7 +159,7 @@ describe('deleting a draft tab row after its first send', () => {
     const scope = createScope()
 
     if (withAttachment) {
-      scope.attachments.add({ id: 'url:https://example.com', kind: 'url', label: 'a link', refText: '@url:https://example.com' })
+      scope.attachments.add(urlAttachment())
     }
 
     const { result } = renderHook(() =>
@@ -137,5 +189,50 @@ describe('deleting a draft tab row after its first send', () => {
     })
 
     expect(remove).toHaveBeenCalledWith(STORED_ID, row)
+  })
+  it.each([
+    { kind: 'busy', patch: { busy: true } },
+    { kind: 'awaiting a response', patch: { awaitingResponse: true } }
+  ])('asks before deleting a draft tab whose turn is $kind before any message lands', async ({ patch }) => {
+    openDraftTab('sessions')
+    $sessionStates.set({ [RUNTIME_ID]: { ...$sessionStates.get()[RUNTIME_ID], ...patch } })
+
+    expect($sessionStates.get()[RUNTIME_ID].messages).toHaveLength(0)
+    await expectConfirmedDelete()
+  })
+
+  it.each([
+    {
+      kind: 'a primary reconnect',
+      owner: undefined,
+      unbind: () => resetTileRuntimeBindings()
+    },
+    {
+      kind: 'its owner connection reopening',
+      owner: REMOTE_OWNER,
+      unbind: () => resetRouteOwnedTileRuntimeBindings({ connectionId: 'remote-1', profile: 'default' })
+    },
+    {
+      kind: 'session.reclaimed',
+      owner: undefined,
+      unbind: () => {
+        dropSessionState(RUNTIME_ID)
+        unbindTileRuntime(RUNTIME_ID)
+      }
+    }
+  ])("still asks after $kind unbinds a sent draft tab's runtime", async ({ owner, unbind }) => {
+    openDraftTab('sessions')
+    await sendAttachmentOnly()
+
+    if (owner) {
+      // The tab's exact owner route is what a secondary connection's reopen
+      // matches; stamped after the send so the send itself rides the stub.
+      $sessionTiles.set($sessionTiles.get().map(tile => ({ ...tile, ownerRoute: owner })))
+    }
+
+    act(unbind)
+
+    expect($sessionTiles.get()[0].runtimeId).toBeUndefined()
+    await expectConfirmedDelete()
   })
 })

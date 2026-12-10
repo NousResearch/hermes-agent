@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $workspaceIsPage } from '@/app/routes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
@@ -18,7 +19,7 @@ import {
   setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
-import { $sessionTiles } from '@/store/session-states'
+import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import {
@@ -45,6 +46,7 @@ const reset = () => {
   setMessagingSessions([])
   setUnlistedSessionOwnerRows([])
   $sessionTiles.set([])
+  $sessionStates.set({})
   $draftTitles.set({})
   $removedSessionIds.set(new Set())
   $dismissedMainDraftKey.set(null)
@@ -265,6 +267,8 @@ describe('deleting a provisional row', () => {
 
   it('hands a minted draft tab to the ordinary delete with its owner-stamped row', () => {
     setUnlistedSessionOwnerRows([draftStub()])
+    // A freshly opened draft tab: its runtime is bound with an empty state.
+    $sessionStates.set({ 'runtime-1': createClientSessionState('draft-1') })
     $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
     const [row] = collectCurrentProvisionalChats(LABEL)
     const removeSession = vi.fn()

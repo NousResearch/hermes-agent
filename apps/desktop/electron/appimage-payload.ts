@@ -49,6 +49,8 @@ export interface CompletedAppImageBuild {
   version: string | null
   appImagePath: string | null
   channel: string | null
+  /** True while a new upgrade payload is staged before the old installed AppImage has been replaced. */
+  staged?: boolean
   stamp: Readonly<InstallStamp> | null
   lastUsedMs: number
 }
@@ -65,6 +67,8 @@ export interface PayloadCopyHost {
   serviceUnitDirs?: string[]
   isAlive?: (pid: number) => boolean
   pid?: number
+  /** Write `staged: true` into complete.json until an in-place upgrade finishes replacing the prior build. */
+  staged?: boolean
 }
 
 export interface RunnableResourcesHost extends Omit<PayloadCopyHost, 'plan'> {
@@ -272,11 +276,10 @@ async function lastUsed(build: string): Promise<number> {
   return (await fs.promises.stat(path.join(build, MARKER)).catch(() => null))?.mtimeMs ?? 0
 }
 
-/**
- * Atomically update `appImagePath` inside an existing build directory's `complete.json`
- * (e.g. after a direct-download upgrade moves a downloaded AppImage to its stable install path).
- */
-export async function updateCompletedAppImagePath(buildDir: string, appImagePath: string): Promise<boolean> {
+async function updateCompletedBuildMarker(
+  buildDir: string,
+  updates: { appImagePath?: string; staged?: boolean }
+): Promise<boolean> {
   const markerPath = path.join(buildDir, MARKER)
 
   let parsed: Record<string, unknown>
@@ -294,11 +297,26 @@ export async function updateCompletedAppImagePath(buildDir: string, appImagePath
     return false
   }
 
-  if (parsed.appImagePath === appImagePath) {
+  const next: Record<string, unknown> = { ...parsed }
+  let changed = false
+
+  if (updates.appImagePath !== undefined && parsed.appImagePath !== updates.appImagePath) {
+    next.appImagePath = updates.appImagePath
+    changed = true
+  }
+
+  if (updates.staged === true && parsed.staged !== true) {
+    next.staged = true
+    changed = true
+  } else if (updates.staged === false && 'staged' in parsed) {
+    delete next.staged
+    changed = true
+  }
+
+  if (!changed) {
     return true
   }
 
-  const next = { ...parsed, appImagePath }
   const tmpPath = path.join(buildDir, `.${MARKER}.tmp-${process.pid}-${randomUUID()}`)
 
   try {
@@ -311,6 +329,21 @@ export async function updateCompletedAppImagePath(buildDir: string, appImagePath
 
     return false
   }
+}
+
+/**
+ * Mark or unmark an existing build's `complete.json` as staged for an unfinished in-place upgrade.
+ */
+export async function setCompletedBuildStaged(buildDir: string, staged: boolean): Promise<boolean> {
+  return updateCompletedBuildMarker(buildDir, { staged })
+}
+
+/**
+ * Atomically update `appImagePath` inside an existing build directory's `complete.json` and mark
+ * the build active (clearing any `staged` flag after an in-place upgrade finishes replacing the old copy).
+ */
+export async function updateCompletedAppImagePath(buildDir: string, appImagePath: string): Promise<boolean> {
+  return updateCompletedBuildMarker(buildDir, { appImagePath, staged: false })
 }
 
 /** List every completed AppImage payload copy under `<XDG data>/hermes/bundles`. */
@@ -362,6 +395,7 @@ export async function listCompletedAppImageBuilds(root: string): Promise<Complet
       version,
       appImagePath,
       channel,
+      staged: marker.staged === true,
       stamp,
       lastUsedMs: await lastUsed(dir)
     })
@@ -547,7 +581,8 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     ...expected,
     ...(host.plan.version ? { version: host.plan.version } : {}),
     ...(host.plan.appimage ? { appImagePath: host.plan.appimage } : {}),
-    ...(host.plan.channel ? { channel: host.plan.channel } : {})
+    ...(host.plan.channel ? { channel: host.plan.channel } : {}),
+    ...(host.staged ? { staged: true } : {})
   }
 
   await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify(markerPayload, null, 2)}\n`)
@@ -578,8 +613,11 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
   const build: string = path.join(root, key)
 
   if (await holdPayloadCopy(build, key)) {
-    const now = new Date()
-    await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
+    if (!host.staged) {
+      await setCompletedBuildStaged(build, false).catch(() => undefined)
+      const now = new Date()
+      await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
+    }
 
     return build
   }

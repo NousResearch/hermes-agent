@@ -687,4 +687,118 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(resultNewerOrphan).toEqual({ action: 'continue', reason: 'already-active' })
     expect(showMessageBox).not.toHaveBeenCalled()
   })
+
+  it('retries an unfinished Stable AppImage upgrade when stopping the older app failed after staging the new payload', async () => {
+    const homeDir = makeTempDir()
+    const installedAppImage = path.join(homeDir, 'Apps', 'Hermes.AppImage')
+    const downloadedAppImage = path.join(homeDir, 'Downloads', 'Hermes-0.25.0.AppImage')
+    fs.mkdirSync(path.dirname(installedAppImage), { recursive: true })
+    fs.mkdirSync(path.dirname(downloadedAppImage), { recursive: true })
+    fs.writeFileSync(installedAppImage, 'old-0.24.0-binary')
+    fs.writeFileSync(downloadedAppImage, 'new-0.25.0-binary')
+
+    // Installed 0.24.0 build WITHOUT a ~/.local/bin/hermes CLI link.
+    const bundlesRoot = path.join(homeDir, '.local', 'share', 'hermes', 'bundles')
+    const oldDir = path.join(bundlesRoot, '0.24.0-installed')
+    const newDir = path.join(bundlesRoot, '0.25.0-new')
+    fs.mkdirSync(path.join(oldDir, 'agent-payload'), { recursive: true })
+    fs.writeFileSync(
+      path.join(oldDir, 'agent-payload', 'install-stamp.json'),
+      JSON.stringify(makeStableStamp('v0.24.0'))
+    )
+    const oldMarker = path.join(oldDir, 'complete.json')
+    fs.writeFileSync(
+      oldMarker,
+      JSON.stringify({ key: '0.24.0-installed', version: '0.24.0', appImagePath: installedAppImage, channel: 'stable' })
+    )
+    fs.utimesSync(oldMarker, new Date('2026-12-08T00:00:00Z'), new Date('2026-12-08T00:00:00Z'))
+
+    // Attempt 1 (secondary handoff): user approves, payload copy succeeds (writing newest complete.json),
+    // but stopping the running 0.24.0 app fails.
+    const showMessageBox1 = vi.fn().mockResolvedValueOnce({ response: 0 }).mockResolvedValueOnce({ response: 0 })
+    const prepareNewPayload = async (opts?: { staged?: boolean }) => {
+      fs.mkdirSync(path.join(newDir, 'agent-payload'), { recursive: true })
+      fs.writeFileSync(
+        path.join(newDir, 'agent-payload', 'install-stamp.json'),
+        JSON.stringify(makeStableStamp('v0.25.0'))
+      )
+      fs.writeFileSync(
+        path.join(newDir, 'complete.json'),
+        JSON.stringify({
+          key: '0.25.0-new',
+          version: '0.25.0',
+          appImagePath: downloadedAppImage,
+          channel: 'stable',
+          ...(opts?.staged ? { staged: true } : {})
+        })
+      )
+
+      return { payloadRoot: path.join(newDir, 'agent-payload'), buildDir: newDir }
+    }
+
+    const attempt1 = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: showMessageBox1 },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: downloadedAppImage },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-new',
+      isSecondaryHandoff: true,
+      prepareNewPayload,
+      stopInstalledApp: async () => ({ stopped: false, error: 'still running' }),
+      log: () => undefined
+    })
+    expect(attempt1).toEqual({
+      action: 'exit',
+      reason: 'user-declined-secondary'
+    })
+    expect(fs.readFileSync(installedAppImage, 'utf8')).toBe('old-0.24.0-binary')
+
+    // Attempt 2 (user retries launching 0.25.0): MUST NOT return already-active; MUST detect 0.24.0,
+    // stop it, swap the AppImage, activate complete.json (clearing staged), and relaunch!
+    const showMessageBox2 = vi.fn().mockResolvedValueOnce({ response: 0 })
+    const relaunched: string[] = []
+    const attempt2 = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: showMessageBox2 },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: downloadedAppImage },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-new',
+      isSecondaryHandoff: true,
+      prepareNewPayload,
+      stopInstalledApp: async () => ({ stopped: true }),
+      relaunchTarget: target => relaunched.push(target),
+      log: () => undefined
+    })
+    expect(attempt2).toEqual({ action: 'relaunching', target: installedAppImage, upgraded: true })
+    expect(relaunched).toEqual([installedAppImage])
+    expect(fs.readFileSync(installedAppImage, 'utf8')).toBe('new-0.25.0-binary')
+
+    // Attempt 3 (relaunch from installed 0.25.0): now activated (staged cleared), so classifies as already-active!
+    const showMessageBox3 = vi.fn()
+    const attempt3 = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: showMessageBox3 },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: installedAppImage },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-new',
+      log: () => undefined
+    })
+    expect(attempt3).toEqual({ action: 'continue', reason: 'already-active' })
+    expect(showMessageBox3).not.toHaveBeenCalled()
+  })
 })

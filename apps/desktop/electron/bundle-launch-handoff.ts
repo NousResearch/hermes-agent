@@ -21,6 +21,7 @@ import {
   payloadCopyKey,
   type PayloadCopyPlan,
   payloadCopyPlan,
+  preparePayloadCopy,
   removeSupersededPayloadCopy
 } from './appimage-payload'
 import {
@@ -389,7 +390,29 @@ function createLinuxGuardOptions(
             })
         }),
     stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
-    prepareNewPayload: async () => {
+    prepareNewPayload: async prepareOpts => {
+      if (prepareOpts?.staged && process.platform === 'linux' && plan) {
+        const buildDir = await preparePayloadCopy({
+          plan,
+          binDir: path.join(homeDir, '.local', 'bin'),
+          serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
+          log: deps.log,
+          staged: true
+        })
+
+        if (!buildDir) {
+          return null
+        }
+
+        const payload = bundledPayload(buildDir, deps.installStamp)
+
+        if (!payload || !isDurablePayloadForPlan(payload.root, plan, 'linux')) {
+          return null
+        }
+
+        return { payloadRoot: payload.root, buildDir }
+      }
+
       const payload = await prepareDurableBundledPayload({
         resourcesPath: deps.resourcesPath,
         installStamp: deps.installStamp,

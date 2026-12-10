@@ -23,6 +23,7 @@ import {
   type CompletedAppImageBuild,
   listCompletedAppImageBuilds,
   payloadCopiesRoot,
+  setCompletedBuildStaged,
   updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
@@ -88,7 +89,7 @@ export interface LinuxAppImageGuardDeps {
   /** Gracefully stop a running older AppImage and/or older bundled gateway before replacing. */
   stopInstalledApp?: (existing: ExistingLinuxBundleInfo) => Promise<LinuxInstalledStopResult>
   /** Unpack and verify this AppImage's payload copy BEFORE mutating any existing AppImage file. */
-  prepareNewPayload?: () => Promise<{ payloadRoot: string; buildDir: string } | null>
+  prepareNewPayload?: (opts?: { staged?: boolean }) => Promise<{ payloadRoot: string; buildDir: string } | null>
   /** Refresh ~/.local/bin CLI symlinks to point at the new verified payload. */
   refreshCliLinks?: (payloadRoot: string) => Promise<void> | void
   /** Refresh a user systemd gateway service if it pointed at the previous bundle payload. */
@@ -221,7 +222,8 @@ export async function detectInstalledLinuxStableBundle(opts: {
 }): Promise<ExistingLinuxBundleInfo | null> {
   const env = opts.env ?? process.env
   const root = payloadCopiesRoot(env, opts.homeDir)
-  const builds = (await listCompletedAppImageBuilds(root)).filter(buildMatchesStableChannel)
+  // Exclude payloads staged for an unfinished upgrade so a failed stop/swap can retry cleanly.
+  const builds = (await listCompletedAppImageBuilds(root)).filter(build => buildMatchesStableChannel(build) && !build.staged)
   const byKey = new Map(builds.map(build => [build.key, build]))
 
   // 1. Prefer the build currently linked from ~/.local/bin/hermes.
@@ -533,12 +535,16 @@ async function performLinuxUpgrade(
 
   if (deps.prepareNewPayload) {
     try {
-      prepared = await deps.prepareNewPayload()
+      prepared = await deps.prepareNewPayload({ staged: true })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
 
       deps.log(`[install] Linux AppImage payload copy failed before stopping installed app: ${message}`)
       prepared = null
+    }
+
+    if (prepared?.buildDir) {
+      await setCompletedBuildStaged(prepared.buildDir, true).catch(() => undefined)
     }
 
     if (!prepared?.payloadRoot) {
@@ -581,7 +587,7 @@ async function performLinuxUpgrade(
     runningVersion
   )
 
-  if (prepared?.buildDir && (replacedInPlace || !sameResolvedFile(activeAppImage, runningAppImage))) {
+  if (prepared?.buildDir) {
     const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
     await syncMarker(prepared.buildDir, activeAppImage)
   }

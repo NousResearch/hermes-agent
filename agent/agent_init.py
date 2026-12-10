@@ -1658,6 +1658,12 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
             )
             _config_context_length = None
 
+    # Opt-in for windows below MINIMUM_CONTEXT_LENGTH (#53347): only an explicitly declared
+    # window (model.context_length / local ollama_num_ctx) is admitted, never a detected one.
+    agent._allow_context_below_minimum = _config_flag_enabled(
+        _model_section.get("allow_context_below_minimum", False)
+    )
+
     # Resolve custom_providers before route-scoping: a named provider may keep its URL here.
     try:
         from hermes_cli.config import get_compatible_custom_providers
@@ -1863,6 +1869,21 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
 
 
+def _config_flag_enabled(value: Any) -> bool:
+    """Coerce a YAML config flag to bool: real bools pass through, strings accept 1/true/yes/on."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value != 0
+    return False
+
+
+# Warn once per (model, window) that an explicit below-floor window is in use.
+_BELOW_FLOOR_WARNED: set = set()
+
+
 def _enforce_minimum_context(agent):
     # Reject windows below the 64K floor needed for reliable tool-calling; an explicit
     # positive model.context_length on LM Studio is allowed below the floor.
@@ -1878,7 +1899,18 @@ def _enforce_minimum_context(agent):
         and not isinstance(agent._config_context_length, bool)
         and agent._config_context_length > 0
     )
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_lmstudio_explicit_below_floor:
+    # General opt-in (#53347): model.allow_context_below_minimum lets any provider keep an
+    # explicitly declared window below the floor (lightweight local models on 16GB boxes).
+    # Only an explicit declaration counts — a stale auto-detected value must never opt in.
+    _explicit_window = (
+        isinstance(agent._config_context_length, int)
+        and not isinstance(agent._config_context_length, bool)
+        and agent._config_context_length > 0
+    ) or bool(agent._ollama_num_ctx and is_local_server(agent.base_url, agent.provider))
+    _allow_explicit_below_floor = _allow_lmstudio_explicit_below_floor or (
+        bool(getattr(agent, "_allow_context_below_minimum", False)) and _explicit_window
+    )
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH and not _allow_explicit_below_floor:
         floor_k = MINIMUM_CONTEXT_LENGTH // 1000
         if is_local_server(agent.base_url, agent.provider):
             # Any OpenAI-compatible local server (llama.cpp, vLLM, Ollama, ...) — the window is the
@@ -1902,6 +1934,19 @@ def _enforce_minimum_context(agent):
             f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
             f"by Hermes Agent.  {remedy}"
         )
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
+        # Explicit opt-in (model.allow_context_below_minimum, or an LM Studio pin): the
+        # session runs, but below the floor the tool-call loop has less room to recover.
+        _key = (str(agent.model or ""), int(_ctx))
+        if _key not in _BELOW_FLOOR_WARNED:
+            _BELOW_FLOOR_WARNED.add(_key)
+            logger.warning(
+                "Model %s is running with a %s-token window, below the %s-token minimum Hermes "
+                "requires for reliable tool-calling (model.allow_context_below_minimum is on). "
+                "Long tool chains and compaction can degrade — keep sessions short, and raise the "
+                "window to %s tokens if the server supports it.",
+                agent.model, f"{_ctx:,}", f"{MINIMUM_CONTEXT_LENGTH:,}", f"{MINIMUM_CONTEXT_LENGTH:,}",
+            )
 
 
 def _warn_nonagentic_hermes_model(agent):

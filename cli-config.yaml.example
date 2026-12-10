@@ -153,6 +153,16 @@ model:
   #
   # ollama_num_ctx: 32768
   #
+  # allow_context_below_minimum: opt-in escape hatch for windows under 64K
+  #   (MINIMUM_CONTEXT_LENGTH). Hermes refuses smaller windows because tool
+  #   calling and compaction degrade, but a 16GB box running a 32K model is a
+  #   legitimate deployment. When true, an EXPLICIT model.context_length (or a
+  #   local model.ollama_num_ctx) below 64K is accepted with a warning instead
+  #   of refusing to start. An auto-detected small window still fails — only a
+  #   declared value opts in.
+  #
+  # allow_context_below_minimum: false
+  #
   # Output-token limits are provider-owned, not user configuration. Native
   # protocols requiring a limit receive an internal value from Hermes.
 

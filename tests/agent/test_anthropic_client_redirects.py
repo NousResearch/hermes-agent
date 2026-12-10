@@ -103,6 +103,7 @@ def test_cross_origin_redirect_is_refused_before_anything_reaches_the_new_origin
     assert headers["x-sentinel-custom"] == "sentinel-custom-value" and b"sentinel-conversation" in body
     assert second.seen == []
     assert first.url in str(refused.value) and second.url in str(refused.value)
+    assert str(refused.value.request.url).startswith(first.url)  # the sent request, not the refused hop
 
 
 def test_same_origin_redirect_keeps_api_key(origins):

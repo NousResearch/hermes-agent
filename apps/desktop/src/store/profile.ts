@@ -1213,11 +1213,12 @@ function runRailSwitch(
   onActivated?: () => Promise<void>,
   onFailed?: () => void,
   onAttempt?: () => void,
-  pickIntent?: number
+  pickIntent?: number,
+  forceLegacyRouteOnRetry = false
 ): void {
   const connectionId = profilePickConnectionId(target)
 
-  const attempt = (): void => {
+  const attempt = (isRetry = false): void => {
     onAttempt?.()
     const guard = pickIntent === undefined ? null : createPickActivationGuard(pickIntent)
     const activation = connectionId
@@ -1225,9 +1226,9 @@ function runRailSwitch(
           ...(guard ? { beforeActivate: guard.beforeActivate, signal: guard.signal } : {}),
           rejectIfNotActivated: true
         })
-      : ensureGatewayProfile(target)
+      : ensureGatewayProfile(target, isRetry && forceLegacyRouteOnRetry ? { forceLegacyRoute: true } : undefined)
 
-    void trackProfileSwitch(target, activation, attempt)
+    void trackProfileSwitch(target, activation, () => attempt(true))
       .then(() => {
         if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
           return
@@ -1343,7 +1344,8 @@ export function newSessionInProfile(name: string): void {
   requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
-  const connectionId = profilePickConnectionId(target) ?? LOCAL_CONNECTION_ID
+  const pickConnectionId = profilePickConnectionId(target)
+  const connectionId = pickConnectionId ?? LOCAL_CONNECTION_ID
   // #81094: surface the failed dial instead of failing silently.
   runRailSwitch(
     target,
@@ -1352,7 +1354,7 @@ export function newSessionInProfile(name: string): void {
       if (preservedDraftOwner && currentNewChatIntent() === intent) {
         $newChatProfile.set(target)
         $newChatRoute.set(null)
-        $newChatConnectionId.set(profilePickConnectionId(target))
+        $newChatConnectionId.set(pickConnectionId)
       }
 
       commitPick()
@@ -1371,7 +1373,8 @@ export function newSessionInProfile(name: string): void {
         beginPendingDraftPick(intent)
       }
     },
-    intent
+    intent,
+    Boolean(preservedDraftOwner)
   )
 }
 

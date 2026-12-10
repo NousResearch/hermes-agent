@@ -205,6 +205,19 @@ def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delive
             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery, **extra)
 
 
+def room_child_started(unit_id, index):
+    """The executor reached this child. Record its actual start only for a room-owned unit."""
+    from gateway.room_delegations import owns_child
+    if not owns_child(unit_id):
+        return
+    try:
+        with _DB_LOCK, _ledger() as store:
+            store.coordination.room_child_started(delegation_id=unit_id, task_index=index, at=time.time())
+    except Exception:
+        # A failed observation cannot prevent execution or its authoritative terminal receipt.
+        logger.debug("Could not record room child start", exc_info=True)
+
+
 def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> None:
     """Durably record ONE finished child of a still-running multi-child unit on the unit's own row, so a crash before
     the unit joins loses only the children that had not finished. Stored in ``result_json`` (overwritten by the real
@@ -897,6 +910,8 @@ def _dispatch_admitted(
                 rec.update(_started=True, _progress_ts=time.time())
         try:
             with child_scope(delegation_id if record.get('_room_parent') is not None else None):
+                if not is_batch and record.get('_room_parent') is not None:
+                    room_child_started(delegation_id, 0)
                 result = run_with_notify_lease(lease, runner) or {}
             status = classify(result)
         except Exception as exc:

@@ -68,6 +68,9 @@ class _Batch:
 
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
         from agent.subagents.spawn import _run_single_child
+        if self.unit_id:
+            from agent.subagents.background import room_child_started
+            room_child_started(self.unit_id, i)
         return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
 
 

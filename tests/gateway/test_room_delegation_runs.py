@@ -58,7 +58,7 @@ async def test_scoped_status_and_recipient_local_result(original, monkeypatch):
     assert await poll() == ordinary
 
 
-@pytest.mark.parametrize("wrong", ["thread", "member", "run", "task", "generation", "session", "cohort", "recursive", "legacy"])
+@pytest.mark.parametrize("wrong", ["thread", "member", "run", "task", "generation", "session", "cohort", "ancestor", "legacy"])
 def test_followup_cannot_read_an_unrelated_or_unnegotiated_result(original, wrong):
     f = original
     f.cohort[0] = ("deleg-a", True, "private child detail")
@@ -77,8 +77,9 @@ def test_followup_cannot_read_an_unrelated_or_unnegotiated_result(original, wron
         f.child["room_followup"]["task_id"] = "other-task"
     elif wrong == "generation":
         f.child["room_followup"]["execution_generation"] += 1
-    elif wrong == "recursive":
+    elif wrong == "ancestor":
         f.original["room_followup"] = {"task_id": "earlier", "execution_generation": 1, "delegation_ids": ["deleg-a"]}
+        f.child["room_followup"]["task_id"] = "earlier"  # an ancestor cannot stand in for the actual parent
     elif wrong == "legacy":
         del f.original["thread_id"]
     with pytest.raises(AuthorityRefusal):

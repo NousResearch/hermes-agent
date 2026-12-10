@@ -536,6 +536,14 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the terminal cap, because its child's give-up is routed through it; the pending cap counts and deletes it like any row."""
         ...
 
+    def room_child_rows(self, *, session_id: str, admission_id: str) -> tuple[tuple[str, int, str, float | None, float | None], ...]:
+        """Bounded neutral child metadata for just this session and admission, in dispatch order."""
+        ...
+
+    def room_child_started(self, *, delegation_id: str, task_index: int, at: float) -> None:
+        """Mark an enrolled, queued child started; unknown and terminal children do not change."""
+        ...
+
     def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
         """Sorted IDs and terminal flags of this exact session/admission. The optional bounded result
         remains available after ordinary delegation history is pruned, until its parent is removed.

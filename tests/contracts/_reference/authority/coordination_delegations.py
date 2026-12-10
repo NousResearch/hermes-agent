@@ -33,6 +33,7 @@ from persistence.authority.coordination import (
     PendingCompletion,
     RecordedOwner,
 )
+from persistence.authority.room_child_activity import MAX_ROOM_CHILDREN, finish_rows, indexes, terminal_status
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
 from ..workers.delegations import _dispatch_row
@@ -111,7 +112,9 @@ class DelegationLedger:
                 raise AuthorityRefusal("stale_generation")
             if sum(ref["parent"] == admission_id for ref in receipts.values()) >= 128:
                 raise AuthorityRefusal("queue_full", field="delegation_ids")
-            receipts[delegation_id] = {"parent": admission_id, "result": None}
+            count = sum(len(r.get('children',{})) for r in receipts.values() if r['parent'] == admission_id)
+            receipts[delegation_id] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
+                                       "children": {i: ["queued",None,None] for i in indexes(stored_task)[:max(0,MAX_ROOM_CHILDREN-count)]}}
         self._ledger()[str(delegation_id)] = row
 
     def _units_owed_a_resume(self) -> set[str]:
@@ -136,6 +139,25 @@ class DelegationLedger:
             for row in pending[:len(pending) - DELEGATION_MAX_DURABLE_PENDING]:
                 del ledger[row["delegation_id"]]
 
+    def room_child_rows(self, *, session_id, admission_id):
+        from .admissions import InMemoryAdmissionRepository
+        parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
+        if not parent or parent.target_session_id != session_id:
+            return ()
+        rows = [(r['dispatched'],unit,i,*v) for unit,r in self._table('room_delegation_results').items()
+                if r['parent']==admission_id for i,v in r['children'].items()]
+        return tuple(row[1:] for row in sorted(rows)[:MAX_ROOM_CHILDREN])
+
+    def room_child_started(self, *, delegation_id, task_index, at):
+        child = self._table('room_delegation_results').get(delegation_id,{}).get('children',{}).get(task_index)
+        if child and child[0]=='queued':
+            child[:2] = ['running',at]
+
+    def _room_child_finished(self, did, idx, state, at):
+        child = self._table('room_delegation_results').get(did,{}).get('children',{}).get(idx)
+        if child and child[0] in ('queued','running'):
+            child[0],child[2]=state,at
+
     def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
         from .admissions import InMemoryAdmissionRepository
         parent = InMemoryAdmissionRepository(self._backend).get(admission_id=admission_id)
@@ -153,6 +175,8 @@ class DelegationLedger:
         if ref is not None:
             if room_result is None:
                 raise AuthorityRefusal("invalid_params", field="room_result")
+            for idx,public in finish_rows(ref['children'],stored_result,state):
+                self._room_child_finished(delegation_id,idx,public,completed_at)
             if ref["result"] is None:
                 ref["result"] = room_result
             delivery = "delivered"
@@ -167,6 +191,7 @@ class DelegationLedger:
             return
         partial = row["result"] or {}
         index = stored_entry.get("task_index") if isinstance(stored_entry, dict) else None
+        self._room_child_finished(delegation_id,index,terminal_status(stored_entry.get("status")),time.time())
         results = [r for r in partial.get("results") or [] if r.get("task_index") != index]
         results.append(stored_entry)
         row.update(result={"results": results, "partial": True}, updated_at=time.time())
@@ -187,6 +212,8 @@ class DelegationLedger:
             ref = self._table("room_delegation_results").get(recovery.delegation_id)
             if ref is not None and ref["result"] is None:
                 ref["result"] = recovery.room_result
+                for idx,public in finish_rows(ref['children'],result,'unknown'):
+                    self._room_child_finished(recovery.delegation_id,idx,public,recovery.completed_at)
             written += 1
         return written
 

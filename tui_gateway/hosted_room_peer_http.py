@@ -649,6 +649,26 @@ class PeerRunsHTTPClient:
             "approval": status.get("approval"),
             **{key: status[key] for key in ("tool", "progress_at", "room_followup") if key in status}}
 
+    def room_children(self, *, task_id, execution_generation, thread_id, grant):
+        # No generic status fallback: older lenders do not implement this narrow route.
+        if type(execution_generation) is not int or execution_generation < 1 or not self._room_scope:
+            return None
+        record = self._receipt(task_id, execution_generation)
+        if not record or any(record.get(k) != v for k,v in self._room_scope.items()):
+            return None
+        try:
+            response = self._request(_run_path(record, "room-children"), room_grant=self._require_room_grant(grant),
+                                     headers={"X-Hermes-Room-Thread": thread_id, "X-Hermes-Room-Task": task_id,
+                                              "X-Hermes-Room-Generation": str(execution_generation)})
+        except PeerRunsHTTPError as exc:
+            if exc.status_code in (403,404,405):
+                return None
+            raise
+        from gateway.room_delegations import checked_children
+        if response.get("run_id") != record["run_id"]:
+            return None
+        return checked_children(response.get("children"))
+
     def room_followup_status(self, *, task_id: str, execution_generation: int,
                              delegation_ids: list[str], grant: str) -> bool | None:
         record = self._receipt(task_id, execution_generation)

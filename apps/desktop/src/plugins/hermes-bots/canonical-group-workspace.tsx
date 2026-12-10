@@ -4,7 +4,8 @@ import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
-import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
+import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupCapabilities } from './canonical-group-capabilities'
+import { MemberDelegations } from './canonical-group-delegations'
 import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
@@ -65,6 +66,10 @@ export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page
 
   return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
 }
+
+const parallelPrefix = /^\s*\/parallel(?=\s|$)/
+const parallelProblem = (text: string, supported: boolean) =>
+  parallelPrefix.test(text) && (!supported || !text.replace(parallelPrefix, '').trim())
 
 const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
   gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
@@ -225,7 +230,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
   const labels = useCanonicalGroupLabels()
-  const methods = useGroupMethods(binding, visible)
+  const capabilities = useGroupCapabilities(binding, visible)
+  const methods = capabilities?.methods
   const [state, setState] = useState<RoomState | null>(null)
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
@@ -604,6 +610,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     setPending(exact)
     setDraft(words.text)
     setAttachments(words.attachments)
+    // A different window can win the journal slot with a parallel intent. Never post it to an
+    // owner that hasn't advertised the mode. Keep the original event ID for a later exact retry.
+    if (parallelProblem(words.text, !!capabilities?.parallel)) {return}
     // Save before waiting; Stop can still hold this intent back.
     await peerRenewalBeforeSend(exact.binding, state, methods)
 
@@ -644,6 +653,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const send = () => {
     // A Stop still fencing behind the last Send would cancel this one too: it waits until Stop is done.
     if (!restored || busyRef.current || stopPending.current || uploading || !state?.driver_status || (!pending && !draft.trim() && !attachments.length)) {return}
+    if (parallelProblem(String(pending?.params.payload.text ?? draft), !!capabilities?.parallel)) {return}
     stopIntent.current = null
     setSendHint('')
     setNotice('')
@@ -789,7 +799,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     if (!composerLocked && offersGroupMethod(methods, 'groups.attachment.upload')) {uploader.current?.upload(files)}
   }
 
-  const canSend = canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
+  const parallelDraft = parallelPrefix.test(draft)
+  const canSend = !parallelProblem(String(pending?.params.payload.text ?? draft), !!capabilities?.parallel) && canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
   const roomWorking = working || !!sending.current || stopping
 
   const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
@@ -831,6 +842,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
             pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
           <CanonicalGroupTyping labels={labels} members={members} statuses={statuses} />
+          {driver?.delegation_activity?.length ? members.map(member => <MemberDelegations key={member.member_id} labels={labels}
+            memberId={member.member_id} name={canonicalMemberName(member)} rows={driver.delegation_activity} />) : null}
+          {driver?.delegation_activity_truncated && <p className="mx-3 text-xs text-(--ui-text-secondary)">{labels.partialDelegationList}</p>}
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)
             const name = member ? canonicalMemberName(member) : action.member_id
@@ -853,8 +867,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
       <div className="px-4">
       <RoomComposer
-        above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
-          onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
+        above={(reply || capabilities?.parallel || parallelDraft) && <>
+          {reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
+            onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
+          {capabilities?.parallel && <Button aria-pressed={parallelDraft} disabled={composerLocked} onClick={() => {
+            setDraft(current => parallelPrefix.test(current) ? current.replace(/^(\s*)\/parallel ?/, '$1') : `/parallel ${current}`)
+            focusComposerEnd(composerInput)
+          }} size="xs" title={labels.independentHelp} type="button" variant={parallelDraft ? 'secondary' : 'ghost'}>{labels.independentAssignments}</Button>}
+          {parallelDraft && <p className="px-1 text-xs text-(--ui-text-secondary)">{capabilities?.parallel ? labels.independentHelp : labels.independentUnavailable}</p>}
+        </>}
         attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={composerLocked} downloads={offersGroupMethod(methods, 'groups.attachment.download')} onChange={setAttachments} onUploadingChange={setUploading} ref={uploader} uploads={offersGroupMethod(methods, 'groups.attachment.upload')} />}
         canSend={canSend}
         className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"

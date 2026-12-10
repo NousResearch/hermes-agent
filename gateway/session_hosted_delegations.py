@@ -34,8 +34,8 @@ def followup_prompt(store, session_id, owner, task, prompt, reference):
     return prompt + '\n\n' + result
 
 
-def matches_hosted_payload(saved, expected, *, original):
+def matches_hosted_payload(saved, expected):
     # Older accepted tasks have no marker. New ones receive it after public payload validation.
-    if original and saved.get('room_delegation_tracking_v1') is True:
+    if saved.get('room_delegation_tracking_v1') is True:
         expected = {**expected, 'room_delegation_tracking_v1': True}
     return saved == expected

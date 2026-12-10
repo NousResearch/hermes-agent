@@ -250,10 +250,19 @@ class DriverTaskMixin:
             if row["status"] != "queued":
                 raise InvalidTaskTransitionError(f"cannot start task in state '{row['status']}'")
             ordered = tasks_in_order(tables, identity.room_id)
-            if any(task["status"] in _STARTED_STATUSES for task in ordered):
+            batch = task_view(row)["payload"].get("parallel_members")
+            if batch:
+                from session_rules.room_parallel_attempts import check_parallel_start
+                def project(item):
+                    payload = task_view(item)["payload"]
+                    return item["thread_id"], item["source_event_seq"], payload.get("parallel_members"), payload.get("target_member_id"), item["status"]
+                stopped = any(e["kind"] == "room.stop_requested" and e["seq"] > row["source_event_seq"]
+                              for e in tables["hosted_room_events"].get(identity.room_id, {}).values())
+                check_parallel_start(project(row), [project(item) for item in ordered], stopped=stopped)
+            elif any(task["status"] in _STARTED_STATUSES for task in ordered):
                 raise InvalidTaskTransitionError("room recovery must resolve the prior task before starting new work")
             queued = [task for task in ordered if task["status"] == "queued"]
-            if not queued or queued[0]["task_id"] != identity.task_id:
+            if not batch and (not queued or queued[0]["task_id"] != identity.task_id):
                 raise InvalidTaskTransitionError("task is not next in the hosted room event order")
             execution_generation = int(row["execution_generation"]) + 1
             if row["status"] != "queued" or int(row["cancel_generation"]) != expected_cancel_generation:

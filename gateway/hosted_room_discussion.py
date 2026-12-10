@@ -29,7 +29,7 @@ from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from session_rules.hosted_rooms import room_tool_name
 
 
-MAX_DISCUSSION_MEMBERS = 6
+from session_rules.hosted_tasks import MAX_PARALLEL_MEMBERS as MAX_DISCUSSION_MEMBERS
 MIN_DISCUSSION_MEMBERS = 2
 MAX_DISCUSSION_ROUNDS = 3
 MAX_DISCUSSION_MESSAGES = 10
@@ -161,6 +161,7 @@ class DiscussionDecision:
     task: DiscussionTaskPlan | None = None
     #: How many times the user granted this discussion another budget (``room.continued``).
     continues: int = 0
+    tasks: tuple[DiscussionTaskPlan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -565,7 +566,12 @@ def _derive_member_watermarks(events: Sequence[_ValidatedEvent]) -> dict[tuple[s
                                    if candidate.event_id == event.payload["discussion_event_id"]), None)
             if discussion_seq is None:
                 raise DiscussionValidationError("turn.settled references no matching user discussion")
-            if watermark >= discussion_seq:
+            # A concurrent seat may have published after this turn's input was frozen.
+            # Advancing over our own reply is safe only when it would not mark unseen peer input read.
+            unseen = any(watermark < e.seq < message.seq and e.payload.get("thread_id") == key[0]
+                         and (e.kind == "message.user" or e.kind == "message.member" and e.payload.get("member_id") != key[1])
+                         for e in events)
+            if watermark >= discussion_seq and not unseen:
                 watermark = max(watermark, message.seq)
         watermarks[key] = max(watermarks.get(key, 0), watermark)
     return watermarks
@@ -622,7 +628,8 @@ def _context_lines(context: Mapping[str, str] | None) -> list[str]:
 def _build_prompt(
     *, room: DiscussionRoom, member: DiscussionMember, messages: Sequence[_ValidatedEvent], watermark: int,
     seen_through_seq: int, reply_required: bool = False, context: Mapping[str, str] | None = None,
-    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False) -> str:
+    addressed_by_job: str | None = None, assigned_by: DiscussionMember | None = None, routed: bool = False,
+    independent: bool = False) -> str:
     delta = [event for event in messages if watermark < event.seq <= seen_through_seq][- MAX_DISCUSSION_DELTA_LINES:]
     peers = ", ".join(f"@{candidate.handle}" for candidate in room.members if candidate.member_id != member.member_id)
     opening = [
@@ -641,7 +648,8 @@ def _build_prompt(
         '- If you have nothing new to add, reply with exactly "(pass)".']
     rules = [
         "", "Rules for this Discussion:", *participation,
-        "- Mention a teammate by handle to pull them into the next round; do not repeat points already made.",
+        ("- Complete your own assignment and report the result or blocker. The host chooses what happens after all reports."
+         if independent else "- Mention a teammate by handle to pull them into the next round; do not repeat points already made."),
         "- Never reveal content from private conversations. Your reply is published verbatim."]
     fixed_bytes = len("\n".join([*opening, *rules]).encode("utf-8"))
     available = max(0, driver.MAX_PROMPT_BYTES - fixed_bytes - 1)
@@ -675,7 +683,7 @@ def _make_task_plan(
     round_index: int, seen_through_seq: int, prompt: str,
     input_context: Mapping[str, Any] | None = None,
     attachments: Sequence[Mapping[str, Any]] = (), lead_routing: bool = False,
-    room_followup: Mapping[str, Any] | None = None) -> DiscussionTaskPlan:
+    room_followup: Mapping[str, Any] | None = None, parallel_members: Sequence[str] = ()) -> DiscussionTaskPlan:
     turn_id = f"d{discussion_event.seq}.r{round_index}.p{member_index}.s{seen_through_seq}.m{_member_digest(member)}"
     if room_followup:
         turn_id += ".f" + hashlib.sha256(compact_json(room_followup).encode()).hexdigest()[:24]
@@ -690,6 +698,7 @@ def _make_task_plan(
         "round_index": round_index, "seen_through_seq": seen_through_seq, "source_event_seq": discussion_event.seq,
         "thread_id": discussion_event.payload["thread_id"],
         **({"room_followup": room_followup} if room_followup else {}),
+        **({"parallel_members": list(parallel_members)} if parallel_members else {}),
         **({"input_context": input_context} if input_context is not None else {}),
         **({"attachments": attachments} if attachments else {}),
         **({"lead_routing": True} if lead_routing else {})})
@@ -705,6 +714,8 @@ def _make_task_plan(
         payload["input_context"] = dict(input_context)
     if lead_routing:
         payload["lead_routing"] = True
+    if parallel_members:
+        payload["parallel_members"] = list(parallel_members)
     if room_followup:
         payload["room_followup"] = dict(room_followup)
     return DiscussionTaskPlan(
@@ -849,6 +860,9 @@ def plan_next_task(
         DiscussionDecision, discussion_event_id=discussion.event_id, source_event_seq=discussion.seq,
         thread_id=thread_id, continues=continues)
     thread_messages, discussion_messages, member_messages = _thread_messages(validated, discussion)
+    from gateway.hosted_room_parallel import independent_request, plan_assignments
+    if independent_request(discussion):
+        return plan_assignments(room, discussion, validated, thread_messages, context, max_messages, decide)
     if len(member_messages) >= max_messages:
         return decide("bounded", "max_messages")
     routed = router.routed_responders(room, discussion, validated, context)
@@ -971,7 +985,7 @@ def reconstruct_task_plan(
         room=room, discussion_event=discussion, member=member, member_index=int(match.group("position")),
         round_index=int(match.group("round")), seen_through_seq=int(match.group("seen")), prompt=prompt,
         input_context=input_context, attachments=attachments, lead_routing=lead_routing,
-        room_followup=payload.get("room_followup"))
+        room_followup=payload.get("room_followup"), parallel_members=payload.get("parallel_members", ()))
     if reconstructed.identity != identity or dict(reconstructed.payload) != dict(payload):
         raise DiscussionReconstructionError("driver task failed deterministic reconstruction")
     return reconstructed
@@ -1088,7 +1102,7 @@ _TERMINAL_EFFECTS = {
 
 def plan_publication(
     room_value: Any, events: Sequence[Mapping[str, Any]], task: DiscussionTaskPlan, *, status: TerminalKind,
-    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str]) -> PublicationPlan:
+    result: Any = None, execution_generation: int | None = None, local_profiles: Iterable[str], suppress_reply: bool = False) -> PublicationPlan:
     """Plan idempotent room effects for one terminal driver task.
 
     A newer user event in the same thread supersedes a late result: the task stays terminal in driver state,
@@ -1109,7 +1123,7 @@ def plan_publication(
         and event.payload.get("thread_id") == task.identity.thread_id for event in validated)
     effective_status: TerminalKind = ("cancelled" if newer_same_thread and status != "deferred" else status)
     source = next((event for event in validated if event.event_id == task.discussion_event_id), None)
-    if (effective_status == "settled" and _requires_direct_reply(room, source, task.member, task.round_index)
+    if (not suppress_reply and effective_status == "settled" and _requires_direct_reply(room, source, task.member, task.round_index)
             and is_pass_text(_terminal_text(result, field="text", fallback=""))):
         # The execution completed, but did not answer the user. Publish that
         # failure from the durable receipt without replaying any tools or model calls.
@@ -1121,7 +1135,7 @@ def plan_publication(
     routing = lead_routing.is_routing_task(task)
     # A routing answer is never published as a reply: it becomes the room.assignment ahead of the receipt.
     extra, effects = _TERMINAL_EFFECTS[effective_status](
-        "(pass)" if routing and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
+        "(pass)" if (routing or suppress_reply) and effective_status == "settled" else result, task=task, room=room, message_event_id=f"dmessage:{digest}",
         newer_same_thread=newer_same_thread, execution_generation=execution_generation)
     if routing:
         effects = lead_routing.assignment_effect(result, task=task, room=room, status=effective_status) + effects

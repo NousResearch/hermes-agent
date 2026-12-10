@@ -829,6 +829,10 @@ class HostedRoomDriverRepository(Protocol):
         """Settled parents still owed one reply with their source and discussion fences."""
         ...
 
+    def delegation_activity_attempts(self, *, placement: HostedPlacement, room_id: str, member_id: str) -> tuple[Mapping, ...]:
+        """The three newest outstanding obligations followed by this seat's three newest eligible attempts; unique."""
+        ...
+
     def dismiss_followup(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, execution_generation: int) -> None:
         """Forget one exact cohort after its room authority no longer permits a continuation."""
         ...

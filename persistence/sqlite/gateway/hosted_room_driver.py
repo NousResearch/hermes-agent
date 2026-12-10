@@ -211,8 +211,8 @@ def _schema_ready(conn: sqlite3.Connection, path: Path) -> bool:
     if not ("'stopping'" in sql and "'deferred'" in sql):  # task-status CHECK already covers the current states
         return False
     _validate_schema(conn)
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                        "AND name='hosted_room_followups'").fetchone() is not None
+    return conn.execute("SELECT count(*) FROM sqlite_master WHERE name IN "
+                        "('hosted_room_followups','idx_hosted_room_child_activity')").fetchone()[0] == 2
 
 
 def _initialize_store(conn: sqlite3.Connection, path: Path) -> None:
@@ -228,6 +228,10 @@ def _initialize_store(conn: sqlite3.Connection, path: Path) -> None:
         room_id TEXT NOT NULL, task_id TEXT NOT NULL, execution_generation INTEGER NOT NULL, authority_epoch INTEGER NOT NULL,
         PRIMARY KEY(room_id, task_id),
         FOREIGN KEY(room_id, task_id) REFERENCES hosted_room_driver_tasks(room_id, task_id) ON DELETE CASCADE)""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_hosted_room_child_activity ON hosted_room_driver_tasks
+        (room_id, json_extract(payload_json,'$.target_member_id'), started_at DESC, task_id)
+        WHERE execution_generation>0 AND started_at IS NOT NULL AND (status='running' OR json_type(result_json,'$.room_followup')='object'
+        OR json_type(payload_json,'$.room_followup')='object')""")
 
 
 DRIVER_STEP: SchemaStep = (_schema_ready, _initialize_store)
@@ -602,7 +606,23 @@ class SQLiteHostedRoomDriverRepository:
             _require_cancel_generation(row, expected_cancel_generation)
             if row["status"] != "queued":
                 raise InvalidTaskTransitionError(f"cannot start task in state '{row['status']}'")
-            if conn.execute(
+            batch = json.loads(row["payload_json"]).get("parallel_members")
+            if batch:
+                from session_rules.room_parallel_attempts import check_parallel_start
+                rows = conn.execute(f"""SELECT thread_id, source_event_seq, json_extract(payload_json,'$.parallel_members'),
+                    json_extract(payload_json,'$.target_member_id'), status FROM hosted_room_driver_tasks WHERE room_id=?
+                    AND (status IN ('queued','running','indeterminate','stopping') OR
+                         (thread_id=? AND source_event_seq=? AND json_type(payload_json,'$.parallel_members')='array'))
+                    {_TASK_ORDER}""", (identity.room_id, identity.thread_id, row["source_event_seq"]))
+                ordered = [(thread, source, json.loads(group) if group else None, target, status)
+                           for thread, source, group, target, status in rows]
+                stopped = conn.execute("SELECT 1 FROM hosted_room_events WHERE room_id=? AND seq>? "
+                                       "AND kind='room.stop_requested' LIMIT 1",
+                                       (identity.room_id, row["source_event_seq"])).fetchone()
+                check_parallel_start((identity.thread_id, row["source_event_seq"], batch,
+                                      json.loads(row["payload_json"])["target_member_id"], "queued"), ordered,
+                                     stopped=stopped is not None)
+            elif conn.execute(
                 f"""SELECT task_id, status FROM hosted_room_driver_tasks
                    WHERE room_id=? AND status IN ('running', 'indeterminate', 'stopping') {_TASK_ORDER} LIMIT 1""",
                 (identity.room_id,)).fetchone() is not None:
@@ -610,7 +630,7 @@ class SQLiteHostedRoomDriverRepository:
             next_queued = conn.execute(
                 f"SELECT task_id FROM hosted_room_driver_tasks WHERE room_id=? AND status='queued' {_TASK_ORDER} LIMIT 1",
                 (identity.room_id,)).fetchone()
-            if next_queued is None or next_queued["task_id"] != identity.task_id:
+            if not batch and (next_queued is None or next_queued["task_id"] != identity.task_id):
                 raise InvalidTaskTransitionError("task is not next in the hosted room event order")
             execution_generation = int(row["execution_generation"]) + 1
             fenced_update(conn, """UPDATE hosted_room_driver_tasks
@@ -838,6 +858,11 @@ class SQLiteHostedRoomDriverRepository:
             rows = conn.execute("""SELECT t.task_id, t.terminal_at FROM hosted_room_driver_tasks t
                     WHERE t.room_id=? AND t.status IN ('settled', 'failed', 'cancelled')
                       AND NOT EXISTS (SELECT 1 FROM hosted_room_followups f WHERE f.room_id=t.room_id AND f.task_id=t.task_id)
+                      AND NOT (json_type(t.payload_json,'$.parallel_members') IS 'array' AND EXISTS (
+                          SELECT 1 FROM hosted_room_driver_tasks s
+                          WHERE s.room_id=t.room_id AND s.status IN ('queued','running','indeterminate','stopping','deferred')
+                            AND s.thread_id=t.thread_id AND s.source_event_seq=t.source_event_seq
+                            AND json_extract(s.payload_json,'$.parallel_members')=json_extract(t.payload_json,'$.parallel_members')))
                       AND EXISTS (SELECT 1 FROM hosted_room_policy_publications p
                                   WHERE p.room_id=t.room_id AND p.task_id=t.task_id
                                     AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))
@@ -893,6 +918,26 @@ class SQLiteHostedRoomDriverRepository:
                                     "messages": policy["messages"], "continues": policy["continues"],
                                     "discussion_status": latest[1] if latest else None, "cursor": room[0]})
             return tuple(outstanding)
+        with translated():
+            return self._files._hosted_read(placement, read)
+
+    def delegation_activity_attempts(self, *, placement, room_id, member_id):
+        def read(conn):
+            # A long-running child may outlive several later turns. Include outstanding obligations
+            # first, then recent attempts (a running parent may not have produced its receipt yet).
+            outstanding = conn.execute("""SELECT t.* FROM hosted_room_followups f JOIN hosted_room_driver_tasks t
+                USING(room_id,task_id) WHERE f.room_id=? AND json_extract(t.payload_json,'$.target_member_id')=?
+                ORDER BY t.started_at DESC, t.task_id LIMIT 3""", (room_id, member_id))
+            attempts = {r["task_id"]: _task_from_row(r) for r in outstanding}
+            recent = conn.execute(
+                """SELECT * FROM hosted_room_driver_tasks WHERE room_id=? AND json_extract(payload_json,'$.target_member_id')=?
+                   AND execution_generation>0 AND started_at IS NOT NULL AND (status='running' OR json_type(result_json,'$.room_followup')='object'
+                   OR json_type(payload_json,'$.room_followup')='object')
+                   ORDER BY started_at DESC, task_id LIMIT 3""", (room_id, member_id))
+            for row in recent:
+                if row["task_id"] not in attempts:
+                    attempts[row["task_id"]] = _task_from_row(row)
+            return tuple(attempts.values())
         with translated():
             return self._files._hosted_read(placement, read)
 

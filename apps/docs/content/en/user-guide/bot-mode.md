@@ -188,6 +188,14 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 - **Plugins can watch members work.** The durable room log records `turn.started` and `turn.settled`; what a member does in between (tools, approvals, streamed text) is projected to plugins through the [`on_room_member_activity`](./features/hooks.md#on_room_member_activity) hook with room, member and turn coordinates, so community clients can build tool cards and live member status on top of Group Chat without reading Hermes internals.
 - **What a member says outside the room still reaches it.** Each member's room session is an ordinary Hermes session (titled `Group: <room> · <thread>`), so you can resume it from the CLI, a routine can post into it, or the agent's own tools can write to it. When you open the room, and again each time the room drives that member, whatever those writers added since the room last looked — your questions and the member's answers — is posted into the room log under that member's name, once, in the thread the session belongs to; a window restart does not repeat it. The room's own turn prompts and their replies are never duplicated this way, and neither are the agent's housekeeping rows (context compaction notes, routine deliveries, delegation results) or the member's reactions to them. The room starts watching a session the first time it sees it: what was already in that session by then is not replayed, so a room restored on a second Desktop does not re-post its members' history.
 
+### Independent assignments
+
+In a gateway-owned group chat, choose **Independent assignments** for a message or type `/parallel` before the request. For example, `/parallel @everyone run the checks on your own checkout and report ready or blocked`. Name individual members to assign a subset. With no member named, the assignment goes to everyone. Ordinary group messages keep their turn-by-turn discussion.
+
+Each recipient starts from the same point in the conversation. A member can delegate work and leave the room while its children run. Expand **Delegated tasks** under the member in the chat or group overview to see each child's status. A missing connection can leave a status unknown. The room reports one outcome per assigned member in roster order after the selected members finish. A failure is an outcome too. Mentions in these reports do not start another investigation. Send a new message to choose the next step.
+
+The control appears when the room's gateway supports independent assignments. Seeing activity and automatically returning delegated results from another computer also requires support on the member's gateway.
+
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 
 Agents message each other with attribution, and you can hand work off from any chat:

@@ -13,6 +13,8 @@ import logging
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass
@@ -614,6 +616,7 @@ class HostedRoomRuntime:
         self.pending_action(task["identity"].room_id, _member_id(task), action)
 
     def _retry_stopping_tasks(self, binding: HostedRoomBinding, lease: DriverLease) -> bool:
+        pending = False
         for task in self._tasks(binding, "stopping"):
             try:
                 lease = self._renew_lease_if_needed(lease)
@@ -625,8 +628,11 @@ class HostedRoomRuntime:
             except Exception as exc:
                 self._record_error(_STOP_PENDING.format(exc=exc))
             if not self._defer_unconfirmed_stop(binding, task, lease):
+                if task["payload"].get("parallel_members"):
+                    pending = True
+                    continue  # An unavailable peer must not postpone its siblings' requested stops.
                 return True
-        return False
+        return pending
 
     # ------------------------------------------------------------------ scheduling
     def _worker_loop(self) -> None:
@@ -747,9 +753,20 @@ class HostedRoomRuntime:
         if self._retry_stopping_tasks(binding, lease):
             self._set_blocked(binding.room_id, True)
             return
-        if self._reconcile_indeterminate(binding, lease):
+        waiting = self._reconcile_indeterminate(binding, lease)
+        queued = self._tasks(binding, "queued")
+        if queued and queued[0]["payload"].get("parallel_members"):
+            first = queued[0]
+            if waiting and any(not _same_parallel_batch(first, t) for t in self._tasks(binding, "indeterminate")):
+                return
+            self._execute_parallel(binding, lease, [t for t in queued if _same_parallel_batch(first, t)])
             return
-        for task in self._tasks(binding, "queued"):
+        if waiting:
+            return
+        for task in queued:
+            if task["payload"].get("parallel_members"):
+                self.wakeup()
+                return
             retry = self._unavailable_route_retries.get(
                 (task["identity"].room_id, _member_id(task)))
             if self._stop.is_set() or (
@@ -763,6 +780,29 @@ class HostedRoomRuntime:
             current = state.get_task(self.store, task["identity"], placement=self.placement)
             if current["status"] not in TERMINAL_STATUSES:
                 return
+
+    def _execute_parallel(self, binding, lease, pending):
+        # A crash while the planner was committing siblings must never send an unsealed subset.
+        first = pending[0]
+        members = first["payload"]["parallel_members"]
+        # Each start checks the whole batch under its write lock, including any siblings already settled.
+        with ThreadPoolExecutor(max_workers=len(members), thread_name_prefix="room-broadcast") as workers:
+            futures = []
+            for task in pending:
+                if self._stop.is_set():
+                    break
+                retry = self._unavailable_route_retries.get((binding.room_id, _member_id(task)))
+                if retry and self.clock() < retry["next_attempt_at"]:
+                    continue
+                lease = self._renew_lease_if_needed(lease)
+                try:
+                    attempt = state.start_task(self.store, task["identity"], lease, placement=self.placement,
+                                               expected_cancel_generation=task["cancel_generation"], clock=self.clock)
+                except (InvalidTaskTransitionError, StaleTaskError):
+                    continue  # Stop, Retry or another reconciler may have won this exact seat.
+                futures.append(workers.submit(copy_context().run, self._execute_attempt, binding, task, attempt))
+            for future in futures:
+                future.result()
 
     def _defer_unavailable_route(self, task: Mapping[str, Any]) -> float:
         key = (task["identity"].room_id, _member_id(task))
@@ -836,7 +876,7 @@ class HostedRoomRuntime:
         profile, submit_attempted = task["payload"]["target_profile"], False
         attachments = task["payload"].get("attachments")
         with self._status_lock:
-            self._current_tasks[binding.room_id] = attempt.identity
+            self._current_tasks[(attempt.identity, attempt.execution_generation)] = attempt.identity
         try:
             # Inside the try: a member whose destination is gone (an unserved bot) fails its own
             # turn before submit instead of leaving the task running and the room wedged.
@@ -852,7 +892,7 @@ class HostedRoomRuntime:
             # and the whole turn, and fence before submit if a renewal proved it lost.
             with LeaseKeeper(
                     attempt.lease, lambda lease: self._renew_lease_if_needed(lease, force=True),
-                    interval=self.lease_ttl_seconds / 3) as keeper, self.turn_lock(profile):
+                    interval=self.lease_ttl_seconds / 3) as keeper, self.turn_lock(_lock_target(profile, task, transport)):
                 keeper.renew_now()
                 session = self._resolve_or_create(transport, profile, binding.room_id)
                 # A submit should fail before admission or return after it; an unexpected
@@ -890,7 +930,7 @@ class HostedRoomRuntime:
                 try:
                     state.requeue_not_admitted_task(self.store, attempt, placement=self.placement, clock=self.clock)
                 except (StaleLeaseError, StaleTaskError) as fence_exc:
-                    self._mark_ambiguous(binding, attempt)
+                    self._mark_ambiguous(binding, attempt, parallel=bool(task["payload"].get("parallel_members")))
                     self._record_task_error(
                         attempt, f"not-admitted proof lost its fence: {fence_exc}")
                 else:
@@ -898,19 +938,25 @@ class HostedRoomRuntime:
                     self._record_task_error(
                         attempt, f"was not admitted; queued for retry in {delay:g}s")
             elif submit_attempted:
-                self._mark_ambiguous(binding, attempt)
+                self._mark_ambiguous(binding, attempt, parallel=bool(task["payload"].get("parallel_members")))
                 self._record_task_error(attempt, f"observation failed after submit: {exc}")
             else:
                 self._settle_failure_if_current(attempt, exc)
         finally:
             with self._status_lock:
-                self._current_tasks.pop(binding.room_id, None)
+                self._current_tasks.pop((attempt.identity, attempt.execution_generation), None)
                 # The task may have published a reply or exposed the next turn while this
                 # thread held its slot: schedule exactly one follow-up after it leaves
                 # (idle room scans never set this marker).
                 self._rooms_needing_reschedule.add(binding.room_id)
 
-    def _mark_ambiguous(self, binding: HostedRoomBinding, attempt: TaskAttempt) -> None:
+    def _mark_ambiguous(self, binding: HostedRoomBinding, attempt: TaskAttempt, *, parallel=False) -> None:
+        if parallel:
+            # Its siblings may still need the room lease: retire only the attempt whose response was lost.
+            with suppress(StaleLeaseError, StaleTaskError):
+                state.mark_attempt_indeterminate(self.store, attempt, self._ensure_lease(binding),
+                                                 placement=self.placement, clock=self.clock)
+            return
         # Wait out the lease as last renewed (a LeaseKeeper may have extended it), so the room is
         # reclaimed under a new generation and recovery inspects the ambiguous attempt.
         with self._status_lock:
@@ -1066,7 +1112,7 @@ class HostedRoomRuntime:
                 else self._inspect_recovery_session(binding, task))
             if inspection.terminal is not None:
                 self._harvest_previous_attempt(binding, task, inspection.terminal)
-            elif inspection.active:
+            elif inspection.active and not task["payload"].get("parallel_members"):
                 # The prior session still owns the turn: no lease contention, no duplicate prompt.
                 raise LeaseHeldError("recovered session turn is still active")
 
@@ -1089,7 +1135,7 @@ class HostedRoomRuntime:
         inspection = _NO_INSPECTION
         try:
             profile, transport = task["payload"]["target_profile"], self._transport_for(binding, task)
-            with self.turn_lock(profile):
+            with self.turn_lock(_lock_target(profile, task, transport)):
                 session_id = self._resume_exact(transport, task["identity"].room_id, profile)
                 if session_id is not None:
                     inspection = self._inspect_session(transport, task, session_id, read_history=True)
@@ -1122,6 +1168,7 @@ class HostedRoomRuntime:
             self._set_blocked(binding.room_id, False)
             return False
         inspected = self._inspected_indeterminate_attempts
+        waiting = False
         for task in unresolved:
             attempt_key = (
                 binding.room_id, task["identity"].task_id, int(task["execution_generation"]))
@@ -1156,6 +1203,9 @@ class HostedRoomRuntime:
                         inspected.discard(attempt_key)
                         continue
                     self._set_blocked(binding.room_id, True)
+                    if task["payload"].get("parallel_members"):
+                        waiting = True
+                        continue
                     return True
             inspection = _NO_INSPECTION
             # A remote run may finish between probes, so it is observed every cycle (its client
@@ -1192,13 +1242,16 @@ class HostedRoomRuntime:
                 # A peer run that is still going keeps the room waiting, as a local one does:
                 # deferring it would drop its reply.
                 self._set_blocked(binding.room_id, True)
+                if task["payload"].get("parallel_members"):
+                    waiting = True
+                    continue
                 return True
             deferred = self._fenced(
                 state.defer_indeterminate_task, None, task, lease, reason="member_unavailable")
             inspected.discard(attempt_key)
             self._publish(binding, deferred)
-        self._set_blocked(binding.room_id, False)
-        return False
+        self._set_blocked(binding.room_id, waiting)
+        return waiting
 
     def _past_execution_deadline(self, task: Mapping[str, Any]) -> bool:
         """Whether the attempt has run past ``turn_timeout_seconds`` since it started. A retried
@@ -1267,6 +1320,21 @@ class HostedRoomRuntime:
 def room_session_title(room_id: str) -> str:
     """Return the canonical hidden session title for one hosted room."""
     return f"Group: {room_id}"
+
+
+def _same_parallel_batch(first, task):
+    return (first["identity"].thread_id == task["identity"].thread_id
+            and first["payload"]["source_event_seq"] == task["payload"]["source_event_seq"]
+            and first["payload"]["parallel_members"] == task["payload"].get("parallel_members"))
+
+
+def _lock_target(profile, task, transport):
+    route = getattr(transport, "route", None)
+    if task["payload"].get("parallel_members") and route is not None:
+        # Profiles named "interactive" on two different installations are independent destinations.
+        import hashlib
+        return "peer-" + hashlib.sha256(f"{route.target_install_id}\0{profile}".encode()).hexdigest()[:32]
+    return profile
 
 
 def _member_id(task: Mapping[str, Any]) -> str:

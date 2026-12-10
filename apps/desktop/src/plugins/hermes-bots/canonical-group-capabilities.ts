@@ -68,11 +68,11 @@ const onForeground = (connectionId: string) => (host.state?.connectionId?.get() 
  *  read for the current opening succeeds it lists none, so a failed read never offers a control the
  *  gateway did not confirm, and a reply from before the socket changed never publishes. While the
  *  room is visible and the socket open, a failed read is tried again every two seconds. */
-export function useGroupMethods(route: { connectionId: string; profile: string }, visible = true): GroupMethods {
+export function useGroupCapabilities(route: { connectionId: string; profile: string }, visible = true) {
   const [opening, setOpening] = useState(0)
-  const [answer, setAnswer] = useState<{ opening: number; methods: ReadonlySet<string> | null } | null>(null)
+  const [answer, setAnswer] = useState<{ opening: number; methods: ReadonlySet<string> | null; parallel: boolean; connectionId: string; profile: string } | null>(null)
   const [attempt, setAttempt] = useState(0)
-  const answered = answer?.opening === opening
+  const answered = answer?.opening === opening && answer.connectionId === route.connectionId && answer.profile === route.profile
 
   const { connectionId } = route
 
@@ -83,14 +83,22 @@ export function useGroupMethods(route: { connectionId: string; profile: string }
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     void canonicalGroupRequest<unknown>(route, 'groups.capabilities').then(
-      value => { if (!cancelled) {setAnswer({ opening, methods: groupAdvertisedMethods(value) })} },
+      value => {
+        const features = value && typeof value === 'object' ? (value as Record<string, unknown>).features : undefined
+        if (!cancelled) {setAnswer({ opening, methods: groupAdvertisedMethods(value), connectionId, profile: route.profile,
+          parallel: Array.isArray(features) && features.includes('parallel_member_assignments') })}
+      },
       () => { if (!cancelled) {timer = setTimeout(() => setAttempt(value => value + 1), 2000)} }
     )
 
     return () => { cancelled = true; clearTimeout(timer) }
   }, [route, connectionId, visible, answered, attempt, opening])
 
-  return answered ? answer.methods : undefined
+  return answered ? answer : undefined
+}
+
+export function useGroupMethods(route: { connectionId: string; profile: string }, visible = true): GroupMethods {
+  return useGroupCapabilities(route, visible)?.methods
 }
 
 /** The profiles `groups.create` will seat for THIS caller, as `groups.capabilities`

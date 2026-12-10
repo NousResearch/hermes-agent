@@ -113,6 +113,21 @@ async def _normalize_room_dispatch(
         return body, _room_dispatch_error(exc, _openai_error=_openai_error)
 
 
+def run_children(adapter, run_id, headers):
+    from gateway.platforms.api_server_authority_runs import run_admission
+    from gateway.room_delegations import child_activity
+    owned = run_admission(adapter, run_id)
+    if owned is None:
+        return None
+    authority,row = owned
+    dispatch = row["payload"].get("api_turn_v1",{}).get("settings",{}).get("room_dispatch") or {}
+    thread, task, generation = (headers.get("X-Hermes-Room-" + field) for field in ("Thread","Task","Generation"))
+    if (not thread or not task or not generation or dispatch.get("thread_id") != thread or dispatch.get("task_id") != task
+            or str(dispatch.get("execution_generation")) != generation or row.get("principal_id") != "api"):
+        return None
+    return child_activity(authority.persistence,session_id=row["target_session_id"],admission_id=row["admission_id"])
+
+
 def _parent_run(adapter, run_id):
     """Find the durable API admission of a completed original room turn on this profile."""
     from gateway.platforms.api_server_authority_runs import run_admission
@@ -122,7 +137,7 @@ def _parent_run(adapter, run_id):
     authority, row = owned
     dispatch = row["payload"].get("api_turn_v1", {}).get("settings", {}).get("room_dispatch") or {}
     if row["status"] != "terminal" or row["outcome"] != "completed" or not dispatch.get(
-            "thread_id") or dispatch.get("room_followup"):
+            "thread_id"):
         return None
     return authority.persistence, row, dispatch
 

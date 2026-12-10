@@ -163,6 +163,21 @@ class HostedRoomAuthorityRPC:
             callback(receipt)
         return receipt
 
+    async def _room_children(self, params):
+        from gateway.room_delegations import child_activity
+        generation = params.get('execution_generation')
+        if type(generation) is not int or generation < 1:
+            raise AuthorityRefusal('invalid_params')
+        from persistence.gateway.hosted_rooms import HostedTaskIdentity
+        task = HostedTaskIdentity(self.room_id, params.get('task_id'), params.get('thread_id'), params.get('turn_id'))
+        self.authority.authorize(self.principal, self.ref, 'session:read')
+        request_id = 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+        def read():
+            store = authority_persistence(self.authority)
+            row = store.admissions.find(principal_id=self.principal.subject, session_id=self.ref.session_id, request_id=request_id)
+            return None if row is None else child_activity(store, session_id=self.ref.session_id, admission_id=row.admission_id)
+        return await asyncio.to_thread(read)
+
     async def _room_followup_status(self, params):
         from gateway.room_delegations import describe
         from gateway.session_hosted_delegations import origin_admission
@@ -192,7 +207,7 @@ class HostedRoomAuthorityRPC:
             followup_prompt, authority_persistence(self.authority), self.ref.session_id, self.principal.subject,
             task, params['prompt'], reference)) if reference is not None else params['prompt']
         previous = next((row for row, identity, gen in rows if task == identity and gen == generation), None)
-        tracking = self.track_room_delegations and reference is None
+        tracking = self.track_room_delegations
         if previous is not None:
             tracking = previous['payload'].get('room_delegation_tracking_v1') is True
         with capture_lease():
@@ -359,6 +374,9 @@ class HostedRoomAuthorityRPC:
         return self._call('submit', profile=profile, session_id=session_id, source=source,
                           prompt=prompt, task=task, execution_generation=execution_generation, on_terminal=on_terminal,
                           attachments=attachments, **({'room_followup': room_followup} if room_followup is not None else {}))
+
+    def room_children(self, *, task_id, execution_generation, thread_id, turn_id):
+        return self._call('room_children', task_id=task_id, execution_generation=execution_generation, thread_id=thread_id, turn_id=turn_id)
 
     def room_followup_status(self, *, task_id, execution_generation, delegation_ids):
         return self._call('room_followup_status', task_id=task_id, execution_generation=execution_generation,

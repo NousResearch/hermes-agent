@@ -37,7 +37,7 @@ async def admission_scope(session_id, row, *, profile_id=None):
     tracked = payload.get('room_delegation_tracking_v1') is True
     if not tracked and row.get('principal_id') == 'api':
         dispatch = (payload.get('api_turn_v1') or {}).get('settings', {}).get('room_dispatch') or {}
-        tracked = bool(dispatch.get('thread_id')) and not dispatch.get('room_followup')
+        tracked = bool(dispatch.get('thread_id'))
     # Ordinary admissions do not touch config. Turning off new tracking cannot strand
     # an existing child: its terminal path uses the marker saved at dispatch.
     origin = None
@@ -114,3 +114,35 @@ def completion_context(store, *, session_id, admission_id, delegation_ids):
             line = encode(_bounded(text, max(3, available // 6)))
         lines.append(line)
     return header + '\n'.join(lines)
+
+
+def child_activity(store, *, session_id, admission_id):
+    """No model-controlled text or account/session identifiers leave the member."""
+    import hashlib
+    rows = store.coordination.room_child_rows(session_id=session_id, admission_id=admission_id)
+    return [{'id': 'child-' + hashlib.sha256(f'{unit}\0{idx}'.encode()).hexdigest()[:24],
+             'status': state, **({'started_at': start} if start is not None else {}),
+             **({'completed_at': end} if end is not None else {})} for unit,idx,state,start,end in rows]
+
+
+def checked_children(value):
+    """Accept only the fixed public projection. An incompatible peer returns unavailable."""
+    import math
+    import re
+    from persistence.authority.room_child_activity import MAX_ROOM_CHILDREN, PUBLIC_STATES
+    if not isinstance(value, list) or len(value)>MAX_ROOM_CHILDREN:
+        return None
+    seen, rows = set(), []
+    for row in value:
+        if not isinstance(row,dict) or set(row)-{'id','status','started_at','completed_at'}:
+            return None
+        key,state = row.get('id'),row.get('status')
+        if (not isinstance(key,str) or not re.fullmatch(r'child-[0-9a-f]{24}',key)
+                or key in seen or not isinstance(state,str) or state not in PUBLIC_STATES):
+            return None
+        for attr in ('started_at','completed_at'):
+            if attr in row and (type(row[attr]) not in (int,float) or not 0 <= row[attr] < 2**53 or not math.isfinite(row[attr])):
+                return None
+        seen.add(key)
+        rows.append(dict(row))
+    return rows

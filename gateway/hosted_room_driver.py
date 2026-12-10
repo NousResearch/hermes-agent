@@ -29,7 +29,7 @@ MAX_RETAINED_TERMINAL_TASKS = 2048
 MAX_TASK_PRUNE_BATCH = 1000
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
-_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup"})
+_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup", "parallel_members"})
 
 
 _identifier = partial(identifier, error=DriverValidationError, max_chars=MAX_IDENTIFIER_CHARS)
@@ -94,6 +94,9 @@ def _task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
     source_event_seq = _bounded_int(
         value["source_event_seq"], message="source_event_seq must be a positive integer", low=1)
     normalized = {"target_profile": target_profile, "prompt": prompt, "source_event_seq": source_event_seq}
+    if "parallel_members" in value:
+        from session_rules.hosted_tasks import validate_parallel_members
+        normalized["parallel_members"] = validate_parallel_members(value)
     if "room_followup" in value:
         from session_rules.hosted_tasks import validate_room_followup
         normalized["room_followup"] = validate_room_followup(value["room_followup"])

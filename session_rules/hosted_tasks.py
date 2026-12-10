@@ -24,7 +24,7 @@ MAX_TASK_PRUNE_BATCH = 1000
 
 
 _TASK_PAYLOAD_REQUIRED_FIELDS = frozenset({"target_profile", "prompt", "source_event_seq"})
-_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup"})
+_TASK_PAYLOAD_OPTIONAL_FIELDS = frozenset({"target_member_id", "input_context", "attachments", "lead_routing", "room_followup", "parallel_members"})
 
 
 _identifier = partial(identifier, error=DriverValidationError, max_chars=MAX_IDENTIFIER_CHARS)
@@ -93,6 +93,21 @@ def validate_bound_task_manifest(value: Any) -> list[dict[str, Any]]:
     return [{**item, "event_id": event_id} for item, event_id in zip(manifest, event_ids)]
 
 
+MAX_PARALLEL_MEMBERS = 6
+
+
+def validate_parallel_members(value):
+    members = value["parallel_members"]
+    context = value.get("input_context")
+    if (not isinstance(members, list) or not 1 <= len(members) <= MAX_PARALLEL_MEMBERS
+            or not all(isinstance(m, str) for m in members) or len(set(members)) != len(members)
+            or value.get("target_member_id") not in members or "lead_routing" in value or "room_followup" in value
+            or not isinstance(context, dict) or not isinstance(context.get("event_seqs"), list)
+            or context["event_seqs"][-1:] != [value["source_event_seq"]]):
+        raise DriverValidationError("parallel members must be unique and include the assigned member at the source boundary")
+    return [_identifier(m, label="parallel member") for m in members]
+
+
 def normalize_task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
     if not isinstance(value, dict):
         raise DriverValidationError("payload must be an object")
@@ -107,6 +122,8 @@ def normalize_task_payload(value: Any) -> tuple[dict[str, Any], str, str]:
     source_event_seq = _bounded_int(
         value["source_event_seq"], message="source_event_seq must be a positive integer", low=1)
     normalized = {"target_profile": target_profile, "prompt": prompt, "source_event_seq": source_event_seq}
+    if "parallel_members" in value:
+        normalized["parallel_members"] = validate_parallel_members(value)
     if "room_followup" in value:
         normalized["room_followup"] = validate_room_followup(value["room_followup"])
     if "input_context" in value:

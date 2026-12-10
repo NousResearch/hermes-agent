@@ -27,6 +27,8 @@ class HostedRoomPeerClient(Protocol):
     def prepare(self, *, room_id: str, profile: str, source: str, grant: str, create: bool,
                 expected_session_id: str | None = None) -> Mapping[str, Any] | None: ...
     def dispatch(self, *, dispatch: Mapping[str, Any], grant: str) -> Mapping[str, Any]: ...
+    def room_children(self, *, task_id: str, execution_generation: int, thread_id: str,
+                      grant: str) -> list[dict] | None: ...
     def room_followup_status(self, *, task_id: str, execution_generation: int,
                              delegation_ids: list[str], grant: str) -> bool | None: ...
     def history(self, *, room_id: str, profile: str, session_id: str, grant: str,
@@ -101,6 +103,7 @@ class FailoverHostedRoomPeerClient:
 
     prepare, dispatch, history, status, stop = map(_delegate, ("prepare", "dispatch", "history", "status", "stop"))
     room_followup_status = _delegate("room_followup_status")
+    room_children = _delegate("room_children")
     del _delegate
 
     def bind_room_scope(self, **kwargs):
@@ -249,6 +252,14 @@ class PeerHostedRoomTransport(InternalSessionRPC):
         if result.get("status") in {"settled", "failed", "cancelled"}:
             on_terminal(result)
         return result
+
+    def room_children(self, *, task_id, execution_generation, thread_id, turn_id):
+        # The home producer is constructed for this exact admitted task. RoomLink's
+        # durable scoped receipt plus run grant binds the peer to the same attempt.
+        if self.task_id is not None and (self.task_id,self.execution_generation) != (task_id,execution_generation):
+            return None
+        return self.client.room_children(task_id=task_id, execution_generation=execution_generation,
+                                         thread_id=thread_id, grant=self.route.grant)
 
     def room_followup_status(self, *, task_id: str, execution_generation: int,
                              delegation_ids: list[str]) -> bool | None:

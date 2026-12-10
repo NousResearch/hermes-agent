@@ -192,7 +192,8 @@ def _group(authority, actor, method, params, *, host_scope=False):
         return {'protocol_version': rooms.PROTOCOL_VERSION, 'driver': service is not None,
                 'persistent_process': True, 'authority_gateway_id': gateway_id,
                 'room_link': room_link(authority),
-                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon'],
+                'features': ['room_identity', 'monotonic_log', 'replayable_disband', 'peer_renewal_horizon',
+                             *(['parallel_member_assignments'] if service is not None else [])],
                 'methods': list(GROUP_METHODS), 'max_log_limit': rooms.MAX_LOG_LIMIT,
                 'seatable_profiles': sorted(name for name in homes if name not in refused)}
 

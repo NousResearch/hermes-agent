@@ -131,6 +131,9 @@ def _exhausted_warning(delegation_id: str) -> None:
                                delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
 
 
+from . import room_child_activity
+
+
 class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs):
     """Compression lock, turn lease, hygiene streak, handoffs and the two ledgers of the bound profile's
     ``state.db``, the delegation ledger with its subagent records. The ledger verbs run through the registered writer
@@ -475,6 +478,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                     raise AuthorityRefusal('queue_full', field='delegation_ids')
                 conn.execute("INSERT INTO room_delegation_results(delegation_id,parent_admission_id) VALUES (?,?)",
                              (delegation_id, admission_id))
+                room_child_activity.enroll(conn, admission_id, delegation_id, task, dispatched_at)
             conn.execute("""INSERT OR REPLACE INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
@@ -518,6 +522,14 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
 
     # The finished state, event and result; a ``pending`` completion then waits for delivery, a ``delivered`` one
     # (every child of the unit waits on a promised automatic resume) is recorded but never offered.
+    def room_child_rows(self, *, session_id, admission_id):
+        with translated():
+            return self._ledger_read(lambda conn: room_child_activity.read(conn, session_id, admission_id))
+
+    def room_child_started(self, *, delegation_id, task_index, at):
+        with translated():
+            self._ledger_write(lambda conn: room_child_activity.start(conn, delegation_id, task_index, at))
+
     def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
         field = 'r.result_text' if results else 'NULL'
         def read(conn):
@@ -540,6 +552,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             if room and room_result is None:
                 raise AuthorityRefusal("invalid_params", field="room_result")
             if room:
+                room_child_activity.finish(conn,delegation_id,completed_at,overall=state,result=result)
                 conn.execute("UPDATE room_delegation_results SET result_text=? WHERE delegation_id=? AND result_text IS NULL",
                              (room_result, delegation_id))
             conn.execute("""UPDATE async_delegations SET state=?, completed_at=?, updated_at=?,
@@ -560,6 +573,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                                (delegation_id,)).fetchone()
             if row is None:
                 return
+            room_child_activity.finish(conn,delegation_id,time.time(),entry=entry)
             partial = json.loads(row[0] or "{}") or {}
             results = [r for r in partial.get("results") or [] if r.get("task_index") != entry.get("task_index")]
             results.append(dict(entry))
@@ -586,6 +600,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                      'delivered' if recovery.room_result is not None else recovery.delivery, recovery.delegation_id, recovery.expected_state,
                      recovery.expected_updated_at))
                 recovered += cursor.rowcount
+                if cursor.rowcount:
+                    room_child_activity.finish(conn,recovery.delegation_id,recovery.completed_at,overall="unknown",result=recovery.result)
                 if cursor.rowcount and recovery.room_result is not None:
                     conn.execute("UPDATE room_delegation_results SET result_text=? WHERE delegation_id=? AND result_text IS NULL",
                                  (recovery.room_result, recovery.delegation_id))

@@ -84,15 +84,23 @@ def test_real_child_remains_with_exact_admission_and_does_not_wake_room_session(
 
 
 @pytest.mark.asyncio
-async def test_ordinary_or_followup_admission_has_no_room_delegation_owner(monkeypatch):
+async def test_ordinary_or_unnegotiated_admission_has_no_room_delegation_owner(monkeypatch):
     monkeypatch.setattr(room_delegations, '_tracking_enabled', lambda _: pytest.fail('ordinary config read'))
     for principal, payload in [
         ('user', {'text':'original ordinary text'}),
         ('api', {'api_turn_v1':{'settings':{'room_dispatch':{'room_id':'older-peer'}}}}),
-        ('api', {'api_turn_v1':{'settings':{'room_dispatch':{'thread_id':'thread','room_followup':{'task_id':'previous'}}}}}),
     ]:
         async with room_delegations.admission_scope('sid', {'principal_id':principal,'payload':payload}):
             assert room_delegations.current_origin() is None
+
+
+@pytest.mark.asyncio
+async def test_verified_reporting_turn_binds_children_to_itself_instead_of_its_ancestor():
+    row = {'principal_id': 'api', 'admission_id': 'report', 'generation': 7, 'payload': {
+        'api_turn_v1': {'settings': {'room_dispatch': {'thread_id': 'thread', 'room_followup': {
+            'task_id': 'original', 'execution_generation': 2, 'delegation_ids': ['old-child']}}}}}}
+    async with room_delegations.admission_scope('sid', row):
+        assert room_delegations.current_origin() == ('sid', 'report', 7)
 
 
 def test_dead_owner_settles_unknown_once_without_replaying_a_generic_notice(monkeypatch):

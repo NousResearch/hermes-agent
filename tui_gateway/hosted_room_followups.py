@@ -24,16 +24,21 @@ def prepare_followups(service, binding):
             continue
         # A bounded discussion awaits the user's Continue. An ordinary settlement frees this
         # member even when the thread has already been removed from the active checkpoint.
-        if obligation["discussion_status"] != "settled":
+        from tui_gateway.hosted_room_parallel_results import parallel_depth
+        depth = parallel_depth(service,task)
+        if obligation["discussion_status"] != "settled" and not (depth and obligation["discussion_status"] is None):
             continue
         source = obligation["source"]
         plan = discussion.followup_plan(room, source, task, local_profiles=service.room_profiles(room))
         if plan is None:
             dismiss()
             continue
-        if obligation["messages"] >= service.discussion_limits.max_messages * (1 + obligation["continues"]):
+        reached = ("max_rounds" if depth >= service.discussion_limits.max_rounds * (1 + obligation["continues"])
+                   else "max_messages" if obligation["messages"] >= service.discussion_limits.max_messages * (1 + obligation["continues"])
+                   else None)
+        if reached:
             service._append_room_status(room, discussion.DiscussionDecision(
-                "bounded", "max_messages", plan.discussion_event_id, source["seq"],
+                "bounded", reached, plan.discussion_event_id, source["seq"],
                 plan.identity.thread_id, continues=obligation["continues"]), expected_latest_seq=obligation["cursor"])
             continue
         ref = plan.payload["room_followup"]

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import time
 from typing import Any
+from typing import Iterable
 from typing import Optional
 from pathlib import Path
 
@@ -48,6 +49,11 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         "default_workdir": None,
         # Project scope: new tasks inherit it (deterministic worktree + branch).
         "project_id": None,
+        # Landing: when set, completing a worktree card merges its branch into
+        # this trunk and the card becomes ``landed``. Gates run in the worktree
+        # before the merge, on the rebased result.
+        "trunk_branch": None,
+        "land_gates": [],
         "created_at": None,
         "archived": False,
     }
@@ -70,10 +76,12 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
+    trunk_branch: Optional[str] = None, land_gates: Optional[Iterable[str]] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``default_workdir``: ``None`` = unchanged,
-    "" = clear (``project_id`` is not validated here)."""
+    empty = clear (``project_id`` is not validated here). ``trunk_branch``: ``None`` =
+    unchanged, empty = clear. ``land_gates``: ``None`` = unchanged, empty = clear."""
     _kb._assert_not_delegated_child_mutation()
     slug = _kb._slug_or_default(board)
     meta = read_board_metadata(slug)
@@ -89,6 +97,10 @@ def write_board_metadata(
     for key, value in (("default_workdir", default_workdir), ("project_id", project_id)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if trunk_branch is not None:
+        meta["trunk_branch"] = str(trunk_branch).strip() or None
+    if land_gates is not None:
+        meta["land_gates"] = [str(g).strip() for g in land_gates if str(g).strip()]
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)

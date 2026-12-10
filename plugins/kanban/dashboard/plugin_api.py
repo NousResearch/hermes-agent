@@ -313,7 +313,7 @@ def get_board(
             "SELECT l.parent_id AS pid, t.status AS cstatus FROM task_links l JOIN tasks t ON t.id = l.child_id").fetchall():
             p = progress.setdefault(row["pid"], {"done": 0, "total": 0})
             p["total"] += 1
-            p["done"] += row["cstatus"] == "done"
+            p["done"] += row["cstatus"] in ("done", "landed")
         diagnostics_per_task = _compute_task_diagnostics(conn, task_ids=None)
         latest_event_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM task_events").fetchone()["m"]
         columns: dict[str, list[dict]] = {c: [] for c in BOARD_COLUMNS}
@@ -762,7 +762,7 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
         if effective_status == "ready" and not kanban_db._parents_satisfied(conn, task_id):
             return False
         was_running = prev["status"] == "running"
-        reopening_satisfied_parent = prev["status"] in {"done", "archived"} and effective_status not in {"done", "archived"}
+        reopening_satisfied_parent = prev["status"] in {"done", "landed", "archived"} and effective_status not in {"done", "landed", "archived"}
         cur = conn.execute(
             "UPDATE tasks SET status = ?, "
             "  claim_lock = CASE WHEN ? = 'running' THEN claim_lock ELSE NULL END, "

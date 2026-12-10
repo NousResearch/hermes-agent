@@ -119,6 +119,10 @@ class DispatchResult:
     """Memory pressure that restricted this tick: ``"critical"`` (no new
     workers), ``"elevated"`` (at most one), ``None`` (no restriction).
     Reclaim/promotion bookkeeping still ran; deferred tasks stay queued."""
+    awaiting_landing: list[str] = field(default_factory=list)
+    """Task ids completed but not merged into the board trunk. The tick
+    spawned nothing: the next card must not fork from a base that lacks
+    already-finished work. Resolve with ``hermes kanban land <id>``."""
 
 
 def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
@@ -140,6 +144,8 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts[reason] = counts.get(reason, 0) + 1
         if res.rate_limited:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
+        if res.awaiting_landing:
+            counts["awaiting_landing"] = counts.get("awaiting_landing", 0) + len(res.awaiting_landing)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
         if res.memory_pressure:
@@ -2177,6 +2183,23 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
+    # Landing gate: `done` is a claim about a worktree, `landed` a claim about
+    # the trunk. A card that finished but never reached the trunk would make
+    # the next worker fork from a base missing finished work, so land first
+    # and spawn nothing while anything is still unmerged.
+    try:
+        from hermes_cli.kanban_land import land_pending, pending_task_ids
+
+        if dry_run:
+            result.awaiting_landing = pending_task_ids(conn, board=board)
+        else:
+            result.awaiting_landing = [
+                task_id for task_id, ok, _detail in land_pending(conn, board=board) if not ok
+            ]
+    except Exception:  # a landing bug must not stop reclaim/spawn bookkeeping forever
+        _kb._log.warning("landing pass failed on board %s", board, exc_info=True)
+    if result.awaiting_landing:
+        return result
     may_spawn, spawn_budget = _tick_spawn_budget(
         conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
     )

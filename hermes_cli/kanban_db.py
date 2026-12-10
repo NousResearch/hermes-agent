@@ -1276,7 +1276,7 @@ def create_task(
                 if task_status == "todo":
                     # Parked behind an open parent: record why, exactly as
                     # link_tasks does, so the board never shows an unexplained todo.
-                    gating = [p for p in parents if _task_status(conn, p) not in ("done", "archived")]
+                    gating = [p for p in parents if _task_status(conn, p) not in ("done", "landed", "archived")]
                     if gating:
                         _append_event(
                             conn,
@@ -1531,7 +1531,7 @@ def link_tasks(
         _link(conn, parent_id, child_id)
         # If child was ready but parent is not yet terminal, demote child to todo
         # (archived counts as terminal, matching _parents_satisfied/recompute_ready).
-        if _task_status(conn, parent_id) not in ("done", "archived"):
+        if _task_status(conn, parent_id) not in ("done", "landed", "archived"):
             cur = conn.execute(
                 "UPDATE tasks SET status = 'todo' WHERE id = ? AND status = 'ready'",
                 (child_id,),
@@ -2031,7 +2031,7 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
                 "JOIN task_links l ON l.parent_id = t.id "
                 "WHERE l.child_id = ?", (task_id,),
             ).fetchall()
-            if all(p["status"] in ("done", "archived") for p in parents):
+            if all(p["status"] in ("done", "landed", "archived") for p in parents):
                 resume_status = _resume_status_from_events(conn, task_id)
                 if cur_status == "blocked":
                     # At the breaker limit, no auto-recovery (else block ->
@@ -2070,7 +2070,7 @@ def _parents_satisfied(conn: sqlite3.Connection, task_id: str) -> bool:
         "SELECT 1 FROM task_links l "
         "JOIN tasks p ON p.id = l.parent_id "
         "WHERE l.child_id = ? "
-        "AND p.status NOT IN ('done', 'archived') LIMIT 1", (task_id,),
+        "AND p.status NOT IN ('done', 'landed', 'archived') LIMIT 1", (task_id,),
     ).fetchone() is None
 
 
@@ -2082,7 +2082,7 @@ def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[st
     rows = conn.execute(
         "SELECT p.id, p.status FROM task_links l "
         "JOIN tasks p ON p.id = l.parent_id "
-        "WHERE l.child_id = ? AND p.status NOT IN ('done', 'archived') "
+        "WHERE l.child_id = ? AND p.status NOT IN ('done', 'landed', 'archived') "
         "ORDER BY p.id", (task_id,),
     ).fetchall()
     return [(row["id"], row["status"]) for row in rows]
@@ -2703,6 +2703,16 @@ def complete_task(
     _flag_phantom_prose_refs(conn, task_id, run_id, summary, result, verified_cards)
     # Success wipes the breaker counter (history stays on the event log).
     _clear_failure_counter(conn, task_id)
+    # Integration: on a board with a trunk, completion lands the branch before
+    # the card is settled. A failed landing leaves it ``done`` (complete,
+    # unmerged) with a ``land_failed`` event; the dispatcher then holds new
+    # spawns, because the next card must not fork from a stale base.
+    try:
+        from hermes_cli.kanban_land import land_if_configured
+
+        land_if_configured(conn, task_id)
+    except Exception:  # landing must never fail a completion that already committed
+        _log.warning("landing after completion failed for %s", task_id, exc_info=True)
     recompute_ready(conn)  # separate txn so children see ``done``
     _cleanup_workspace(conn, task_id)
     _done_task = get_task(conn, task_id)
@@ -3025,7 +3035,7 @@ def edit_task(
     ]
     with write_txn(conn):
         status = _task_status(conn, task_id)
-        if status is None or (result is not None and status != "done"):
+        if status is None or (result is not None and status not in ("done", "landed")):
             return False
         assignments = []
         params = []
@@ -3467,7 +3477,7 @@ def promote_task(
         "JOIN task_links l ON l.parent_id = t.id "
         "WHERE l.child_id = ?", (task_id,),
     ).fetchall()
-    unsatisfied = [p["id"] for p in parents if p["status"] not in ("done", "archived")]
+    unsatisfied = [p["id"] for p in parents if p["status"] not in ("done", "landed", "archived")]
     if unsatisfied:
         return False, (
             f"unsatisfied parent dependencies: {', '.join(unsatisfied)} "
@@ -3643,7 +3653,7 @@ def invalidate_descendants_for_parent_reopen(
         ).fetchall()
         for row in rows:
             previous_status = row["status"]
-            if previous_status not in {"ready", "review", "running", "done"}:
+            if previous_status not in {"ready", "review", "running", "done", "landed"}:
                 continue
             resume_status = "ready"
             run_id = None
@@ -3958,7 +3968,7 @@ def gc_events(conn: sqlite3.Connection, *, older_than_seconds: int = 30 * 24 * 3
     with write_txn(conn):
         cur = conn.execute(
             "DELETE FROM task_events WHERE created_at < ? AND kind != 'decomposed' AND task_id IN "
-            "(SELECT id FROM tasks WHERE status IN ('done', 'archived'))", (cutoff,),
+            "(SELECT id FROM tasks WHERE status IN ('done', 'landed', 'archived'))", (cutoff,),
         )
     return int(cur.rowcount or 0)
 

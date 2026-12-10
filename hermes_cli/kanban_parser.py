@@ -122,6 +122,14 @@ _BOARD_SPECS = [
         _SLUG,
         _arg("path", nargs="?", help="Absolute path to use as default workdir. Omit to clear."),
     ], help="Set the default workspace path for tasks on a board"),
+    _cmd("set-trunk", [
+        _SLUG,
+        _arg("branch", nargs="?", help="Branch completed cards merge into. Omit to clear."),
+    ], help="Set the trunk branch that completed cards land on"),
+    _cmd("set-land-gates", [
+        _SLUG,
+        _arg("commands", nargs="*", help="Shell commands that must pass in the card worktree before landing"),
+    ], help="Set the gate commands a card must pass before it can land"),
     _cmd("export", [
         _arg("slug", nargs="?", help="Board to export (default: the current board)"),
         _arg("-o", "--output", help="Archive path (default: ./<slug>.tar.gz)"),
@@ -303,7 +311,11 @@ _SPECS = [
         _arg("--force", action="store_true",
              help="Override the live-claim guard: complete a running, claimed task "
                   "even without owning its run (closes the worker's run)."),
-    ], help="Mark one or more tasks done"),
+    ], help="Mark one or more tasks done (on a board with a trunk, the branch is landed first)"),
+    _cmd("land", [
+        _TASK_ID,
+        _json_flag(),
+    ], help="Merge a completed task's branch into the board's trunk (done -> landed)"),
     _cmd("edit", [
         _TASK_ID,
         _arg("--title", help="Replace the task title"),

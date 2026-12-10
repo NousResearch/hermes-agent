@@ -108,3 +108,28 @@ def test_other_reload_forms_still_run_in_the_slash_worker(reload_env, command):
     assert reload_env.worker.commands == [command]
     assert response["result"]["output"] == "worker output"
     assert reload_env.events == []
+
+
+def test_compute_host_reload_mcp_uses_unique_request_ids_and_persists_always(monkeypatch, reload_env):
+    import cli
+
+    seen_request_ids, saved = [], []
+
+    class _Supervisor:
+        def reload_mcp(self, sid, *, request_id):
+            seen_request_ids.append((sid, request_id))
+            return {"ok": True}
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_k: True)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: _Supervisor())
+    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+    monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or True)
+
+    r1 = _slash(reload_env.sid, "/reload mcp now")
+    r2 = _slash(reload_env.sid, "/reload mcp always")
+
+    assert "error" not in r1 and "error" not in r2
+    assert len(seen_request_ids) == 2
+    assert seen_request_ids[0][1] != seen_request_ids[1][1]
+    assert saved == [("approvals.mcp_reload_confirm", False)]
+    assert reload_env.worker.commands == []

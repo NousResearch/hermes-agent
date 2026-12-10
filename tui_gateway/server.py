@@ -1903,14 +1903,20 @@ def _compute_mcp_rev() -> str:
     return ""
 
 
+def _persist_mcp_reload_always(params: dict) -> None:
+    """Persist ``approvals.mcp_reload_confirm=False`` when ``reload.mcp`` ran with ``always=True``."""
+    if not bool(params.get("always", False)):
+        return
+    try:
+        from cli import save_config_value
+        save_config_value("approvals.mcp_reload_confirm", False)
+    except Exception as _exc:
+        logger.warning("Failed to persist mcp_reload_confirm=false: %s", _exc, exc_info=True)
+
+
 def _finish_reload(rid, params: dict, *, coalesced: bool) -> dict:
     """Shared tail for both reload paths: honor ``always`` (persist the confirm opt-out) and return the ok payload."""
-    if bool(params.get("always", False)):
-        try:
-            from cli import save_config_value
-            save_config_value("approvals.mcp_reload_confirm", False)
-        except Exception as _exc:
-            logger.warning("Failed to persist mcp_reload_confirm=false: %s", _exc)
+    _persist_mcp_reload_always(params)
     return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {})})
 
 

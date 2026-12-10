@@ -20,8 +20,15 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { cn } from '@/lib/utils'
 
 import { $layoutEditMode } from '../../edit-mode'
-import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
+import {
+  hiddenPaneProps,
+  PaneGroupContext,
+  PaneLifecycleContext,
+  PaneVisibleContext,
+  usePaneVisible
+} from '../../pane-visibility'
 import { $collapsedTreeSides, $treePaneEpochs, paneRootSide } from '../store'
+import { $routeCollapsedPanes } from '../store-route-collapse'
 
 import { paneChrome } from './track-model'
 
@@ -32,6 +39,10 @@ interface Placement {
   visible: boolean
   overlay?: boolean
   onMouseLeave?: MouseEventHandler<HTMLDivElement>
+  /** The slot fills a window-top zone at the window's inline start/end edge, so
+   *  the host takes that panel's outer corner (redesigned shell). */
+  windowStart?: boolean
+  windowEnd?: boolean
 }
 
 type Placements = ReadonlyMap<string, Placement>
@@ -107,6 +118,7 @@ interface KeepAlivePaneHostProps {
 
 const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epoch }: KeepAlivePaneHostProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const visible = usePaneVisible() && placement.visible
 
   // Retain native guest coordinates while its placement is absent/minimized.
   // CSS follows the slot during resize; recording dimensions never re-renders
@@ -150,6 +162,8 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
       data-pane-host={pane.id}
       data-pane-overlay={placement.overlay || undefined}
       data-tree-group={placement.groupId}
+      data-window-end={placement.windowEnd || undefined}
+      data-window-start={placement.windowStart || undefined}
       data-zone-header={placement.headerVisible || undefined}
       inert={!placement.visible || undefined}
       onMouseLeave={placement.onMouseLeave}
@@ -166,7 +180,7 @@ const KeepAlivePaneHost = memo(function KeepAlivePaneHost({ pane, placement, epo
     >
       <PaneGroupContext value={placement.groupId}>
         <PaneLifecycleContext value={placement.visible ? 'visible' : 'hot-hidden'}>
-          <PaneVisibleContext value={placement.visible}>
+          <PaneVisibleContext value={visible}>
             <ContribBoundary id={pane.id} key={epoch}>
               {pane.render && <ContribRender render={pane.render} />}
             </ContribBoundary>
@@ -190,19 +204,37 @@ export function KeepAlivePaneSlot({
   headerVisible,
   visible,
   overlay,
-  onMouseLeave
+  onMouseLeave,
+  windowStart,
+  windowEnd
 }: KeepAlivePaneSlotProps) {
   const place = useContext(PlacementContext)
   const sides = useStore($collapsedTreeSides)
   const editing = useStore($layoutEditMode)
+  const routeCollapsed = useStore($routeCollapsedPanes)
   const side = paneRootSide(paneId)
-  const shown = visible && (overlay || editing || side === null || !sides.has(side))
+
+  // A route-collapsed zone is display:none while its slot stays mounted, so its anchor is gone: the
+  // live body must hide here, or it falls back to the window's corner over the page.
+  const shown =
+    visible && !routeCollapsed.has(paneId) && (overlay || editing || side === null || !sides.has(side))
+
   const id = useId()
   const anchor = `--pane-${id.replace(/[^a-zA-Z0-9_-]/g, '-')}`
 
   useLayoutEffect(
-    () => place?.(paneId, { anchor, groupId, headerVisible, visible: shown, overlay, onMouseLeave }),
-    [place, paneId, anchor, groupId, headerVisible, shown, overlay, onMouseLeave]
+    () =>
+      place?.(paneId, {
+        anchor,
+        groupId,
+        headerVisible,
+        visible: shown,
+        overlay,
+        onMouseLeave,
+        windowStart,
+        windowEnd
+      }),
+    [place, paneId, anchor, groupId, headerVisible, shown, overlay, onMouseLeave, windowStart, windowEnd]
   )
 
   return (

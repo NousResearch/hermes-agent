@@ -89,7 +89,7 @@ def test_a_browser_with_the_credential_opens_a_gateway_session(webapp_on):
 
 def test_the_launch_link_from_the_control_socket_hands_over_the_credential_once(webapp_on):
     port, report = webapp_on
-    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None}
+    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "bind_host": "127.0.0.1", "reason": None}
     assert (report["launch_ok"], report["launch_page"]) == (True, True)
     # Marked private (printed, never handed to a browser launcher) exactly where the platform cannot
     # check who redeems it.

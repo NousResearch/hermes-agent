@@ -94,11 +94,11 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
             sid = created['result']['session_id']
             await rpc(ws, 'prompt.submit', session_id=sid, input_id='busy-once', text='BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 20)
-            with httpx.Client(base_url=desc['api_origin'], trust_env=False) as client:
-                snap = client.get(f'/api/sessions/{sid}/mutation-snapshot', headers=native_headers(ticket(home, desc))).json()
-                refused = client.delete('/api/sessions/' + sid, headers=native_headers(ticket(home, desc)),
-                                        params=dict(request_id='delete-busy', expected_revision=snap['runtime_revision'],
-                                                    expected_generation=snap['runtime_generation']))
+            async with httpx.AsyncClient(base_url=desc['api_origin'], trust_env=False) as client:
+                snap = (await client.get(f'/api/sessions/{sid}/mutation-snapshot', headers=native_headers(ticket(home, desc)))).json()
+                refused = await client.delete('/api/sessions/' + sid, headers=native_headers(ticket(home, desc)),
+                                              params=dict(request_id='delete-busy', expected_revision=snap['runtime_revision'],
+                                                          expected_generation=snap['runtime_generation']))
             assert refused.status_code == 409 and 'session_busy' in refused.text, refused.text
             peer.release.set()
             with sqlite3.connect(home / 'state.db') as db:

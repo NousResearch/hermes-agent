@@ -33,6 +33,7 @@ from types import SimpleNamespace
 from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
+from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
 
 logger = logging.getLogger(__name__)
 
@@ -416,16 +417,22 @@ def _read_multiplex_flag(default_home: Path) -> bool:
     return explicit_multiplex_flag(default_home) is True
 
 
-def _write_multiplex_flag(default_home: Path, value: bool) -> None:
-    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml through the config API
-    (same read-guard + nested-set + atomic write ``hermes config set`` uses; no raw YAML edits)."""
-    from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
-    cfg_path = default_home / "config.yaml"
+def set_multiplex_flag(cfg_path: Path, value: bool, write: Callable[[Path, dict], None]) -> None:
+    """Set ``gateway.multiplex_profiles`` in *cfg_path* through the config API (same read-guard +
+    nested-set ``hermes config set`` uses; no raw YAML edits), published by *write*. The only writer of
+    the key's bytes: the gateway's write and the backend move's replay of it (on a private copy, with a
+    writer that touches no Hermes home) must stay byte-identical."""
     user_config = require_readable_config_before_write(cfg_path)
     # A stale top-level alias would shadow the nested key the docs describe.
     user_config.pop("multiplex_profiles", None)
     _set_nested(user_config, "gateway.multiplex_profiles", value)
-    _write_user_config(cfg_path, user_config)
+    write(cfg_path, user_config)
+
+
+def _write_multiplex_flag(default_home: Path, value: bool) -> None:
+    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml with the user-config writer
+    (Hermes home skeleton and write metrics included)."""
+    set_multiplex_flag(default_home / "config.yaml", value, _write_user_config)
 
 
 # --------------------------------------------------------------------------- preflight checks

@@ -247,7 +247,7 @@ def evaluate(expression, inputs, needs, *, cancelled=False, failed=False, job_if
     expression = re.sub(r'!(?!=)', ' not ', expression)
     expression = re.sub(r'\btrue\b', 'True', expression)
     expression = re.sub(r'\bfalse\b', 'False', expression)
-    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {
+    return eval('(' + expression.strip() + ')', {'__builtins__': {}}, {  # noqa: S307 -- evaluates the repo's own workflow if: expressions, rewritten to Python, with no builtins
         'always': lambda: True, 'cancelled': lambda: cancelled,
         'success': lambda: not (cancelled or failed), 'failure': lambda: failed,
         'contains': lambda value, needle: needle in value,

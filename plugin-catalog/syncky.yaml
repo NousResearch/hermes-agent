@@ -1,0 +1,20 @@
+name: syncky
+title: Syncky Health
+repo: https://github.com/syncky/syncky-open
+sha: "359613fc9f0f230c27012e541b928a9396f897d9"
+subdir: plugins/syncky
+description: "Two-way Apple Health for your own agent: Hermes reads the Apple Health types you choose on your iPhone and can write entries back for the types you allow for writing, through the Syncky Health iPhone app. Health data is end-to-end encrypted between the iPhone and the local Syncky agent; no account and no public URL. Portable Agent Plugins v1 package with one stdio MCP server (five tools: syncky_status, syncky_inbox, syncky_skill, syncky_send, syncky_ack) and one setup and operating skill. Disclosure — runs the pinned `@syncky/agent@0.3.3` npm package locally through `npx` (Node.js 22.15 or newer; npx can download it from npm on first use) and connects out over HTTPS to Syncky Relay (relay.syncky.app), which queues sealed messages and sees delivery metadata but no health values; keeps keys and received records in ~/.syncky-agent, where the receiver deletes records older than 30 days when it runs; the skill runs `npx @syncky/agent` shell commands. Before pairing, the skill installs the same pinned package with npm under ~/.local/share/syncky-agent; the startup service, scheduled job or background receiver runs that copy. For startup service setup or removal, the skill runs the agent's `service` and `scheduler` commands, which run shell scripts bundled in the pinned package locally. A new installation registers a host service, saves a private launcher and all exported SYNCKY_* settings under ~/.config/syncky-agent/, and can enable user lingering on systemd. Outside WSL, if a startup service cannot be set up or verified, the skill can add a one-minute job to a running Hermes or OpenClaw gateway. A new job stores a private script in that gateway’s folder and a copy of all exported SYNCKY_* settings under ~/.config/syncky-agent/. Before showing you the pairing QR, the skill normally sets up or reuses a startup service. On WSL, or if neither a startup service nor a scheduled job can be set up or verified, it tries to start or reuse a background job. You can ask your agent to turn the service off or to receive only on request. Health data you choose appears in tool results, so the model your Hermes session uses sees it; the skill instructs Hermes to send a Health write only when you ask for that entry or approve a standing rule, and the iPhone, which does not prompt for each entry, applies writes only for types you allowed for writing. By default, the receiver reports its agent version and operating-system family to Syncky Relay once a day; turn this off with SYNCKY_HEARTBEAT=off; the report contains no health values. The relay's reply may name the latest agent version. When it names a newer version, the skill tells you once per version and directs you to update the catalog plugin when its entry is updated; it does not install the new release automatically. Turning off the daily report also disables this notice."
+maintainer: syncky
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://syncky.app/guides/hermes
+version: "0.3.3"
+platforms: [linux, macos]
+known_issues:
+  - "The MCP server and the skill share the agent home ~/.syncky-agent. Where Hermes gives its terminal and MCP servers different home directories (some container setups), use the manual MCP setup with an explicit SYNCKY_AGENT_HOME from https://syncky.app/guides/hermes."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

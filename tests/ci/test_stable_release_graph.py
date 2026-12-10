@@ -176,25 +176,33 @@ def test_every_lane_controlled_job_runs_exactly_when_the_lane_table_says(lanes, 
 
 def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publication():
     """canary-release.yml runs this same workflow: nothing to keep in sync. With the canary's lanes
-    (every lane but the signed-package upgrade arms) the canary runs exactly the jobs a stable
-    release with every lane runs, except those arms and the other policy's publication job."""
+    (every lane except the signed-package upgrade arms and opt-in Termux) the canary runs the same
+    jobs a stable release with those lanes runs, except the other policy's publication job."""
     jobs = workflow("stable-release.yml")["jobs"]
     # The canary app cannot upgrade a stable install; install-e2e tests old stable -> this commit.
-    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade"}
+    # Termux stays opt-in via --with termux, matching DEFAULT.
+    assert lane_set.CANARY == frozenset(lane_set.NAMES) - {"upgrade", "termux"}
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert set(canary) <= set(jobs)
     upgrade = {job for job, needs in lane_set.JOB_LANES.items() if "upgrade" in needs}
     assert upgrade == {"transitions-darwin-arm64", "transitions-win32",
                        "macos-packaged-arm64", "windows-packaged"}
+    termux_jobs = {"candidates-termux", "termux-checks"}
     stable_all = lane_set.jobs_to_run(lane_set.NAMES, "stable")
     policy_diff = {job for job, policies in lane_set.POLICY_JOBS.items()
                    if ("canary" in policies) != ("stable" in policies)}
-    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade
-    # Every other build and test job runs: Termux and diagnostic Linux included, which a default claim
-    # leaves out, and install-e2e, which updates released stable tags to the canary commit.
-    assert {job for job, runs in canary.items() if not runs} == {"publish-bundles", "publish-commit"} | upgrade
-    for opted_out in ("candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64"):
-        assert canary[opted_out] and not lane_set.jobs_to_run(lane_set.DEFAULT)[opted_out], opted_out
+    assert {job for job in canary if canary[job] != stable_all[job]} == policy_diff | upgrade | termux_jobs
+    # Diagnostic Linux runs on canaries even though a default stable claim leaves it out, while
+    # Termux remains opt-in via --with termux.
+    assert {job for job, runs in canary.items() if not runs} == (
+        {"publish-bundles", "publish-commit"} | upgrade | termux_jobs
+    )
+    for linux_job in ("candidates-linux-x64", "candidates-linux-arm64"):
+        assert canary[linux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[linux_job], linux_job
+    canary_with_termux = lane_set.jobs_to_run(lane_set.select(policy="canary", with_=["termux"]), "canary")
+    for termux_job in termux_jobs:
+        assert not canary[termux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[termux_job], termux_job
+        assert canary_with_termux[termux_job], termux_job
     with pytest.raises(ValueError, match="policy"):
         lane_set.jobs_to_run(lane_set.CANARY, "preview")
     # The run is titled by policy; stable keeps the title the sequencer matches runs by.
@@ -351,9 +359,18 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     for name in ("acceptance", "publication", "complete"):
         gate_step = next(step for step in jobs[name]["steps"]
                          if "scripts.releases.stable gate" in step.get("run", ""))
-        assert gate_step["env"] == {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
-                                    "LANES": "${{ needs.admit.outputs.lanes }}",
-                                    "POLICY": "${{ needs.admit.outputs.policy }}"}
+        lanes = {"RELEASE_NEEDS": "${{ toJSON(needs) }}",
+                 "LANES": "${{ needs.admit.outputs.lanes }}",
+                 "POLICY": "${{ needs.admit.outputs.policy }}"}
+        # acceptance and complete also name the claim so a stable gate can read its waivers
+        # (scripts/releases/waiver.py); publication reads none.
+        waivers = {"GH_TOKEN": "${{ github.token }}",
+                   "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
+                   "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
+        expected = lanes if name == "publication" else {**lanes, **waivers}
+        assert gate_step["env"] == expected, name
+        if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
+            assert jobs[name]["permissions"].get("actions") == "read", name
         gated = gate_step["run"].split(" gate ", 1)[1].split()
         assert set(gated) <= set(direct_needs(jobs, name)), name
 
@@ -407,11 +424,11 @@ def test_a_skipped_upgrade_arm_never_skips_a_gated_publish_job():
                 f"{name} skips whenever an upgrade arm skips")
 
 
-def test_all_applicable_ci_jobs_are_aggregated_and_desktop_e2e_stays_deferred():
+def test_all_applicable_ci_jobs_are_aggregated():
     jobs = workflow("ci.yaml")["jobs"]
     checks = {name for name, job in jobs.items() if "uses" in job}
     assert checks <= set(jobs["all-checks-pass"]["needs"])
-    assert not gate(jobs["e2e-desktop"]["if"], {}, {})
+    assert "e2e-desktop" not in jobs
     assert "workflow_call" in workflow("ci.yaml")["on"]
 
 
@@ -733,3 +750,28 @@ def test_sandbox_image_ignores_canary_completions_of_stable_release():
         },
     }
     assert not gate(build_if, {}, {}, github=canary_run)
+
+
+def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
+    """``release.py waive`` excuses a red only where no build, staging or publication job needs it."""
+    from scripts.releases import waiver
+
+    jobs = workflow("stable-release.yml")["jobs"]
+    gates = {name for name, job in jobs.items() if job.get("name") in waiver.GATES}
+    assert len(gates) == len(waiver.GATES)
+    for job_id, shown in waiver.WAIVABLE.items():
+        # GitHub prefixes a caller's jobs with its name, or its id when it has none.
+        assert jobs[job_id].get("name", job_id) == shown.name, job_id
+        assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
+        dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
+        assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
+
+
+
+def test_every_release_gate_step_has_the_yaml_reader_a_waiver_needs():
+    """A gate reads waivers against the workflow graph (YAML); the release interpreter is bare."""
+    steps = [step.get("run", "") for job in workflow("stable-release.yml")["jobs"].values()
+             for step in job.get("steps", [])]
+    gates = [run for run in steps if "-m scripts.releases.stable gate" in run]
+    assert len(gates) >= 3
+    assert all("scripts.ci.python_packages ruamel.yaml==" in run for run in gates), gates

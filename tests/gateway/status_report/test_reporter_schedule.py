@@ -61,7 +61,8 @@ async def test_the_first_report_goes_out_at_once_and_matches_the_contract(clock)
     assert (seen.body["seq"], seen.body["boot_id"]) == (1, reporter.boot_id)
     assert seen.body["status"] == {
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
-        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid"}
+        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid",
+        "version": "9.9.9"}
 
 async def test_seq_grows_by_one_per_report_and_boot_id_is_per_sender(clock):
     receiver = Receiver()
@@ -363,9 +364,12 @@ async def test_an_unreadable_profile_env_file_neither_warns_nor_costs_the_status
     await reporter.poll()
     await expect_next_report_at_the_interval(clock, reporter, receiver)
 
-    assert [seen.body["status"] for seen in receiver.requests] == [{
+    resources = {"version", "memory", "disk"}
+    assert [{key: value for key, value in seen.body["status"].items() if key not in resources}
+            for seen in receiver.requests] == [{
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
         "gateway_platforms": {}, "nous_session_valid": "unknown"}] * 2
+    assert all(resources <= set(seen.body["status"]) for seen in receiver.requests)
     assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
 
 async def test_neither_the_url_nor_the_credential_reaches_the_logs(clock, caplog, monkeypatch):

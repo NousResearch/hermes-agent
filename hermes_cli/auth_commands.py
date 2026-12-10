@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any, Callable
 import uuid
 
+import httpx
+
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
     SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
@@ -21,6 +23,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
+from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -97,6 +100,26 @@ def _normalize_provider(provider: str) -> str:
     normalized = (provider or "").strip().lower()
     return (_builtin_provider_id(normalized) or _resolve_custom_provider_input(normalized)
             or auth_mod._plugin_aliases().get(normalized) or normalized)
+
+
+def _typed_provider(provider: str, *, listed: bool = False) -> str:
+    """Resolve the provider a user typed; say so when a built-in shadows a custom provider of that name.
+
+    The built-in wins (see ``_normalize_provider``), so a key meant for a proxy named ``OpenRouter``
+    would silently go to openrouter.ai; the hint names the ``custom:`` spelling that reaches it."""
+    target = _resolve_listed_pool(provider) if listed else _normalize_provider(provider)
+    normalized = (provider or "").strip().lower()
+    builtin = _builtin_provider_id(normalized)
+    custom = _resolve_custom_provider_input(normalized) if builtin else None
+    if not custom or target in (custom, ""):
+        return target
+    # A `providers:` key that is itself a built-in alias (`or`) can't be typed, but the runtime also reads
+    # that entry's legacy `custom:<name>` pool, which `auth add custom:<name>` writes.
+    if (keyed := _configured_provider_entry(custom)) and _normalize_provider(custom) != custom:
+        custom = keyed["pool_key"]
+    print(f'note: "{provider.strip()}" is the built-in {target} provider; use {custom} for the custom provider '
+          f'of the same name.', file=sys.stderr)
+    return target
 
 
 def _stored_pool_keys() -> list[str]:
@@ -185,6 +208,31 @@ def _display_source(source: str) -> str:
     return source.split(":", 1)[1] if source.startswith("manual:") else source
 
 
+def _format_wait(seconds: float) -> str:
+    """``3h 2m`` / ``364d 23h``: the two largest units, the way the exhausted status prints a wait."""
+    remaining = max(0, math.ceil(seconds))
+    minutes, secs = divmod(remaining, 60)
+    hours, minutes = divmod(minutes, 60)
+    days, hours = divmod(hours, 24)
+    parts = [(days, "d"), (hours, "h"), (minutes, "m"), (secs, "s")]
+    first = next(i for i, (value, _) in enumerate(parts) if value or i == 3)
+    return " ".join(f"{value}{unit}" for value, unit in parts[first:first + 2])
+
+
+def _active_model_cooldowns(entry) -> list[tuple[str, float]]:
+    """``(model, seconds left)`` for every model-scoped cooldown still in force on *entry*, soonest first.
+
+    A per-model 429 or a Codex plan-entitlement 400 benches the credential for that model only and
+    leaves ``last_status`` alone, so the exhausted column prints nothing for it — while selection
+    refuses the credential for that model (and for any unscoped caller) until it expires or
+    ``hermes auth reset`` clears it. The entitlement case lasts a year (#71970)."""
+    now = time.time()
+    cooldowns = getattr(entry, "model_cooldowns", None) or {}
+    active = [(str(model), float(until) - now) for model, until in cooldowns.items()
+              if isinstance(until, (int, float)) and until > now]
+    return sorted(active, key=lambda item: item[1])
+
+
 # (label, show_retry_window, http codes, reason substrings, message substrings) — first match wins.
 _EXHAUSTED_CLASSES = (
     ("rate-limited", True, {429},
@@ -226,13 +274,7 @@ def _format_exhausted_status(entry) -> str:
     remaining = max(0, math.ceil(exhausted_until - time.time()))
     if remaining <= 0:
         return f"{head} (ready to retry)"
-    minutes, seconds = divmod(remaining, 60)
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    parts = [(days, "d"), (hours, "h"), (minutes, "m"), (seconds, "s")]
-    first = next(i for i, (value, _) in enumerate(parts) if value or i == 3)
-    wait = " ".join(f"{value}{unit}" for value, unit in parts[first:first + 2])
-    return f"{head} ({wait} left)"
+    return f"{head} ({_format_wait(remaining)} left)"
 
 
 def _anthropic_oauth_login(args) -> dict:
@@ -367,9 +409,13 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
     from hermes_cli.anon_auth import is_guest_state
     from hermes_cli.auth_nous import nous_grant_expiring
 
-    # A shared grant about to expire renews nothing when imported: ask for a fresh approval instead.
-    if ((shared := auth_mod._read_shared_nous_state()) and not is_guest_state(shared)
-            and not nous_grant_expiring(shared)):
+    # A shared grant about to expire renews nothing when imported, and an already-signed-in profile
+    # running `hermes auth add nous` is renewing consent (e.g. for `cloud_agents:manage`), so both
+    # go straight to a fresh device-code approval.
+    current = auth_mod.get_provider_auth_state("nous")
+    already_signed_in = bool(current and current.get("access_token") and not is_guest_state(current))
+    if (not already_signed_in and (shared := auth_mod._read_shared_nous_state())
+            and not is_guest_state(shared) and not nous_grant_expiring(shared)):
         try:
             found = f"Found existing Nous OAuth credentials at {auth_mod._nous_shared_store_path()}"
         except RuntimeError:
@@ -385,12 +431,19 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
             # Expired refresh_token, portal down, etc. — fall through to device-code.
             print("Could not refresh shared credentials — falling back to device-code login.")
 
-    creds = auth_mod._nous_device_code_login(
-        portal_base_url=getattr(args, "portal_url", None),
-        inference_base_url=getattr(args, "inference_url", None),
-        client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
-        open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
-        insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    try:
+        creds = auth_mod._nous_device_code_login(
+            portal_base_url=getattr(args, "portal_url", None),
+            inference_base_url=getattr(args, "inference_url", None),
+            client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
+            open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
+            insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    except auth_mod.AuthError:
+        raise  # auth_add_command words these
+    except (SignInCopyError, OSError, httpx.HTTPError) as exc:
+        # The device flow also ends in a code that ran out (DeviceCodeExpired, an OSError), one the
+        # portal refused (SignInCopyError) or an unreachable portal: the copy `hermes model` prints.
+        raise SystemExit("\n".join(sign_in_failure_lines(exc, retry_command="hermes auth add nous"))) from exc
     return _persist(creds, "Saved")
 
 
@@ -429,7 +482,7 @@ def _add_api_key_credential(args, provider: str, pool) -> PooledCredential:
 
 
 def auth_add_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""))
     if dispatch_plugin_auth("add", args, provider):
         return
     configured_provider = _configured_provider_entry(provider)
@@ -538,7 +591,7 @@ def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep
 
 def auth_priority_command(args) -> None:
     """`hermes auth priority <provider> <target> <priority>`: reorder one pooled credential."""
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     pool = load_pool(provider)
     index, matched, error = pool.resolve_target(getattr(args, "target", None))
     if matched is None or index is None:
@@ -562,7 +615,7 @@ def _is_free_tier_entry(entry) -> bool:
 
 
 def auth_list_command(args) -> None:
-    provider_filter = _resolve_listed_pool(getattr(args, "provider", "") or "")
+    provider_filter = _typed_provider(getattr(args, "provider", "") or "", listed=True)
     if provider_filter:
         providers = [provider_filter]
     else:
@@ -594,6 +647,10 @@ def auth_list_command(args) -> None:
                 f"id={entry.id} priority={entry.priority} {source}{status} {marker}"
             )
             print(row.rstrip())
+            for model, left in _active_model_cooldowns(entry):
+                print(f"        cooling down for {model} ({_format_wait(left)} left)")
+        if any(_active_model_cooldowns(entry) for entry in entries):
+            print(f"  Model cooldowns expire on their own; `hermes auth reset {provider}` clears them now.")
         print()
     if not provider_filter or provider_filter in EXTERNAL_LOGIN_PROVIDERS:
         _print_external_login_notice()
@@ -616,7 +673,7 @@ def _print_oauth_heal_notices() -> None:
 
 
 def auth_remove_command(args) -> None:
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     target = getattr(args, "index", None) if target is None else target
     pool = load_pool(provider)
@@ -656,7 +713,7 @@ def auth_remove_command(args) -> None:
 
 
 def auth_reset_command(args) -> None:
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     if target is None or not str(target).strip():
@@ -684,7 +741,7 @@ def auth_refresh_command(args) -> None:
     # Plugin refresh handlers register under the canonical id; the pool is the one `auth list` shows.
     if dispatch_plugin_auth("refresh", args, _normalize_provider(getattr(args, "provider", ""))):
         return
-    provider = _resolve_listed_pool(getattr(args, "provider", ""))
+    provider = _typed_provider(getattr(args, "provider", ""), listed=True)
     target = getattr(args, "target", None)
     pool = load_pool(provider)
     entries = pool.entries()
@@ -744,7 +801,7 @@ def _moved_auth_hint(action: str, provider: str) -> str:
 
 
 def auth_status_command(args) -> None:
-    provider = _normalize_provider(getattr(args, "provider", "") or "")
+    provider = _typed_provider(getattr(args, "provider", "") or "")
     if not provider:
         raise SystemExit("Provider is required. Example: `hermes auth status nous`.")
     if dispatch_plugin_auth("status", args, provider):
@@ -781,15 +838,16 @@ def auth_status_command(args) -> None:
     # be told the date while a re-login is still possible. Without this the first sign of expiry
     # is the refused refresh that takes the instance down (#135518).
     if status.get("grant_expiring"):
-        print(f"  grant expires: {status.get('grant_expires_at')} "
-              f"(device-code grant, approved {status.get('grant_obtained_at')}) — "
+        approved = status.get("grant_obtained_at")
+        origin = f"device-code grant, approved {approved}" if approved else "reported by Nous Portal"
+        print(f"  grant expires: {status.get('grant_expires_at')} ({origin}) — "
               f"re-login soon with `hermes auth add {provider} --type oauth`")
 
 
 def auth_logout_command(args) -> None:
     # Normalized like `auth add`/`status`: the store is keyed by canonical id, so a raw
     # `OpenAI-Codex` cleared nothing yet still reset the config and reported a logout.
-    provider = _normalize_provider(getattr(args, "provider", None) or "") or None
+    provider = _typed_provider(getattr(args, "provider", None) or "") or None
     if dispatch_plugin_auth("logout", args, provider or ""):
         return
     if moved := _moved_auth_hint("logout", provider or ""):
@@ -833,7 +891,7 @@ def _profile_disconnect_account(provider: str, sub: str | None) -> bool:
 def auth_disconnect_command(args) -> None:
     """``hermes auth disconnect <provider> [--sub SUB]``: revoke remote grant + wipe local credentials."""
     raw_provider = getattr(args, "provider", None)
-    provider = _normalize_provider(raw_provider or "")
+    provider = _typed_provider(raw_provider or "")
     if dispatch_plugin_auth("disconnect", args, provider):
         return
     if _profile_disconnect_account(provider, getattr(args, "sub", None)):

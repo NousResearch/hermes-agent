@@ -59,11 +59,17 @@ _ALIASES: dict[str, str] = {}
 # ``$HERMES_HOME`` plugin dir) / "runtime" (entry point, legacy module, direct call).
 _SOURCES: dict[str, str] = {}
 _current_source: str | None = None
+_BUNDLED: dict[str, ProviderProfile] = {}
 _PROVIDER_LIST_CACHE: list[ProviderProfile] | None = None
 # Bumped by every registration (process-wide or per-home layer): memos over the registry key on it.
 _REGISTRY_GENERATION = 0
 _discovered = False
 _discovering = False  # process-wide discovery (``_discover_providers``) is running, on any thread
+_discovery_thread: int | None = None
+_DISCOVERY_DONE = threading.Event()
+_DISCOVERY_DONE.set()
+_DISCOVERY_LOCK = threading.Lock()
+_DISCOVERY_WAIT_S = 30.0
 # .depth: home scans running on THIS thread (a plugin's import can re-enter one). Thread-local because
 # scans overlap across threads: a shared saved-and-restored flag left True by the last scan to leave.
 _SCANNING_HOME = threading.local()
@@ -179,11 +185,27 @@ def register_provider(profile: ProviderProfile) -> None:
     else:
         _REGISTRY[profile.name] = profile
         _SOURCES[profile.name] = _current_source or "runtime"
+        if _BUNDLED_IMPORT.get():
+            _BUNDLED[profile.name] = profile
         for alias in profile.aliases:
             _ALIASES[alias] = profile.name
         _PROVIDER_LIST_CACHE = None
     if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
+
+
+def bundled_profile(name: str) -> ProviderProfile | None:
+    """Return the bundled registration even if a later profile shadows it.
+
+    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    """
+    if not _discovered:
+        _discover_providers()
+    if (_discovering and _discovery_thread != threading.get_ident()
+            and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
+        logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
+                       _DISCOVERY_WAIT_S, name)
+    return _BUNDLED.get(name)
 
 
 def provider_source(name: str) -> str | None:
@@ -659,7 +681,7 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
 
 
 def _user_module_name(plugin_dir: Path, home_key: str) -> str:
-    digest = hashlib.sha1(home_key.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
 
 
@@ -955,15 +977,20 @@ def _discover_providers() -> None:
     per profile home and load through :func:`_home_layer` at lookup time.
     A safe worker runs step 1 only.
     """
-    global _discovered, _discovering
-    if _discovered:
-        return
-    _discovered = True
-    _discovering = True
+    global _discovered, _discovering, _discovery_thread
+    with _DISCOVERY_LOCK:  # one thread runs discovery; the others see it in flight
+        if _discovered:
+            return
+        _DISCOVERY_DONE.clear()
+        _discovery_thread = threading.get_ident()
+        _discovering = True
+        _discovered = True
     try:
         (_discover_bundled_providers if _safe_worker() else _run_discovery_steps)()
     finally:
         _discovering = False
+        _discovery_thread = None
+        _DISCOVERY_DONE.set()
         # hermes_cli.auth may have been imported by a plugin during discovery and snapshotted a
         # partial profile list — hand it the complete one (no-op unless auth is already loaded).
         _sync_auth_registry()

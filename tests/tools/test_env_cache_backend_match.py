@@ -98,6 +98,39 @@ def test_file_tools_do_not_use_a_cached_env_on_another_backend(ssh_profile):
     assert terminal_tool._active_environments[key] is built[0]
 
 
+def test_a_displaced_file_ops_wrapper_does_not_hand_its_host_cwd_to_the_planned_backend(
+        ssh_profile, monkeypatch):
+    key, local, built = ssh_profile
+    local.cwd = "/srv/host-only-dir"
+    file_tools._file_ops_cache[key] = file_tools.ShellFileOperations(local)
+    ssh_cwds: list[str | None] = []
+
+    def build_ssh(**kwargs):
+        ssh_cwds.append(kwargs.get("cwd"))
+        built.append(StubEnv("ssh", "ran-on-ssh"))
+        return built[-1]
+
+    monkeypatch.setitem(backends._ENV_BUILDERS, "ssh", build_ssh)
+
+    file_tools._get_file_ops("default")
+
+    assert terminal_tool.get_session_cwd("default") is None
+    assert ssh_cwds and "/srv/host-only-dir" not in ssh_cwds
+
+
+def test_a_cleaned_up_file_ops_wrapper_on_the_planned_backend_still_rescues_its_cwd(ssh_profile):
+    key, _local, built = ssh_profile
+    gone = StubEnv("ssh", "ran-on-old-ssh")
+    gone.cwd = "/remote/project"
+    file_tools._file_ops_cache[key] = file_tools.ShellFileOperations(gone)
+    del terminal_tool._active_environments[key]
+
+    file_tools._get_file_ops("default")
+
+    assert terminal_tool.get_session_cwd("default") == "/remote/project"
+    assert len(built) == 1
+
+
 def test_execute_code_and_env_readers_skip_a_cached_env_on_another_backend(ssh_profile):
     _key, local, built = ssh_profile
 

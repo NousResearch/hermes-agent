@@ -346,7 +346,10 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
             # ``cached.cwd`` is a snapshot of the SHARED env's cwd at cache-build time, so it is not
             # attributable to this session (same class as the interrupted-command bug, #85658). Rescue a
             # session that has no record, but never overwrite a record the session wrote for itself.
-            old_cwd = getattr(cached, "cwd", None)
+            # A wrapper displaced because it runs on another backend (a local env under an ssh plan)
+            # holds a directory of that backend, never one for the planned env: nothing to rescue.
+            old_tag = getattr(getattr(cached, "env", None), "env_type", None)
+            old_cwd = None if isinstance(old_tag, str) and old_tag not in backends else getattr(cached, "cwd", None)
             if old_cwd:
                 try:
                     if get_session_cwd(raw_task_id) is None:

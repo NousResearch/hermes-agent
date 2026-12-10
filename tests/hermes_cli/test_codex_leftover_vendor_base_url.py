@@ -114,6 +114,35 @@ def test_resumed_codex_session_keeps_its_saved_proxy(monkeypatch, proxy):
     assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
 
 
+@pytest.fixture
+def catalog_profile(request):
+    """A plugin profile serving inference on one host and claiming another for catalog metadata only."""
+    import providers
+    from providers.base import ProviderProfile
+
+    profile = ProviderProfile(name="codex-test-catalog-vendor", base_url="https://api.catalog-vendor.example.test/v1",
+                              hostnames=("api.catalog-vendor.example.test",),
+                              metadata_hostnames=("catalog.catalog-vendor.example.test",))
+    providers.list_providers()  # discovery first, so the registration is not shadowed
+    providers.register_provider(profile)
+
+    def _cleanup():
+        providers._REGISTRY.pop(profile.name, None)
+        providers._PROVIDER_LIST_CACHE = None
+
+    request.addfinalizer(_cleanup)
+    return profile
+
+
+def test_proxy_on_a_metadata_only_host_still_routes(monkeypatch, catalog_profile):
+    """A metadata-only claim (catalog/pricing) says nothing about who serves inference on that host."""
+    proxy = "https://catalog.catalog-vendor.example.test/backend-api/codex"
+    assert _routes(monkeypatch, proxy) == {"chat_pool": proxy, "aux_pool": proxy, "singleton": proxy}
+    assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
+    vendor = catalog_profile.base_url
+    assert _routes(monkeypatch, vendor) == {"chat_pool": CHATGPT, "aux_pool": CHATGPT, "singleton": CHATGPT}
+
+
 def test_ignored_leftover_url_is_logged_by_host_once(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
         _routes(monkeypatch, "https://openrouter.ai/api/v1?k=sentinel-query")

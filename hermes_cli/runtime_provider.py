@@ -37,7 +37,7 @@ from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
-from providers import list_providers
+from providers import list_providers, profile_for_host
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
 from hermes_cli.route_identity import provider_owns_route
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
@@ -437,7 +437,7 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
     """True when ``base_url``'s host is the inference host of a registered provider other than
     ``provider``: an exact host from the auth registry or the provider profiles, or a host the URL ->
     provider recognizer assigns to another provider (regional routes such as eu.openrouter.ai).
-    Loopback never counts.
+    Loopback never counts, nor does a host a profile claims only for metadata (catalog, pricing).
 
     Such a URL is a leftover from a provider switch (the installer's OpenRouter ``model.base_url``
     kept after moving to openai-codex), not a proxy: honouring it sends ``provider``'s credential to
@@ -448,7 +448,12 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
         return False
     hosts = {base_url_hostname(pc.inference_base_url or "").lower() for pid, pc in PROVIDER_REGISTRY.items() if pid != provider}
     hosts.update(p.get_hostname().lower() for p in list_providers() if p.name != provider)
-    return host in hosts or provider_owns_route(provider, base_url, {}) is False
+    if host in hosts:
+        return True
+    # The recognizer also reads metadata-only claims, which say nothing about who serves inference there.
+    if profile_for_host(base_url, metadata=True) is not profile_for_host(base_url):
+        return False
+    return provider_owns_route(provider, base_url, {}) is False
 
 
 @functools.lru_cache(maxsize=64)

@@ -179,7 +179,11 @@ def _task_workspace_roots(task_id: str) -> list[Path]:
     if source and (mounted := _mounted_workspace_cwd(source)):
         return mounted
     name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
-    root = _resolve_path(get_sandbox_dir() / "docker" / name / "workspace")
+    try:
+        sandbox = get_sandbox_dir()
+    except OSError:  # path translation fails closed: a miss is a 404, not a 500
+        return []
+    root = _resolve_path(sandbox / "docker" / name / "workspace")
     return [root] if root is not None and root.is_dir() else []
 
 

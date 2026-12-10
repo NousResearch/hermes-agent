@@ -194,6 +194,34 @@ def test_connector_uses_the_terminal_workspace_of_the_current_task(docker_media,
         clear_task_env_overrides(owner)
 
 
+def test_a_turn_on_a_project_workspace_uses_the_project(docker_media, monkeypatch):
+    """The common in-turn case: the task's own project folder is bound at /workspace, whatever the
+    profile cwd is."""
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    task_id = "project-task"
+    register_task_env_overrides(task_id, {"cwd": str(docker_media["project"]), "cwd_source": "session"})
+    try:
+        with scoped_session_key(task_id), bind_terminal_task(task_id):
+            assert _readable_file("/workspace/report.txt", task_id) == str(
+                (docker_media["project"] / "report.txt").resolve())
+    finally:
+        clear_task_env_overrides(task_id)
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_an_unusable_sandbox_root_is_a_miss_not_an_error(docker_media, monkeypatch, tmp_path, bound):
+    """Path translation fails closed: a sandbox root that cannot be created is no /workspace root,
+    so an ordinary host file still delivers, inside a turn as outside one."""
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(blocker / "sandboxes"))
+    monkeypatch.setenv("TERMINAL_CWD", str(docker_media["home"]))
+    host_file = tmp_path / "chart.png"
+    host_file.write_bytes(b"png")
+    with scoped_session_key("sandbox-task"), bind_terminal_task("sandbox-task" if bound else None):
+        assert _deliver(str(host_file)) == str(host_file.resolve())
+
+
 @pytest.mark.asyncio
 async def test_gateway_stream_uses_the_turn_workspace(docker_media, monkeypatch):
     cwd = str(docker_media["home"])

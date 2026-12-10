@@ -14,6 +14,9 @@ from typing import Dict, Any
 
 import pytest
 
+from tools import deferral
+from tools.deferral import ToolSearchConfig
+from tools.registry import registry
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _REPO_ROOT not in sys.path:
@@ -978,469 +981,124 @@ class TestDeferredCallSchemaProbe:
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
 
+
 # ---------------------------------------------------------------------------
-# Additional coverage for uncovered paths
+# Edge cases of the config, the catalog and the three bridge tools (#36596)
 # ---------------------------------------------------------------------------
 
 
-class TestSafeIntFloat:
-    def test_clamped_int_valid(self):
-        from tools.tool_search import _clamped_int
-        assert _clamped_int("42", 0, 0, 100) == 42
-        assert _clamped_int(42, 0, 0, 100) == 42
+@pytest.fixture
+def add_tool():
+    """Register tools for one test; returns each one's tool def."""
+    names = []
 
-    def test_clamped_int_fallback_on_type_error(self):
-        from tools.tool_search import _clamped_int
-        assert _clamped_int(None, 7, 0, 100) == 7
+    def _add(name, description="", properties=None, *, toolset):
+        definition = _td(name, description, properties)
+        registry.register(name=name, toolset=toolset, schema=definition["function"], handler=lambda args, **_kw: "{}")
+        names.append(name)
+        return definition
 
-    def test_clamped_int_fallback_on_value_error(self):
-        from tools.tool_search import _clamped_int
-        assert _clamped_int("abc", 7, 0, 100) == 7
-
-    def test_clamped_int_clamps_to_bounds(self):
-        from tools.tool_search import _clamped_int
-        assert _clamped_int(500, 7, 0, 100) == 100
-        assert _clamped_int(-5, 7, 0, 100) == 0
-
-    def test_safe_float_valid(self):
-        from tools.tool_search import _safe_float
-        assert _safe_float("3.14", 0.0) == 3.14
-
-    def test_safe_float_fallback_on_type_error(self):
-        from tools.tool_search import _safe_float
-        assert _safe_float(None, 1.0) == 1.0
-
-    def test_safe_float_fallback_on_value_error(self):
-        from tools.tool_search import _safe_float
-        assert _safe_float("abc", 1.0) == 1.0
+    yield _add
+    for name in names:
+        registry.deregister(name)
 
 
-class TestConfigParsingExtra:
-    def test_string_true_maps_to_on(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "true"})
-        assert cfg.enabled == "on"
+class TestBridgeEdgeCases:
+    @pytest.mark.parametrize("value,state", [
+        ("true", "on"), ("1", "on"), (" YES ", "on"), ("false", "off"), ("0", "off"), ("no", "off"),
+        ("sometimes", "auto"),
+    ])
+    def test_flag_aliases(self, value, state):
+        config = ToolSearchConfig.from_raw({"enabled": value, "listing": value})
+        assert (config.enabled, config.listing) == (state, state)
 
-    def test_string_1_maps_to_on(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "1"})
-        assert cfg.enabled == "on"
+    def test_a_config_that_is_no_mapping_uses_the_defaults(self):
+        assert ToolSearchConfig.from_raw("just a string") == ToolSearchConfig.from_raw(None)
 
-    def test_string_yes_maps_to_on(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "yes"})
-        assert cfg.enabled == "on"
+    @pytest.mark.parametrize("raw,limit,threshold", [
+        ({"search_default_limit": "abc", "threshold_pct": "abc"}, 5, 5.0),
+        ({"search_default_limit": "7", "threshold_pct": "2.5"}, 7, 2.5),
+        ({"search_default_limit": -3, "threshold_pct": -1}, 1, 0.0),
+        ({"search_default_limit": 100, "max_search_limit": 10, "threshold_pct": 500}, 10, 100.0),
+    ])
+    def test_unusable_config_numbers_fall_back_or_clamp(self, raw, limit, threshold):
+        config = ToolSearchConfig.from_raw(raw)
+        assert (config.search_default_limit, config.threshold_pct) == (limit, threshold)
 
-    def test_string_false_maps_to_off(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "false"})
-        assert cfg.enabled == "off"
+    def test_catalog_names_each_tools_source_and_skips_nameless_ones(self, add_tool):
+        catalog = deferral.build_catalog([
+            add_tool("mcp__edge__ping", toolset="mcp-edge"),
+            add_tool("edge_plugin_ping", toolset="edgeplugin"),
+            _td("edge_unregistered_ping"),
+            _td(""),
+        ])
+        assert [(entry.name, entry.source, entry.source_name) for entry in catalog] == [
+            ("mcp__edge__ping", "mcp", "mcp-edge"),
+            ("edge_plugin_ping", "plugin", "edgeplugin"),
+            ("edge_unregistered_ping", "other", ""),
+        ]
 
-    def test_string_0_maps_to_off(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "0"})
-        assert cfg.enabled == "off"
+    @pytest.mark.parametrize("query,limit", [("", 5), ("   ", 5), ("---", 5), ("weather", 0)])
+    def test_a_search_that_cannot_match_returns_nothing(self, query, limit):
+        catalog = deferral.build_catalog([_td("weather_forecast", "Weather for a city")])
+        assert [hit.name for hit in deferral.search_catalog(catalog, "weather", limit=5)] == ["weather_forecast"]
+        assert deferral.search_catalog(catalog, query, limit=limit) == []
 
-    def test_string_no_maps_to_off(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "no"})
-        assert cfg.enabled == "off"
+    @pytest.mark.parametrize("requested,matches", [({}, 1), ({"limit": 2}, 2), ({"limit": 99}, 3), ({"limit": 0}, 1)])
+    def test_search_caps_matches_and_clips_descriptions(self, add_tool, requested, matches):
+        defs = [add_tool(f"mcp__edge__weather_{i}", "weather " + "x" * 600, toolset="mcp-edge") for i in range(4)]
+        config = ToolSearchConfig.from_raw({"search_default_limit": 1, "max_search_limit": 3})
 
-    def test_search_default_limit_capped_by_max(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({
-            "search_default_limit": 100,
-            "max_search_limit": 10,
-        })
-        assert cfg.search_default_limit == 10
-        assert cfg.max_search_limit == 10
+        payload = json.loads(deferral.dispatch_tool_search(
+            {"queries": ["weather"], **requested}, current_tool_defs=defs, config=config))
 
-    def test_non_dict_non_bool_raw(self):
-        from tools.tool_search import ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw("just a string")
-        assert cfg.enabled == "auto"
+        assert len(payload["results"][0]["matches"]) == matches
+        assert set(payload["tools"]) == set(payload["results"][0]["matches"])
+        for record in payload["tools"].values():
+            assert record["description"].endswith("…")
+            assert len(record["description"]) < 600
 
+    def test_describe_serves_session_tools_only(self, add_tool):
+        properties = {"city": {"type": "string"}}
+        here = add_tool("mcp__edge__here", "In this session", properties, toolset="mcp-edge")
+        add_tool("mcp__edge__elsewhere", "Registered, not in this session", toolset="mcp-edge")
 
-class TestClassifySource:
-    def test_unknown_tool_returns_other(self):
-        from tools.tool_search_catalog import _classify_source
-        source, source_name = _classify_source("xx_nonexistent_tool")
-        assert source == "other"
-        assert source_name == ""
+        payload = json.loads(deferral.dispatch_tool_describe(
+            {"names": ["mcp__edge__here", "mcp__edge__elsewhere"]}, current_tool_defs=[here]))
 
-    def test_registered_plugin_tool(self):
-        from tools.tool_search_catalog import _classify_source
-        from tools.registry import registry
-        def _h(args, **kw):
-            return "{}"
-        registry.register(
-            name="test_classify_plugin_tool",
-            handler=_h,
-            schema=_td("test_classify_plugin_tool", "test"),
-            toolset="testplugin",
-        )
-        source, source_name = _classify_source("test_classify_plugin_tool")
-        assert source == "plugin"
-        assert source_name == "testplugin"
+        assert payload["tools"] == {"mcp__edge__here": {
+            "description": "In this session", "parameters": {"type": "object", "properties": properties}}}
+        assert payload["not_found"] == ["mcp__edge__elsewhere"]
 
-    def test_registered_mcp_tool(self):
-        from tools.tool_search_catalog import _classify_source
-        from tools.registry import registry
-        def _h(args, **kw):
-            return "{}"
-        registry.register(
-            name="test_classify_mcp_tool",
-            handler=_h,
-            schema=_td("test_classify_mcp_tool", "test"),
-            toolset="mcp-testserver",
-        )
-        source, source_name = _classify_source("test_classify_mcp_tool")
-        assert source == "mcp"
-        assert source_name == "mcp-testserver"
+    @pytest.mark.parametrize("args,reason", [
+        ({}, "requires 'calls'"),
+        ({"name": "  "}, "requires 'calls'"),
+        ({"calls": []}, "non-empty array"),
+        ({"calls": "[{"}, "not valid JSON"),
+        ({"calls": ["mcp__edge__ping"]}, "must be an object"),
+        ({"calls": [{"arguments": {}}]}, "requires a 'name'"),
+        ({"name": "mcp__edge__ping", "arguments": "{"}, "not valid JSON"),
+        ({"name": "mcp__edge__ping", "arguments": [1, 2]}, "must be an object"),
+    ])
+    def test_a_malformed_tool_call_names_the_mistake(self, args, reason):
+        name, call_args, error = deferral.resolve_underlying_call(args)
+        assert (name, call_args) == (None, {})
+        assert error is not None
+        assert reason in error
 
+    def test_activated_assembly_swaps_the_deferred_tools_for_the_bridge(self, add_tool):
+        core = _td("terminal", "Run shell")
+        deferred = [add_tool(f"mcp__edge__tool_{i}", "Edge tool.", toolset="mcp-edge") for i in range(3)]
+        config = ToolSearchConfig.from_raw({"enabled": "on", "threshold_pct": 10, "listing_max_tokens": 300})
 
-class TestSearchCatalogEdgeCases:
-    def test_empty_catalog_returns_empty(self):
-        from tools.tool_search_catalog import search_catalog
-        assert search_catalog([], "query", limit=5) == []
+        result = deferral.assemble_tool_defs([core, *deferred], context_length=200_000, config=config)
 
-    def test_limit_zero_returns_empty(self):
-        from tools.tool_search_catalog import search_catalog
-        from tools.tool_search_catalog import CatalogEntry, _tokenize, _entry_search_text
-        d = _td("test_tool", "test description")
-        e = CatalogEntry(name="test_tool", description="test", schema=d,
-                         source="mcp", source_name="mcp-test")
-        e._tokens = _tokenize(_entry_search_text(d))
-        assert search_catalog([e], "test", limit=0) == []
-
-    def test_empty_query_returns_empty(self):
-        from tools.tool_search_catalog import search_catalog
-        from tools.tool_search_catalog import CatalogEntry, _tokenize, _entry_search_text
-        d = _td("test_tool", "test description")
-        e = CatalogEntry(name="test_tool", description="test", schema=d,
-                         source="mcp", source_name="mcp-test")
-        e._tokens = _tokenize(_entry_search_text(d))
-        assert search_catalog([e], "", limit=5) == []
-
-    def test_whitespace_query_returns_empty(self):
-        from tools.tool_search_catalog import search_catalog
-        from tools.tool_search_catalog import CatalogEntry, _tokenize, _entry_search_text
-        d = _td("test_tool", "test description")
-        e = CatalogEntry(name="test_tool", description="test", schema=d,
-                         source="mcp", source_name="mcp-test")
-        e._tokens = _tokenize(_entry_search_text(d))
-        assert search_catalog([e], "   ", limit=5) == []
-
-
-class TestBridgeToolSchemas:
-    def test_returns_three_schemas(self):
-        from tools.tool_search import bridge_tool_schemas, BRIDGE_TOOL_NAMES
-        schemas = bridge_tool_schemas(42)
-        assert len(schemas) == 3
-        names = {s["function"]["name"] for s in schemas}
-        assert names == BRIDGE_TOOL_NAMES
-
-    def test_search_schema_has_queries_param(self):
-        from tools.tool_search import bridge_tool_schemas, TOOL_SEARCH_NAME
-        schemas = bridge_tool_schemas(10)
-        search_schema = next(s for s in schemas if s["function"]["name"] == TOOL_SEARCH_NAME)
-        props = search_schema["function"]["parameters"]["properties"]
-        assert "queries" in props
-        assert "limit" in props
-
-    def test_describe_schema_has_names_param(self):
-        from tools.tool_search import bridge_tool_schemas, TOOL_DESCRIBE_NAME
-        schemas = bridge_tool_schemas(10)
-        desc_schema = next(s for s in schemas if s["function"]["name"] == TOOL_DESCRIBE_NAME)
-        props = desc_schema["function"]["parameters"]["properties"]
-        assert "names" in props
-
-    def test_call_schema_has_calls_with_name_and_arguments(self):
-        from tools.tool_search import bridge_tool_schemas, TOOL_CALL_NAME
-        schemas = bridge_tool_schemas(10)
-        call_schema = next(s for s in schemas if s["function"]["name"] == TOOL_CALL_NAME)
-        props = call_schema["function"]["parameters"]["properties"]
-        calls_item = props["calls"]["items"]
-        assert "name" in calls_item["properties"]
-        assert "arguments" in calls_item["properties"]
-
-    def test_deferred_count_in_description(self):
-        from tools.tool_search import bridge_tool_schemas, TOOL_SEARCH_NAME
-        schemas = bridge_tool_schemas(99)
-        search_schema = next(s for s in schemas if s["function"]["name"] == TOOL_SEARCH_NAME)
-        assert "99" in search_schema["function"]["description"]
-
-
-class TestIsBridgeTool:
-    def test_bridge_names(self):
-        from tools.tool_search import is_bridge_tool, BRIDGE_TOOL_NAMES
-        for name in BRIDGE_TOOL_NAMES:
-            assert is_bridge_tool(name)
-
-    def test_non_bridge_name(self):
-        from tools.tool_search import is_bridge_tool
-        assert not is_bridge_tool("terminal")
-        assert not is_bridge_tool("read_file")
-
-
-class TestClassifyToolsBridgeFilter:
-    def test_bridge_tools_filtered_from_classify(self):
-        from tools.tool_search import classify_tools, TOOL_SEARCH_NAME
-        defs = [_td("terminal", "core"), _td(TOOL_SEARCH_NAME, "bridge")]
-        visible, deferrable = classify_tools(defs)
-        names = {(td.get("function") or {}).get("name") for td in visible}
-        assert TOOL_SEARCH_NAME not in names
-        assert "terminal" in names
-        assert deferrable == []
-
-
-class TestEstimateTokensExceptionPath:
-    def test_non_serializable_falls_back_to_str(self):
-        from tools.tool_search import estimate_tokens_from_schemas
-        # A dict with a non-JSON-serializable value triggers the fallback.
-        defs = [{"function": {"name": "bad", "description": object()}}]
-        tokens = estimate_tokens_from_schemas(defs)
-        assert tokens > 0
-
-
-class TestBuildCatalogEdgeCases:
-    def test_skips_tool_without_name(self):
-        from tools.tool_search import build_catalog
-        defs = [_td("", "no name")]
-        catalog = build_catalog(defs)
-        assert catalog == []
-
-    def test_builds_entry_with_tokens(self):
-        from tools.tool_search import build_catalog
-        defs = [_td("test_catalog_tool", "a test tool description")]
-        catalog = build_catalog(defs)
-        assert len(catalog) == 1
-        assert catalog[0].name == "test_catalog_tool"
-        assert len(catalog[0]._tokens) > 0
-
-
-class TestSharedToolRecord:
-    def test_caps_description_at_500(self):
-        from tools.tool_search import _shared_tool_record, CatalogEntry
-        long_desc = "x" * 600
-        e = CatalogEntry(
-            name="test", description=long_desc,
-            schema={}, source="mcp", source_name="mcp-test",
-        )
-        record = _shared_tool_record(e)
-        assert len(record["description"]) <= 501
-        assert record["description"].endswith("…")
-
-    def test_none_description_becomes_empty(self):
-        from tools.tool_search import _shared_tool_record, CatalogEntry
-        e = CatalogEntry(
-            name="test", description="",
-            schema={}, source="mcp", source_name="mcp-test",
-        )
-        record = _shared_tool_record(e)
-        assert record["description"] == ""
-
-
-class TestDispatchToolSearchWithResults:
-    def test_search_with_limit(self):
-        from tools.tool_search import dispatch_tool_search, ToolSearchConfig
-        from tools.registry import registry
-        for i in range(3):
-            def _h(args, **kw):
-                return json.dumps({"ok": True})
-            registry.register(
-                name=f"test_search_limit_{i}",
-                handler=_h,
-                schema=_td(f"test_search_limit_{i}", f"test tool {i}"),
-                toolset="mcp-searchtest",
-            )
-        defs = [_td(f"test_search_limit_{i}", f"test tool {i}") for i in range(3)]
-        result = dispatch_tool_search(
-            {"queries": ["test"], "limit": 2},
-            current_tool_defs=defs,
-            config=ToolSearchConfig.from_raw({"enabled": "on"}),
-        )
-        parsed = json.loads(result)
-        assert "results" in parsed
-        assert len(parsed["results"]) == 1
-        assert len(parsed["results"][0]["matches"]) <= 2
-
-    def test_search_default_limit_when_none(self):
-        from tools.tool_search import dispatch_tool_search, ToolSearchConfig
-        cfg = ToolSearchConfig.from_raw({"enabled": "on", "search_default_limit": 3})
-        result = dispatch_tool_search(
-            {"queries": ["test"]},
-            current_tool_defs=[],
-            config=cfg,
-        )
-        parsed = json.loads(result)
-        assert "total_available" in parsed
-
-
-class TestDispatchToolDescribeSuccess:
-    def test_describe_finds_tool(self):
-        from tools.tool_search import dispatch_tool_describe
-        from tools.registry import registry
-        def _h(args, **kw):
-            return "{}"
-        registry.register(
-            name="test_describe_success_tool",
-            handler=_h,
-            schema=_td("test_describe_success_tool", "a described tool",
-                       {"param": {"type": "string"}}),
-            toolset="mcp-describetest",
-        )
-        defs = [_td("test_describe_success_tool", "a described tool",
-                    {"param": {"type": "string"}})]
-        result = dispatch_tool_describe(
-            {"names": ["test_describe_success_tool"]},
-            current_tool_defs=defs,
-        )
-        parsed = json.loads(result)
-        assert "tools" in parsed
-        assert "test_describe_success_tool" in parsed["tools"]
-        tool = parsed["tools"]["test_describe_success_tool"]
-        assert "param" in tool["parameters"]["properties"]
-
-    def test_describe_tool_not_in_current_defs(self):
-        from tools.tool_search import dispatch_tool_describe
-        from tools.registry import registry
-        def _h(args, **kw):
-            return "{}"
-        registry.register(
-            name="test_describe_missing_tool",
-            handler=_h,
-            schema=_td("test_describe_missing_tool", "desc"),
-            toolset="mcp-describetest2",
-        )
-        result = dispatch_tool_describe(
-            {"names": ["test_describe_missing_tool"]},
-            current_tool_defs=[],
-        )
-        parsed = json.loads(result)
-        assert "not_found" in parsed
-        assert "test_describe_missing_tool" in parsed["not_found"]
-
-
-class TestResolveUnderlyingCallEdgeCases:
-    def test_missing_name(self):
-        from tools.tool_search import resolve_underlying_call
-        name, args, err = resolve_underlying_call({})
-        assert name is None
-        assert err is not None
-        assert "name" in err
-
-    def test_empty_name(self):
-        from tools.tool_search import resolve_underlying_call
-        name, args, err = resolve_underlying_call({"name": ""})
-        assert name is None
-        assert err is not None
-        assert "name" in err
-
-    def test_missing_arguments_defaults_to_empty(self):
-        from tools.tool_search import resolve_underlying_call
-        name, args, err = resolve_underlying_call({"name": "fake_tool"})
-        # err will be about classification, but arguments should be {}
-        assert args == {}
-
-    def test_non_dict_arguments(self):
-        from tools.tool_search import resolve_underlying_call
-        name, args, err = resolve_underlying_call({
-            "name": "fake_tool",
-            "arguments": [1, 2, 3],
-        })
-        assert name is None
-        assert err is not None
-        assert "object" in err
-
-
-class TestAssembleToolDefsActivation:
-    def test_activation_with_deferrable_tools(self):
-        from tools.tool_search import (
-            assemble_tool_defs, ToolSearchConfig, BRIDGE_TOOL_NAMES,
-        )
-        from tools.registry import registry
-        for i in range(5):
-            def _h(args, **kw):
-                return "{}"
-            registry.register(
-                name=f"test_assemble_act_{i}",
-                handler=_h,
-                schema=_td(f"test_assemble_act_{i}", f"tool {i} " * 100,
-                           {"q": {"type": "string", "description": "x" * 200}}),
-                toolset="mcp-assembletest",
-            )
-        defs = [_td(f"test_assemble_act_{i}", f"tool {i} " * 100,
-                    {"q": {"type": "string", "description": "x" * 200}})
-                for i in range(5)]
-        result = assemble_tool_defs(
-            defs,
-            context_length=200_000,
-            config=ToolSearchConfig.from_raw({"enabled": "on"}),
-        )
-        assert result.activated is True
-        assert result.deferred_count == 5
-        names = {(t.get("function") or {}).get("name") for t in result.tool_defs}
-        assert BRIDGE_TOOL_NAMES.issubset(names)
-
-    def test_threshold_tokens_reports_listing_budget_when_activated(self):
-        from tools.tool_search import assemble_tool_defs, ToolSearchConfig
-        from tools.registry import registry
-        def _h(args, **kw):
-            return "{}"
-        registry.register(
-            name="test_threshold_tool",
-            handler=_h,
-            schema=_td("test_threshold_tool", "small"),
-            toolset="mcp-thresholdtest",
-        )
-        defs = [_td("test_threshold_tool", "small")]
-        result = assemble_tool_defs(
-            defs,
-            context_length=200_000,
-            config=ToolSearchConfig.from_raw({"enabled": "auto", "threshold_pct": 10}),
-        )
         assert result.activated
-        assert result.deferred_count == 1
-        # Effective budget = min(threshold_pct% of context, listing_max_tokens).
-        # 10% of 200_000 = 20_000, but listing_max_tokens defaults to 4000.
-        assert result.threshold_tokens == 4_000
-        assert result.tier == 1
+        assert result.deferred_count == len(deferred)
+        assert {t["function"]["name"] for t in result.tool_defs} == {"terminal", *deferral.BRIDGE_TOOL_NAMES}
+        # The listing budget is the smaller of the token cap and the share of the context.
+        assert result.threshold_tokens == 300
+        assert deferral.listing_token_budget(config, 1_000) == 100
 
-
-class TestTokenizeEdgeCases:
-    def test_empty_string(self):
-        from tools.tool_search_catalog import _tokenize
-        assert _tokenize("") == []
-
-    def test_none_input(self):
-        from tools.tool_search_catalog import _tokenize
-        assert _tokenize(None) == []  # type: ignore
-
-    def test_only_non_alphanumeric(self):
-        from tools.tool_search_catalog import _tokenize
-        assert _tokenize("---...___") == []
-
-    def test_mixed_case_lowercased(self):
-        from tools.tool_search_catalog import _tokenize
-        tokens = _tokenize("Hello WORLD")
-        assert tokens == ["hello", "world"]
-
-
-class TestEntrySearchText:
-    def test_includes_name_words(self):
-        from tools.tool_search_catalog import _entry_search_text
-        text = _entry_search_text(_td("my_cool_tool", "desc"))
-        assert "my" in text
-        assert "cool" in text
-        assert "tool" in text
-
-    def test_includes_param_names(self):
-        from tools.tool_search_catalog import _entry_search_text
-        text = _entry_search_text(_td("test", "desc", {"query": {"type": "string"}}))
-        assert "query" in text
-
-    def test_empty_function(self):
-        from tools.tool_search_catalog import _entry_search_text
-        text = _entry_search_text({})
-        assert text.strip() == ""
+    def test_token_estimate_survives_a_schema_json_cannot_encode(self):
+        assert deferral.estimate_tokens_from_schemas([{"function": {"name": "odd", "description": object()}}]) > 0

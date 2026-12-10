@@ -281,6 +281,21 @@ ask an administrator to run. See
 
 For more diagnostics, run `hermes doctor` — it will tell you exactly what's missing and how to fix it.
 
+### Optional: register the RTK plugin
+
+If you have installed [RTK](https://github.com/rtk-ai/rtk) and want Hermes
+terminal tool output to use its compact format, register the plugin once:
+
+```bash
+rtk init --agent hermes
+```
+
+Restart Hermes to load the plugin. If it reports that the RTK binary is missing,
+check that `rtk` is on the Hermes process's `PATH`, including when Hermes is
+started by the gateway service. See the
+[RTK integration guide](https://github.com/rtk-ai/rtk/blob/develop/hooks/hermes/README.md)
+for details.
+
 ### Symlinked home directories and external storage
 
 Hermes supports a symlinked `HERMES_HOME` and symlinked home subdirectories,

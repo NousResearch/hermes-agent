@@ -1268,6 +1268,19 @@ def test_stale_pid_note_survives_braces_in_the_home_and_names_only_a_real_accoun
         assert "sudo -u" not in out
 
 
+def test_stale_pid_note_names_an_account_systemd_reports_by_uid_as_a_uid(service_account, monkeypatch, capsys):
+    """``sudo -u 1234`` looks up an account NAMED 1234; a uid needs ``#1234``."""
+    _install(False)
+    service_account.manager.user = str(os.geteuid() + 1)  # the unit (or a drop-in) says User=<uid>
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    (service_account.target_home / "gateway.pid").write_text('{"pid": 4194000}', encoding="utf-8")
+
+    _cli("restart", "--system", "--yes")
+
+    command = shlex.split(capsys.readouterr().out.split("To do it now, run `")[1].split("`")[0])
+    assert command[:4] == ["sudo", "-u", f"#{os.geteuid() + 1}", "--"]
+
+
 @pytest.mark.parametrize("which", [".hermes", "bin"])
 def test_publication_through_a_linked_output_directory_keeps_the_exact_launcher(service_account, monkeypatch,
                                                                                 tmp_path, which):

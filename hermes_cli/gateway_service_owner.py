@@ -280,7 +280,8 @@ def skips_write(what: str, instead: str, command: tuple[str, ...] = ()) -> bool:
         return False
     if what not in operation.noted:
         operation.noted.add(what)
-        run = (f" To do it now, run `{shlex.join(('sudo', '-u', account, '--', *command))}`."
+        who = f"#{account}" if account.isdigit() else account  # sudo -u reads a bare number as a name
+        run = (f" To do it now, run `{shlex.join(('sudo', '-u', who, '--', *command))}`."
                if command and account != UNKNOWN_ACCOUNT else "")
         print(f"  ⚠ Not writing {what} in {os.environ['HERMES_HOME']}, the service home of {account}. "
               + instead.format(account=account) + run)

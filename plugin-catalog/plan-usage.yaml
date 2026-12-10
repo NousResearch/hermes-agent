@@ -1,6 +1,6 @@
 name: plan-usage
 repo: https://github.com/ziadelboshy/hermes-plan-usage
-sha: "3582217ce4b508801c8ca1225cd1820bd9a93b7f"
+sha: "24774f23746b83bd8a483c3d4d47439acfe5b54f"
 description: "Plan usage across providers in the Hermes Desktop status bar: a named chip per Claude and ChatGPT/Codex account in Hermes's credential pool and per login of the claude-subscription-directsdk-experimental (Claude Code subscription) provider plugin when it is installed (5-hour and weekly windows from Hermes's own usage cache via model.options, a default-account star, account-switch / all-out warnings and an opt-in 90% warning that name the next account), Nous Portal credits, and month-to-date (UTC) API spend from optional Anthropic / OpenAI Admin keys. Preferences are a Settings -> Plugins page. Disclosure — its own network calls go only to api.anthropic.com/v1/organizations/cost_report and api.openai.com/v1/organization/costs, and only with the optional ANTHROPIC_ADMIN_KEY / OPENAI_ADMIN_KEY config_schema secrets read through get_secret, with redirects refused; Nous credits come from Hermes's build_credits_view (Hermes makes the Portal request); never reads or sends a subscription token, never opens .env or auth.json; checks whether that provider is registered only through the public providers.get_provider_profile; writes only its own settings in plugin-data, the shown-warning ids in Desktop plugin storage, and, on an explicit star click, the credential-pool order through CredentialPool.move_entry; no subprocesses, no telemetry."
 maintainer: ziadelboshy
 tier: community

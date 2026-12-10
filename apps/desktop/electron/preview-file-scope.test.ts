@@ -30,7 +30,12 @@ function fakeSession() {
   const onHeadersReceived = vi.fn((_filter: { urls: string[] }, next: HeadersListener) => {
     headersListener = next
   })
-  const session = { webRequest: { onBeforeRequest, onHeadersReceived } } as unknown as Session
+  // The preview attach path also installs the permission policy on the session it gates.
+  const session = {
+    setPermissionCheckHandler: vi.fn(),
+    setPermissionRequestHandler: vi.fn(),
+    webRequest: { onBeforeRequest, onHeadersReceived }
+  } as unknown as Session
 
   // The response headers a file:// response leaves the gate with.
   const respond = (url: string, responseHeaders: Record<string, string[]>) =>

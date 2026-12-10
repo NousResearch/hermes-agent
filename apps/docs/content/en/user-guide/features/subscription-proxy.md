@@ -54,7 +54,9 @@ A later start in the same profile prints `(reused from ~/.hermes/proxy_token; de
 instead, so every proxy you run in one profile accepts the same key.
 
 Leave this running in the foreground. Use `tmux`, `nohup`, or a systemd
-unit if you want it to survive logout.
+unit if you want it to survive logout. When stderr is not a terminal (a systemd unit, or output
+redirected to a file), the banner names the token file instead of printing the key; read the key
+from that file.
 
 ### 3. Point your app at it
 

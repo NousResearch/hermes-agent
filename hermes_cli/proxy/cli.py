@@ -113,11 +113,13 @@ def cmd_proxy_start(args: Any) -> int:
 
     def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
         _write_token_file(token_path, proxy_token)  # a reused token is rewritten identically
+        # A journal or redirected log can be readable by other accounts; only a terminal shows the key.
+        shown_key = proxy_token if sys.stderr.isatty() else f"(not printed: stderr is not a terminal; read {shown_path})"
         _err(
             f"Hermes proxy for {adapter.display_name}\n"
             f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
             f"  Forwarding to: (resolved per-request from your subscription)\n"
-            f"  API key:       {proxy_token}\n"
+            f"  API key:       {shown_key}\n"
             f"                 ({origin})\n"
             f"\n"
             f"Press Ctrl+C to stop."

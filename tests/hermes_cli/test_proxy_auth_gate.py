@@ -328,6 +328,19 @@ def test_start_replaces_a_token_file_it_cannot_trust(tmp_path, monkeypatch, plan
     assert stat.S_IMODE(published.stat().st_mode) == 0o600
 
 
+def test_the_key_is_printed_only_to_a_terminal(tmp_path, monkeypatch, capsys):
+    """Under a service manager or a redirect, stderr is a journal or log file other accounts may
+    read, so the banner names the token file instead of the key."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    token, err = _start_on(monkeypatch, 18649, capsys)  # capsys: stderr is not a terminal
+    assert token not in err
+    assert "not printed" in err
+    monkeypatch.setattr(proxy_cli.sys.stderr, "isatty", lambda: True)
+    token, err = _start_on(monkeypatch, 18650, capsys)
+    assert token in err
+
+
 def test_the_pin_overrides_a_published_token(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)

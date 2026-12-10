@@ -45,7 +45,7 @@ Hermes proxy for Nous Portal
 
 同一配置文件中之后的启动会改为打印 `(reused from ~/.hermes/proxy_token; delete that file to rotate it)`，因此你在一个配置文件中运行的所有代理都接受同一个密钥。
 
-保持在前台运行。如需在注销后继续运行，请使用 `tmux`、`nohup` 或 systemd 单元。
+保持在前台运行。如需在注销后继续运行，请使用 `tmux`、`nohup` 或 systemd 单元。当 stderr 不是终端时（例如 systemd 单元或重定向到文件），启动信息不会打印密钥，而是给出令牌文件的路径；请从该文件读取密钥。
 
 ### 3. 将你的应用指向代理
 

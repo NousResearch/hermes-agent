@@ -976,6 +976,7 @@ def _translate_docker_container_media_path(
 
     ``workspace_key`` is the 16-hex digest of one session's host cwd ``workspace_cwd`` (its cwd
     mount). It selects that session's ``<base>:ws:<digest>`` sandbox and is empty for MEDIA delivery.
+    In-turn MEDIA follows the bound terminal task; ``terminal_task_id`` identifies a connector's task.
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None

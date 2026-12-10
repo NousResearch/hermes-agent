@@ -6,6 +6,7 @@ sandbox directory. Delivery has to look there, and must never treat the refused 
 the host side of ``/workspace``: that would hand out host files the container never had.
 """
 
+import asyncio
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,8 +19,10 @@ from gateway.run_turn_runner import run_turn_stream_consumer
 from gateway.session_context import scoped_current_session_id, scoped_session_key
 from gateway.session_policy import bind_turn_workspace, unbind_turn_workspace
 from gateway.stream_consumer import GatewayStreamConsumer
+from gateway.turn_context import TurnContext
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from terminal_backends.terminal_scope import bind_terminal_task
+from terminal_backends.terminal_scope import bind_terminal_task, bound_terminal_task
+from tests.gateway.test_drain_generation_fence import _setup, _stub_turn
 from tools.connectors.gateway.files import FileInputError, _readable_file
 from tools.terminal_tool import (
     clear_task_env_overrides, register_container_alias, register_task_env_overrides, workspace_key_for,
@@ -190,6 +193,32 @@ async def test_gateway_stream_uses_the_turn_workspace(docker_media, monkeypatch)
             assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") != "Here"
     finally:
         clear_task_env_overrides(task_id)
+
+
+@pytest.mark.asyncio
+async def test_spawned_gateway_stream_binds_the_turn_task(monkeypatch):
+    runner, _, source, key = _setup()
+    task_id = "stream-terminal-task"
+    result = {"final_response": "done", "messages": []}
+    seen_task = asyncio.get_running_loop().create_future()
+
+    async def consume():
+        seen_task.set_result(bound_terminal_task())
+
+    ctx = TurnContext(source=source, session_key=key, session_id=task_id,
+                      result_holder=[result], stream_consumer_holder=[SimpleNamespace(run=consume)],
+                      mute_notification_reply=True)
+    _stub_turn(runner, monkeypatch, ctx, result)
+
+    async def await_worker(*args):
+        await asyncio.wait_for(asyncio.shield(seen_task), timeout=5)
+        return result
+
+    monkeypatch.setattr(runner, "_run_agent_await_turn_worker", await_worker)
+    await runner._run_agent_inner("hello", "", [], source, task_id, session_key=key)
+
+    assert seen_task.result() == task_id
+    assert bound_terminal_task() is None
 
 
 def test_connector_cannot_select_another_tasks_workspace(docker_media, monkeypatch):

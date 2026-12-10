@@ -32,6 +32,12 @@ from hermes_cli.plugins_dispatch import stream_held
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
+if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
+    from gateway.run import GatewayRunner
+
+# Log-record parity with the origin module.
+logger = logging.getLogger("gateway.run")
+
 
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
     """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
@@ -42,11 +48,6 @@ async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | 
             return
         await asyncio.sleep(0.05)
 
-if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
-    from gateway.run import GatewayRunner
-
-# Log-record parity with the origin module.
-logger = logging.getLogger("gateway.run")
 
 # Consecutive turns a session's persisted transcript may lag its live cached history before
 # _load_turn_history escalates the lag line from WARNING to ERROR (#114266: 11 days of WARNING).

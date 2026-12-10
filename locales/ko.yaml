@@ -689,6 +689,15 @@ gateway:
     owner_hint_env: "{home}/.env의 {env_var}에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_hint_generic: "이 플랫폼의 허용 사용자 목록에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_notice: "인식되지 않은 {platform} 사용자 {who}의 메시지를 버렸어요. 본인이거나 신뢰하는 사람이라면 {allowlist}. 또는 {home}/config.yaml에서 {platform}에 `unauthorized_dm_behavior: pair`를 설정하면 알 수 없는 발신자가 페어링 코드를 받고, `hermes pairing approve {platform} <code>`로 승인할 수 있어요."
+
+  sensitive_confirm:
+    owner_notice: "🔒 Held for your approval — {who} on {platform} asked me to {kind}: {request}"
+    owner_commands: "Reply `release {token}` to run it, or `deny {token}` to refuse. Nothing runs until you answer, and it never times out."
+    requester_held: "🔒 That request needs the owner's approval, so I haven't started it. Reference: `{token}`. Nothing runs until they answer."
+    owner_released: "✅ Released `{token}`. The request is now running."
+    owner_denied: "⛔ Denied `{token}`. Nothing was run."
+    requester_denied: "⛔ The owner declined that request (reference `{token}`). Nothing was run."
+    owner_unknown: "No held request matches `{token}`. Nothing was run."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:

@@ -689,6 +689,15 @@ gateway:
     owner_hint_env: "cuir an ID le {env_var} i {home}/.env agus atosaigh an gateway"
     owner_hint_generic: "cuir an ID le liosta úsáideoirí ceadaithe an ardáin seo agus atosaigh an gateway"
     owner_notice: "Caitheadh i dtraipisí teachtaireacht ó úsáideoir {platform} anaithnid {who}. Más tú féin é nó duine a bhfuil muinín agat as, {allowlist}; nó socraigh `unauthorized_dm_behavior: pair` do {platform} i {home}/config.yaml sa chaoi go bhfaighidh seoltóirí anaithnide cód péireála ar féidir leat é a cheadú le `hermes pairing approve {platform} <code>`."
+
+  sensitive_confirm:
+    owner_notice: "🔒 Held for your approval — {who} on {platform} asked me to {kind}: {request}"
+    owner_commands: "Reply `release {token}` to run it, or `deny {token}` to refuse. Nothing runs until you answer, and it never times out."
+    requester_held: "🔒 That request needs the owner's approval, so I haven't started it. Reference: `{token}`. Nothing runs until they answer."
+    owner_released: "✅ Released `{token}`. The request is now running."
+    owner_denied: "⛔ Denied `{token}`. Nothing was run."
+    requester_denied: "⛔ The owner declined that request (reference `{token}`). Nothing was run."
+    owner_unknown: "No held request matches `{token}`. Nothing was run."
   picker:
     page_info: " ({start}–{end} as {total})"
   clarify:

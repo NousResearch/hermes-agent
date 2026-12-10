@@ -689,6 +689,15 @@ gateway:
     owner_hint_env: "{home}/.env の {env_var} に ID を追加してゲートウェイを再起動してください"
     owner_hint_generic: "このプラットフォームの許可ユーザーリストに ID を追加してゲートウェイを再起動してください"
     owner_notice: "未承認の {platform} ユーザー {who} からのメッセージを破棄しました。本人または信頼できる相手であれば、{allowlist}。あるいは {home}/config.yaml で {platform} に `unauthorized_dm_behavior: pair` を設定すると、不明な送信者にペアリングコードが発行され、`hermes pairing approve {platform} <code>` で承認できます。"
+
+  sensitive_confirm:
+    owner_notice: "🔒 Held for your approval — {who} on {platform} asked me to {kind}: {request}"
+    owner_commands: "Reply `release {token}` to run it, or `deny {token}` to refuse. Nothing runs until you answer, and it never times out."
+    requester_held: "🔒 That request needs the owner's approval, so I haven't started it. Reference: `{token}`. Nothing runs until they answer."
+    owner_released: "✅ Released `{token}`. The request is now running."
+    owner_denied: "⛔ Denied `{token}`. Nothing was run."
+    requester_denied: "⛔ The owner declined that request (reference `{token}`). Nothing was run."
+    owner_unknown: "No held request matches `{token}`. Nothing was run."
   picker:
     page_info: " ({total} 件中 {start}–{end})"
   clarify:

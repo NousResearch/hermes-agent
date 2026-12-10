@@ -254,7 +254,44 @@ class GatewayInboundMixin(
             if not getattr(event, "_bot_loop_admitted", False) and not (
                     self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
                 return None
+            # Sensitive-request confirmation for allowlisted non-owner accounts. Last, because it
+            # must not fire for a sender the checks above refused, and here because this is the
+            # scope whose .env names the owners. It sits before every turn path (command dispatch,
+            # busy steer, FIFO admission), so a held request reaches no tool.
+            if await self._hm_sensitive_request_gate(event, source):
+                return None
             return event, source, False
+
+    async def _hm_sensitive_request_gate(self, event: MessageEvent, source: SessionSource) -> bool:
+        """``True`` when the message was held for an owner's confirmation (or was an owner's answer
+        to a hold): the caller drops it and no turn runs. ``False`` to admit it as usual.
+
+        Applies to a sender the allowlist just authorized who is not an owner
+        (``GATEWAY_OWNER_USERS``) and whose request is in a sensitive class; the owner is told
+        and the request runs only on a ``release`` reply. With no owner configured for the
+        platform there is nobody to ask, so nothing is held. Runs inside the authorization
+        profile's scope, so the owner list is read from the same ``.env`` as the allowlist.
+        """
+        from gateway import sensitive_confirm
+        # Fail open on a defect in the control itself, never on a hold: an exception here must
+        # not turn every inbound message into a dropped one.
+        try:
+            platform = source.platform.value if source.platform else None
+            owners = sensitive_confirm.owners_for(
+                platform, sensitive_confirm.platform_gate_env(sensitive_confirm.OWNERS_ENV))
+            if not owners:
+                return False  # nothing configured: this platform keeps its previous behaviour
+            # Internal events are the gateway's own (cron results, completion notices): no person
+            # asked for them. A queued turn (``_fifo_only``) is still a person's request and is
+            # gated like any other; exempting it would let a slash command carry a held request.
+            if getattr(event, "internal", False):
+                return False
+            return await sensitive_confirm.gate_inbound(
+                self, event, source, owners=owners,
+                flag=sensitive_confirm.platform_gate_env(sensitive_confirm.ENABLED_ENV))
+        except Exception:
+            logger.warning("Sensitive-request confirmation failed open", exc_info=True)
+        return False
 
     def _hm_estop_turn_allowed(self, event: MessageEvent, source: SessionSource) -> bool:
         """Whether a turn may bypass the global emergency stop: pause blocks NEW agent turns, never

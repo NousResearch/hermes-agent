@@ -689,6 +689,15 @@ gateway:
     owner_hint_env: "将该 ID 加入 {home}/.env 中的 {env_var} 并重启网关"
     owner_hint_generic: "将该 ID 加入此平台的允许用户列表并重启网关"
     owner_notice: "已丢弃来自未识别的 {platform} 用户 {who} 的消息。如果那是你或你信任的人，请{allowlist}；或在 {home}/config.yaml 中为 {platform} 设置 `unauthorized_dm_behavior: pair`，这样未知发送者会收到配对码，你可以用 `hermes pairing approve {platform} <code>` 批准。"
+
+  sensitive_confirm:
+    owner_notice: "🔒 Held for your approval — {who} on {platform} asked me to {kind}: {request}"
+    owner_commands: "Reply `release {token}` to run it, or `deny {token}` to refuse. Nothing runs until you answer, and it never times out."
+    requester_held: "🔒 That request needs the owner's approval, so I haven't started it. Reference: `{token}`. Nothing runs until they answer."
+    owner_released: "✅ Released `{token}`. The request is now running."
+    owner_denied: "⛔ Denied `{token}`. Nothing was run."
+    requester_denied: "⛔ The owner declined that request (reference `{token}`). Nothing was run."
+    owner_unknown: "No held request matches `{token}`. Nothing was run."
   picker:
     page_info: " （第 {start}–{end} 项，共 {total} 项）"
   clarify:

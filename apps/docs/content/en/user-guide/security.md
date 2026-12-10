@@ -664,6 +664,54 @@ restart the container — the entrypoint will fix ownership on the next start.
 - `{platform}-approved.json` — approved users
 - `_rate_limits.json` — rate limit and lockout tracking
 
+### Owner Confirmation for Sensitive Requests
+
+An allowlist answers *who may talk to the bot*. It cannot answer *who is holding the account*: if an
+allowlisted account is taken over, every allowlist check passes and whoever holds it gets what the
+agent can do on the host.
+
+Owner confirmation adds a step an allowlist cannot. Name the account (or accounts) that are
+yours, and a sensitive request from **any other allowlisted account** is held until you answer it:
+
+```bash
+# ~/.hermes/.env
+GATEWAY_OWNER_USERS=telegram:123456789          # platform:user_id
+GATEWAY_OWNER_USERS=telegram:123456789,987654321 # several owners on one platform
+GATEWAY_OWNER_USERS=123456789                   # a bare id: an owner on every platform
+```
+
+A held request **does not start**, so no tool runs. You get a DM naming the sender, the request
+and a reference; reply `release SC-XXXXXX` to run it or `deny SC-XXXXXX` to refuse. The requester
+is told their request is waiting.
+
+| Request is held when it asks to… | Examples |
+|---|---|
+| read a credential or secret | `.env`, `~/.mbsyncrc`, key files, tokens, passwords |
+| read a file outside the working set | an absolute or `~/` path |
+| change a security or gateway setting | allowlists, `config.yaml`, the firewall |
+| send something to a third party | an email address, a URL, a handle, a team |
+
+**What this does and does not promise**
+
+- **It never times out.** A held request stays held until you answer. A restart does not release it.
+- **You are never held.** A request from an owner account runs as an ordinary turn.
+- **Ordinary chat is never held.** Family accounts lose no everyday capability.
+- **Nothing happens if you configure no owner** for a platform: with nobody to ask, that platform
+  keeps its previous behaviour.
+- **Group chats are not gated.** The hold is per sender in a private chat.
+- **This is a tripwire, not a sandbox.** It matches the request *as written*, with a fixed pattern
+  set — deliberately not a model, since the request is written by whoever holds the account and
+  must not have a say in its own classification. A request that names no credential, no outside
+  path, no security setting and no recipient is admitted, and phrasings in other languages are
+  largely not matched. It raises the cost of a taken-over account; it does not make one safe.
+
+Set `GATEWAY_SENSITIVE_CONFIRM=false` to switch the hold off while keeping the owner list. Both
+settings are re-read on each message, so an edit applies without restarting the gateway. Held
+requests are stored in `~/.hermes/sensitive_confirm_holds.json`.
+
+A directive must be the whole message: `release SC-XXXXXX` is one, a request that merely contains
+those words is not, and is still held.
+
 ## Container Isolation
 
 When using the `docker` terminal backend, Hermes applies strict security hardening to every container.

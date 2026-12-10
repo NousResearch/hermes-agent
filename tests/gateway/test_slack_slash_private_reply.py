@@ -385,6 +385,39 @@ class TestSlashOwnerScope:
         assert wire.out == [("url", "plan", "reply to U1"), ("public", "carry-over reply")]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["leftover-steer", "interrupt-text"])
+    async def test_follow_up_with_no_event_of_its_own_answers_in_the_channel(self, adapter, monkeypatch, row):
+        """Text the runner drains with no event of its own (a late /steer, interrupt text) is not a
+        turn of the slash invocation: its reply posts in the channel, as without a slash, while the
+        invocation's own acknowledgement stays private."""
+        from gateway.config import Platform
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(
+            {"final_response": "follow-up reply", "messages": []})
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+
+        async def dispatch(opening):
+            turn_ctx.source, turn_ctx.channel_prompt = opening.source, None
+            turn_ctx.session_key = adapter._event_session_key(opening)
+            runner._session_state(turn_ctx.session_key).turn.event = opening
+            await adapter.send("C1", "opening ack", metadata={"slack_team_id": "T1"})
+            first = {"interrupted": True, "messages": [], **(
+                {"pending_steer": "late text"} if row == "leftover-steer" else {"interrupt_message": "late text"})}
+            event, text = await runner._run_agent_drain_pending(first, adapter, opening.source, turn_ctx.session_key)
+            assert event is None and text == "late text"
+            merged = await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, text, event, "", first, None)
+            return merged["final_response"]
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await wire.settle()
+        assert wire.out == [("url", "plan", "opening ack"), ("public", "follow-up reply")]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["delayed", "retry"])
     async def test_dm_slash_reply_after_the_first_attempt_stays_in_history(
             self, adapter, monkeypatch, row):

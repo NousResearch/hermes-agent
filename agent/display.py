@@ -689,9 +689,22 @@ def edit_runs_on_local_backend(function_args: dict, task_id: str) -> bool:
         # _planned_backends parses the policy the call runs under and raises where the tool would
         # refuse it; _terminal_env_type_for_task alone falls back to the launch env on such errors.
         return (hosted_scope() is None and _planned_backends(task_id) == frozenset({"local"})
-                and _terminal_env_type_for_task(task_id) == "local")
+                and _terminal_env_type_for_task(task_id) == "local" and _cached_env_is_local(task_id))
     except Exception:  # health: allow BLE001 -- an unknown backend means no host read
         return False
+
+
+def _cached_env_is_local(task_id: str) -> bool:
+    """Whether the env the file tools would reuse for *task_id*, if any, is this host's. An env
+    without a backend tag (a slotted provider sandbox) is reused even under a local plan."""
+    from terminal_backends.local import LocalEnvironment
+    from tools.terminal_tool import _cached_env_on_backend, _env_lock, _resolve_container_task_id
+
+    with _env_lock:
+        envs = [_cached_env_on_backend(key, frozenset({"local"}))
+                for key in (_resolve_container_task_id(task_id), task_id)]
+    env = next((env for env in envs if env is not None), None)
+    return env is None or isinstance(env, LocalEnvironment)
 
 
 def _resolve_local_edit_paths(tool_name: str, function_args: dict | None, task_id: str | None = None) -> list[Path]:

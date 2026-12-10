@@ -487,3 +487,13 @@ class TestEditSnapshotNeedsAKnownLocalBackend:
         snapshot = capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn")
 
         assert list(snapshot.before.values()) == ["host copy\n"]
+
+    def test_non_local_env_cached_for_the_task_takes_no_snapshot_under_a_local_plan(self, host_file):
+        from tools import terminal_tool
+
+        class SandboxEnv:  # a slotted provider env carries no backend tag; the file tools reuse it
+            __slots__ = ("cwd",)
+
+        terminal_tool._active_environments[terminal_tool._resolve_container_task_id("turn")] = SandboxEnv()
+
+        assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None

@@ -162,14 +162,13 @@ class TestKnownPrefixes:
         for key in ("am_" + "0123456789abcdef" * 2, "am_" + "Ab9" * 8, "am_org_" + "Zq7k" * 6):
             assert key[-12:] not in redact_sensitive_text(f"leaked {key} in output"), key
 
-    def test_slack_token(self):
-        token = "xoxb-" + "0" * 12 + "-" + "a" * 14
-        result = redact_sensitive_text(token)
-        assert "a" * 14 not in result
-
-
-
-
+    @pytest.mark.parametrize("token", [  # bot, refresh, rotating user, browser client, browser cookie
+        "xoxb-" + "0" * 12 + "-" + "a" * 14, "xoxe-1-" + "My0xLTEyMzQ1Njc4" * 4,
+        "xoxe.xoxp-1-" + "Mi0yLTEyMzQ1Njc4" * 4, "xoxc-1234567890-1234567890-" + "0123456789abcdef" * 4,
+        "xoxd-" + "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D" * 2])
+    def test_slack_token(self, token):
+        for text in (f"leaked {token} here", f"SLACK_TOKEN={token}"):
+            assert token[12:-6] not in redact_sensitive_text(text, force=True), token
 
     def test_fireworks_keys(self):
         samples = [

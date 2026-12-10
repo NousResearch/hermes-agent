@@ -461,8 +461,10 @@ terminal:
   # …KEY, …SECRET, …PASSWORD, …AUTH, …DSN, …WEBHOOK, …CREDS, …BEARER, …COOKIE) and HERMES_* names
   # are never sent: pass secrets with `env_passthrough` instead.
   client_env_passthrough: []  # e.g. ["GEM_HOME", "POETRY_HOME"]
-  # sudo_password: "hunter2"  # Optional: pipe a sudo password via sudo -S. SECURITY WARNING: plaintext.
-  # sudo_password: ""         # Explicit empty password: try empty and never open the interactive sudo prompt.
+  # Sudo password belongs in ~/.hermes/.env (SUDO_PASSWORD=...), not config.yaml.
+  # Interactive CLI/TUI sessions prompt out-of-band when sudo needs a password.
+  # Legacy `sudo_password:` here still works as a fallback when SUDO_PASSWORD is unset,
+  # including `sudo_password: ""` to suppress interactive prompts, but is deprecated.
 
 # -----------------------------------------------------------------------------
 # OPTION 2: SSH remote execution
@@ -560,34 +562,24 @@ terminal:
 # -----------------------------------------------------------------------------
 # SUDO SUPPORT (works with ALL backends above)
 # -----------------------------------------------------------------------------
-# Add sudo_password to any terminal config above to enable sudo commands.
-# The password is piped via `sudo -S`. Works with local, ssh, docker, etc.
-# It is sent to the backend that runs the command, where programs running in
-# that backend can read it: for ssh, docker, modal, daytona, vercel_sandbox and
-# plugin backends, use a password that is only valid there (or passwordless sudo
-# in the image), not this machine's. Hermes logs a one-time warning per backend.
-#
-# SECURITY WARNING: Password stored in plaintext!
-#
-# INTERACTIVE PROMPT: If sudo_password is unset and the CLI is running,
-# you'll be prompted to enter your password when sudo is needed:
-# - 45-second timeout (auto-skips if no input)
-# - Press Enter to skip (command fails gracefully)
-# - Password is hidden while typing
-# - Password is cached for the session
-#
-# EMPTY PASSWORDS: Setting sudo_password to an explicit empty string is different
-# from leaving it unset. Hermes will try an empty password via `sudo -S` and
-# will not open the interactive prompt. This is useful for passwordless sudo,
-# Touch ID sudo setups, and environments where prompting is just noise.
+# Preferred setup:
+# - Interactive CLI / TUI: leave unset; Hermes probes `sudo -n true` first and
+#   prompts out-of-band (45s timeout, cached for the session only, never in chat).
+# - Headless / Gateway / Messaging: set `SUDO_PASSWORD=...` in `~/.hermes/.env`
+#   (isolated per profile via secret_scope). Use a password valid only in the
+#   target backend (or passwordless sudo in the container/remote), never this
+#   machine's password for a remote/container backend.
+# - Empty password (`SUDO_PASSWORD=` in `.env`, or legacy `terminal.sudo_password: ""`):
+#   tries an empty password via `sudo -S` and never opens the interactive prompt.
 #
 # ALTERNATIVES:
 # - SSH backend: Configure passwordless sudo on the remote server
 # - Containers: Run as root inside the container (no sudo needed)
 # - Local: Configure /etc/sudoers for specific commands
 #
-# Example (add to your terminal section):
-#   sudo_password: "your-password-here"
+# DEPRECATED: setting `terminal.sudo_password` directly in config.yaml still
+# works as a fallback when `SUDO_PASSWORD` is unset in `.env`, but logs a
+# deprecation warning for plaintext passwords. Move it to `~/.hermes/.env`.
 
 # =============================================================================
 # Security
@@ -1426,6 +1418,11 @@ agent:
 # Gateway Lifecycle
 # =============================================================================
 gateway:
+  # Loopback port of the private listener the CLI, TUI and Desktop use when the
+  # Webapp is off. 0 = ephemeral. Pin it for an SSH PermitOpen rule or an OS
+  # sandbox that allows only known loopback ports.
+  # api_port: 0
+
   # Post-interrupt grace for running agents during an unexpected SIGTERM.
   # Adapter, bridge, and database teardown starts after this many seconds even
   # if an agent has not unwound. Keep it below the service-manager stop budget.

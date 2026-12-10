@@ -254,14 +254,17 @@ def _check_ensure_fast_path(
     entries: list,
     pending_before: list[str],
     t0: float,
+    live_sig: Optional[str] = None,
 ) -> Optional[tuple[int, dict]]:
-    """Return a settled/owed response immediately when no install or record write is needed."""
+    """Return a settled/owed response immediately when no install or record write is needed (a settled
+    answer adds this home's catalog-copy signature to the settled record)."""
     from hermes_cli import default_plugins as _dp
 
     if pending_before or unreadable_homes:
         return None
     if homes is None:
         if _dp._is_settled_for(root, entries) and _dp._all_recorded(allowed_homes, entries):
+            _dp._note_home_settled(root, entries, live_sig)
             return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
         return None
     if allowed_homes and _dp._live_catalog_unreachable():
@@ -409,6 +412,7 @@ def ensure_defaults(
 
     # Local-only cache check (ZERO network): missing/expired cache delegates discovery to the child
     # so slow catalog HTTP fetches are strictly bounded by --timeout.
+    live_sig = _dp._live_cache_signature() if allowed_homes else None  # taken before the parse it settles
     cached_entries = _dp._cached_default_entries() if allowed_homes else []
     # Past the TTL but settled for the stale copy's default set: answer from it and refresh in the
     # background, so a start never waits on the catalog download + parse (only on a pending default).
@@ -425,7 +429,7 @@ def ensure_defaults(
     pending_before: Optional[list[str]] = None
     if cached_entries is not None:
         pending_before = _dp._pending_names(allowed_homes, cached_entries)
-        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0)
+        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0, live_sig)
         if fast is not None:
             return fast
         if not pending_before:

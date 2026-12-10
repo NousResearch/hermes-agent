@@ -33,9 +33,10 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+from persistence.workers.vocabulary import WORKTREES_MODEL_CONFIG_KEY
+
 logger = logging.getLogger(__name__)
 
-MODEL_CONFIG_KEY = "_worktrees"
 # A conversation's record stays bounded: past this many (path, lane) rows new ones are dropped.
 MAX_ENTRIES = 200
 _GOAL_CHARS = 160
@@ -213,14 +214,14 @@ def _store_ops(root: Any):
     from agent.agent_init_session import agent_interface
     store = agent_interface(root)
     if store is not None:
-        return (lambda sid: store.sessions.get_model_config_value(sid, MODEL_CONFIG_KEY),
-                lambda sid, value: store.sessions.patch_model_config_at_tip(sid, {MODEL_CONFIG_KEY: value}))
+        return (lambda sid: store.sessions.get_model_config_value(sid, WORKTREES_MODEL_CONFIG_KEY),
+                lambda sid, value: store.sessions.patch_model_config_at_tip(sid, {WORKTREES_MODEL_CONFIG_KEY: value}))
     db = getattr(root, "_session_db", None)
     read, patch = getattr(db, "get_session_model_config_value", None), getattr(db, "patch_session_model_config", None)
     if not callable(patch):
         return None
-    return ((lambda sid: read(sid, MODEL_CONFIG_KEY)) if callable(read) else (lambda _sid: None),
-            lambda sid, value: patch(sid, {MODEL_CONFIG_KEY: value}))
+    return ((lambda sid: read(sid, WORKTREES_MODEL_CONFIG_KEY)) if callable(read) else (lambda _sid: None),
+            lambda sid, value: patch(sid, {WORKTREES_MODEL_CONFIG_KEY: value}))
 
 
 def stored_entries(value: Any) -> list[dict]:

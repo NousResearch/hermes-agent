@@ -175,6 +175,7 @@ class MessageEvent:
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
+    _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""
@@ -283,6 +284,7 @@ class MessageEvent:
         """This held (debounced) turn now carries *other*'s text as well."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
@@ -291,8 +293,10 @@ class MessageEvent:
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only
-        instead of to the first sender while it carries the second sender's text."""
+        instead of to the first sender while it carries the second sender's text. Literal text from
+        either input (``allow_gateway_control`` off) keeps the merged turn literal."""
         self.absorb_reply_expected(other)
+        self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
 
@@ -342,3 +346,25 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+def shared_sender_suffix(event: MessageEvent) -> str:
+    """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
+    of a shared session are two requests with two actors, never one merged turn under the first
+    sender. Observed-group events keep the sender on ``event.user_id`` while the shared source has
+    none, so the event's own user wins."""
+    actor = getattr(event, "user_id", None) or getattr(event.source, "user_id", None)
+    return f":from:{actor}" if actor else ""
+
+
+TextBatchKey = str | tuple[str, str]
+
+
+def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
+    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
+    sender = shared_sender_suffix(event)
+    alternate = (key, sender)
+    if alternate in pending:
+        return alternate
+    held = pending.get(key)
+    return alternate if held is not None and shared_sender_suffix(held) != sender else key

@@ -32,19 +32,20 @@ from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
-    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE,
+    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE, _is_always_strip, _is_op_vault_auth,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DASHBOARD_LOGIN_NAME_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -341,6 +342,10 @@ def _filter_secret_env(
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
             continue
         first_party = _is_terminal_first_party_env(key)
+        # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
+        # outranks it, never an env_passthrough registration.
+        if _is_always_strip(key) and not first_party:
+            continue
         passthrough = is_env_passthrough(key)
         if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
             continue
@@ -432,7 +437,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
-        if (key.upper() in strip_folded
+        if (key.upper() in strip_folded or _is_op_vault_auth(key)
                 or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
                 or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
                 or _is_hermes_internal_secret(key)):
@@ -579,33 +584,39 @@ def _carry_bridge_markers(env: dict, source: Mapping[str, str], *, own_profile: 
 
 def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) -> None:
     """A credentialed child of the launch home (a gateway it starts, a ``key_cmd`` helper such as
-    ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token the Tier-1
-    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins). The
-    names are the ones the scrub removed (:func:`_bootstrap_token_env_now`), renamed tokens included."""
+    ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token and the
+    1Password session/Connect credentials the Tier-1 scrub removed, from the process env (systemd,
+    Docker ``-e``) or ``.env`` (an overlay wins). The token names are the ones the scrub removed
+    (:func:`_bootstrap_token_env_now`), renamed tokens included."""
     names = _bootstrap_token_env_now()
     for key, value in source.items():
-        if key.upper() in names and key not in env and value:
+        if (key.upper() in names or _is_op_vault_auth(key)) and key not in env and value:
             env[key] = value
 
 
 def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child env for a gateway this process starts on *target_home*: that profile's environment,
     with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``). A gateway for
-    the launch profile itself (a restart) also keeps the launch dashboard login's username, which
-    the Tier-1 scrub removes from every other child: its ``password_hash`` may live in config.yaml
-    while the name came only from the process env (systemd ``Environment=``)."""
+    the launch profile itself (a restart) also keeps the launch dashboard login's username and
+    password verifier, which the Tier-1 scrub removes from every other child: either may come only
+    from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
     env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
     return keep_launch_login_name(env, target_home, source)
 
 
 def keep_launch_login_name(env: dict, target_home: str | Path, source: Mapping[str, str] | None = None) -> dict:
-    """Put the launch dashboard login's username from *source* (the process env) into the env of a
-    child that starts *target_home*'s gateway, when that home is the launch profile's own; a routed
-    profile's gateway never gets it."""
+    """Put the launch dashboard login's username and password verifier from *source* (the process
+    env) into the env of a child that starts *target_home*'s gateway, when that home is the launch
+    profile's own, with the vault credentials that gateway authenticates with
+    (:func:`_restore_bootstrap_tokens`); a routed profile's gateway never gets them."""
     source = os.environ if source is None else source
-    if source.get(DASHBOARD_LOGIN_NAME_ENV) and not env.get(DASHBOARD_LOGIN_NAME_ENV) and not _is_routed_home(target_home):
-        env[DASHBOARD_LOGIN_NAME_ENV] = source[DASHBOARD_LOGIN_NAME_ENV]
+    if _is_routed_home(target_home):
+        return env
+    for name in DASHBOARD_LAUNCH_LOGIN_ENV:
+        if source.get(name) and not env.get(name):
+            env[name] = source[name]
+    _restore_bootstrap_tokens(env, source)
     return env
 
 
@@ -627,14 +638,8 @@ def _is_routed_home(target_home: str | Path) -> bool:
 
     Same launch-home identity as ``agent.secret_scope.serves_routed_profile()``: under a host that
     mirrors the served profile into ``HERMES_HOME``, the live env var names the served home and the
-    launch residue would never be stripped from that profile's child env. Compares through
-    ``hermes_home_key`` like ``secret_scope._is_process_home`` (one identity seam, one cache, no
-    per-call ``Path.resolve()``; #145022)."""
-    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
-    try:
-        return hermes_home_key(target_home) != hermes_home_key(get_routing_process_hermes_home())
-    except OSError:
-        return True
+    launch residue would never be stripped from that profile's child env."""
+    return not is_process_home(Path(target_home))
 
 
 def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None) -> dict:
@@ -648,7 +653,6 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
     installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
     decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
-    from agent.secret_scope import _is_global_env, load_env_file
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
     if not target or not (_is_routed_home(target) if routed is None else routed):
@@ -676,7 +680,7 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
         | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
-        if not _is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
+        if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]

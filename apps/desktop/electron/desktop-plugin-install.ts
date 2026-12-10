@@ -51,6 +51,10 @@ export interface PluginProbeResult {
   insecure: boolean
   /** The commit that was read; an install of this source is held to it. */
   sha?: string
+  /** The agent manifest's `capabilities:` ids as written (trimmed, deduplicated, sorted); `[]` when it declares
+   *  none. Which of them this host supports is the host's call, not the client's. Absent when no manifest could
+   *  be read. */
+  declaredCapabilities?: string[]
   error?: string
 }
 
@@ -325,6 +329,36 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
   }
 }
 
+/** The agent manifest's `capabilities:` ids, read the way the gateway's `capability_disclosure` reads them:
+ *  from native YAML only (a non-list declares nothing). A portable `plugin.json` declares none, since Agent
+ *  Plugins v1 drops unknown top-level fields before the installer, its consent or the runtime sees them.
+ *  Undefined when no manifest can be read, which the install dialog treats as "unknown, ask the host". */
+export async function declaredManifestCapabilities(pluginRoot: string): Promise<string[] | undefined> {
+  const yamlPath = ['plugin.yaml', 'plugin.yml']
+    .map(name => path.join(pluginRoot, name))
+    .find(candidate => pathExistsSync(candidate))
+
+  if (!yamlPath) {
+    return pathExistsSync(path.join(pluginRoot, 'plugin.json')) ? [] : undefined
+  }
+
+  try {
+    const manifest: unknown = parseYaml(await fsp.readFile(yamlPath, 'utf8'))
+    const raw = (manifest as { capabilities?: unknown } | null)?.capabilities
+
+    const ids = Array.isArray(raw)
+      ? raw
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(Boolean)
+      : []
+
+    return [...new Set(ids)].sort()
+  } catch {
+    return undefined
+  }
+}
+
 function noninteractiveGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -488,7 +522,7 @@ function insecureSchemeWarnings(gitUrl: string): { warnings: string[]; insecure:
 }
 
 export interface PluginProbeOptions {
-  /** A catalog pick's pinned commit: the repository is read there, as the install will check it out. The
+  /** A catalog or user-supplied pin: read the repository there, as the install will check it out. The
    *  default branch may have moved, dropped the plugin folder, or never held the pin at all. */
   ref?: string
 }
@@ -506,7 +540,7 @@ export async function probePluginRepo(
     const pin = ref?.trim().toLowerCase()
 
     if (pin !== undefined && !COMMIT_SHA.test(pin)) {
-      throw new Error('A catalog pin must be a full 40-character commit SHA.')
+      throw new Error('A pinned revision must be a full 40-character commit SHA.')
     }
 
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)
@@ -517,7 +551,7 @@ export async function probePluginRepo(
       if (pin) {
         await checkoutCommit(gitBin, cloneRoot, pin).catch(err => {
           throw new Error(
-            `The catalog's pinned commit (${pin.slice(0, 12)}) could not be checked out. ${err instanceof Error ? err.message : String(err)}`
+            `The pinned commit (${pin.slice(0, 12)}) could not be checked out. ${err instanceof Error ? err.message : String(err)}`
           )
         })
       }
@@ -537,6 +571,8 @@ export async function probePluginRepo(
         }
       }
 
+      const declaredCapabilities = detected.agent ? await declaredManifestCapabilities(pluginRoot) : []
+
       return {
         ok: true,
         agent: detected.agent,
@@ -545,7 +581,8 @@ export async function probePluginRepo(
         desktopName: detected.desktop ? desktopPluginFolderName(gitUrl, subdir) : null,
         warnings,
         insecure,
-        sha: await headSha(gitBin, cloneRoot)
+        sha: await headSha(gitBin, cloneRoot),
+        ...(declaredCapabilities ? { declaredCapabilities } : {})
       }
     } finally {
       await fsp.rm(cloneRoot, { recursive: true, force: true }).catch(() => undefined)

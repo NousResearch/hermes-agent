@@ -401,9 +401,6 @@ MAX_BYTES = 128 * 1024
 MAX_STORE_BYTES = 4 * 1024 * 1024
 MAX_STORE_ROWS = 512
 SOURCE_TABLE = "hosted_room_work_records_source"
-TARGET_TABLE = "hosted_room_work_records_target"
-PENDING_TABLE = "hosted_room_work_records_pending"
-BLOCKED_DELIVERY_STATUSES = {"rejected", "needs_reauthorization", "invalid_ack", "unsupported_lineage", "invalid_work_evidence"}
 LIMITATIONS = ["process_local_approvals_not_captured", "field_journals_not_captured",
                "external_effects_not_captured", "absent_record_is_not_non_admission", "not_execution_checkpoint"]
 _PHASES = {"queued", "running", "indeterminate", "stopping", "deferred", "settled", "failed", "cancelled"}
@@ -581,7 +578,7 @@ INVALID_TABLE = "hosted_room_work_records_invalid"
 def retained_fields(table):
     fields = ["room_id", "revision", "digest", "record_json"]
     fields += ["source_table"] if table == INVALID_TABLE else ["producer_gateway_id", "producer_epoch"]
-    if table in (PENDING_TABLE, INVALID_TABLE):
+    if table == INVALID_TABLE:
         fields += ["target_install_id", "route_generation", "status"]
     return fields
 

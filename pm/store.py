@@ -353,10 +353,19 @@ def tree_digest(root: Path) -> str:
     return _tree_digest(root, skip_metadata=True)
 
 
+def matching_tree_digest(root: Path, recorded: str | None) -> str | None:
+    """Return the canonical digest if ``root`` matches ``recorded`` (including legacy metadata hashes)."""
+    if recorded is None:
+        return None
+    canonical = tree_digest(root)
+    if canonical == recorded or _tree_digest(root, skip_metadata=False) == recorded:
+        return canonical
+    return None
+
+
 def digest_matches(root: Path, recorded: str | None) -> bool:
     """Facts recorded before desktop metadata was skipped hashed it as payload."""
-    return recorded is not None and (
-        tree_digest(root) == recorded or _tree_digest(root, skip_metadata=False) == recorded)
+    return matching_tree_digest(root, recorded) is not None
 
 
 def _tree_digest(root: Path, *, skip_metadata: bool) -> str:

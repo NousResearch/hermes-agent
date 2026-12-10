@@ -112,6 +112,25 @@ def account_default_hermes_home() -> Path:
     return _get_platform_default_hermes_home() if same else _platform_default_hermes_home(os.environ, lambda: account)
 
 
+def _apply_pardir(spelled: str) -> str:
+    """*spelled* with its ``..`` applied as the OS applies them. POSIX resolves a ``..`` after the
+    symlink before it, so a ``..`` that follows a symlink climbs the link's target (that prefix comes
+    back realpath'd), and any other ``..`` drops the component before it, which keeps the spelling
+    of a symlinked root or ``profiles/`` dir. Windows collapses ``..`` lexically first, as
+    ``normpath`` does."""
+    if os.name == "nt":
+        return os.path.normpath(spelled)
+    if "\0" in spelled:
+        raise ValueError("embedded null byte")
+    path = os.sep
+    for part in (spelled if os.path.isabs(spelled) else os.path.join(os.getcwd(), spelled)).split(os.sep):
+        if part == os.pardir:
+            path = os.path.dirname(os.path.realpath(path) if os.path.islink(path) else path)
+        elif part and part != os.curdir:
+            path = os.path.join(path, part)
+    return path
+
+
 def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     """The root that holds *env_path*: the native home, a custom root, or *env_path* itself."""
     if env_path is None:
@@ -119,8 +138,28 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     try:
         env_path.resolve().relative_to(native_home.resolve())  # under ~/.hermes (normal or profile mode)
     except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
-        return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+        return profile_layout_root(env_path)
     return native_home
+
+
+def profile_layout_root(env_path: Path) -> Path:
+    """Strip a named-profile suffix without rewriting an unrelated home or a plain root alias."""
+    home = _profile_layout_home(env_path)
+    return home.parent.parent if home.parent.name == "profiles" else env_path
+
+
+def profile_layout_name(env_path: Path) -> str | None:
+    """The ``<name>`` of the ``profiles/<name>`` suffix :func:`profile_layout_root` strips, or None:
+    ``<root>/profiles/x/../w`` and ``<root>/profiles/w/sub/..`` are both ``w``."""
+    home = _profile_layout_home(env_path)
+    return home.name if home.parent.name == "profiles" else None
+
+
+def _profile_layout_home(env_path: Path) -> Path:
+    """*env_path* with its ``..`` applied as the OS applies them; unchanged without ``..``."""
+    if os.pardir in env_path.parts and "\0" not in str(env_path):
+        return Path(_apply_pardir(str(env_path)))
+    return env_path
 
 
 _ENV_REFERENCE = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")
@@ -279,7 +318,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
+    launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -364,7 +403,9 @@ def named_profile_home(path: str | Path) -> Path | None:
     Requires ``<name>`` not to start with ``.`` and the ``profiles`` parent to be a real Hermes home;
     a default home whose path merely contains a ``profiles`` segment is not a named profile.
     """
-    current = Path(path)
+    current = path if isinstance(path, Path) else Path(path)  # the caller's own: mkdir reads its parts next
+    if os.pardir in current.parts and "\0" not in str(current):  # x/../w is w: the walk reads parents as text
+        current = Path(_apply_pardir(str(current)))
     for candidate in (current, *current.parents):
         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                 and _is_hermes_profiles_root(candidate.parent)):
@@ -384,6 +425,8 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
         return None
     current = Path(path).expanduser()
     try:
+        if os.pardir in current.parts:  # x/../w is w, never x: the walk below reads parents lexically
+            current = Path(_apply_pardir(str(current)))
         default_root = get_default_hermes_root()
         for candidate in (current, current.resolve(strict=False)):
             if candidate == default_root or candidate == default_root.resolve(strict=False):
@@ -511,9 +554,9 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     mkdir. Create, import and distribution install clear the record when they bring a name back, as
     before this guard. A backup restore runs with the guard off
     (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
-    covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
-    ``profiles/`` under another name, a process that never imports this module, and a delete that lands
-    between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
+    covered: a ``dir_fd``-relative mkdir, a path through a symlink to ``profiles/`` under another name, a
+    process that never imports this module, and a delete that lands between this check and the mkdir.
+    A home one of those makes keeps its record: list and serve skip
     it, and create replaces it after a delete when it holds no identity files, else (and always after a
     rename) names it as an unfinished delete.
 
@@ -532,10 +575,10 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     elif args[2] != -1:  # relative to a dir_fd; no Hermes creator uses one
         return
     raw, path = path, os.path.normpath(os.path.abspath(path))
+    if os.name != "nt" and os.pardir in raw.split(os.sep):  # Windows collapses it first, as normpath did
+        path = _apply_pardir(raw)
     parent, name = os.path.split(path)
     if os.path.basename(parent) != "profiles" or name.startswith(".") or not name:
-        return
-    if ".." in Path(raw).parts:  # mkdir resolves ".." after symlinks: a lexical guess could name another dir
         return
     home = Path(path)  # an existing home is left to EEXIST: an unfinished delete keeps its home and record
     if (not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home))
@@ -575,7 +618,8 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
 
     A named home is never created, even when a delete or rename lands after the liveness check:
     a descendant then raises ``FileNotFoundError``, and the home as *path* is left missing for the
-    caller's write to fail. Default and custom homes keep ``parents=True``.
+    caller's write to fail. Default and custom homes keep ``parents=True``; a *path* spelled through
+    ``..`` is created as :func:`_mkdir_through_pardir` walks it, so the ``..`` cannot reach another profile.
     """
     target = Path(path)
     home = assert_named_profile_home_live(target)
@@ -583,7 +627,9 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
     # closure that creates home dirs, and a missing copy fails loudly instead of silently skipping the
     # elevated grant (tests/pm/test_bootstrap_import_closure.py).
     from hermes_dir_acl import make_user_dir, repair_user_dir
-    if home is None:
+    if os.pardir in target.parts:  # with or without a named home: parents=True would make a missing one
+        _mkdir_through_pardir(home, target)
+    elif home is None:
         make_user_dir(target, parents=True, exist_ok=True)
     elif target != home:
         _mkdir_below_home(home, target)
@@ -608,6 +654,37 @@ def _mkdir_below_home(home: Path, path: Path) -> None:
             raise
         _mkdir_below_home(home, path.parent)
         if path.name != "..":  # ``missing/..`` is the dir this walk just reached, already handled
+            make_user_dir(path, exist_ok=True)
+
+
+def _mkdir_through_pardir(home: Path | None, path: Path) -> None:
+    """:func:`_mkdir_below_home` for a *path* spelled through ``..``.
+
+    A directory not plainly below *home* (spelled through ``..``, or reached by climbing one) is judged
+    where mkdir puts it: never inside a missing or retired named profile, and a named home itself is
+    only found, never made, so ``profiles/w/../gone/sub`` and ``profiles/gone/../w/sub`` never create
+    ``gone``. Once the climb is plainly below *home*, the rest is :func:`_mkdir_below_home`'s."""
+    from hermes_dir_acl import make_user_dir, repair_user_dir
+    if home is not None and os.pardir not in path.parts and home in path.parents:
+        _mkdir_below_home(home, path)
+        return
+    if path.name != os.pardir:
+        landed = Path(_apply_pardir(str(path))) if os.pardir in path.parts else path
+        if assert_named_profile_home_live(path) == landed:
+            if os.path.isdir(path):  # found, not made: repaired as the direct spelling repairs it
+                repair_user_dir(path)
+                return
+            if os.path.exists(path):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
+            raise FileNotFoundError(errno.ENOENT, "the way to this named profile home is a missing directory",
+                                    str(path))
+    try:
+        make_user_dir(path, exist_ok=True)
+    except FileNotFoundError:
+        if path.parent in (home, path):  # path: a root that is missing (an unmounted drive) has no parent
+            raise
+        _mkdir_through_pardir(home, path.parent)
+        if path.name != os.pardir:  # ``missing/..`` is the dir this walk just reached, already handled
             make_user_dir(path, exist_ok=True)
 
 
@@ -1015,7 +1092,7 @@ def socket_safe_tmpdir() -> str:
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
 LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
-                                  "HERMES_INSTALL_STATE_DIR"})
+                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 
 
 def is_launch_only_env_key(name: str) -> bool:

@@ -1,17 +1,17 @@
 name: google
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: ce5fd3d438d00c2ff6f7bb720088e3effbcc1bca
+sha: 006253fa6fd766b05461b44b28aa613111be701b
 subdir: google
 title: Google Gemini
 description: "Official Google model-provider plugin for Hermes: run Gemini models from Google using your Google AI Ultra plan (`google-ai-ultra`, sign in with `Sign in with Google (AI Ultra)` in CLI/Desktop via PKCE + ES256 DPoP) or a Gemini API key (`gemini`, via `GOOGLE_API_KEY` / `GEMINI_API_KEY` or Vertex Express). Formerly built into Hermes core; existing Gemini/Google users are migrated automatically and new homes receive it by default with zero extra Python packages. Disclosure — Google AI Ultra plan sign-in fetches Nous Research's registered Desktop client configuration from the Nous Portal desktop-config endpoint, authenticates directly with Google (`accounts.google.com` and `oauth2.googleapis.com`) using PKCE and device-bound ES256 DPoP keys stored in your OS keychain (or a 0600 file under `$HERMES_HOME/credentials/` outside project workspaces), and sends inference requests directly to `generativelanguage.googleapis.com` under the Gemini API Unpaid Services Terms (https://ai.google.dev/gemini-api/terms); Gemini API key requests go directly to Google AI Studio or your configured base URL. Credentials are never passed to agent shell subprocesses. No telemetry, no shell commands, no self-updates."
 maintainer: NousResearch
 tier: official
 default: ">=1.0.0"
-version: "1.0.1"
+version: "1.0.2"
 category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://hermes-agent.nousresearch.com/docs/guides/google-gemini
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/ce5fd3d438d00c2ff6f7bb720088e3effbcc1bca/assets/google.jpg
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/006253fa6fd766b05461b44b28aa613111be701b/assets/google.jpg
 platforms: []
 capabilities:
   provides_tools: []

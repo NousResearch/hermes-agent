@@ -26,6 +26,10 @@ _CONFIG_PARSE_WARNED: set = set()
 # adopt a paid provider from env keys while the user's REAL config is unreadable.
 _CONFIG_PARSE_FAILURES: dict = {}
 
+# (key, type name, hash of the value) of malformed sections already warned about: the CLI reads
+# one file through two loaders, and a broken section is one problem. A changed value warns again.
+_SECTION_WARNED: set = set()
+
 _PARSE_FAILURE_FALLBACK_MSG = {
     "last-known-good": "Hermes is running on the settings it loaded before the edit until it is fixed, so recent changes are not applied.",
     "last-known-good-backup": "Hermes is running on your last good settings until it is fixed, so recent changes are not applied.",
@@ -98,6 +102,22 @@ def _warn_config_parse_failure(
         pass
 
 
+def section_mapping(config: dict[str, Any], key: str) -> dict[str, Any]:
+    """``config[key]`` as a fresh dict; absent or empty reads as ``{}``. Any other non-mapping value
+    (``agent: fast``, ``agent: 90``) also reads as ``{}``, with a warning naming the key and the
+    value's type but never the value, so loading keeps working while the user fixes the file (#144067)."""
+    value = config.get(key)
+    if isinstance(value, dict):
+        return dict(value)
+    seen = (key, type(value).__name__, hash(repr(value)))
+    if value is not None and seen not in _SECTION_WARNED:
+        _SECTION_WARNED.add(seen)
+        logger.warning(
+            "Ignoring the '%s' section of config.yaml: expected settings, found a value of type %s. "
+            "Run `hermes config edit` to fix it.", key, type(value).__name__)
+    return {}
+
+
 def _failure_version(path: Path) -> tuple:
     """What a parse-failure record is matched on: ``file_cache_version`` hashed even once settled,
     because the record is compared long after it was taken and a same-tick same-size fix must clear
@@ -130,10 +150,18 @@ class FailedConfigRead(dict):
     A dict subclass so the refusal survives the load→mutate→save round trip at every call site.
     ``fallback`` is ``"defaults"`` when nothing of the user's file survived (no last-known-good)."""
 
-    def __init__(self, data: Any = (), *, error: BaseException, fallback: str | None = None):
+    def __init__(
+        self,
+        data: Any = (),
+        *,
+        error: BaseException,
+        fallback: str | None = None,
+        cache_key: Optional[tuple[Any, ...]] = None,
+    ):
         super().__init__(data)
         self.read_error = error
         self.fallback = fallback
+        self.cache_key = cache_key
 
 
 class EmptyConfigRead(dict):

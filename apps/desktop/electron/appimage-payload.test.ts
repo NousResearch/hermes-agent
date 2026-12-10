@@ -9,12 +9,14 @@ import {
   collectStalePayloadCopies,
   createStablePayloadResources,
   gatewayUnitDirs,
+  listCompletedAppImageBuilds,
   type PayloadCopyHost,
   payloadCopyKey,
   payloadCopyPlan,
   preparePayloadCopy,
   runnablePayloadResources,
-  tallyTree
+  tallyTree,
+  updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 
@@ -497,4 +499,28 @@ posix('a copy removed while the app runs is prepared again, not handed out', asy
   )
   assert.equal(extractions(root).length, 2)
   assert.match(lines.join('\n'), /is gone; preparing this build's copy again/)
+})
+
+posix('staged payload copies stay marked staged until activated', async (): Promise<void> => {
+  const root: string = scratch()
+  const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+
+  const build: string | null = await preparePayloadCopy({ ...host, staged: true })
+  assert.ok(build)
+  let builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds.length, 1)
+  assert.equal(builds[0]?.staged, true)
+
+  // Re-holding in staged mode keeps staged=true.
+  const heldAgain: string | null = await preparePayloadCopy({ ...host, staged: true })
+  assert.equal(heldAgain, build)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, true)
+
+  // Updating appImagePath upon upgrade completion clears staged and persists the final path.
+  const activated = await updateCompletedAppImagePath(build, path.join(root, 'Apps', 'Hermes.AppImage'))
+  assert.equal(activated, true)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, false)
+  assert.equal(builds[0]?.appImagePath, path.join(root, 'Apps', 'Hermes.AppImage'))
 })

@@ -161,7 +161,8 @@ describe('secret-shaped fields', () => {
     page('<input id="pw" type="password" /><button>Show</button>')
     const pw = document.getElementById('pw') as HTMLInputElement
     pw.value = 'Made-Up-Secret-123'
-    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+    const trip = () =>
+      (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
 
     trip()
     pw.type = 'text'

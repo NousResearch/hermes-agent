@@ -239,9 +239,7 @@ describe('help telemetry', () => {
 
 describe('interface mode telemetry', () => {
   it('reports real user changes only, never hydration, previews, or same-value writes', () => {
-    expect(
-      trackInterfaceModeChanged({ nextMode: 'simple', previousMode: 'advanced', source: 'hydration' })
-    ).toBe(false)
+    expect(trackInterfaceModeChanged({ nextMode: 'simple', previousMode: 'advanced', source: 'hydration' })).toBe(false)
     expect(trackInterfaceModeChanged({ nextMode: 'simple', previousMode: 'advanced', source: 'preview' })).toBe(false)
     expect(trackInterfaceModeChanged({ nextMode: 'advanced', previousMode: 'advanced', source: 'user' })).toBe(false)
 

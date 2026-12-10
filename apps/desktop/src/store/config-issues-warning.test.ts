@@ -53,7 +53,6 @@ test('config.yaml issues raise one toast listing every issue with its hint; heal
   expect($notifications.get()).toHaveLength(0)
 })
 
-
 // An agent switch starts a new check; the previous agent's slow answer must not paint its
 // problems over the new agent, and a healthy new agent clears the old warning.
 test('a late answer from the previous agent is dropped and a healthy agent clears the warning', async () => {

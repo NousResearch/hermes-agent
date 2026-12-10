@@ -188,8 +188,11 @@ def assemble_api_request(
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
     from agent.context_compressor import evict_stale_outbound_tool_images
+    from agent.conversation_compression_image_shrink import apply_fitted_renditions
     from agent.image_eviction_policy import outbound_retired_image_ids
 
+    # Uploads a 413 already fitted go out as their fitted renditions, before eviction counts bytes.
+    apply_fitted_renditions(agent, api_messages)
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER

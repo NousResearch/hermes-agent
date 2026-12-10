@@ -235,13 +235,45 @@ class _Recovery(OverflowVerdict):
         return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
 
 
-def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> OverflowVerdict:
-    """413: compress and retry. A 413 is a BYTE-size error, so progress is scored in
-    payload bytes — never the token estimate, which is deliberately byte-blind to images
-    and wedged sessions on "no progress"."""
+def _megabytes(n: int) -> str:
+    return f"{n / 1_000_000:.1f} MB"
+
+
+def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdict]:
+    """A byte error gets a byte remedy first: fit this turn's uploads locally, before any
+    summary. ``None`` when the fit does not settle it and text compaction runs next."""
+    from agent.conversation_compression_image_shrink import fit_turn_uploads
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = st.agent
+    fit = fit_turn_uploads(agent, st.api_messages, error_msg)
+    if fit is None or fit.verdict is Fit.TEXT_BOUND:
+        return None
+    if fit.verdict is Fit.SHRUNK:
+        limit = f"the {_megabytes(fit.limit)}" if fit.limit else "the provider's"
+        agent._emit_status(
+            f"🖼️ Shrank {fit.count} image(s) to fit {limit} request limit "
+            f"({_megabytes(fit.before)} → {_megabytes(fit.after)}), retrying..."
+        )
+        return st.done("continue")
+    return st.fail_turn(
+        site_copy("attachments_too_large", model=agent.model),
+        notices=("❌ This message's images do not fit the provider's request size limit, even shrunk.",),
+        log=("%s413: this turn's uploads alone exceed the request byte limit (%s).", agent.log_prefix, fit.limit),
+        compression_exhausted=False, reason=FailoverReason.payload_too_large.value,
+    )
+
+
+def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg: str = "") -> OverflowVerdict:
+    """413: fit this turn's uploads, else compress and retry. A 413 is a BYTE-size error, so
+    progress is scored in payload bytes — never the token estimate, which is deliberately
+    byte-blind to images and wedged sessions on "no progress"."""
     from agent.model_metadata import estimate_messages_tokens_rough
 
     agent = st.agent
+    fitted = _fit_request_bytes(st, error_msg)
+    if fitted is not None:
+        return fitted
     exhausted = st.count_attempt(payload_too_large=True)
     if exhausted is not None:
         return exhausted
@@ -251,7 +283,6 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
     )
 
     messages = st.messages
-    original_len = len(messages)
     # A 413 is a BYTE-size error, so this branch scores progress in BYTES of the serialized messages payload
     # — exact and free — never the token estimate. The estimator prices every image at a flat per-image
     # token cost (see estimate_messages_tokens_rough) so screenshots don't trigger premature compaction;
@@ -269,13 +300,9 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
     messages = st.messages
     st.approx_tokens = estimate_messages_tokens_rough(messages)
     new_bytes = serialized_messages_bytes(messages)
-    if len(messages) < original_len or (new_bytes > 0 and new_bytes < original_bytes * 0.95):
-        if len(messages) < original_len:
-            agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
-        else:
-            agent._buffer_diagnostic_status(
-                f"🗜️ Compressed {original_bytes:,} → {new_bytes:,} " f"payload bytes, retrying..."
-            )
+    # Fewer messages is no progress on its own: a summary can outweigh the rows it replaced.
+    if new_bytes > 0 and new_bytes < original_bytes * 0.95:
+        agent._buffer_diagnostic_status(f"🗜️ Compressed {original_bytes:,} → {new_bytes:,} payload bytes, retrying...")
         time.sleep(2)  # Brief pause between compression retries
         _retry.restart_with_compressed_messages = True
         return st.done("break")
@@ -509,7 +536,7 @@ def recover_from_overflow(
             agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
 
     if classified.reason == FailoverReason.payload_too_large:
-        return _recover_payload_too_large(st, _retry)
+        return _recover_payload_too_large(st, _retry, error_msg)
 
     # Relay-wrapped output-cap 429s (parsed by the caller) go to the clamp, not
     # failover or generic retries. The classifier also covers 400/disconnect +

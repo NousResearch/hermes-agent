@@ -1,0 +1,174 @@
+"""A 413 for too many BYTES gets a local byte remedy, not a text summary (HACORE-873).
+
+Six screenshots under the 4 MiB per-image cap still overran a 10 MB request cap, and the 413
+recovery ran text compactions over them. Now this turn's uploads are re-encoded as JPEG at full
+resolution and the request is resent once: no compaction, no tool image evicted, one status line.
+The renditions are latched for the session, so later requests send them without another 413.
+"""
+
+import copy
+import io
+import random
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+from PIL import Image
+
+from agent.message_sanitization import serialized_messages_bytes
+
+_LIMIT = 10_000_000
+_SHOT_COUNT = 6
+
+
+def _png_data_url(seed: int, side: int = 900) -> str:
+    """A noisy PNG that deflate cannot squeeze (~2.7 MB as base64) but JPEG can."""
+    import base64
+
+    rnd = random.Random(seed)
+    bands = [Image.frombytes("L", (side, side), rnd.randbytes(side * side)).point(lambda v: 160 + v // 4)
+             for _ in range(3)]
+    buf = io.BytesIO()
+    Image.merge("RGB", bands).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@pytest.fixture(scope="module")
+def shots():
+    urls = [_png_data_url(i) for i in range(_SHOT_COUNT)]
+    assert all(len(u) < 4 * 1024 * 1024 for u in urls) and sum(map(len, urls)) > _LIMIT
+    return urls
+
+
+def _make_agent():
+    from run_agent import AIAgent
+
+    with (
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
+    ):
+        agent = AIAgent(
+            api_key="fx", base_url="https://openrouter.ai/api/v1", provider="openrouter",
+            model="anthropic/claude-opus-4.6", quiet_mode=True, skip_context_files=True, skip_memory=True,
+        )
+    agent.client = MagicMock()
+    agent.compression_enabled = True
+    return agent
+
+
+def _ok(content="Six screenshots received."):
+    msg = SimpleNamespace(content=content, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")], model="m", usage=None)
+
+
+def _err_413(message="Request Entity Too Large"):
+    err = Exception(message)
+    err.status_code = 413
+    return err
+
+
+def _tool_image_history():
+    tool_image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "Q" * 3000}}
+    return [
+        {"role": "user", "content": "open the dashboard"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_v", "type": "function", "function": {"name": "browser_vision", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_v", "name": "browser_vision",
+         "content": [{"type": "text", "text": "dashboard screenshot"}, tool_image]},
+        {"role": "assistant", "content": "The dashboard is open."},
+    ]
+
+
+def _image_urls(messages, role):
+    return [p["image_url"]["url"] for m in messages if m.get("role") == role and isinstance(m.get("content"), list)
+            for p in m["content"] if isinstance(p, dict) and p.get("type") == "image_url"]
+
+
+def _run(agent, user_message, history, provider, statuses):
+    with (
+        patch.object(agent, "_interruptible_api_call", side_effect=provider),
+        patch.object(agent, "_model_supports_vision", return_value=True),
+        patch.object(agent, "_compress_context", side_effect=lambda msgs, *a, **k: (msgs, "compressed")) as compress,
+        patch.object(agent, "_emit_status", side_effect=statuses.append),
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+        patch("agent.model_metadata.get_model_context_length", return_value=200_000),
+    ):
+        result = agent.run_conversation(user_message, conversation_history=history)
+    return result, compress
+
+
+def _capped_provider(calls, error=_err_413):
+    def provider(api_kwargs):
+        calls.append(copy.deepcopy(api_kwargs["messages"]))
+        if serialized_messages_bytes(api_kwargs["messages"]) > _LIMIT:
+            raise error()
+        return _ok()
+    return provider
+
+
+def test_six_screenshots_fit_locally_with_one_resend(shots):
+    agent, calls, statuses = _make_agent(), [], []
+    upload = [{"type": "text", "text": "compare these"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots]
+
+    result, compress = _run(agent, upload, _tool_image_history(), _capped_provider(calls), statuses)
+
+    assert result["completed"] is True and result["final_response"] == "Six screenshots received."
+    assert len(calls) == 2  # one 413, one resend
+    compress.assert_not_called()
+    resent = _image_urls(calls[1], "user")
+    assert len(resent) == _SHOT_COUNT and all(u.startswith("data:image/jpeg;base64,") for u in resent)
+    # Full resolution: the fit changed the encoding, not the pixels.
+    import base64
+    assert Image.open(io.BytesIO(base64.b64decode(resent[0].split(",", 1)[1]))).size == (900, 900)
+    assert _image_urls(calls[1], "tool") == _image_urls(calls[0], "tool") != []  # no tool image evicted
+    shrink_lines = [s for s in statuses if "Shrank" in s]
+    assert len(shrink_lines) == 1 and "Shrank 6 image(s)" in shrink_lines[0]
+    # Canonical history keeps the originals; only the wire copy carries renditions.
+    assert _image_urls(result["messages"], "user") == shots
+
+    # Next turn of the same session: the latched renditions go out first, so no second 413.
+    calls.clear()
+    result, compress = _run(agent, "and the third one?", result["messages"], _capped_provider(calls), [])
+    assert result["completed"] is True and len(calls) == 1
+    compress.assert_not_called()
+    assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(calls[0], "user"))
+
+
+def test_uploads_that_cannot_shrink_end_the_turn_with_the_session_intact(shots):
+    agent, calls = _make_agent(), []
+    upload = [{"type": "text", "text": "compare"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots]
+
+    with patch("tools.vision_tools._resize_image_for_vision", side_effect=lambda *a, **k: ""):
+        result, compress = _run(agent, upload, [], _capped_provider(calls), [])
+
+    assert len(calls) == 1
+    compress.assert_not_called()
+    assert result["failed"] is True and result["failure_reason"] == "payload_too_large"
+    assert not result.get("compression_exhausted")
+    assert "images attached to this message are too large" in result["final_response"]
+
+
+def test_fewer_messages_with_no_fewer_bytes_is_not_413_progress():
+    """Compaction that drops rows but not bytes must not restart the request (it would 413 again)."""
+    agent, calls = _make_agent(), []
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(6)]
+    summary = {"role": "user", "content": "summary " + "x" * 50_000}
+
+    def provider(api_kwargs):
+        calls.append(api_kwargs["messages"])
+        if len(calls) == 1:
+            raise _err_413()
+        return _ok()
+
+    with patch.object(agent, "_interruptible_api_call", side_effect=provider), \
+            patch.object(agent, "_compress_context", return_value=([summary], "compressed")) as compress, \
+            patch.object(agent, "_persist_session"), patch.object(agent, "_save_trajectory"), \
+            patch.object(agent, "_cleanup_task_resources"):
+        result = agent.run_conversation("hello", conversation_history=history)
+
+    compress.assert_called_once()
+    assert len(calls) == 1
+    assert result["failed"] is True

@@ -48,7 +48,7 @@ class FailoverReason(enum.Enum):
     timeout = "timeout"                  # Connection/read timeout — rebuild client + retry
     ssl_cert_verification = "ssl_cert_verification"  # Deterministic TLS chain failure — fail fast with guidance
     context_overflow = "context_overflow"  # Context too large — compress, not failover
-    payload_too_large = "payload_too_large"  # 413 — compress payload
+    payload_too_large = "payload_too_large"  # request body over a byte cap (413) — fit images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
@@ -206,13 +206,10 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
-# 413 detected from message text (proxies embed the status or re-wrap
-# Anthropic's "request_too_large" type without one).
+# 413 detected from message text: proxies embed the status, or re-wrap Anthropic's
+# "request_too_large" type ("Request exceeds the maximum size") without one.
 _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request entity too large", "payload too large", "error code: 413", "request_too_large",
-    # Normally arrives with an HTTP 413 status (handled by the status path), but aggregators/proxies can
-    # re-wrap it into a plain message with no status attribute — route it to the same compression recovery.
-    # (port of anomalyco/opencode#37848)
     "request exceeds the maximum size",
 )
 
@@ -229,9 +226,11 @@ _BYTE_SIZE_SUBJECT = re.compile(
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
     # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
-    r"|\b(?:decoded|request) body exceeds \d+ bytes)"
+    r"|\b(?:decoded|request) body exceeds \d+ bytes"
+    # NVIDIA NIM caps the whole request, not one image: "Please make sure your payload is below 26214400 bytes".
+    r"|make sure your payload is below)"
 )
-_BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
+_BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
 # A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:
 # 8000 tokens." from GitHub Models / Azure AI Inference), so it keeps the token rules; only the
 # context-overflow path adopts a quoted limit, and the byte path would compress against the old window.
@@ -259,16 +258,14 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
 # tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling
 # with wording that names no image-size vocabulary — without this pattern it
 # fell to format_error (non-retryable), bypassing the shrink recovery (#106337).
-# Byte caps enforced with a 400 instead of a 413 (#112473): NVIDIA NIM caps the whole
-# payload ("Please make sure your payload is below 26214400 bytes in size"); Alibaba
-# DashScope caps the base64 image string via Jackson ("String value length (N) exceeds the
-# maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)"). Only an inline
-# image reaches those sizes, so shrinking is the recovery; the method-scoped Jackson token
-# is used because the bare class name also appears when Jackson caps a *token* length.
+# Alibaba DashScope caps the base64 image string with a 400 via Jackson (#112473): "String value
+# length (N) exceeds the maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)".
+# Only an inline image reaches that size, so shrinking is the recovery; the method-scoped Jackson
+# token is used because the bare class name also appears when Jackson caps a *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
-    "patches after processing", "make sure your payload is below", "streamreadconstraints.getmaxstringlength",
+    "patches after processing", "streamreadconstraints.getmaxstringlength",
 )
 
 # Undecodable image bytes → strip-and-retry, never shrink. xAI wordings
@@ -636,7 +633,7 @@ _V_FORMAT_ERROR = _v(_R.format_error, **_ABORT_FALLBACK)
 _V_POLICY_BLOCKED = _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)
 _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
-_V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
+_V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large)  # no should_compress: images are fitted before any compaction
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
 _V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
@@ -1696,7 +1693,10 @@ def _status_401(c: _Ctx) -> Verdict:
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
-    403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
+    403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
+    # 413 names a size, not which one: throttle wording backs off, token wording compacts, else bytes.
+    413: lambda c: (_V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
+                    else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
     503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,

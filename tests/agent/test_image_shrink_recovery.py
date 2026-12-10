@@ -106,7 +106,6 @@ class TestImageTooLargeClassification:
         result = classify_api_error(err, provider="minimax", model="MiniMax-M3")
         assert result.reason != FailoverReason.image_too_large
 
-    _NIM_400 = "Please make sure your payload is below 26214400 bytes in size. For larger payloads, please use the Assets API."
     _DASHSCOPE_400 = (
         "String value length (28049408) exceeds the maximum allowed (28000000, from "
         "`StreamReadConstraints.getMaxStringLength()`)"
@@ -123,8 +122,8 @@ class TestImageTooLargeClassification:
         return _FakeApiError(400, "Error code: 400 - " + json.dumps(body), body)
 
     def test_oversize_rejections_reported_as_400_shrink(self):
-        """Byte caps enforced with a 400 instead of a 413 must reach the shrink recovery (#112473):
-        NVIDIA NIM (whole payload), Alibaba DashScope (Jackson string cap) and Nebius Token Factory,
+        """Per-image byte caps enforced with a 400 must reach the shrink recovery (#112473):
+        Alibaba DashScope (Jackson string cap) and Nebius Token Factory,
         which names no size at all and reports the per-image cap through the pydantic ``string_type``
         detail on ``messages.N.content`` whose rejected input carries the large inline image. Controls:
         the same pydantic shape on a tool-scoped loc or with a small image keeps the multimodal
@@ -132,7 +131,6 @@ class TestImageTooLargeClassification:
         big = "data:image/png;base64," + "A" * (11 * 1024 * 1024)
         small = "data:image/png;base64," + "A" * (64 * 1024)
         oversize = [
-            _FakeApiError(400, self._NIM_400, {"error": {"message": self._NIM_400, "code": "invalid_image_format"}}),
             _FakeApiError(400, self._DASHSCOPE_400),
             self._pydantic_400(["body", "messages", 0, "content", "str"], big),
         ]
@@ -189,7 +187,7 @@ class TestSpentShrinkFallsBack:
         from agent.turn_api_error import settle_unrecovered_error
 
         agent = self._Agent()
-        err = _FakeApiError(400, "Please make sure your payload is below 26214400 bytes in size.")
+        err = _FakeApiError(400, TestImageTooLargeClassification._DASHSCOPE_400)
         retry = SimpleNamespace(
             image_shrink_retry_attempted=shrink_attempted, provider_stale_refresh_attempted=False,
             primary_recovery_attempted=False, restart_with_redirected_messages=False,

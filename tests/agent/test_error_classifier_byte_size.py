@@ -35,7 +35,28 @@ _OPENCODE_GO = ("Upstream request failed: [invalid_request_error] decoded body e
 ])
 def test_request_body_byte_cap_compresses(message, status, body):
     result = classify_api_error(_APIError(message, status_code=status, body=body))
-    assert (result.reason, result.retryable, result.should_compress) == (FailoverReason.payload_too_large, True, True)
+    assert (result.reason, result.retryable, result.should_compress) == (FailoverReason.payload_too_large, True, False)
+
+
+@pytest.mark.parametrize("message,reason", [
+    ("Request Entity Too Large", FailoverReason.payload_too_large),
+    ('{"type":"error","error":{"type":"request_too_large","message":"Request exceeds the maximum size"}}',
+     FailoverReason.payload_too_large),
+    ("Rate limit exceeded: too many requests, try again in 20s", FailoverReason.rate_limit),
+    ("prompt is too long: 250000 tokens > 200000 maximum", FailoverReason.context_overflow),
+    # A body echoing request fields names ``max_tokens``, which is not token wording on its own.
+    ('Error code: 413 - {"error": "request too large", "max_tokens": 4096}', FailoverReason.payload_too_large),
+])
+def test_413_is_three_way(message, reason):
+    """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""
+    assert classify_api_error(_APIError(message, status_code=413)).reason == reason
+
+
+@pytest.mark.parametrize("status", [400, None])
+def test_whole_payload_byte_cap_is_payload_too_large(status):
+    """NVIDIA NIM's cap covers the whole request, so it is a payload byte error, not one large image."""
+    message = "Please make sure your payload is below 26214400 bytes in size. For larger payloads, please use the Assets API."
+    assert classify_api_error(_APIError(message, status_code=status)).reason == FailoverReason.payload_too_large
 
 
 @pytest.mark.parametrize("message", [

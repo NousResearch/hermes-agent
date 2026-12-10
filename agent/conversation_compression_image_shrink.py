@@ -1,16 +1,24 @@
-"""Re-encode oversized inline image parts after a provider rejects a request as image-too-large.
+"""Re-encode inline image parts after a provider rejects a request for its size.
 
-Sibling of ``agent/conversation_compression.py``; reached through the agent's
-``_try_shrink_image_parts_in_messages`` and the error classifier's size check.
+Two recoveries share the re-encode: ``try_shrink_image_parts_in_messages`` (one image over a
+per-image cap, ``image_too_large``) and ``fit_turn_uploads`` (the whole request over the
+provider's byte limit, an HTTP 413, decided by ``agent.turn.decide.request_bytes``). Sibling of
+``agent/conversation_compression.py``; reached through the agent's
+``_try_shrink_image_parts_in_messages``, the 413 recovery and the error classifier's size check.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import logging
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
+
+from agent.turn.decide.request_bytes import Fit, parse_byte_limit, plan_fit, settle_fit
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +30,8 @@ _IMAGE_SUFFIX_BY_MIME = {
     "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/jpeg": ".jpg", "image/jpg": ".jpg",
     "image/bmp": ".bmp",
 }
+# Each re-encode works on its own temp file and its own Pillow image, so uploads fit in parallel.
+_FIT_WORKERS = 4
 
 
 def _data_url_mime(header: str, default: str = "image/jpeg") -> str:
@@ -36,7 +46,7 @@ def _data_url_mime(header: str, default: str = "image/jpeg") -> str:
 def _decode_pixels(data_url: str) -> Optional[tuple]:
     """``(width, height)`` of a base64 data URL; None when Pillow is missing or the payload is corrupt."""
     try:
-        import base64, io
+        import io
         _, _, data_d = data_url.partition(",")
         if not data_d or not data_url.startswith("data:"):
             return None
@@ -45,6 +55,22 @@ def _decode_pixels(data_url: str) -> Optional[tuple]:
             return _img.size
     except Exception:
         return None
+
+
+def _reencode_data_url(url: str, resize_fn: Any, **resize_kwargs: Any) -> Optional[str]:
+    """``resize_fn``'s rewrite of a data URL, through a temp file it can open."""
+    header, _, data = url.partition(",")
+    mime = _data_url_mime(header)
+    tmp = tempfile.NamedTemporaryFile(
+        prefix="hermes_shrink_", suffix=_IMAGE_SUFFIX_BY_MIME.get(mime, ".jpg"), delete=False
+    )
+    try:
+        tmp.write(base64.b64decode(data))
+        tmp.close()
+        return resize_fn(Path(tmp.name), mime_type=mime, **resize_kwargs)
+    finally:
+        with contextlib.suppress(Exception):
+            Path(tmp.name).unlink(missing_ok=True)
 
 
 def _shrink_data_url(url: str, *, max_dimension: int, resize_fn: Any) -> tuple:
@@ -64,22 +90,7 @@ def _shrink_data_url(url: str, *, max_dimension: int, resize_fn: Any) -> tuple:
             return None, False
         triggered_by = "dimension"
     try:
-        header, _, data = url.partition(",")
-        mime = _data_url_mime(header)
-        import base64 as _b64
-        raw = _b64.b64decode(data)
-        tmp = tempfile.NamedTemporaryFile(
-            prefix="hermes_shrink_", suffix=_IMAGE_SUFFIX_BY_MIME.get(mime, ".jpg"), delete=False
-        )
-        try:
-            tmp.write(raw)
-            tmp.close()
-            resized = resize_fn(
-                Path(tmp.name), mime_type=mime, max_base64_bytes=target_bytes, max_dimension=max_dimension
-            )
-        finally:
-            with contextlib.suppress(Exception):
-                Path(tmp.name).unlink(missing_ok=True)
+        resized = _reencode_data_url(url, resize_fn, max_base64_bytes=target_bytes, max_dimension=max_dimension)
         if not resized:
             return None, True  # Pillow couldn't help
         new_dims = _decode_pixels(resized)
@@ -119,6 +130,37 @@ def _write_data_url_to_source(source: dict, data_url: str) -> dict:
     return {**source, "type": "base64", "media_type": _data_url_mime(header), "data": data}
 
 
+def _part_image_url(part: Any) -> Optional[str]:
+    """The image URL of a content part in any of the three wire shapes, else None."""
+    if not isinstance(part, dict):
+        return None
+    if part.get("type") == "image":
+        return _source_to_data_url(part.get("source")) or ""
+    if part.get("type") in {"image_url", "input_image"}:
+        # OpenAI chat.completions: {"image_url": {"url": "data:..."}}; Responses: {"image_url": "data:..."}
+        value = part.get("image_url")
+        url = value.get("url", "") if isinstance(value, dict) else value
+        return url if isinstance(url, str) else None
+    return None
+
+
+def _part_with_image_url(part: dict, url: str) -> dict:
+    """Copy of ``part`` carrying ``url`` (copy-on-write, see ``_write_data_url_to_source``)."""
+    if part.get("type") == "image":
+        return {**part, "source": _write_data_url_to_source(part["source"], url)}
+    value = part.get("image_url")
+    return {**part, "image_url": {**value, "url": url} if isinstance(value, dict) else url}
+
+
+def _replace_parts(msg: dict, replacements: dict[int, str]) -> None:
+    """Rebind ``msg["content"]`` to a new list with the parts at the given indexes rewritten.
+    Parts can alias stored history, so the list is rebuilt on the per-call copy, never mutated."""
+    content = list(msg["content"])
+    for idx, url in replacements.items():
+        content[idx] = _part_with_image_url(content[idx], url)
+    msg["content"] = content
+
+
 def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int = 8000) -> bool:
     """Re-encode oversized native image parts to recover from image-too-large errors.
     Mutates ``api_messages`` in place. Returns True if any part was replaced, False if nothing to shrink or
@@ -135,54 +177,23 @@ def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int
     # Track over-target parts that could not be shrunk: if any remain, a retry
     # re-sends the same payload and wastes the single retry budget.
     unshrinkable_oversized = 0
-
-    def _shrink(url: Any) -> tuple:
-        return _shrink_data_url(url, max_dimension=max_dimension, resize_fn=_resize_image_for_vision)
-
     for msg in api_messages:
-        if not isinstance(msg, dict):
-            continue
-        content = msg.get("content")
+        content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
-        # Copy-on-write: part/source dicts can alias stored history, so build a new
-        # content list and reassign msg["content"] on the per-call copy.
-        new_content: list | None = None
+        replacements: dict[int, str] = {}
         for part_idx, part in enumerate(content):
-            if not isinstance(part, dict):
+            url = _part_image_url(part)
+            if url is None:
                 continue
-            ptype = part.get("type")
-            replacement = None
-            if ptype == "image":
-                source = part.get("source")
-                resized, unshrinkable = _shrink(_source_to_data_url(source) or "")
-                if resized and isinstance(source, dict):
-                    replacement = {**part, "source": _write_data_url_to_source(source, resized)}
-            elif ptype in {"image_url", "input_image"}:
-                image_value = part.get("image_url")
-                # OpenAI chat.completions: {"image_url": {"url": "data:..."}}
-                # OpenAI Responses: {"image_url": "data:..."}
-                if isinstance(image_value, dict):
-                    resized, unshrinkable = _shrink(image_value.get("url", ""))
-                    if resized:
-                        replacement = {**part, "image_url": {**image_value, "url": resized}}
-                elif isinstance(image_value, str):
-                    resized, unshrinkable = _shrink(image_value)
-                    if resized:
-                        replacement = {**part, "image_url": resized}
-                else:
-                    continue
-            else:
-                continue
-            if replacement is not None:
-                if new_content is None:
-                    new_content = list(content)
-                new_content[part_idx] = replacement
-                changed_count += 1
+            resized, unshrinkable = _shrink_data_url(url, max_dimension=max_dimension, resize_fn=_resize_image_for_vision)
+            if resized:
+                replacements[part_idx] = resized
             elif unshrinkable:
                 unshrinkable_oversized += 1
-        if new_content is not None:
-            msg["content"] = new_content
+        if replacements:
+            _replace_parts(msg, replacements)
+            changed_count += len(replacements)
     target_mb = _IMAGE_SHRINK_TARGET_BYTES / (1024 * 1024)
     if changed_count:
         logger.info("image-shrink recovery: re-encoded %d image part(s) to fit under %.0f MB", changed_count, target_mb)
@@ -196,3 +207,114 @@ def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int
         )
         return False
     return changed_count > 0
+
+
+# ── Whole-request byte fit (HTTP 413) ──────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class UploadFit:
+    """Outcome of ``fit_turn_uploads``: the verdict, how many uploads were re-encoded, the
+    request size before and after (bytes), and the limit the rejection quoted, if any."""
+
+    verdict: Fit
+    count: int
+    before: int
+    after: int
+    limit: Optional[int]
+
+
+def fitted_renditions(agent: Any) -> dict[str, str]:
+    """The session's latch of original image URL → fitted rendition. A later request in the same
+    session sends the rendition (``apply_fitted_renditions``), so an upload is re-encoded once,
+    never per API call. Keyed on ``agent.session_id`` like ``outbound_retired_image_ids``."""
+    session_id = getattr(agent, "session_id", None)
+    held = getattr(agent, "_fitted_image_renditions", None)
+    if held is None or held[0] != session_id:
+        held = (session_id, {})
+        agent._fitted_image_renditions = held
+    return held[1]
+
+
+def apply_fitted_renditions(agent: Any, api_messages: list) -> int:
+    """Swap latched renditions into the per-call ``api_messages``; returns parts swapped.
+    Runs before the send-path image eviction, so eviction counts the fitted bytes."""
+    renditions = fitted_renditions(agent)
+    if not renditions:
+        return 0
+    swapped = 0
+    for msg in api_messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        replacements = {i: renditions[url] for i, part in enumerate(content)
+                        if (url := _part_image_url(part)) and url in renditions}
+        if replacements:
+            _replace_parts(msg, replacements)
+            swapped += len(replacements)
+    return swapped
+
+
+def _turn_uploads(api_messages: list, latched: set[str]) -> list[tuple[int, int, str]]:
+    """``(message index, part index, data URL)`` of each inline image the user attached this turn
+    (the last user message) that is not already a fitted rendition."""
+    for msg_idx in range(len(api_messages) - 1, -1, -1):
+        msg = api_messages[msg_idx]
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            parts = content if isinstance(content, list) else ()
+            return [(msg_idx, i, url) for i, part in enumerate(parts)
+                    if (url := _part_image_url(part)) and url.startswith("data:") and url not in latched]
+    return []
+
+
+def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional[UploadFit]:
+    """Fit this turn's uploads into the byte limit a 413 named (or half the rejected size): each
+    upload over its share is re-encoded as JPEG at full resolution, and downscaled only when that
+    is not enough. Mutates ``api_messages`` and latches the renditions for the session. ``None``
+    when this turn attached no inline image the fit may touch."""
+    from agent.message_sanitization import serialized_messages_bytes
+
+    renditions = fitted_renditions(agent)
+    uploads = _turn_uploads(api_messages, set(renditions.values()))
+    if not uploads:
+        return None
+    before = serialized_messages_bytes(api_messages)
+    limit = parse_byte_limit(error_msg)
+    plan = plan_fit(before, [len(url) for *_, url in uploads], limit)
+    if not plan.caps:
+        return UploadFit(Fit.TEXT_BOUND, 0, before, before, limit)
+    try:
+        from tools.vision_tools import _resize_image_for_vision
+    except ImportError as exc:
+        logger.warning("request-bytes fit: vision_tools unavailable — %s", exc)
+        _resize_image_for_vision = None
+
+    def _fit(job: tuple[tuple[int, int, str], int]) -> Optional[str]:
+        (_, _, url), cap = job
+        if _resize_image_for_vision is None or len(url) <= cap:
+            return None
+        try:
+            fitted = _reencode_data_url(url, _resize_image_for_vision, max_base64_bytes=cap, force_jpeg=True)
+        except Exception:  # one bad upload must not sink the fit of the others
+            logger.warning("request-bytes fit: re-encode failed", exc_info=True)
+            return None
+        return fitted if fitted and len(fitted) < len(url) else None
+
+    jobs = list(zip(uploads, plan.caps))
+    with ThreadPoolExecutor(max_workers=min(_FIT_WORKERS, len(jobs))) as pool:
+        fitted = list(pool.map(_fit, jobs))
+    by_message: dict[int, dict[int, str]] = {}
+    for (msg_idx, part_idx, url), new_url in zip(uploads, fitted):
+        if new_url:
+            renditions[url] = new_url
+            by_message.setdefault(msg_idx, {})[part_idx] = new_url
+    for msg_idx, replacements in by_message.items():
+        _replace_parts(api_messages[msg_idx], replacements)
+    count = sum(map(len, by_message.values()))
+    after = serialized_messages_bytes(api_messages)
+    upload_bytes = sum(len(new_url or url) for (*_, url), new_url in zip(uploads, fitted))
+    verdict = settle_fit(plan, request_bytes=after, upload_bytes=upload_bytes, changed=count > 0)
+    logger.info("request-bytes fit: %s, %d of %d upload(s) re-encoded, %d → %d bytes (limit %s)",
+                verdict.value, count, len(uploads), before, after, limit)
+    return UploadFit(verdict, count, before, after, limit)

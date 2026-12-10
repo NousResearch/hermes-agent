@@ -86,9 +86,9 @@ def _first_word(arg):
     return words[0].lower() if words else ''
 
 
-# The read-only argument forms of a read command whose other subcommands write: ``/usage reset``
-# redeems a credit, ``/suggestions accept|catalog`` schedules cron jobs delivering to this
-# (non-messaging) chat. The review queues read like main's CLI: only the first word counts.
+# The read-only argument forms of a read command whose other subcommands write: ``/suggestions
+# accept|catalog`` schedules cron jobs delivering to this (non-messaging) chat. The review queues
+# read like main's CLI: only the first word counts.
 _READ_ARGUMENTS = {
     'skills': lambda arg: _first_word(arg) in {'', 'pending', 'diff'},
     'usage': lambda arg: not arg.strip(),
@@ -104,6 +104,10 @@ _READ_ARGUMENTS = {
 _CONTROL_ARGUMENTS = {
     # `/model --runtime` is a setting (the codex runtime); every other /model form stays the client's picker.
     'model': lambda arg: _first_word(arg) == '--runtime',
+    # `/usage reset [--force]` redeems one of the session's own route's banked resets. The messaging
+    # handler already implements it and gates it on that route's provider (openai-codex), so a local
+    # session is a control here rather than refused (#167249).
+    'usage': lambda arg: _first_word(arg) == 'reset',
     'skills': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
     'memory': lambda arg: _first_word(arg) in {'approve', 'apply', 'reject', 'deny', 'drop', 'approval', 'mode'},
 }

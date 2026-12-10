@@ -974,29 +974,14 @@ def _translate_docker_container_media_path(
     """Container-absolute path -> host path via longest-prefix match over ``docker_volumes``, the
     auto-mounted cache dirs (``/root/.hermes/...``), persistent ``/workspace`` and ``/root``.
 
-    Explicit workspace digests are for file routes; in-turn MEDIA uses the terminal task instead.
+    ``workspace_key`` is the 16-hex digest of one session's host cwd ``workspace_cwd`` (its cwd
+    mount). It selects that session's ``<base>:ws:<digest>`` sandbox and is empty for MEDIA delivery.
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None
-    # Desktop and embedded gateways may not have bridged terminal config yet.
-    with contextlib.suppress(Exception):
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
-    from gateway.platforms.docker_media_paths import (
-        _default_docker_workspace_host_roots, _docker_persistent_sandbox_roots,
-    )
-    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
-    mounted = {c.as_posix() for _, c in mounts}
-    if "/workspace" not in mounted:
-        mounts.extend(
-            (root, Path("/workspace"))
-            for root in _default_docker_workspace_host_roots(
-                session_key, workspace_key, workspace_cwd, terminal_task_id=terminal_task_id))
-    # Never translate uncached /root/.hermes files via the home mount: that would skip the host denylist.
-    if "/root" not in mounted and not candidate.as_posix().startswith("/root/.hermes"):
-        mounts.extend(
-            (root, Path("/root"))
-            for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
+    from gateway.platforms.docker_media_paths import docker_media_mounts
+
+    mounts = docker_media_mounts(candidate, session_key, workspace_key, workspace_cwd, terminal_task_id)
     if not mounts:
         _warn_unresolved_docker_media(candidate, session_key, "no sandbox mounts resolved", quiet)
         return None

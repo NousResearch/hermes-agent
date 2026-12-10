@@ -29,7 +29,18 @@ from gateway.platforms.base_exec_approval import ea_default_reason_text
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
+
+
+async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
+    """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
+    for _ in range(200):
+        if (consumer := stream_consumer_holder[0]) is not None:
+            with bind_terminal_task(task_id):
+                await consumer.run()
+            return
+        await asyncio.sleep(0.05)
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner

@@ -14,7 +14,7 @@ import pytest
 
 from gateway.platforms.base import BasePlatformAdapter, _translate_docker_container_media_path
 from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
-from gateway.run_turn import GatewayTurnMixin
+from gateway.run_turn_runner import run_turn_stream_consumer
 from gateway.session_context import scoped_current_session_id, scoped_session_key
 from gateway.session_policy import bind_turn_workspace, unbind_turn_workspace
 from gateway.stream_consumer import GatewayStreamConsumer
@@ -186,8 +186,7 @@ async def test_gateway_stream_uses_the_turn_workspace(docker_media, monkeypatch)
 
     try:
         with scoped_session_key("stream-route"):
-            turn = SimpleNamespace(session_id=task_id, stream_consumer_holder=[SimpleNamespace(run=consume)])
-            await GatewayTurnMixin._run_agent_stream_consumer_task(None, turn)
+            await run_turn_stream_consumer([SimpleNamespace(run=consume)], task_id)
             assert GatewayStreamConsumer._display_text("Here\nMEDIA:/workspace/README") != "Here"
     finally:
         clear_task_env_overrides(task_id)

@@ -298,7 +298,7 @@ class CredentialPoolSelectionMixin:
         self._store_seen = seen_in_store(rows.values())
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
-        """After a write: take the rows the store overrode with a peer's newer token pair."""
+        """After a write: take the rows the store overrode with a peer's newer token pair, and the written order."""
         from agent.credential_pool import PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
@@ -321,6 +321,12 @@ class CredentialPoolSelectionMixin:
             # unchanged row would replace the live object on every ordinary flush.
             if pair != (entry.access_token, entry.refresh_token):
                 self._replace_entry(entry, PooledCredential.from_dict(self.provider, row))
+        # A write may have kept a newer order on disk: select in that order from now on, not the stale one.
+        priorities = {row_id: row.get("priority") for row_id, row in rows.items()}
+        self._entries = sorted((
+            replace(e, priority=priorities[e.id])
+            if isinstance(priorities.get(e.id), int) and priorities[e.id] != e.priority else e
+            for e in self._entries), key=lambda e: e.priority)
 
     def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
         entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url)
@@ -462,7 +468,8 @@ class CredentialPoolSelectionMixin:
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
         if rotate or (count and self._store_seen is not None):
-            self._persist()
+            # A round-robin rotation is a deliberate reorder; a counted pick keeps the order on disk.
+            self._persist(preserve_disk_order=not rotate)
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry
         self._current_id = entry.id
         return entry
@@ -582,6 +589,6 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
             updates["status_cleared_at"] = cleared
     if int(row.get("request_count") or 0) > entry.request_count:  # counts only grow: never write older ones back
         updates["request_count"] = int(row["request_count"])
-    if counters:
+    if counters and int(row.get("priority", entry.priority) or 0) != entry.priority:  # unchanged: keep the live object
         updates["priority"] = int(row.get("priority", entry.priority) or 0)
     return replace(entry, **updates) if updates else entry

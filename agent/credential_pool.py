@@ -810,7 +810,7 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
 def _update_root_pool_rows(
     provider: str, payloads: list[dict[str, Any]], global_path: Path,
     *, status_cleared_ids: Optional[Iterable[str]] = None,
-    token_bases: Optional[dict[str, tuple[Any, Any]]] = None,
+    token_bases: Optional[dict[str, tuple[Any, Any]]] = None, preserve_disk_order: bool = False,
 ) -> list[dict[str, Any]]:
     """UPDATE-ONLY merge of *payloads* into the root store's rows for *provider*.
 
@@ -839,9 +839,9 @@ def _update_root_pool_rows(
                 merged.append(disk_entry)
                 continue
             updated = auth_mod._merge_pool_row_generation(
-                incoming, disk_entry, provider,
-                base_pair=bases.get(did), status_cleared=did in cleared,
-            )
+                incoming, disk_entry, provider, base_pair=bases.get(did), status_cleared=did in cleared)
+            if preserve_disk_order and "priority" in disk_entry:  # a runtime write keeps the root's newer order
+                updated = {**updated, "priority": disk_entry["priority"]}
             if updated != disk_entry:
                 changed = True
             merged.append(updated)
@@ -857,7 +857,7 @@ def persist_pool_entries(
     *,
     removed_ids: Optional[Iterable[str]] = None,
     status_cleared_ids: Optional[Iterable[str]] = None,
-    token_bases: Optional[dict[str, tuple[Any, Any]]] = None,
+    token_bases: Optional[dict[str, tuple[Any, Any]]] = None, preserve_disk_order: bool = False,
 ) -> Optional[list[dict[str, Any]]]:
     """Persist a provider's pool rows to the store that OWNS them.
 
@@ -873,9 +873,8 @@ def persist_pool_entries(
     if global_path is not None:
         try:
             return _update_root_pool_rows(
-                provider, payloads, global_path,
-                status_cleared_ids=status_cleared_ids, token_bases=token_bases,
-            )
+                provider, payloads, global_path, status_cleared_ids=status_cleared_ids,
+                token_bases=token_bases, preserve_disk_order=preserve_disk_order)
         except Exception as exc:
             # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
             # The in-memory pool still holds the rotated pair for this process.
@@ -1085,15 +1084,15 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self,
         *,
         removed_ids: Optional[list[str]] = None,
-        status_cleared_ids: Optional[list[str]] = None,
+        status_cleared_ids: Optional[list[str]] = None, preserve_disk_order: bool = True,
     ) -> None:
-        # Self-locking: snapshotting self._entries must not race a rotation; the store's own
-        # changes since this pool's last look (removals, benches) are taken first.
-        with self._lock, self._store_synced():
+        # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
+        # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
+        with self._lock, self._store_synced(counters=preserve_disk_order):
             written = persist_pool_entries(
                 self.provider, [entry.to_dict() for entry in self._entries], removed_ids=removed_ids,
                 status_cleared_ids=status_cleared_ids, token_bases=self._persisted_token_pairs,
-            )
+                preserve_disk_order=preserve_disk_order)
             if written is not None:
                 self._adopt_written_rows(written)
 
@@ -2841,7 +2840,7 @@ def load_pool(provider: str) -> CredentialPool:
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
     pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
     if changed:
-        pool._persist(removed_ids=sorted(disk_ids - {entry.id for entry in entries}))
+        pool._persist(removed_ids=sorted(disk_ids - {entry.id for entry in entries}), preserve_disk_order=False)
     # Remember the root's borrowed rows so a later ``add_entry`` in this
     # profile leaves them out of the profile's own store (#100339).
     # No disk rows -> nothing borrowed; the ``set()`` default already applies.

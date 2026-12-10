@@ -1432,7 +1432,9 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       ? bot?.connectionLabel
       : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name, machineName]
+  const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
+
+  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, explicitDisplayName, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when

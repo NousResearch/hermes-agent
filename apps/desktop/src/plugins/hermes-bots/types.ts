@@ -103,6 +103,7 @@ export interface RosterRow {
   connectionLabel?: string
   description?: string
   display_name?: string
+  display_name_from_machine?: boolean
   /** An offline twin of a selected bot, kept visible so the row doesn't vanish. */
   ghost?: boolean
   handle?: string

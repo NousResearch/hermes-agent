@@ -1352,3 +1352,23 @@ def test_a_relay_socket_ticket_keeps_the_viewer_server_side():
     ticket = mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1", portal_token="viewer-token")
     assert consume_ticket(ticket)["portal_token"] == "viewer-token"
     assert "portal_token" not in consume_ticket(mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1"))
+
+
+def test_departed_cloud_row_with_same_label_does_not_force_local_self_label_suffix(gateway, portal):
+    """When an old auto-discovered Cloud row named 'Spark' departs in the same sync that names this
+    host 'Spark', retiring the departed row first prevents local from being suffixed to 'Spark 2'."""
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m-old", "https://old-spark.example.test", name="Spark"),
+    ]})
+    _refresh(http)
+    assert any(r.get("cloudMachineId") == "m-old" and r.get("label") == "Spark" for r in _rows(home).values())
+
+    # Old machine departed; this host is now the Cloud machine named "Spark".
+    (home / "config.yaml").write_text("webapp:\n  public_url: https://spark.example.test/\n", encoding="utf-8")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m-new", "https://spark.example.test", name="Spark"),
+    ]})
+    _refresh(http)
+    local_row = next(r for r in http.get("/api/gateway-connections").json()["connections"] if r["id"] == "local")
+    assert local_row["label"] == "Spark"

@@ -62,7 +62,7 @@ export function agentDisplayName(name: string, machineName?: null | string): str
 export function qualifiedAgentLabel(label: string, machineName?: null | string, separator = ' · '): string {
   const machine = (machineName ?? '').trim()
 
-  return !machine || label === machine ? label : `${label}${separator}${machine}`
+  return !machine || label.trim().toLowerCase() === machine.toLowerCase() ? label : `${label}${separator}${machine}`
 }
 
 interface MachineNameConnection {
@@ -97,7 +97,9 @@ export function connectionMachineName({
   const registered = connections?.find(connection => connection.id === connectionId)
   const label = registered?.label ?? sources?.find(source => source.connectionId === connectionId)?.label ?? fallbackLabel
 
-  if (!label) {
+  const trimmed = label?.trim()
+
+  if (!trimmed) {
     return undefined
   }
 
@@ -105,6 +107,7 @@ export function connectionMachineName({
   const addresses = [parsed?.host, parsed?.hostname, registered?.host, isActiveConnection ? browserHost : ''].filter(
     (value): value is string => Boolean(value)
   )
+  const lowered = trimmed.toLowerCase()
 
-  return addresses.includes(label) ? undefined : label
+  return addresses.some(address => address.trim().toLowerCase() === lowered) ? undefined : label
 }

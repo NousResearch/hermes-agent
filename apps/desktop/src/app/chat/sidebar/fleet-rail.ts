@@ -1,6 +1,6 @@
 import type { DesktopAgentRoster, DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { sortConnectionsForDisplay } from '@/lib/connection-display'
-import { agentDisplayName } from '@/lib/machine-label'
+import { agentDisplayName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { sortByProfileOrder } from '@/lib/profile-order'
 
 // Pure grouping for the fleet profile rail: which gateways sit "at rest"
@@ -42,9 +42,7 @@ export function fleetAgentName(agent: FleetAgent): string {
 
 /** The name with its machine, unless the name already IS the machine ("Spark" on Spark). */
 export function fleetAgentLabel(agent: FleetAgent): string {
-  const name = fleetAgentName(agent)
-
-  return name === agent.connectionLabel ? name : `${name} · ${agent.connectionLabel}`
+  return qualifiedAgentLabel(fleetAgentName(agent), agent.connectionLabel)
 }
 
 export function fleetRouteKey(connectionId: string, profile: string): string {

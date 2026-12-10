@@ -53,6 +53,7 @@ import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { hostHas } from '@/lib/host-capabilities'
 import { Loader2 } from '@/lib/icons'
+import { agentDisplayName, connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { PROFILE_SWATCHES, profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
 import { profileShortLabel } from '@/lib/profile-short-label'
 import {
@@ -113,7 +114,6 @@ import {
   countRestAgents,
   type FleetAgent,
   fleetAgentLabel,
-  fleetAgentName,
   type FleetGroup,
   fleetRouteKey
 } from './fleet-rail'
@@ -146,7 +146,10 @@ function servedHomeProfile(defaultProfile: ProfileInfo | undefined, unserved: Re
 // The active gateway's label, or null before the registry lists it: naming an untitled default
 // agent after the machine without adding a branch per call site in the rail.
 function connectionLabelOf(connection: DesktopRegistryConnection | null): null | string {
-  return connection ? connection.label : null
+  return connection
+    ? (connectionMachineName({ connectionId: connection.id, connections: [connection], isActiveConnection: true }) ??
+        null)
+    : null
 }
 
 // The threshold counts the whole fleet: fourteen squares are fourteen squares
@@ -845,7 +848,10 @@ function EditSoulDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {gatewayLabel && profileName ? p.fleet.onGateway(profileName, gatewayLabel) : profileName} · SOUL.md
+            {gatewayLabel && profileName
+              ? qualifiedAgentLabel(agentDisplayName(profileName, gatewayLabel), gatewayLabel)
+              : profileName}{' '}
+            · SOUL.md
           </DialogTitle>
         </DialogHeader>
         {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
@@ -1071,49 +1077,6 @@ function ProfileDropdownItem({
         {statusText && <span className="sr-only">{`, ${statusText}`}</span>}
         {unserved && <UnservedProfileNote />}
       </DropdownMenuRadioItem>
-    </ProfileLaunchContextMenu>
-  )
-}
-
-// One at-rest gateway's profile row in the condensed dropdown — the dropdown
-// twin of RestSquare, carrying the same rollup (#91710).
-function RestDropdownItem({
-  agent,
-  colors,
-  gatewayLabel,
-  onSelect
-}: {
-  agent: FleetAgent
-  colors: Record<string, string>
-  gatewayLabel: string
-  onSelect: (agent: FleetAgent) => void
-}) {
-  const { t } = useI18n()
-  const p = t.profiles
-  const namedAgent = gatewayLabel ? { ...agent, connectionLabel: gatewayLabel } : agent
-  const name = fleetAgentName(namedAgent)
-  const label = fleetAgentLabel(namedAgent)
-  const summary = useProfileStatus(agent.profile, agent.connectionId)
-  const statusText = summary ? profileStatusLabel(p, summary) : null
-
-  return (
-    <ProfileLaunchContextMenu connectionId={agent.connectionId} label={label} profile={agent.profile}>
-      <DropdownMenuItem
-        aria-label={statusText ? `${label}, ${statusText}` : label}
-        className="min-w-0"
-        onSelect={() => onSelect(agent)}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <ProfileGlyph
-            aria-hidden="true"
-            color={resolveProfileColor(agent.profile, colors)}
-            isDefault={agent.isDefault}
-            name={name}
-          />
-          <span className="truncate">{name}</span>
-          {summary && <ProfileStatusDot summary={summary} />}
-        </span>
-      </DropdownMenuItem>
     </ProfileLaunchContextMenu>
   )
 }

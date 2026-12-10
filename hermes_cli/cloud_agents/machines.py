@@ -152,6 +152,7 @@ def list_if_stale(app_state: Any = None) -> None:
         pending: list[tuple[Account, Session, bool]] = []
         for account, session in accounts.sessions():
             if not state.store.is_stale(account.id, time.time(), STALE_AFTER_S):
+                _settle_install(account)
                 continue
             pending.append((account, session, listing(account.id).listed_at is None))
         if not pending:

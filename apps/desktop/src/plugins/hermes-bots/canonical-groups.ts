@@ -237,9 +237,16 @@ function rosterEntry(
     let handle = base
 
     if (localRivals.length && base.toLowerCase() !== profile.toLowerCase()) {
-      const hermesTaken =
-        Boolean(member.hermesHandleTaken) ||
-        members.some(other => other !== member && baseHandle(other).toLowerCase() === 'hermes')
+      const otherTaken = new Set(
+        members
+          .filter(other => other !== member)
+          .flatMap(other => {
+            const otherProfile = other.route?.targetProfile ?? other.targetProfile ?? other.name
+
+            return [baseHandle(other).toLowerCase(), ...(isLocal(other) ? [otherProfile.toLowerCase()] : [])]
+          })
+      )
+      const hermesTaken = Boolean(member.hermesHandleTaken) || otherTaken.has('hermes')
       handle = profile.toLowerCase() === 'default' && !hermesTaken ? 'hermes' : profile
     }
 

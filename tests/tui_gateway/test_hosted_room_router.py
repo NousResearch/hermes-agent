@@ -404,3 +404,26 @@ def test_planner_is_pure_over_a_routed_and_continued_log(tmp_path, answers):
     pending = discussion.plan_next_task(room, [e for e in events if e["kind"] != "room.routed"],
                                         local_profiles=PROFILES, room_context={"routing": "auto"})
     assert (pending.status, pending.reason) == ("route", "router_pending")
+
+
+def test_router_handles_accept_local_default_aliases_without_fanning_out_to_remote(tmp_path):
+    """When the local default member's primary handle is the machine name (e.g. ``@spark``),
+    the auto-router still resolves ``@hermes`` / ``@default`` to it instead of falling back."""
+    room = {
+        "room_id": "r1",
+        "name": "Ops",
+        "members": [
+            {"member_id": "m-local", "profile": "default", "handle": "spark", "display_name": "Spark",
+             "target": {"kind": "local", "profile": "default"}},
+            {"member_id": "m-remote", "profile": "default", "handle": "atlas", "display_name": "Atlas",
+             "target": {"kind": "peer", "peer_id": "install:1234567890abcdef1234567890abcdef",
+                        "installation_id": "install:1234567890abcdef1234567890abcdef",
+                        "profile": "default", "capability_digest": "a" * 64}},
+        ],
+    }
+    homes = {"default": tmp_path}
+    handles = router_call._router_handles(room, homes)
+    assert router.parse_router_answer('{"members": ["spark"]}', handles) == ("m-local",)
+    assert router.parse_router_answer('{"members": ["hermes"]}', handles) == ("m-local",)
+    assert router.parse_router_answer('{"members": ["default"]}', handles) == ("m-local",)
+    assert router.parse_router_answer('{"members": ["atlas"]}', handles) == ("m-remote",)

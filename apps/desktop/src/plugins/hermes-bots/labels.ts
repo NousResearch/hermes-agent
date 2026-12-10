@@ -50,6 +50,14 @@ export function isMachineDisplayName(label: null | string | undefined): boolean 
   return !(IPV6.test(name) && name.includes(':'))
 }
 
+function explicitBotDisplayName(bot: Partial<RosterRow>, hasAlias: boolean): string {
+  if (hasAlias || (bot?.display_name_from_machine && bot?.remoteSource)) {
+    return ''
+  }
+
+  return typeof bot?.display_name === 'string' ? bot.display_name.trim() : ''
+}
+
 export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): string {
   // A configured alias route claiming this row overrides source-derived
   // identity: the friendly alias name must survive hosted-session
@@ -62,6 +70,7 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
   const backendTitle = alias
     ? ''
     : String(bot?.ui_meta?.['hermes-bots']?.title || (typeof bot?.title === 'string' ? bot.title : '')).trim()
+  const explicitDisplayName = explicitBotDisplayName(bot, Boolean(alias))
 
   // An untitled "default" reads as the name of the machine its row lives on —
   // the active gateway's own included (a Webapp on "Spark" shows "Spark", as
@@ -76,7 +85,7 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
     !alias &&
     !meta?.title?.trim() &&
     !backendTitle &&
-    !bot.display_name?.trim()
+    !explicitDisplayName
   ) {
     return bot.connectionLabel!.trim()
   }
@@ -92,8 +101,8 @@ export function displayName(bot: Partial<RosterRow>, meta?: BotMeta | null): str
   // Core-profile display name (profile.yaml, set via `hermes profile rename
   // default <name>` or the dashboard) — the CLI-level equivalent of a Bot
   // Mode title. Rides the profiles.list row; presentation-only.
-  if (typeof bot?.display_name === 'string' && bot.display_name.trim()) {
-    return bot.display_name.trim()
+  if (explicitDisplayName) {
+    return explicitDisplayName
   }
 
   // An untitled backend row claimed by an alias reads as the alias name —

@@ -86,8 +86,8 @@ def _doc() -> dict[str, Any]:
     return doc if isinstance(doc, dict) else {}
 
 
-def _installs() -> dict[str, str]:
-    installs = _doc().get("installs")
+def _installs(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    installs = (doc if doc is not None else _doc()).get("installs")
     return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
 
 
@@ -229,7 +229,7 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
             _install_logins[home] = None
         with _auth._RESOLVE_TOKEN_CACHE_LOCK:
             _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
-    if _installs().get(home) == now:
+    if install is not None and _installs().get(home) == now:
         return None
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -237,7 +237,9 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
         if install is not None and not is_held(install):  # listed before a switch to another login
             return None
         doc = _doc()
-        installs = _installs()
+        installs = _installs(doc)
+        if installs.get(home) == now:
+            return None
         before = installs.pop(home, None)
         if now is not None:
             installs[home] = now

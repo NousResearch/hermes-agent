@@ -752,7 +752,11 @@ export function profileMetadataFromApiProfiles(profiles: unknown[]): Record<stri
 
         const metadata: RosterProfileMetadata = {}
 
-        if (typeof record.display_name === 'string' && record.display_name.trim()) {
+        if (
+          typeof record.display_name === 'string' &&
+          record.display_name.trim() &&
+          record.display_name_from_machine !== true
+        ) {
           metadata.display_name = record.display_name.trim()
         }
 

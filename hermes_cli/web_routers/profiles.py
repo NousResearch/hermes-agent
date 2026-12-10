@@ -988,6 +988,7 @@ def _read_profiles():
                 if (row.get("name") == "default" and not (row.get("display_name") or "").strip()
                         and not (row.get("bot_title") or "").strip()):
                     row["display_name"] = machine_name
+                    row["display_name_from_machine"] = True
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)

@@ -1,7 +1,7 @@
 """A root ``hermes gateway install|status --system`` for another account's unit leaves that account's home alone.
 
 The system verbs adopt the unit's ``HERMES_HOME``; the dispatcher's follow-up steps (setup-choice
-persistence after install, the duplicate-credential diagnostic after status) must not then load or
+persistence after install, the per-profile config diagnostics after status) must not then load or
 save config there as the invoking account.
 """
 
@@ -289,6 +289,23 @@ def test_system_unit_for_another_uid_reads_its_watchdog_from_the_local_file_unde
 
     assert service_account.snapshot() == before
     assert "WatchdogSec=90s" in unit
+
+
+def test_system_status_for_another_account_reads_no_profile_config_under_a_remote_backend(service_account,
+                                                                                         monkeypatch, capsys):
+    _install(False)
+    named = service_account.target_home / "profiles" / "other"
+    named.mkdir(parents=True)
+    (named / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    for name, value in _select_remote_config_backend(monkeypatch).items():
+        monkeypatch.setenv(name, value)
+    before = service_account.snapshot()
+
+    _cli("status", "--system")
+
+    assert service_account.snapshot() == before  # no auth.lock in the service home or its profiles
+    assert f"run `hermes gateway status` as {SERVICE_USER}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("argv", [("start", "--all", "--system"), ("stop", "--all", "--system"),

@@ -39,8 +39,8 @@ _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
 # later request into the same overflow. End the turn via the recovery contract instead.
 _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "The request no longer fits the model's context window, so the partial "
-    "response was not continued. Continue in a fresh session (/new; gateway "
-    "chats are reset automatically)."
+    "response was not continued. Run /compress to shrink this session, or "
+    "/new to continue in a fresh one."
 )
 
 def collapse_continuation_trail(
@@ -171,12 +171,11 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False, compression_exhausted: bool = False,
+    error: Optional[str] = None, *, failed: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``. ``compression_exhausted`` carries the #98722 typed bit the gateway
-    consumes to reset/move future input to a clean session (see run_turn.py)."""
-    result = {
+    ``final_response``."""
+    return {
         "final_response": final_response,
         "messages": messages,
         "api_calls": api_call_count,
@@ -184,9 +183,6 @@ def partial_result(
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
     }
-    if compression_exhausted:
-        result["compression_exhausted"] = True
-    return result
 
 
 @dataclass
@@ -232,22 +228,17 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, compression_exhausted: bool = False,
-        failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True),
     ) -> TruncationVerdict:
-        """Persist and end the turn as partial (or ``failed``).
-
-        ``compression_exhausted`` forwards the #98722 typed bit so the gateway can
-        move future input off a bloated session (run_turn.py consumes it). ``failure`` is
-        the ``(failure_reason, retryable)`` verdict for the UI descriptor.
-        """
+        """Persist and end the turn as partial (or ``failed``). ``failure`` is the
+        ``(failure_reason, retryable)`` verdict for the UI descriptor."""
         agent = self.agent
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
         return self.done("return", stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed, compression_exhausted=compression_exhausted,
+            final_response, error, failed=failed,
         ), *failure))
 
     @property
@@ -522,14 +513,12 @@ def recover_from_truncation(
         # Prior tool batches can leave a tool-result tail; this path never reaches
         # finalize_turn (same as the truncated-tool-call terminal above).
         close_interrupted_tool_sequence(st.messages, _CONTEXT_OVERFLOW_PARTIAL_FINAL)
-        # Carry the #98722 typed exhaustion bit so the gateway resets/moves future
-        # input to a clean session instead of leaving this bloated one authoritative
-        # for the next turn.
+        # No compression ran, so nothing proves the session cannot shrink: keep it
+        # (no ``compression_exhausted``); the next turn's preflight compacts it.
         return st.end_turn(
             _CONTEXT_OVERFLOW_PARTIAL_FINAL,
             error=_CONTEXT_OVERFLOW_PARTIAL_FINAL,
             failed=True,
-            compression_exhausted=True,
             failure=("context_overflow", False),
         )
 

@@ -29,7 +29,7 @@ def _recovery():
 
 
 def test_overflow_exhaustion_is_non_retryable_context_overflow_with_slash_commands():
-    verdict = _recovery().count_attempt()
+    verdict = _recovery().count_attempt(context_overflow=True)
     result = verdict.result
     assert result["failed"] is True and result["compression_exhausted"] is True
     assert result["failure_reason"] == "context_overflow" and result["failure_retryable"] is False
@@ -57,7 +57,7 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
     with patch("agent.model_metadata.estimate_request_tokens_rough", return_value=request_tokens), \
          patch("agent.model_metadata.estimate_messages_tokens_rough", side_effect=[request_tokens, 10]), \
-         patch("agent.turn_overflow.time.sleep", lambda _: None):
+         patch("agent.turn_overflow.interruptible_backoff_sleep", lambda *a, **k: None):
         verdict = _recover_context_length(st, TurnRetryState(), error)
     return verdict, compressed
 

@@ -438,6 +438,13 @@ def _run_preflight_passes(
             _preflight_input, system_message, approx_tokens=_preflight_tokens,
             task_id=effective_task_id, trigger="turn_start_threshold",
         )
+        if getattr(agent, "_interrupt_requested", False):
+            # Stop wins: a pass it cut short proves nothing, so never fail closed on it. The
+            # loop's first iteration ends the turn as interrupted.
+            out.conversation_history = conversation_history_after_compression(
+                agent, out.messages, out.conversation_history
+            )
+            break
         if out.messages is _preflight_input and compression_skipped_due_to_lock(agent):
             # Lock-skip: another path holds the lock, so this is a DEFER, not proof of
             # incompressibility — don't arm the blocker; stop passes this turn.

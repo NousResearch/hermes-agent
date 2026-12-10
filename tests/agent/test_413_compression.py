@@ -32,13 +32,14 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 @pytest.fixture(autouse=True)
 def _no_compression_sleep(monkeypatch):
-    """Short-circuit the 2s time.sleep between compression retries.
+    """Short-circuit the 2s pause between compression retries (and any other sleep).
 
-    Production code has ``time.sleep(2)`` in multiple places after a 413/context
-    compression, for rate-limit smoothing. Tests assert behavior, not timing.
+    Production code pauses after a 413/context compression, for rate-limit
+    smoothing. Tests assert behavior, not timing.
     """
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.turn_overflow.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 

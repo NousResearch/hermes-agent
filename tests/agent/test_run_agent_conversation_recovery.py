@@ -220,7 +220,7 @@ class TestRunConversationRecovery:
 
         with (
             patch.object(agent, "_compress_context") as mock_compress,
-            patch("agent.turn_overflow.time.sleep"),
+            patch("agent.turn_overflow.COMPRESSION_RETRY_PAUSE_S", 0),
             patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
@@ -994,8 +994,9 @@ class TestRunConversationRecovery:
 
         The compressor is injected to return the input unchanged (same list
         object, no lock-defer — just zero progress), and the provider keeps
-        rejecting, so the only correct outcome is a bounded
-        ``compression_exhausted`` failure, not an unbounded loop.
+        rejecting, so the only correct outcome is a bounded failure that keeps
+        the session (an output-cap error is not ``compression_exhausted``), not
+        an unbounded loop.
         """
         self._setup_agent(agent)
         agent.api_mode = "chat_completions"
@@ -1034,7 +1035,7 @@ class TestRunConversationRecovery:
             result = agent.run_conversation("hello")
 
         assert result["completed"] is False
-        assert result.get("compression_exhausted") is True
+        assert result.get("failed") is True and not result.get("compression_exhausted")
         # Terminated in a bounded number of API calls (default max attempts=3
         # => ~4 create calls), NOT an unbounded retry loop.
         assert agent.client.chat.completions.create.call_count <= 6

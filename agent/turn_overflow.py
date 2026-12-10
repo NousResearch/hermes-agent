@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -28,11 +27,14 @@ from agent.model_metadata import (
 )
 from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
+from agent.turn_recovery import end_turn_on_interrupt, interruptible_backoff_sleep
 from agent.turn_retry_state import TurnRetryState
 
 logger = logging.getLogger("agent.conversation_loop")
 
 _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to retry compression."
+
+COMPRESSION_RETRY_PAUSE_S = 2.0
 
 # A provider "context exceeded" whose request (incl. the output reservation) is under this share
 # of the known window is not explained by the transcript; the rough estimator is ±30%, so a real
@@ -103,11 +105,14 @@ class _Recovery(OverflowVerdict):
 
     def fail_turn(
         self, final_response: str, *, notices: tuple = (), log: Optional[tuple] = None,
-        compression_exhausted: bool = True, reason: str = "context_overflow",
+        compression_exhausted: bool = False, reason: str = "context_overflow",
         retryable: bool = False, **extra: Any,
     ) -> OverflowVerdict:
         """End the turn as failed/partial. ``notices`` flush the buffered retry trace
-        first so the user sees what compression attempts were made."""
+        first so the user sees what compression attempts were made. Only a context
+        overflow that compression could not shrink passes ``compression_exhausted``: the
+        gateway moves future input off the session on it, so every other failure (413,
+        summariser timeout, output cap) keeps the session."""
         agent = self.agent
         if notices:
             agent._flush_status_buffer()
@@ -133,8 +138,11 @@ class _Recovery(OverflowVerdict):
         result.update(extra)
         return self.done("return", result)
 
-    def count_attempt(self, *, payload_too_large: bool = False) -> Optional[OverflowVerdict]:
-        """Bump ``compression_attempts``; the terminal verdict once the cap is exceeded."""
+    def count_attempt(
+        self, *, payload_too_large: bool = False, context_overflow: bool = False,
+    ) -> Optional[OverflowVerdict]:
+        """Bump ``compression_attempts``; the terminal verdict once the cap is exceeded
+        (``context_overflow``: a true overflow, so the gateway may move off the session)."""
         self.compression_attempts += 1
         cap = self.max_compression_attempts
         if self.compression_attempts <= cap:
@@ -152,17 +160,20 @@ class _Recovery(OverflowVerdict):
             site_copy("context_overflow", model=self.agent.model),
             notices=(f"❌ Max compression attempts ({cap}) reached.", _RETRY_HINT),
             log=("%sContext compression failed after %d attempts.", self.agent.log_prefix, cap),
+            compression_exhausted=context_overflow,
         )
 
-    def compress(self, request_tokens: int, *, fail_on_timeout: bool = False) -> Optional[OverflowVerdict]:
+    def compress(
+        self, request_tokens: int, _retry: TurnRetryState, *, fail_on_timeout: bool = False,
+    ) -> Optional[OverflowVerdict]:
         """One compression pass with the summary-failure cooldown bypassed (the
         provider proved the request doesn't fit). Returns ``None`` when history was
         compressed, or a soft-defer verdict when another path holds the compression
         lock or a timed guard no-oped the pass: the attempt is refunded and the turn
         ends WITHOUT ``compression_exhausted`` so the gateway does not auto-reset. With
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
-        committed summary) ends the turn via the typed contract, since re-sending would
-        hit the same overflow."""
+        committed summary) ends the turn failed, since re-sending would hit the same
+        overflow. A Stop that arrived during the pass wins over every verdict here."""
         from agent.conversation_compression import conversation_history_after_compression
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 
@@ -173,6 +184,18 @@ class _Recovery(OverflowVerdict):
             task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
             overflow_reason=self.overflow_reason,
         )
+        if getattr(agent, "_interrupt_requested", False):
+            # A pass cut short by Stop proves nothing about the history: end as interrupted.
+            self.conversation_history = conversation_history_after_compression(
+                agent, self.messages, self.conversation_history
+            )
+            stopped = end_turn_on_interrupt(
+                agent, _retry, messages=self.messages, conversation_history=self.conversation_history,
+                api_call_count=self.api_call_count,
+                abort_message="Interrupt detected during context compression, aborting.",
+                interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
+            )
+            return self.done("break") if stopped is None else self.done("return", stopped)
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
         if same and compression_skipped_due_to_lock(agent):
@@ -197,7 +220,7 @@ class _Recovery(OverflowVerdict):
         return None
 
     def compress_scored_by_tokens(
-        self, request_tokens: int, *, fail_on_timeout: bool = False,
+        self, request_tokens: int, _retry: TurnRetryState, *, fail_on_timeout: bool = False,
     ) -> tuple[Optional[OverflowVerdict], bool, int]:
         """``compress`` scored in message count / tokens (context-overflow errors ARE
         token-budget errors). Same-message-count compression (tool-result pruning,
@@ -207,7 +230,7 @@ class _Recovery(OverflowVerdict):
 
         original_len = len(self.messages)
         original_tokens = estimate_messages_tokens_rough(self.messages)
-        deferred = self.compress(request_tokens, fail_on_timeout=fail_on_timeout)
+        deferred = self.compress(request_tokens, _retry, fail_on_timeout=fail_on_timeout)
         if deferred is not None:
             return deferred, False, original_tokens
         messages = self.messages
@@ -235,6 +258,24 @@ class _Recovery(OverflowVerdict):
         return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
 
 
+def restart_after_compression(
+    agent: Any, _retry: TurnRetryState, *, messages: list[dict[str, Any]], conversation_history: Any,
+    api_call_count: int,
+) -> Optional[dict[str, Any]]:
+    """Pause briefly, then arm the compressed-request restart. A Stop ends the pause at once with
+    the ``interrupted`` result; a pending redirect arms its own restart instead."""
+    stopped = interruptible_backoff_sleep(
+        agent, COMPRESSION_RETRY_PAUSE_S, _retry, messages=messages,
+        conversation_history=conversation_history, api_call_count=api_call_count,
+        abort_message="Interrupt detected after context compression, aborting.",
+        interrupt_text="Operation interrupted: retrying after context compression.",
+        activity_label="compression retry pause",
+    )
+    if stopped is None and not _retry.restart_with_redirected_messages:
+        _retry.restart_with_compressed_messages = True
+    return stopped
+
+
 def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> OverflowVerdict:
     """413: compress and retry. A 413 is a BYTE-size error, so progress is scored in
     payload bytes — never the token estimate, which is deliberately byte-blind to images
@@ -260,7 +301,7 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
     # threshold. Token-scored progress here burned all attempts on "no progress" and wedged the session
     # permanently. (#88960 / #47339)
     original_bytes = serialized_messages_bytes(messages)
-    deferred = st.compress(st.request_tokens())
+    deferred = st.compress(st.request_tokens(), _retry)
     if deferred is not None:
         return deferred
 
@@ -276,9 +317,11 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
             agent._buffer_diagnostic_status(
                 f"🗜️ Compressed {original_bytes:,} → {new_bytes:,} " f"payload bytes, retrying..."
             )
-        time.sleep(2)  # Brief pause between compression retries
-        _retry.restart_with_compressed_messages = True
-        return st.done("break")
+        stopped = restart_after_compression(
+            agent, _retry, messages=messages, conversation_history=st.conversation_history,
+            api_call_count=st.api_call_count,
+        )
+        return st.done("break") if stopped is None else st.done("return", stopped)
 
     if agent._try_strip_image_parts_from_tool_messages(st.api_messages, remember_model=False):
         agent._buffer_diagnostic_status(
@@ -320,7 +363,7 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
     # middle window makes the total fit. Compression must never turn an output-cap error
     # fatal — on error, fall through and retry on max_tokens alone.
     try:
-        deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate)
+        deferred, _shrank, _new_tokens = st.compress_scored_by_tokens(request_input_estimate, _retry)
         if deferred is not None:
             return deferred
     except Exception:
@@ -441,23 +484,27 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             compression_exhausted=False, reason=FailoverReason.server_error.value, retryable=True,
         )
 
-    exhausted = st.count_attempt()
+    exhausted = st.count_attempt(context_overflow=True)
     if exhausted is not None:
         return exhausted
     agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE.format(
         tokens=st.approx_tokens, attempt=st.compression_attempts, cap=st.max_compression_attempts,
     ))
 
-    deferred, shrank, new_tokens = st.compress_scored_by_tokens(st.request_tokens(), fail_on_timeout=True)
+    deferred, shrank, new_tokens = st.compress_scored_by_tokens(st.request_tokens(), _retry, fail_on_timeout=True)
     if deferred is not None:
         return deferred
     st.approx_tokens = new_tokens
     if shrank or (new_ctx and new_ctx < old_ctx):
-        time.sleep(2)  # Brief pause between compression retries
+        stopped = restart_after_compression(
+            agent, _retry, messages=st.messages, conversation_history=st.conversation_history,
+            api_call_count=st.api_call_count,
+        )
+        if stopped is not None:
+            return st.done("return", stopped)
         # Rebuild the full request and force normal preflight to honor it; message
         # count alone doesn't prove system/tool-inclusive pressure fell.
         st.provider_overflow_recovery_pending = True
-        _retry.restart_with_compressed_messages = True
         return st.done("break")
 
     # Can't compress further and already at minimum tier.
@@ -468,6 +515,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             _RETRY_HINT,
         ),
         log=("%sContext length exceeded: %s tokens. Cannot compress further.", agent.log_prefix, f"{new_tokens:,}"),
+        compression_exhausted=True,
     )
 
 

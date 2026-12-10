@@ -235,3 +235,12 @@ def test_unadmitted_input_a_live_api_worker_or_a_lifted_pin_keeps_the_gateway():
         gateway, poll_s=0, reason_fn=lambda root: next(readings, None), blocker_fn=lambda runner: None,
         max_polls=3))
     assert not hasattr(gateway, "_dependency_generation_stop") and stops == [], "no restart off a stale reading"
+
+
+def test_pending_gateway_approval_blocks_dependency_generation_restart(monkeypatch):
+    from approval import gate
+
+    monkeypatch.setattr(gate, "_gateway_queues", {})
+    assert dge._approval_pending() is None
+    monkeypatch.setitem(gate._gateway_queues, "s6-test", [object()])
+    assert dge._approval_pending() == "approval pending"

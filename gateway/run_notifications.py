@@ -1665,8 +1665,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 now - getattr(self, "_orphan_sweep_finished_at", float("-inf")) >= async_delegation.ORPHAN_SWEEP_INTERVAL_S
             ):
                 sweep = asyncio.create_task(_ledger.run_orphan_sweep(self))
-                sweep._hermes_supervised_watcher = True  # type: ignore[attr-defined]
-                self._orphan_sweep_task = self._retain_background_task(sweep)
+                sweep._hermes_supervised_watcher = True  # ty: ignore[missing-attribute]  # asyncio.Task marker
+                self._orphan_sweep_task = self._retain_background_task(sweep)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 done, _ = await asyncio.wait({sweep}, timeout=1.0)
                 if not done:
                     logger.warning("Orphaned async completion sweep timed out; continuing queue drain")
@@ -1695,10 +1695,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 if delivery is not None and not delivery.done():
                     for evt in async_events:
                         _pr.completion_queue.put(evt)
+                    # Pace the tick on the batch still in delivery, as long as it moves at all.
+                    await asyncio.wait({delivery}, timeout=1.0)
                 elif async_events:
                     delivery = asyncio.create_task(_ledger.deliver_async_events(self, async_events, _pr))
-                    delivery._hermes_supervised_watcher = True  # type: ignore[attr-defined]
-                    self._async_delivery_task = self._retain_background_task(delivery)
+                    delivery._hermes_supervised_watcher = True  # ty: ignore[missing-attribute]  # asyncio.Task marker
+                    self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     await asyncio.wait({delivery}, timeout=1.0)
             await asyncio.sleep(interval)
         # A stop lets the batch already in delivery finish, as it did when delivery ran inline.

@@ -201,3 +201,66 @@ async def test_a_lineage_whose_tip_the_owner_adopts_stays_in_place(headless, mon
     assert record['session_id'] == 'bot_chat_tip'
     assert db.sessions.get_by_title('Bot Chat').session_id == 'bot_chat_root'
     assert len(_session_ids(db)) == 2
+
+
+@pytest.mark.parametrize('source, created, stamp, login', [
+    ('tui', 'desktop', 'nous:acct', 'auth:v1:["basic","","admin"]'),  # a Webapp login, as #147377 reproduced
+    ('tui', 'tui', 'nous:acct', 'uid:1000'),                          # native Desktop
+])
+@pytest.mark.asyncio
+async def test_the_owners_bot_chat_open_moves_an_unadoptable_row_aside(headless, monkeypatch, source, created, stamp, login):
+    # Desktop/Webapp open: ``session.list title`` then ``session.create title``. The lookup answered
+    # ``not_found`` and the client fails closed, so only a delivery could ever replace the row.
+    from tests.gateway.test_peer_dm_bot_chat_headless import _rpc
+    import gateway.session_worker_reservation as reservation
+    monkeypatch.setattr(reservation, 'owner_worker_subject', lambda: 'uid:1000')
+    db = headless.authority.persistence
+    old = _squatter(db, 'old_bot_chat', column='user_id', value=stamp, source=source)
+    raw_holder(db)._execute_write(lambda conn: conn.execute('UPDATE sessions SET created_source=? WHERE id=?', (created, old)))
+    seed_messages(db, old, {'role': 'user', 'content': 'earlier'})
+    owner = _local_owner(headless.authority, login)
+    try:
+        assert (await _rpc(owner, 'session.list', title='Bot Chat', include_hidden=True))['sessions'] == []
+        await _rpc(owner, 'session.create', title='Bot Chat', hidden=True)
+        new = db.sessions.get_by_title('Bot Chat').session_id
+        assert new != old and str(session_row(db, new)['chat_id']).startswith('local-')
+        moved = session_row(db, old)
+        assert (moved['title'], moved['user_id'], moved['message_count']) == (f'Bot Chat ({source} {old})', stamp, 1)
+        listed = await _rpc(owner, 'session.list', title='Bot Chat', include_hidden=True)
+        assert [row['session_id'] for row in listed['sessions']] == [new]
+    finally:
+        await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_the_owners_bot_chat_open_keeps_a_desktop_row_a_login_stamped(headless):
+    # #140183: a foreign login's Desktop chat is never moved aside; the lookup still refuses it.
+    db = headless.authority.persistence
+    old = _squatter(db, 'desktop_bot_chat', column='user_id', value='github:alice', source='desktop')
+    owner = _local_owner(headless.authority)
+    try:
+        for method in ('session.list', 'session.create'):
+            reply = await owner.dispatch({'id': 1, 'method': method, 'params': {'title': 'Bot Chat', 'include_hidden': True}
+                                          if method == 'session.list' else {'title': 'Bot Chat', 'hidden': True}})
+            assert reply['error']['message'] == 'not_found', (method, reply)
+        assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
+    finally:
+        await owner.close()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_bot_chat_create_leaves_the_unadoptable_holder_in_place(headless, monkeypatch):
+    # The replacement is validated before the holder moves: a refused create renames nothing.
+    import gateway.session_worker_reservation as reservation
+    monkeypatch.setattr(reservation, 'owner_worker_subject', lambda: 'uid:1000')
+    db = headless.authority.persistence
+    old = _squatter(db, 'old_bot_chat', column='user_id', value='nous:acct')
+    owner = _local_owner(headless.authority)
+    try:
+        reply = await owner.dispatch({'id': 1, 'method': 'session.create', 'params': {
+            'title': 'Bot Chat', 'hidden': True, 'cwd': '/nonexistent/stale-workspace'}})
+        assert reply['error']['message'] == 'invalid_params', reply
+        assert db.sessions.get_by_title('Bot Chat').session_id == old and len(_session_ids(db)) == 1
+        assert session_row(db, old)['title'] == 'Bot Chat'
+    finally:
+        await owner.close()

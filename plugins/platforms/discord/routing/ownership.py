@@ -49,8 +49,7 @@ def owns_thread(channel: Any, owned_threads: Any, client: Any) -> bool:
     # the creator user ID on every thread, independently of its parent being cached.
     bot_id = getattr(getattr(client, "user", None), "id", None)
     return (
-        discord is not None
-        and isinstance(channel, discord.Thread)
+        isinstance(channel, getattr(discord, "Thread", ()))
         and bot_id is not None
         and getattr(channel, "owner_id", None) == bot_id
     )
@@ -110,7 +109,7 @@ def empty_turn_text(message: Any, *, bare_mention: bool, owner_routing: bool,
     """Keep a bare mention only when it invites the bot into a foreign thread."""
     if not bare_mention:
         return "(The user sent a message with no text content)"
-    if (discord is not None and isinstance(message.channel, discord.Thread) and owner_routing
+    if (isinstance(message.channel, getattr(discord, "Thread", ())) and owner_routing
             and not owns_thread(message.channel, owned_threads, client)):
         return "(The user explicitly mentioned you to join this thread)"
     return None

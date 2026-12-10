@@ -30,6 +30,7 @@ function SelectTrigger({
         'flex items-center justify-between gap-2 whitespace-nowrap data-placeholder:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0',
         className
       )}
+      data-field-size={size ?? 'default'}
       data-slot="select-trigger"
       {...props}
     >

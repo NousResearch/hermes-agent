@@ -463,7 +463,7 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path, *, assume_yes: 
         # Not the commit the debt was armed for (O3's check, here): owed for the HEAD it is on, or
         # handed back at the run's start commit; the caller's HEAD check refuses the update.
         _commit.disarm_commit_obligations()
-        print(f"  ✗ HEAD is on {(landed or '?')[:10]} after the upstream merge, not {upstream[:10]}.")
+        print(f"  ✗ HEAD is on {(landed or '?')[:10]} after the upstream merge, not {(upstream or '?')[:10]}.")
         return False
     print("  ✓ Updated from upstream")
     # The fork push waits for a validated update: ``_push_synced_fork`` after the syntax guard.

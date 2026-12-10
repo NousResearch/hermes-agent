@@ -107,6 +107,11 @@ class TestBlocksMutationsInSourceRepo:
         hit, _ = _detect(command, tmp_path, repo)
         assert hit is True
 
+    @pytest.mark.parametrize("option", ["--config-env a.b=HOME", "--attr-source HEAD", "--super-prefix x/"])
+    def test_a_separate_option_value_is_not_the_subcommand(self, repo, option):
+        hit, _ = _detect(f"git {option} checkout main", repo, repo)
+        assert hit is True
+
     def test_git_environment_targeting_repo(self, repo, tmp_path):
         command = f"GIT_DIR={(repo / '.git').as_posix()} GIT_WORK_TREE={repo.as_posix()} git checkout main"
         hit, _ = _detect(command, tmp_path, repo)

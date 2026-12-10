@@ -10,9 +10,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from gateway.session import SessionSource
+
+_UNSET_SOURCE: SessionSource = cast(SessionSource, None)
 
 # Desktop attachment reference tags prepended by buildContextText before the
 # user's visible text (e.g. "@image:/tmp/foo.png\n\n/moa ask something").
@@ -47,7 +49,8 @@ def clean_attachment_filename(name: object) -> str:
 # The producers ``MessageEvent.turn_origin`` can name: each one only Hermes itself runs.
 # "process_notification": a background process's completion, watch match or liveness tick.
 # "delegation_result": an async delegation's result re-entering its parent session.
-TURN_ORIGINS = frozenset({"process_notification", "delegation_result"})
+# "kanban_wake": a Kanban card's terminal event waking the session subscribed to it.
+TURN_ORIGINS = frozenset({"process_notification", "delegation_result", "kanban_wake"})
 
 
 class MessageType(Enum):
@@ -80,7 +83,7 @@ class MessageEvent:
     user_name: Optional[str] = None
     # None only in isolated unit tests; production always sets it. Typing it Optional
     # exposes ~60 unguarded ``.source.<attr>`` reads, so that is a separate change.
-    source: SessionSource = None
+    source: SessionSource = _UNSET_SOURCE
     raw_message: Any = None
     message_id: Optional[str] = None
     # Delivery-ledger identity for the final send, when it differs from ``message_id``. A queued
@@ -156,6 +159,11 @@ class MessageEvent:
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # The validated external targets a webhook route delivers this turn's reply to, set by the webhook
+    # adapter and by restoring its committed admission (``set_webhook_delivery_platforms``); ``None``
+    # for any other turn. Run-owned: never ingress metadata and never part of the admission envelope.
+    _webhook_delivery_platforms: Optional[tuple[str, ...]] = field(
+        default=None, init=False, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
     # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
@@ -163,6 +171,11 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
+    _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
+    _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""
@@ -175,6 +188,32 @@ class MessageEvent:
         while event is not None:
             if event._turn_origin is not None:
                 return event._turn_origin
+            event = getattr(event, "_rewritten_from", None)
+        return None
+
+    def set_webhook_delivery_platforms(self, deliver: Any) -> None:
+        """Record where the webhook route that produced this event delivers its reply: a target
+        name or a list of them. Names are stripped, lower-cased and kept once each, in order; empty
+        names and ``"log"`` (no external target) are dropped, so a log-only route records ``()``.
+        ``None`` (or any value that is not a string or a list of strings) records nothing."""
+        if isinstance(deliver, str):
+            names: Any = (deliver,)
+        elif isinstance(deliver, (list, tuple)) and all(isinstance(name, str) for name in deliver):
+            names = deliver
+        else:
+            self._webhook_delivery_platforms = None
+            return
+        cleaned = (name.strip().lower() for name in names)
+        self._webhook_delivery_platforms = tuple(dict.fromkeys(
+            name for name in cleaned if name and name != "log"))
+
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        """The targets ``set_webhook_delivery_platforms`` recorded for this event, or for the event a
+        plugin rewrote into it; ``None`` when this is not a webhook turn."""
+        event: Optional[MessageEvent] = self
+        while event is not None:
+            if event._webhook_delivery_platforms is not None:
+                return event._webhook_delivery_platforms
             event = getattr(event, "_rewritten_from", None)
         return None
 
@@ -245,6 +284,7 @@ class MessageEvent:
         """This held (debounced) turn now carries *other*'s text as well."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
@@ -253,8 +293,10 @@ class MessageEvent:
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only
-        instead of to the first sender while it carries the second sender's text."""
+        instead of to the first sender while it carries the second sender's text. Literal text from
+        either input (``allow_gateway_control`` off) keeps the merged turn literal."""
         self.absorb_reply_expected(other)
+        self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
 
@@ -304,3 +346,25 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+def shared_sender_suffix(event: MessageEvent) -> str:
+    """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
+    of a shared session are two requests with two actors, never one merged turn under the first
+    sender. Observed-group events keep the sender on ``event.user_id`` while the shared source has
+    none, so the event's own user wins."""
+    actor = getattr(event, "user_id", None) or getattr(event.source, "user_id", None)
+    return f":from:{actor}" if actor else ""
+
+
+TextBatchKey = str | tuple[str, str]
+
+
+def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
+    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
+    sender = shared_sender_suffix(event)
+    alternate = (key, sender)
+    if alternate in pending:
+        return alternate
+    held = pending.get(key)
+    return alternate if held is not None and shared_sender_suffix(held) != sender else key

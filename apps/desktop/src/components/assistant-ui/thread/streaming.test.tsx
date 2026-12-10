@@ -19,6 +19,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 
 import { MESSAGE_PARTS_COMPONENTS } from './message-parts'
+import { __resetReasoningDisclosureMemoryForTests } from './reasoning-disclosure-memory'
 
 import { Thread } from '.'
 
@@ -438,6 +439,8 @@ function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageI
 describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
+    // A block watched running in an earlier case keeps its live preview open on remount.
+    __resetReasoningDisclosureMemoryForTests()
     $reasoningCollapsedByDefault.set(false)
     setShowReasoningFromConfig(undefined)
     $activeSessionId.set(null)
@@ -490,13 +493,13 @@ describe('assistant-ui streaming renderer', () => {
 
     const { container } = render(<StreamingHarness onControls={registerControls} />)
 
-    expect(screen.getByRole('status', { name: en.assistant.thread.loadingResponse })).toBeTruthy()
+    expect(screen.getByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeTruthy()
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk')
     })
     expect(container.textContent).not.toContain('second chunk')
-    expect(screen.queryByRole('status', { name: en.assistant.thread.loadingResponse })).toBeNull()
+    expect(screen.queryByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeNull()
 
     // Producer-gated, not wall-clock-gated: the old test slept 80ms and
     // assumed a 500ms timer could not fire before the assertion. On a loaded
@@ -762,7 +765,8 @@ describe('assistant-ui streaming renderer', () => {
 
     expect(disclosures[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosures[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).not.toContain('Complete first thought.')
+    // Closed, the earlier block keeps only its one-line snippet, never its body.
+    expect(disclosures[0].querySelector('[data-slot="aui_thinking-body"]')).toBeNull()
     expect(container.textContent).toContain('Interim answer.')
   })
 

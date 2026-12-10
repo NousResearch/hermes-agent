@@ -12,8 +12,8 @@ import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $lastRoster, botRosterKey } from '@/plugins/hermes-bots/data'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
+import { hydrateRosterBot } from '@/plugins/hermes-bots/row-helpers'
 import { ID as BOT_MODE_ID } from '@/plugins/hermes-bots/shared'
-import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -27,20 +27,57 @@ export function useBotModeLoaded(): boolean {
   return useStoreSelector($pluginRecords, records => records[BOT_MODE_ID]?.status === 'loaded')
 }
 
+function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitleId: string, hasSubtitle: boolean) {
+  if (ariaLabel) {
+    return { 'aria-label': ariaLabel }
+  }
+
+  return {
+    'aria-describedby': hasSubtitle ? subtitleId : undefined,
+    'aria-labelledby': nameId
+  }
+}
+
+/** The card's second line at rest: the bare count where slim and rows ask for it (the whole line
+ *  stays what a screen reader hears), else the roster's description or the fallback on a card. */
+function restingSubtitle(
+  appearance: 'card' | 'hidden',
+  count: string | undefined,
+  description: string | undefined,
+  fallbackSummary: ReactNode
+): ReactNode {
+  if (count !== undefined) {
+    return (
+      <>
+        <span aria-hidden>{count}</span>
+        {fallbackSummary && <span className="sr-only">{fallbackSummary}</span>}
+      </>
+    )
+  }
+
+  return appearance === 'card' ? description || fallbackSummary : undefined
+}
+
 interface SimplifiedBotChatRowProps {
   agent: SimplifiedAgent
   appearance?: 'card' | 'hidden'
+  ariaLabel?: string
   summary?: ReactNode
   /** The card's second line when the roster has no description for the agent. */
   fallbackSummary?: ReactNode
+  /** Slim and rows (store/portal-sidebar-style.ts): the bare chat count shown in place of the second
+   *  line ('' when there are none); `fallbackSummary` stays what a screen reader hears. */
+  count?: string
   onOpen?: () => void
 }
 
 export function SimplifiedBotChatRow({
   agent,
   appearance = 'card',
+  ariaLabel,
   summary,
   fallbackSummary,
+  count,
   onOpen
 }: SimplifiedBotChatRowProps) {
   const opened = useStore($openBotChat)
@@ -54,18 +91,20 @@ export function SimplifiedBotChatRow({
   const nameId = useId()
   const subtitleId = useId()
 
-  const bot: RosterRow = {
-    name: agent.profile,
-    connectionId: agent.connectionId ?? undefined,
-    connectionKind: agent.connectionKind,
-    connectionLabel: agent.gateway,
-    targetProfile: agent.targetProfile || agent.profile,
-    sourceScoped: Boolean(agent.connectionId)
-  }
+  const bot = hydrateRosterBot(
+    {
+      name: agent.profile,
+      connectionId: agent.connectionId ?? undefined,
+      connectionKind: agent.connectionKind,
+      connectionLabel: agent.gateway,
+      targetProfile: agent.targetProfile || agent.profile,
+      sourceScoped: Boolean(agent.connectionId)
+    },
+    roster
+  )
 
   const key = botRosterKey(bot)
-  const description = roster.find(row => botRosterKey(row) === key)?.description
-  const subtitle = summary || (appearance === 'card' ? description || fallbackSummary : undefined)
+  const subtitle = summary || restingSubtitle(appearance, count, bot.description, fallbackSummary)
   const loading = pending?.key === key
 
   const tile = tiles.find(item => item.storedSessionId === focused)
@@ -80,11 +119,9 @@ export function SimplifiedBotChatRow({
   return (
     <Tip label={appearance === 'hidden' ? `${agent.label} · ${agent.gateway}` : undefined}>
       <RowButton
+        {...botChatAriaProps(ariaLabel, nameId, subtitleId, Boolean(subtitle))}
         aria-busy={loading || undefined}
         aria-current={selected ? 'page' : undefined}
-        // The name alone labels the row; its second line is a description.
-        aria-describedby={subtitle ? subtitleId : undefined}
-        aria-labelledby={nameId}
         className="portal-agent-chat"
         data-appearance={appearance}
         disabled={loading}
@@ -107,7 +144,7 @@ export function SimplifiedBotChatRow({
               <Codicon className="animate-spin" name="loading" />
             </span>
           ) : (
-            <AgentOrb className="portal-agent-avatar" profile={agent.profile} />
+            <AgentOrb className="portal-agent-avatar" connectionId={agent.connectionId} profile={agent.profile} />
           ))}
         <span className="portal-agent-text">
           <OverflowTip label={appearance === 'hidden' ? undefined : agent.label}>

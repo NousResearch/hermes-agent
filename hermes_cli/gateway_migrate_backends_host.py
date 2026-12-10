@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli import gateway_migrate_backends_timeouts as _timeouts
+from hermes_cli.profile_env import load_env_file
 
 _ENV_FILE_ENTRY = re.compile(r"(\S+) \(ignore_errors=(yes|no)\)")
 logger = logging.getLogger(__name__)
@@ -155,7 +156,6 @@ def exec_start_argv(value: str) -> list[str]:
 
 
 def _dotenv_file(path: str) -> dict[str, str]:
-    from agent.secret_scope import load_env_file
     with contextlib.suppress(Exception):
         return dict(load_env_file(Path(path)))
     return {}
@@ -887,32 +887,62 @@ class SystemHost:
             self._require(_systemctl("user", ["start", rec["unit"]], timeout=90), f"start {rec['unit']}")
 
     def stray_gateway(self, pid: int) -> dict:
-        """``{"pid", "start_time", "idle_exit", "chats", "unit"}`` for this home's gateway *pid* running outside its
-        service. ``idle_exit``: it was started to end itself once idle (a chat client's own start,
-        ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: the active agents its runtime record
-        names, None when that record is not this process's; ``unit``: the systemd service whose cgroup it is in."""
+        """``{"pid", "start_time", "idle_exit", "chats", "kinds", "unit", "parent"}`` for this home's gateway *pid*
+        running outside its service. ``idle_exit``: it was started to end itself once idle (a chat client's own
+        start, ``gateway_runtime_start.spawn_unmanaged_gateway``); ``chats``: everything it is running now, chats
+        and other work alike, None when that cannot be read; ``kinds``: the kinds of that work that are not chats
+        (``cron``, ``delegation``, ...); ``unit``: the systemd service whose cgroup it is in; ``system_unit``: the
+        systemd system unit whose ``MainPID`` it is, else None; ``parent``: the pid of the process that started it
+        while that process lives, None when unreadable."""
         import psutil
-        from gateway.status import parse_active_agents, read_runtime_status
-        try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.Error, OSError):
-            argv = []
+        argv, parent = [], None
+        with contextlib.suppress(psutil.Error, OSError):
+            process = psutil.Process(pid)
+            argv, parent = process.cmdline(), process.ppid()
+        from hermes_cli.main_dashboard import _systemd_owner_for_pid
         from hermes_cli.update_cmd_posix_pause import _pid_cgroup
-        record = read_runtime_status(self.home / "gateway_state.json") or {}
-        chats = parse_active_agents(record.get("active_agents")) if record.get("pid") == pid else None
+        chats, kinds = self._stray_work(pid)
+        owner = _systemd_owner_for_pid(pid)
         units = [part for part in (_pid_cgroup(pid) or "").split("/") if part.endswith(".service")]
         return {"pid": pid, "start_time": self.start_time(pid), "idle_exit": "--idle-exit" in argv, "chats": chats,
-                "unit": units[-1] if units else None}
+                "kinds": kinds, "unit": units[-1] if units else None, "parent": parent,
+                "system_unit": owner[0] if owner and owner[1] == "system" else None}
 
-    def stop_stray_gateway(self) -> Optional[int]:
-        """Stop this home's gateway when it runs outside its service (``gateway.stop_profile_gateway``: a planned
-        stop, SIGTERM, its orphans reaped) and wait until it is gone. Returns the pid stopped, None when none ran."""
+    def _stray_work(self, pid: int) -> tuple[Optional[int], list[str]]:
+        """What gateway *pid* is running now, asked live (``gateway_lifecycle_guards.live_work``: its control
+        socket, or its fresh state file when it is too old to answer): the count of all of it, and the kinds that
+        are not chats. The state file alone lags and never counted a cron job's script. ``(None, [])`` when
+        nothing answers or the answer is another process's (the socket's ``identify``, else the record's pid)."""
+        from gateway.control_socket import identify_gateway
+        from gateway.status import read_runtime_status
+        from hermes_cli.gateway_lifecycle_guards import live_work
+        owner = identify_gateway(self.home) or read_runtime_status(self.home / "gateway_state.json") or {}
+        work = live_work(self.home) if owner.get("pid") == pid else None
+        if work is None:
+            return None, []
+        running = [unit for unit in work.get("active_work") or [] if isinstance(unit, dict)]
+        return (max(len(running), int(work.get("active_agents") or 0)),
+                sorted({str(unit.get("kind") or "work") for unit in running} - {"chat"}))
+
+    def stop_stray_gateway(self, checked: int) -> Optional[int]:
+        """Stop this home's gateway *checked* (the pid the move checked) when it runs outside its service
+        (``gateway.stop_profile_gateway`` of that pid only: a planned stop, SIGTERM) and wait until it is gone. Returns the pid
+        stopped, None when none runs now. Raises, stopping nothing, when another process is this home's gateway
+        now or a systemd system unit runs *checked*: the move never checked or may never stop either."""
         from hermes_cli import gateway as gw
+        from hermes_cli.main_dashboard import _systemd_owner_for_pid
         state = self.gateway_state()
         pid = state["running_pid"]
-        if not pid or state["active"]:
+        if not pid:
             return None
-        run_quietly(gw.stop_profile_gateway)
+        if pid != checked or state["active"] or (_systemd_owner_for_pid(pid) or ("", None))[1] == "system":
+            raise RuntimeError(f"this home's gateway changed since the check (pid {pid}, checked {checked}), so it "
+                               f"was not stopped")
+        if not run_quietly(lambda: gw.stop_profile_gateway(expected_pid=checked)):
+            if (now := self.gateway_pid()) is None:
+                return None
+            raise RuntimeError(f"this home's gateway changed since the check (pid {now}, checked {checked}), so it "
+                               f"was not stopped")
         deadline = time.monotonic() + 60
         while self.gateway_pid() is not None:
             if time.monotonic() >= deadline:

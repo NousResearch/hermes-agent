@@ -356,3 +356,25 @@ def test_x_search_bearer_helper_falls_back_to_oauth_without_api_key(monkeypatch)
         "https://api.x.ai/v1",
         "xai-oauth",
     )
+
+
+def test_x_search_honors_explicit_oauth_provider_selection(monkeypatch):
+    """HADESK-652: explicit x_search.provider='xai-oauth' prefers OAuth over XAI_API_KEY."""
+    from plugins.web.xai.x_search import _resolve_xai_bearer
+
+    paid_key = _xcred("paid")
+    oauth_token = _xcred("oauth")
+
+    monkeypatch.setenv("XAI_API_KEY", paid_key)
+    monkeypatch.setattr(
+        "plugins.web.xai.x_search._load_x_search_config",
+        lambda: {"provider": "xai-oauth"},
+    )
+    _install_fake_oauth_pool(monkeypatch, oauth_token)
+
+    api_key, base_url, source = _resolve_xai_bearer()
+    assert (api_key, base_url, source) == (
+        oauth_token,
+        "https://api.x.ai/v1",
+        "xai-oauth",
+    )

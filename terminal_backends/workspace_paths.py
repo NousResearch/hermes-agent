@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 
+from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
 from terminal_backends.config import _is_container_backend
 
@@ -75,27 +76,47 @@ def _hosted_tilde(path: str, task_id: str = "default") -> str:
     return _expand_sandbox_tilde(path, task_id) if path and hosted_scope() is not None else path
 
 
+def _device_route(task_id: str):
+    """The user's-computer route of a ``device`` task (its paths are that computer's), else None."""
+    from tools.user_device.binding import env_route_for_task  # health: allow PLC0415 -- lazy like every tools.* import here
+    return env_route_for_task(task_id)
+
+
+def _bound_env_type(task_id: str) -> str | None:
+    from tools.terminal_tool import resolve_task_overrides  # health: allow PLC0415 -- lazy like every tools.* import here
+    from terminal_backends.backends import bound_env_type  # health: allow PLC0415 -- backends imports the tools layer
+    return bound_env_type(resolve_task_overrides(task_id))
+
+
 def _terminal_env_type_for_task(task_id: str = "default") -> str:
-    """Best-effort terminal backend type for path-resolution decisions."""
+    """Best-effort terminal backend type for path-resolution decisions. A cached env counts only
+    when the task's calls may run in it (``_cached_env_on_backend``): one another terminal policy
+    left under the key must not make an ssh task's paths resolve, or be read, on this host."""
+    if bound := _bound_env_type(task_id):
+        return bound  # another machine's backend (``device``), whatever this host's config says
     try:
         from tools.terminal_tool import (
-            _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
+            _cached_env_on_backend, _env_lock, _get_env_config, _planned_backends,
+            _resolve_container_task_id)
 
         from terminal_backends.hosted_scope import hosted_scope
         try:
             container_key = _resolve_container_task_id(task_id)
         except Exception:
             container_key = task_id
+        backends = _planned_backends(task_id)
         with _env_lock:
-            env = _active_environments.get(container_key)
+            env = _cached_env_on_backend(container_key, backends)
             if env is None and hosted_scope() is None:  # a raw task id may name another agent's sandbox
-                env = _active_environments.get(task_id)
+                env = _cached_env_on_backend(task_id, backends)
         if env is not None:
             name = env.__class__.__name__.lower()
             hint = next((h for h in _ENV_CLASS_NAME_HINTS if h in name), None)
             stamped = getattr(env, "_hermes_backend_name", None)
-            if hint or (isinstance(stamped, str) and stamped):
-                return hint or stamped
+            if hint:
+                return hint
+            if isinstance(stamped, str) and stamped:
+                return stamped
         return str(_get_env_config().get("env_type") or os.getenv("TERMINAL_ENV") or "local").lower()
     except Exception:
         return str(os.getenv("TERMINAL_ENV") or "local").lower()
@@ -105,7 +126,8 @@ def _uses_container_paths(task_id: str = "default") -> bool:
     from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return True  # a hosted agent's paths name its sandbox: never anchored or dereferenced on this host
-    return _is_container_backend(_terminal_env_type_for_task(task_id))
+    # Another machine's paths (``device``) are never anchored or dereferenced here either.
+    return _bound_env_type(task_id) is not None or _is_container_backend(_terminal_env_type_for_task(task_id))
 
 
 def container_backend_for_task(task_id: str = "default") -> str | None:
@@ -174,9 +196,9 @@ def _authoritative_workspace_root(task_id: str = "default") -> str | None:
     (TUI/Desktop/ACP); (3) a sentinel-free absolute ``$TERMINAL_CWD``.
     """
     try:
-        from tools.terminal_tool import get_session_cwd
+        from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
 
-        recorded = get_session_cwd(task_id)
+        recorded = tool_session_cwd(task_id)
     except Exception:
         recorded = None
     from terminal_backends.hosted_scope import hosted_scope
@@ -223,10 +245,10 @@ def _ssh_remote_anchor(task_id: str) -> str:
     host path) is skipped. ``coerce_ssh_remote_cwd`` maps the host subprocess home back to ``~``.
     """
     from agent.runtime_cwd import scope_terminal_cwd
-    from tools.terminal_tool import get_session_cwd, resolve_task_overrides
+    from tools.terminal_tool import resolve_task_overrides, tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    for raw in (get_session_cwd(task_id), resolve_task_overrides(task_id).get("cwd"), scope_terminal_cwd()):
+    for raw in (tool_session_cwd(task_id), resolve_task_overrides(task_id).get("cwd"), scope_terminal_cwd()):
         text = str(raw or "").strip()
         if text.lower() not in _TERMINAL_CWD_SENTINELS and (text.startswith("~") or posixpath.isabs(text)):
             return coerce_ssh_remote_cwd(text, "ssh")
@@ -324,8 +346,11 @@ def _resolve_base_dir(
             raise ValueError("Cannot resolve a relative path: the sandbox's working directory is not known. "
                              "Pass an absolute path.")
         return _anchor(text, os.getcwd, container_paths)
-    # A backend's relative cwd is anchored to the process cwd once, here.
-    return _anchor(_host_text(root or os.getcwd(), container_paths, task_id), os.getcwd, container_paths)
+    # A backend's relative cwd is anchored to the process cwd once, here; a deleted process
+    # cwd (removed worktree) falls back to home, like the terminal tool's _safe_getcwd.
+    def _cwd() -> str:
+        return process_cwd() or os.path.expanduser("~")
+    return _anchor(_host_text(root or _cwd(), container_paths, task_id), _cwd, container_paths)
 
 
 def _container_default_cwd(task_id: str = "default") -> str | None:
@@ -359,6 +384,10 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
     (absolute inputs are returned resolved-but-unanchored)."""
     if _terminal_env_type_for_task(task_id) == "ssh":
         return _resolve_ssh_path(filepath, task_id)
+    if (route := _device_route(task_id)) is not None:
+        from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
+        from tools.user_device.paths import device_path  # health: allow PLC0415 -- lazy like every tools.* import here
+        return device_path(filepath, route.descriptor, tool_session_cwd(task_id))
     container_paths = _uses_container_paths(task_id)
     return _anchor(_host_text(filepath, container_paths, task_id),
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
@@ -381,6 +410,8 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
     ``None`` for absolute paths, an unknown root, or a path under the root.
     SSH compares in the remote namespace, as ``_resolve_path_for_task`` resolved it."""
     try:
+        if _device_route(task_id) is not None:
+            return None  # resolved against the device task's own directory, its only workspace
         if _terminal_env_type_for_task(task_id) == "ssh":
             if filepath.startswith("~") or posixpath.isabs(filepath):
                 return None

@@ -116,3 +116,46 @@ def test_a_file_moved_twice_is_judged_against_its_first_path(tmp_path, monkeypat
 
     baseline = {"root_from_file": {"hermes_constants.py": 1, "pkg/old.py": 1}}
     assert lint.regressions(lint.tally(lint.collect(tmp_path)), baseline) == []
+
+
+def test_parenthesized_and_multiline_sys_path_edits_are_not_skipped_by_prefilter(tmp_path):
+    """AST-equivalent spellings like ``(sys).path.insert(...)`` must pass the cheap prefilter."""
+    lint = _load()
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\ninclude = ["pkg", "pkg.*"]\n', encoding="utf-8")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "tricky.py").write_text(
+        "import sys\n"
+        "(sys).path.insert(0, '/a')\n"
+        "(sys.path).append('/b')\n"
+        "sys\\\n"
+        ".path.clear()\n",
+        encoding="utf-8")
+
+    assert lint.collect(tmp_path)["module_sys_path"] == [
+        "pkg/tricky.py:2", "pkg/tricky.py:3", "pkg/tricky.py:4"]
+
+
+def test_nfkc_normalized_identifiers_and_malformed_files_without_keywords(tmp_path):
+    """NFKC-equivalent Unicode identifiers must be matched and malformed files must still raise SyntaxError."""
+    import pytest
+
+    lint = _load()
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.packages.find]\ninclude = ["pkg", "pkg.*"]\n', encoding="utf-8")
+    (tmp_path / "pkg").mkdir()
+    # Fullwidth identifiers NFKC-normalize in Python's AST to ``sys`` and ``__file__``.
+    (tmp_path / "pkg" / "unicode_id.py").write_text(
+        "import os, sys\n"
+        "\uff53\uff59\uff53.path.insert(0, '/a')\n"
+        "ROOT = os.path.dirname(os.path.dirname(__\uff46ile__))\n",
+        encoding="utf-8")
+    found = lint.collect(tmp_path)
+    assert found["module_sys_path"] == ["pkg/unicode_id.py:2"]
+    assert found["root_from_file"] == ["pkg/unicode_id.py:3"]
+
+    # A malformed file containing none of the prefilter substrings must still fail parsing.
+    (tmp_path / "pkg" / "unicode_id.py").unlink()
+    (tmp_path / "pkg" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    with pytest.raises(SyntaxError):
+        lint.collect(tmp_path)

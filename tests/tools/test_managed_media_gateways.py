@@ -31,6 +31,8 @@ def _restore_tool_and_agent_modules():
         or name.startswith("speech.")
         or name == "agent"
         or name.startswith("agent.")
+        or name == "plugins"
+        or name.startswith("plugins.")
         or name in {"fal_client", "openai"}
     }
     try:
@@ -43,6 +45,8 @@ def _restore_tool_and_agent_modules():
                 or name.startswith("speech.")
                 or name == "agent"
                 or name.startswith("agent.")
+                or name == "plugins"
+                or name.startswith("plugins.")
                 or name in {"fal_client", "openai"}
             ):
                 sys.modules.pop(name, None)

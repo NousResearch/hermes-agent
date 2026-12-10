@@ -107,6 +107,8 @@ describe('useComposerMetrics — published clearance survives an effect replay',
 
   afterEach(() => {
     cleanup()
+    window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     delete window.document.documentElement.dataset.hermesDesktopHost
   })
@@ -203,5 +205,44 @@ describe('useComposerMetrics — published clearance survives an effect replay',
     rerender(<Harness dockHeight={180} surfaceHeight={148} />)
     act(deliverResize)
     expect(stacked()).toBe(false)
+  })
+
+  it('converts measured heights and fit width from screen px to CSS px under Webapp UI scale and resyncs on zoom change', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+
+    let onZoomChanged: (() => void) | undefined
+    const unsubscribe = vi.fn()
+    Object.assign(window, {
+      hermesDesktop: {
+        zoom: {
+          onChanged: (callback: () => void) => {
+            onZoomChanged = callback
+
+            return unsubscribe
+          }
+        }
+      }
+    })
+
+    const { container, getByTestId, unmount } = render(
+      <Harness dockHeight={300} surfaceHeight={180} width={(COMPOSER_MINIMAL_PX - 1) * 1.5} />
+    )
+
+    act(deliverResize)
+
+    const surface = surfaceOf(container)
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('200px')
+    expect(surface.style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('120px')
+    expect(JSON.parse(getByTestId('fit').textContent!)).toMatchObject({ minimal: true })
+
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1')
+    act(() => onZoomChanged?.())
+
+    expect(surface.style.getPropertyValue(COMPOSER_HEIGHT_VAR)).toBe('304px')
+    expect(surface.style.getPropertyValue(COMPOSER_SURFACE_HEIGHT_VAR)).toBe('184px')
+    expect(JSON.parse(getByTestId('fit').textContent!)).toMatchObject({ minimal: false })
+
+    unmount()
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 })

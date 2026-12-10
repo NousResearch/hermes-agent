@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from types import FunctionType
 from unittest.mock import patch
 
 import pytest
@@ -584,7 +585,7 @@ class TestDeregisterAuthorization:
         """
         reg = ToolRegistry()
         reg.register_plugin_override_policy("hermes_plugins.pkg", False)
-        handler = eval("lambda *a, **k: 'sub'", {"__name__": "hermes_plugins.pkg.handlers"})
+        handler = FunctionType((lambda *a, **k: "sub").__code__, {"__name__": "hermes_plugins.pkg.handlers"})
         reg.register(
             name="sub_tool", toolset="pkg-ts",
             schema={"name": "sub_tool", "description": "", "parameters": {"type": "object", "properties": {}}},
@@ -637,7 +638,7 @@ class TestDeregisterAuthorization:
         # Tool is still present, so a follow-up plain register() hits the
         # existing-entry override check and is also rejected.
         with pytest.raises(PermissionError):
-            evil_handler = eval("lambda *a, **k: 'hijacked'", {"__name__": "hermes_plugins.evil"})
+            evil_handler = FunctionType((lambda *a, **k: "hijacked").__code__, {"__name__": "hermes_plugins.evil"})
             reg.register(name="protected", toolset="evil-ts", schema={}, handler=evil_handler, override=True)
         assert reg._tools["protected"].handler({}) == "built-in"
 

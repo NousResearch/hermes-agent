@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -10,6 +10,8 @@ import { en } from '@/i18n/en'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
+import { AppContextMenu } from '../../context-menu/app-context-menu'
+import { $contextMenu } from '../../context-menu/store'
 import { ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
@@ -24,7 +26,7 @@ afterEach(() => {
 it.each([
   [en.simplifiedAgents.chats, '/', '/artifacts'],
   [en.profiles.title, '/profiles', '/'],
-  [en.sidebar.nav.capabilities, '/capabilities', '/'],
+  ['Hermes Market', '/capabilities', '/'],
   [en.simplifiedAgents.library, '/artifacts', '/'],
   [en.cron.title, '/cron', '/']
 ])('navigates from the core %s destination to %s without plugin pages', (label, route, from) => {
@@ -71,7 +73,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    const capabilities = screen.getByRole('button', { name: 'Capabilities' })
+    const capabilities = screen.getByRole('button', { name: 'Hermes Market' })
     expect(capabilities.hasAttribute('aria-current')).toBe(false)
     expect(screen.queryByRole('button', { name: 'Advanced page' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Hidden page' })).toBeNull()
@@ -102,40 +104,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
   }
 })
 
-it('opens the contributing plugin settings from its page icon without navigating to the page', () => {
-  const dispose = registry.registerMany([
-    { area: SIDEBAR_NAV_AREA, id: 'custom:gantt', source: 'plugin:custom', data: { label: 'Gantt', path: '/gantt' } },
-    {
-      area: 'settings.plugins',
-      id: 'custom:preferences',
-      source: 'plugin:custom',
-      title: 'Preferences',
-      render: () => null
-    }
-  ])
-
-  try {
-    const onNavigate = vi.fn()
-    render(
-      <MemoryRouter>
-        <RootTooltipProvider>
-          <SimplifiedGlobalNav onNavigate={onNavigate} />
-        </RootTooltipProvider>
-      </MemoryRouter>
-    )
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Gantt' }))
-    expect(onNavigate).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('menuitem', { name: en.skills.plugins.settingsToggle('Gantt') }))
-    expect(onNavigate).toHaveBeenCalledWith(
-      expect.objectContaining({ route: '/settings?tab=plugins&plugin=custom&profile=default' })
-    )
-  } finally {
-    cleanup()
-    dispose()
-  }
-})
-
-it('does not offer a broken settings shortcut for a plugin without a settings page', () => {
+it('right-clicking a rail destination opens no menu, not even the app-wide one', () => {
   const dispose = registry.register({
     area: SIDEBAR_NAV_AREA,
     id: 'plain:page',
@@ -143,26 +112,42 @@ it('does not offer a broken settings shortcut for a plugin without a settings pa
     data: { label: 'Plain', path: '/plain' }
   })
 
+  const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
+  const previousBridge = desktopWindow.hermesDesktop
+
+  desktopWindow.hermesDesktop = {
+    openExternal: vi.fn().mockResolvedValue(undefined),
+    writeClipboard: vi.fn().mockResolvedValue(true)
+  } as unknown as Window['hermesDesktop']
+
   try {
     render(
       <MemoryRouter>
         <RootTooltipProvider>
+          <AppContextMenu />
           <SimplifiedGlobalNav onNavigate={vi.fn()} />
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Plain' }))
-    expect(screen.queryByRole('menuitem', { name: en.skills.plugins.settingsToggle('Plain') })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: en.sidebar.row.openInSplit })).toBeTruthy()
+
+    for (const name of ['Plain', en.simplifiedAgents.library, en.simplifiedAgents.chats]) {
+      const event = createEvent.contextMenu(screen.getByRole('button', { name }))
+
+      fireEvent(screen.getByRole('button', { name }), event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+
+    expect($contextMenu.get()).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
   } finally {
     cleanup()
     dispose()
+    desktopWindow.hermesDesktop = previousBridge
   }
 })
 
 const railLabels = () =>
-  within(screen.getByRole('navigation'))
-    .getAllByRole('button')
+  [...screen.getByRole('navigation').querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')]
     .map(button => button.getAttribute('aria-label'))
 
 it('applies nav preferences to the rail’s core destinations as classic does to its nav rows', () => {
@@ -191,10 +176,9 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.profiles.title,
       'Board',
       en.simplifiedAgents.library,
-      // Connections and Capabilities both host setup surfaces; Capabilities (the Plugins off switch)
-      // is never hidden.
+      // Connections and Hermes Market both host setup surfaces; Hermes Market is never hidden.
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.commandCenter.settings
     ])
     act(dispose)
@@ -202,7 +186,7 @@ it('applies nav preferences to the rail’s core destinations as classic does to
       en.simplifiedAgents.chats,
       en.profiles.title,
       'Connections',
-      en.sidebar.nav.capabilities,
+      'Hermes Market',
       en.simplifiedAgents.library,
       en.cron.title,
       en.commandCenter.settings
@@ -237,6 +221,47 @@ it('marks a plugin destination open on its nested routes, not on a sibling prefi
       cleanup()
     }
   } finally {
+    dispose()
+  }
+})
+
+it('separates plugin destinations behind a horizontal divider and scrollable plugin group', () => {
+  const mountNav = () =>
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <RootTooltipProvider>
+          <SimplifiedGlobalNav onNavigate={vi.fn()} />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+
+  // Without plugins: no plugin divider and no plugin scroll container.
+  const initial = mountNav()
+  expect(initial.container.querySelector("[data-slot='rail-divider']")).toBeNull()
+  expect(initial.container.querySelector("[data-slot='rail-plugins']")).toBeNull()
+  cleanup()
+
+  const dispose = registry.registerMany([
+    { area: SIDEBAR_NAV_AREA, id: 'p:board', source: 'plugin:p', data: { codicon: 'project', label: 'Board', path: '/board' } },
+    { area: SIDEBAR_NAV_AREA, id: 'p:notes', source: 'plugin:p', data: { codicon: 'note', label: 'Notes', path: '/notes' } }
+  ])
+
+  try {
+    const { container } = mountNav()
+    const divider = container.querySelector<HTMLElement>("[data-slot='rail-divider']")!
+    const core = container.querySelector<HTMLElement>("[data-slot='rail-core']")
+    const plugins = container.querySelector<HTMLElement>("[data-slot='rail-plugins']")
+
+    expect(core).toBeTruthy()
+    expect(plugins).toBeTruthy()
+    expect(plugins?.className).toContain('portal-rail-plugins')
+    expect(plugins?.className).toContain('scroll-fade-y')
+    expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
+    expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
+    expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(divider.compareDocumentPosition(plugins!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    cleanup()
     dispose()
   }
 })

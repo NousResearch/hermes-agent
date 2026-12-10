@@ -272,6 +272,13 @@ def test_resume_snapshot_carries_the_resident_agents_own_readouts():
         stored = snapshot_usage(authority, ref, agent)
         assert stored['cache_hit_pct'] == 80 and stored['calls'] == 3 and 'avg_tps' not in stored
     assert snapshot_usage(authority, SimpleNamespace(session_id='gone'), None) is None
+    # After a background compaction evicted the agent, a reopen shows the compacted size and its count.
+    authority.persistence.lineage = SimpleNamespace(tip=lambda sid: sid)
+    authority.persistence.messages = SimpleNamespace(active_watermark=lambda sid: SimpleNamespace(last_active=9))
+    authority.sessions['s'] = SimpleNamespace(compression_count=3, compacted_context={'mark': ('s', 9, 3), 'stats': {
+        'last_prompt_tokens': 5000, 'context_tokens': 5000, 'context_source': 'local_estimate', 'context_length': 100000}})
+    reopened = snapshot_usage(authority, ref, None)
+    assert (reopened['context_used'], reopened['context_estimated'], reopened['compressions']) == (5000, True, 3)
 
 
 @pytest.mark.asyncio

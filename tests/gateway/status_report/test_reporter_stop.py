@@ -454,8 +454,17 @@ async def test_an_answer_the_loop_gets_to_only_after_the_deadline_is_not_sent_la
     receiver, stopping, loop = Receiver(), [], asyncio.get_running_loop()
 
     def source():
-        if stopping:  # queued ahead of this read's answer: the loop is busy for longer than the limit
-            loop.call_soon_threadsafe(threading.Event().wait, 0.4)
+        if stopping:
+            # Wait until the stall callback is actually running on the event loop before returning,
+            # so wrap_future cannot observe an already-done Future ahead of the stall callback.
+            stalling = threading.Event()
+
+            def stall():
+                stalling.set()
+                threading.Event().wait(0.4)  # health: allow HX013 -- stalling the loop past _STOP_TIMEOUT_S is the behaviour under test
+
+            loop.call_soon_threadsafe(stall)
+            assert stalling.wait(5.0)
         return a_status_source()
 
     gateway = Gateway(make_reporter(receiver, source=source), tick=60)

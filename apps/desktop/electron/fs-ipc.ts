@@ -10,9 +10,8 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
+import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
-import { installDesktopPluginFromGit, probePluginRepo } from './desktop-plugin-install'
-import { removeDesktopPlugin } from './desktop-plugin-remove'
 import {
   DESKTOP_PLUGINS_DIR,
   ensureDir,
@@ -184,6 +183,8 @@ export function registerFsIpc({
       return { ok: false, error: 'identifier is required', agent: false, desktop: false, warnings: [] }
     }
 
+    const { probePluginRepo } = await import('./desktop-plugin-install')
+
     return probePluginRepo(resolveGitBinary(), identifier, {
       ref: typeof payload?.ref === 'string' ? payload.ref : undefined
     })
@@ -197,6 +198,7 @@ export function registerFsIpc({
     }
 
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
+    const { installDesktopPluginFromGit } = await import('./desktop-plugin-install')
 
     return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
@@ -208,9 +210,11 @@ export function registerFsIpc({
 
   // Uninstall a standalone desktop plugin by FOLDER NAME under the app-level
   // root. The renderer never passes a path; containment is re-checked inside.
-  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) =>
-    removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
-  )
+  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) => {
+    const { removeDesktopPlugin } = await import('./desktop-plugin-remove')
+
+    return removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
+  })
 
   // Rename a file/folder in place. The renderer passes the existing path + a new
   // base name; the destination is resolved in the SAME parent dir so a rename can
@@ -261,7 +265,17 @@ export function registerFsIpc({
       throw new Error('Parent directory does not exist')
     }
 
-    await fs.promises.writeFile(resolved, text, 'utf8')
+    // Staged in a temp file first, so a save onto a full disk keeps the old text
+    // instead of emptying the file; then written in place, so hard links, ACLs
+    // and xattrs survive. A symlink keeps its link; the real file is written.
+    const target = await realSaveTarget(resolved)
+    const existing = await fs.promises.stat(target).catch(() => null)
+
+    if (existing && !existing.isFile()) {
+      throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')
+    }
+
+    await writeTextFileSafe(target, text)
 
     return { path: resolved }
   })

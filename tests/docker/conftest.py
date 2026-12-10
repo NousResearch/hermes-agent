@@ -92,7 +92,7 @@ def built_image(product_image: str) -> str:
         subprocess.run(["docker", "commit", "--change", "ENV HERMES_DISABLE_LAZY_INSTALLS=1",
                         holder, HERMETIC_IMAGE_TAG], check=True, capture_output=True, timeout=120)
     finally:
-        subprocess.run(["docker", "rm", "-f", holder], capture_output=True, timeout=30, check=False)
+        subprocess.run(["docker", "rm", "-f", "-v", holder], capture_output=True, timeout=30, check=False)
     return HERMETIC_IMAGE_TAG
 
 
@@ -103,7 +103,7 @@ def container_name(request) -> Iterator[str]:
     name = f"hermes-test-{safe}"
     yield name
     subprocess.run(
-        ["docker", "rm", "-f", name],
+        ["docker", "rm", "-f", "-v", name],
         capture_output=True, timeout=10,
         check=False,
     )

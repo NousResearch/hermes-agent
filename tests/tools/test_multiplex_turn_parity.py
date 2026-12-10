@@ -131,7 +131,7 @@ def test_profile_scoped_process_caches_follow_routed_home(two_homes, monkeypatch
     engine/headed flags, MCP stderr log path) are keyed by the routed profile home."""
     from agent import auxiliary_client, lsp, redact
     from browser import session_cloud as browser_session_cloud
-    from tools.mcp import config as mcp_tool_config
+    from tools.mcp import transport as mcp_tool_config
     from browser.session_lifecycle import cleanup_all_browsers
 
     a, b = two_homes

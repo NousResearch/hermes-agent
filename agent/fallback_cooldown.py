@@ -149,6 +149,22 @@ def _mark_entitlement_rejected_model(agent, api_error) -> bool:
     return True
 
 
+def primary_still_benched(agent) -> bool:
+    """True when a rebuilt agent would retry a benched primary (#167360): the agent was built on a
+    resolution-time fallback (the gateway re-resolves the primary every turn), or an active fallback
+    holds a primary cooldown or rejection that restore_primary_runtime enforces."""
+    if getattr(agent, "_pre_agent_fallback", False) is True:
+        return True
+    rt = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_fallback_activated", False) is not True or not isinstance(rt, dict):
+        return False
+    if (getattr(agent, "_rate_limited_until", 0) or 0) > hermes_time.deadline_clock():
+        return True
+    provider, model = str(rt.get("provider") or "").strip().lower(), str(rt.get("model") or "").strip()
+    from hermes_cli.chat_catalog import is_known_non_chat_model
+    return bool(model) and (_is_entitlement_rejected(agent, provider, model) or is_known_non_chat_model(model))
+
+
 def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
     """True when (provider, model) — as configured or normalized — was rejected as unentitled
     for this account (see _mark_entitlement_rejected_model)."""

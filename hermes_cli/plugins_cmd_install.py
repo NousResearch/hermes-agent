@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -390,7 +390,7 @@ def _refuse_unavailable_portable_plugin(plugin_name: str, tree: Path, app_title:
         return
     from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_platform.resolver.availability import availability
-    from tools.mcp.liveness import availability_problem, describe
+    from tools.mcp.errors import availability_problem, describe
 
     try:
         package = load_agent_plugin(tree, tree.parent / ".hermes-install-data")
@@ -476,6 +476,8 @@ def _install_plugin_core(
     ref: Optional[str] = None,
     scan_decision_cb=None,
     reviewed_pin: Optional[str] = None,
+    reviewed_scan_findings: tuple = (),
+    scan_notes: Optional[list] = None,
     python_deps: bool = True,
     assume_deps_consent: bool = False,
     catalog: Optional[dict] = None,
@@ -483,12 +485,16 @@ def _install_plugin_core(
     before_swap=None,
     app_title: Optional[str] = None,
     inspected_sha: Optional[str] = None,
+    capability_consent: Optional[dict] = None,
 ) -> tuple[Path, dict, str]:
     """Clone a Git plugin and atomically record its source and exact revision.
 
     *reviewed_pin* is the curated-catalog sha for this install; the scan trusts the tree
     only when the checked-out revision is exactly that sha (an annotated-tag pin is peeled to
-    its commit first — HEAD can only ever be the commit). *python_deps* False refuses active
+    its commit first — HEAD can only ever be the commit). *reviewed_scan_findings* (the entry's
+    maintainer-reviewed findings) reach the scan only under that same condition, so an off-pin
+    ``--ref`` checkout is judged on every finding; each one applied is appended to *scan_notes* when given
+    (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
     install of an active replacement is not refused non-interactively (#122134). *catalog*
@@ -530,6 +536,9 @@ def _install_plugin_core(
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
         manifest = _read_manifest_for_install(tmp_target)
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            validate_install_consent(manifest, installed_revision, capability_consent)
         plugin_name = manifest.get("name") or (
             subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
@@ -572,14 +581,22 @@ def _install_plugin_core(
         merged = before_swap(manifest, tmp_target) if before_swap is not None else None
         # Scan BEFORE anything is moved into place; raises PluginScanBlocked when blocked.
         _pc()._scan_merged_tree(tmp_target, identifier, merged, force=force if accept_caution is None else accept_caution,
-                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin)
+                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin,
+                                reviewed=reviewed_scan_findings if at_reviewed_pin else (), notes=scan_notes)
         if not python_deps:
+            from pm.plugin_declarations import read_python_declaration
+            from pm.plugins_state import is_active_model_provider_dir
             from pm.workspace import enabled_plugin_dirs
 
-            if target.resolve() in enabled_plugin_dirs(installing=target):
+            if target.resolve() in enabled_plugin_dirs(installing=target) or (
+                is_active_model_provider_dir(tmp_target, target)
+                and read_python_declaration(tmp_target).installs_packages
+            ):
                 raise _pc().PluginOperationError(
-                    "--no-deps cannot replace an active plugin. Retry without --no-deps; "
-                    "PM must prepare its dependencies before publication.", failure_class="already_installed")
+                    ("--no-deps cannot replace an active plugin." if target.exists()
+                     else "--no-deps cannot install an active model-provider plugin with Python dependencies.")
+                    + " Retry without --no-deps; PM must prepare its dependencies before publication.",
+                    failure_class="already_installed")
         _refuse_unavailable_portable_plugin(plugin_name, tmp_target, app_title)
 
         if target.exists() and not force:
@@ -736,6 +753,8 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
+    from rich.markup import escape
+
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -768,22 +787,28 @@ def cmd_install(
             identifier, force=force, ref=ref, scan_decision_cb=_interactive_scan_decision,
             python_deps=not no_deps, allow_removed=allow_removed, assume_deps_consent=yes_deps)
 
+    from pm.workspace import enabled_plugin_dirs
+
+    was_active = {path.resolve() for path in enabled_plugin_dirs()}
     try:
         target, installed_manifest, installed_name = recorded_install(
             _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
     except _pc().PluginOperationError as e:
-        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] {e}")
+        # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
+                             f"{escape(str(e))}")
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
             f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
     _prompt_plugin_env_vars(installed_manifest, console)
 
-    from pm.workspace import enabled_plugin_dirs
-
-    # Active replacements settled consent against the staged tree before PM
-    # prepared or published it. Do not present a second, ineffective veto.
-    already_active = target.resolve() in enabled_plugin_dirs()
+    # Active replacements (and default-on model providers) settled consent against the staged tree
+    # before PM prepared or published it. Do not present a second, ineffective veto.
+    from providers import _plugin_disabled
+    active_after = target.resolve() in enabled_plugin_dirs()
+    is_default_on_provider = _pc()._default_on(target, "user") and not _plugin_disabled(target)
+    already_active = active_after and (target.resolve() in was_active or not is_default_on_provider)
     should_enable = False if no_deps else enable
     if no_deps:
         console.print("[dim]--no-deps: skipping dependency consent; the plugin stays disabled.[/dim]")
@@ -792,12 +817,12 @@ def cmd_install(
     # context engines and skills, and a hook's docstring may name MemoryProvider.
     from plugins.memory import _defines_memory_provider
     is_memory_provider = _defines_memory_provider(target)
-    if should_enable is None and not already_active:
+    if should_enable is None and not already_active and not is_default_on_provider:
         should_enable = _pc()._is_tty() and _pc()._ask_yes(
             f"  Use '{installed_name}' as the memory provider now? [y/N]: " if is_memory_provider
             else f"  Enable '{installed_name}' now? [y/N]: ")
     deps_ok, deps_reason = (True, None)
-    if should_enable and not already_active:
+    if should_enable and not active_after:
         deps_ok, deps_reason = _install_plugin_python_deps(installed_manifest, target, console,
                                                            assume_yes=yes_deps)
 
@@ -822,8 +847,9 @@ def cmd_install(
 
     # already_active is PM's selection (plugins.enabled): it settles dependency consent, not memory.provider.
     # An explicit --enable still selects the provider, repairing installs that listed it in plugins.enabled.
-    activate = bool(enable)  # also set by a "y" at the Enable-now prompt below
+    activate = False
     if already_active and not (is_memory_provider and enable):
+        activate = bool(should_enable)
         console.print("[dim]Replacement installed; plugin selection was not changed.[/dim]")
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)
@@ -955,25 +981,35 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
 
 
 def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assume_deps_consent: bool,
-                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None) -> tuple | dict:
+                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None,
+                scan_notes: Optional[list] = None, capability_consent: Optional[dict] = None) -> tuple | dict:
     """``(target, manifest, installed_name)`` of the tree to enable, or the error result. A catalog
     entry already on disk and not enabled (an earlier enable was refused) is used as it is, unless
     an approved *ref* names another commit; a fresh install clones at *ref* when set, else the pin.
     With no *ref*, either source is held to *inspected_sha* when given: a catalog entry re-pinned since
-    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused."""
+    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused.
+    *scan_notes* collects the maintainer-reviewed findings a catalog install's scan let through."""
     from hermes_cli import plugins_cmd_catalog as catalog
     ref = (ref or "").strip() or None
     inspected_sha = None if ref else inspected_sha
     on_disk = _catalog_install_on_disk(entry.name, ref, inspected_sha) if entry is not None and not force else None
     if on_disk is not None:
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            try:
+                validate_install_consent(on_disk[1], _installed_revision_for_consent(on_disk[0], on_disk[2]),
+                                         capability_consent)
+            except _pc().PluginSourceMoved as exc:
+                return {"ok": False, "error": str(exc), "source_moved": True}
         return on_disk
 
     def _install() -> tuple:
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
-                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha)
+                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
+                                                 scan_notes=scan_notes, capability_consent=capability_consent)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                                          inspected_sha=inspected_sha)
+                                          inspected_sha=inspected_sha, capability_consent=capability_consent)
 
     step(InstallPhase.downloading)
     try:
@@ -1020,7 +1056,7 @@ def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
-    unattended: bool = False,
+    unattended: bool = False, capability_consent: Optional[dict] = None,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1045,10 +1081,51 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent, step=step,
-                         inspected_sha=inspected_sha)
+                         inspected_sha=inspected_sha, scan_notes=warnings, capability_consent=capability_consent)
     if isinstance(placed, dict):
         return placed
+    target, _, _ = placed
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    with plugin_update_lock(target) if capability_consent is not None else nullcontext():
+        return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
+                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+
+
+def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
+    """Installed commit SHA for consent re-validation under ``plugin_update_lock``.
+
+    Full-repo checkouts hold their own ``.git``; subdirectory installs publish only the subdirectory
+    and record their commit in ``.install-metadata.json``. Requiring ``(target / ".git").exists()``
+    stops ``git rev-parse HEAD`` from walking up to an unrelated ancestor repo.
+    """
+    if (target / ".git").exists():
+        git_exe = _pc()._resolve_git_executable()
+        if not git_exe:
+            return ""
+        try:
+            return _pc()._git_head_revision(target, git_exe)
+        except _pc().PluginOperationError:
+            return ""
+    meta = _pc()._read_install_metadata()
+    record = meta.get(installed_name) or meta.get(target.name)
+    revision = record.get("revision") if isinstance(record, dict) else None
+    return revision.strip().lower() if isinstance(revision, str) else ""
+
+
+def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
+                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+    """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
+    if capability_consent is not None:
+        from hermes_cli.plugin_capabilities import pending_capabilities, record_consent, validate_install_consent
+        installed_manifest = _pc()._read_manifest(target)
+        installed_sha = _installed_revision_for_consent(target, installed_name)
+        try:
+            validate_install_consent(installed_manifest, installed_sha, capability_consent)
+        except _pc().PluginSourceMoved as exc:
+            return {"ok": False, "error": str(exc), "source_moved": True}
+        declared = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
+        record_consent(installed_name, pending_capabilities(installed_name, declared), declared)
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

@@ -685,7 +685,8 @@ def failed_delegations_for_session(
             status = str(entry.get("status") or state or "").lower()
             if status not in _FAILED_TASK_STATES or waiting_on_resume(entry):
                 continue
-            index = entry.get("task_index") if isinstance(entry.get("task_index"), int) else 0
+            raw_index = entry.get("task_index")
+            index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
             error = entry.get("error") or result.get("error")
             failed.append({
                 "delegation_id": delegation_id, "task_index": index, "status": status,
@@ -1291,6 +1292,8 @@ def list_async_delegations() -> list[dict[str, Any]]:
         items = []
         for r in _records.values():
             item = {k: v for k, v in r.items() if k not in {"interrupt_fn", "progress_fn"} and not k.startswith("_")}
+            if r.get("_home"):
+                item["profile_home"] = r["_home"]
             status = r.get("status")
             if status in _ACTIVE_STATES:
                 if r.get("_progress_ts"):

@@ -164,7 +164,7 @@ def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str
     wrote_header = False
     for pid in (r["parent_id"] for r in parent_rows):
         pt = _kb.get_task(conn, pid)
-        if not pt or pt.status != "done":
+        if not pt or pt.status not in ("done", "landed"):
             continue
         runs = [r for r in _kb.list_runs(conn, pid) if r.outcome == "completed"]
         runs.sort(key=lambda r: r.started_at, reverse=True)

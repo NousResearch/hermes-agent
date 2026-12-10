@@ -376,7 +376,7 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     Exempt: done/archived (a manual done ends no run, so the streak is history)
     and running (a retry in flight must not read as a current failure; re-fires
     if it fails too)."""
-    if _task_field(task, "status") in ("done", "archived", "running"):
+    if _task_field(task, "status") in ("done", "landed", "archived", "running"):
         return []
     threshold = _positive_int(_failure_threshold(cfg), 3)
     failure_limit = _positive_int(cfg.get("failure_limit"), threshold)
@@ -458,7 +458,7 @@ def _rule_repeated_crashes(task, events, runs, now, cfg) -> list[Diagnostic]:
     Exempt: done/archived (a manual done appends no completed run, so the
     streak would be permanent) and running (an in-flight run has no outcome
     and wouldn't break the scan)."""
-    if _task_field(task, "status") in ("done", "archived", "running"):
+    if _task_field(task, "status") in ("done", "landed", "archived", "running"):
         return []
     # Unified rule will catch this — let it handle to avoid double fire.
     if (_task_field(task, "consecutive_failures", 0) or 0) >= int(_failure_threshold(cfg)):
@@ -570,7 +570,7 @@ def _rule_running_with_open_parents(task, events, runs, now, cfg) -> list[Diagno
     open_parents = [
         parent for parent in (graph.get("parents") or [])
         if isinstance(parent, dict) and parent.get("id")
-        and parent.get("status") not in ("done", "archived")
+        and parent.get("status") not in ("done", "landed", "archived")
     ]
     if not open_parents:
         return []

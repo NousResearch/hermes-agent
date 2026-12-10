@@ -207,7 +207,7 @@ def _profile_author() -> str:
 
 _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "init", "create", "swarm", "assign", "reclaim", "reassign", "link", "unlink",
-    "claim", "comment", "attach", "attach-rm", "complete", "edit", "block",
+    "claim", "comment", "attach", "attach-rm", "complete", "land", "edit", "block",
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
@@ -216,7 +216,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
     "create", "new", "rm", "remove", "delete", "switch", "use", "rename",
-    "set-default-workdir", "import",
+    "set-default-workdir", "set-trunk", "set-land-gates", "import",
 })
 
 
@@ -944,6 +944,21 @@ def _cmd_complete(args: argparse.Namespace) -> int:
         return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
 
 
+def _cmd_land(args: argparse.Namespace) -> int:
+    """Merge a completed task's branch into the board trunk (done -> landed)."""
+    from hermes_cli import kanban_land
+
+    with kbc.connect_closing() as conn:
+        ok, detail = kanban_land.land_task(conn, args.task_id)
+    if getattr(args, "json", False):
+        _print_json({"task_id": args.task_id, "ok": ok, "detail": detail})
+        return 0 if ok else 1
+    if ok:
+        print(f"Landed {args.task_id} at {detail}")
+        return 0
+    return _err(f"cannot land {args.task_id}: {detail}")
+
+
 def _cmd_edit(args: argparse.Namespace) -> int:
     result = getattr(args, "result", None)
     raw_metadata = getattr(args, "metadata", None)
@@ -1355,7 +1370,7 @@ _HANDLERS = {
     "link": _cmd_link, "unlink": _cmd_unlink, "claim": _cmd_claim,
     "comment": _cmd_comment, "attach": _cmd_attach,
     "attachments": _cmd_attachments, "attach-rm": _cmd_attach_rm,
-    "complete": _cmd_complete, "edit": _cmd_edit, "block": _cmd_block,
+    "complete": _cmd_complete, "land": _cmd_land, "edit": _cmd_edit, "block": _cmd_block,
     "schedule": _cmd_schedule, "unblock": _cmd_unblock,
     "request-review": _cmd_request_review, "request-changes": _cmd_request_changes,
     "reopen-review": _cmd_reopen_review, "promote": _cmd_promote,

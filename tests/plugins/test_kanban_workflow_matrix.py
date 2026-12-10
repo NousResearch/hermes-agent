@@ -62,6 +62,11 @@ def _task_in(client, src: str) -> str:
             assert kb.request_review(conn, tid, summary="s", force=True)
         elif src == "done":
             assert kb.complete_task(conn, tid, summary="s", force=True)
+        elif src == "landed":
+            # Kernel-only (merge + gates), so there is no API path to park a card
+            # there; the matrix only needs a card *in* the column to test moves out.
+            conn.execute("UPDATE tasks SET status = 'landed' WHERE id = ?", (tid,))
+            conn.commit()
         elif src == kw.ARCHIVED:
             assert kb.archive_task(conn, tid)
         assert kb.get_task(conn, tid).status == src

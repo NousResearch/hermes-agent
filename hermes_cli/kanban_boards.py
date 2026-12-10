@@ -136,6 +136,11 @@ def _cmd_boards_show(args: argparse.Namespace) -> int:
         print(f"  Description:  {meta['description']}")
     print(f"  DB path:      {meta['db_path']}\n"
           f"  Tasks:        {sum(counts.values())} total" + (f" ({_fmt_counts(counts)})" if counts else ""))
+    print(f"  Workdir:      {meta.get('default_workdir') or '(unset)'}")
+    print(f"  Trunk:        {meta.get('trunk_branch') or '(unset — done is terminal)'}")
+    gates = meta.get("land_gates") or []
+    if gates:
+        print(f"  Land gates:   {' | '.join(gates)}")
     return 0
 
 
@@ -157,6 +162,33 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
         print(f"Board {normed!r} default workdir set to {new_val!r}.")
     else:
         print(f"Board {normed!r} default workdir cleared.")
+    return 0
+
+
+def _cmd_boards_set_trunk(args: argparse.Namespace) -> int:
+    normed, rc = _board_slug_arg(args, "set-trunk", must_exist=True)
+    if rc:
+        return rc
+    new_val = kb.write_board_metadata(normed, trunk_branch=args.branch or "").get("trunk_branch")
+    if new_val:
+        print(f"Board {normed!r} trunk set to {new_val!r}: completed cards land there.")
+    else:
+        print(f"Board {normed!r} trunk cleared: done is terminal again.")
+    return 0
+
+
+def _cmd_boards_set_land_gates(args: argparse.Namespace) -> int:
+    normed, rc = _board_slug_arg(args, "set-land-gates", must_exist=True)
+    if rc:
+        return rc
+    gates = [str(command).strip() for command in (args.commands or []) if str(command).strip()]
+    stored = kb.write_board_metadata(normed, land_gates=gates).get("land_gates") or []
+    if stored:
+        print(f"Board {normed!r} land gates set ({len(stored)}):")
+        for command in stored:
+            print(f"  {command}")
+    else:
+        print(f"Board {normed!r} land gates cleared.")
     return 0
 
 
@@ -214,6 +246,8 @@ _BOARD_HANDLERS = {
     "show": _cmd_boards_show, "current": _cmd_boards_show,
     "rename": _cmd_boards_rename,
     "set-default-workdir": _cmd_boards_set_default_workdir,
+    "set-trunk": _cmd_boards_set_trunk,
+    "set-land-gates": _cmd_boards_set_land_gates,
     "export": _cmd_boards_export,
     "import": _cmd_boards_import,
 }

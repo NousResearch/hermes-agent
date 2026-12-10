@@ -229,7 +229,7 @@ The chained loop above is one of two voice chat modes in the desktop app. The ot
 
 ```yaml
 voice:
-  voice_chat_mode: gpt-live     # chained (default) | gpt-live
+  voice_chat_mode: gpt-live     # chained (default) | gpt-live | gemini-live
   gpt_live:
     voice: marin                # marin, cedar, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
@@ -240,6 +240,31 @@ Requirements: an OpenAI API key (`OPENAI_API_KEY`, `VOICE_TOOLS_OPENAI_KEY`, or 
 How it works: pressing the voice button opens a WebRTC session from the desktop to GPT-Live; the desktop only ever receives a session id and an SDP answer — the key stays on the machine, which performs the session creation (`POST /api/audio/voice-live/session`). Each `session.delegation.created` becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation. If `gpt-live` is selected but no key resolves, the button falls back to the chained mode with a notice.
 
 Not supported in this mode: the Nous-managed audio proxy (direct key only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
+
+### Desktop: Gemini Live voice chat mode (full duplex, delegates to Hermes)
+
+The third desktop voice chat mode runs on Google's Gemini Live API. The voice model, `gemini-4-live` by default, owns the microphone and the speaker: it listens while it speaks, handles interruptions and background noise itself, and has **no tools of its own**. Real work goes to Hermes through a `delegate_to_hermes` function call. Hermes runs it as a normal turn, with the session's model, the full toolset, memory and approvals, and the voice speaks the answer back. No OpenAI key is needed.
+
+```yaml
+voice:
+  voice_chat_mode: gemini-live   # chained (default) | gpt-live | gemini-live
+  gemini_live:
+    model: gemini-4-live        # or gemini-3.8-live / gemini-3.1-flash-live-preview
+    voice: Kore                 # any prebuilt Gemini voice name
+    thinking_level: auto        # auto | minimal (lowest latency) | low | medium | high
+    instructions: ""            # extra persona sentences
+    # base_url: https://...     # optional API root override (proxy)
+```
+
+Requirements: a Gemini API key, set in Settings → Tools & Keys. Hermes reads it from the profile `.env` only, in this order: `GEMINI_LIVE_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and then a `gemini` entry in the credential pool, which is used only when none of the three is set. The key is never stored in `config.yaml`.
+
+How it works: the host mints a single-use ephemeral token (`POST /api/audio/voice-live/gemini/token`, the v1beta `auth_tokens` endpoint) with the whole session setup locked server-side, so neither the key nor the persona leaves the host. The desktop receives only the token, the socket URL and the session settings, and it sends a minimal setup naming the model before the session starts. Each delegation becomes a normal turn on the open chat, and the final answer is spoken back. The mode is also in Settings → Voice → *Voice Chat Mode*; without a resolving key, its status reports it unavailable with the reason.
+
+- `voice.gemini_live.model`: the Live model id. The default `gemini-4-live` supports every feature. `gemini-3.8-live` has no thinking levels. `gemini-3.1-flash-live-preview` only supports blocking function calls, so the voice waits for Hermes to finish before it can answer.
+- `voice.gemini_live.voice`: any prebuilt Gemini voice name, such as `Kore` (the default).
+- `voice.gemini_live.thinking_level`: `auto` (the default) sends no thinking setting. `minimal` gives the lowest latency. `low`, `medium` and `high` add background reasoning on gemini-4-live, which is slower and turns off response scheduling. Only gemini-4-live accepts a level other than `auto`; other models need `auto`.
+- `voice.gemini_live.instructions`: extra persona sentences (tone, pace, language), added to the built-in voice persona.
+- `voice.gemini_live.base_url`: optional API root for a proxy. It defaults to `https://generativelanguage.googleapis.com`. The key travels with every token request, so the override must be an `https` URL (plain `http` is accepted only on loopback).
 
 ### Voice chat model
 

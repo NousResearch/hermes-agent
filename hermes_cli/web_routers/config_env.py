@@ -30,6 +30,7 @@ from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
+from hermes_cli.config_value_checks import voice_live_config_errors
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -195,6 +196,8 @@ async def update_config(
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
+                if errors := voice_live_config_errors(incoming.get("voice"), existing.get("voice")):
+                    raise HTTPException(status_code=400, detail="; ".join(errors))
                 merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory
@@ -427,6 +430,7 @@ _CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
     "OPENAI_API_KEY": ("https://api.openai.com/v1/models", "bearer"),
     "XAI_API_KEY": ("https://api.x.ai/v1/models", "bearer"),
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
+    "GEMINI_LIVE_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
 }
 
 
@@ -1261,7 +1265,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
         return {"ok": True, "reachable": False, "message": ""}
 
     url, auth = probe
-    if key == "GEMINI_API_KEY":
+    if key in ("GEMINI_API_KEY", "GEMINI_LIVE_API_KEY"):
         from agent.gemini_urls import normalize_gemini_base_url
         # Normalize guarantees the version segment; the key itself never decides the surface —
         # AQ. keys exist for both AI Studio and Vertex express mode (#115306).

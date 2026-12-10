@@ -1714,6 +1714,13 @@ platform_toolsets:
 # voice:
 #   auto_tts: false
 #   auto_tts_mode: "all"  # "all" (default) | "voice_only"
+#   voice_chat_mode: chained  # chained | gpt-live | gemini-live
+#   gemini_live:              # gemini-live only; the key goes in .env (GEMINI_LIVE_API_KEY)
+#     model: "gemini-4-live"
+#     voice: "Kore"
+#     thinking_level: "auto"  # auto | minimal | low | medium | high
+#     instructions: ""        # extra persona sentences
+#     # base_url: "https://generativelanguage.googleapis.com"  # optional API root (proxy)
 #
 # TTS defaults to Edge TTS unless changed in ~/.hermes/config.yaml.
 # Gemini TTS supports persona/director prompt files, and Gemini 3.1 Flash TTS

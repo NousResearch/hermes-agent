@@ -136,6 +136,9 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+    "voice.voice_chat_mode": _select("How Desktop voice conversations are wired", "chained", "gpt-live", "gemini-live"),
+    "voice.gemini_live.thinking_level": _select(
+        "Gemini Live thinking level (auto/minimal = lowest latency)", "auto", "minimal", "low", "medium", "high"),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"

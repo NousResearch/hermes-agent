@@ -17,6 +17,7 @@ import os
 import urllib.parse
 import urllib.request
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
 from hermes_cli.web_deps import late
@@ -27,6 +28,7 @@ from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREA
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
+    GeminiLiveTokenRequest,
     STTLeaseRequest,
     TTSSpeakRequest,
     TTSLeaseRequest,
@@ -182,11 +184,13 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live``) and whether GPT-Live
-    can start. Non-secret: the desktop decides which conversation engine to mount from this."""
-    from speech.voice.live import resolve_gpt_live_status
-    with http_failure("GPT-Live status resolution failed", 500, "GPT-Live status failed"):
-        result = await _run_config_scoped(profile, resolve_gpt_live_status)
+    """Which voice chat mode the profile selected (``chained`` | ``gpt-live`` | ``gemini-live``)
+    and whether each live engine can start. Non-secret: the desktop decides which conversation
+    engine to mount from this. The top-level ``available``/``model``/``voice`` stay GPT-Live's
+    (an older Desktop enables its GPT-Live radio from them); ``engines`` reports each engine."""
+    from speech.voice.live import resolve_voice_live_status
+    with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
+        result = await _run_config_scoped(profile, resolve_voice_live_status)
     return {"ok": True, **result}
 
 
@@ -211,6 +215,27 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}
+
+
+@router.post("/api/audio/voice-live/gemini/token")
+async def create_gemini_live_token(payload: GeminiLiveTokenRequest, profile: Optional[str] = None):
+    """Mint a locked, short-lived Gemini Live ephemeral token for the renderer.
+
+    The Gemini API key stays on this host; the renderer receives only the token, the constrained
+    WebSocket URL and non-secret session facts. Persona, voice and seeded history are locked into
+    the token, so they are never returned. No ``http_failure`` here: it logs tracebacks and a
+    vendor failure must not reach the log with its detail.
+    """
+    from speech.voice.gemini_live import create_ephemeral_token
+    try:
+        result = await _run_config_scoped(
+            profile, lambda: create_ephemeral_token(payload.history, payload.resume_handle)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=client_error(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=client_error(exc))
+    return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
 
 
 def _elevenlabs_voice_label(voice: dict[str, Any]) -> str:

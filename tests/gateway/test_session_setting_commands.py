@@ -169,8 +169,8 @@ def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_h
         _set('bad approvals', 'approvals.mode', 'nope'),
         _set('zap on', 'yolo', '1', scope='global'), _get('get approvals zap', 'approvals.mode'),
         _set('zap off', 'yolo', '0', scope='global'),
-        _set('tips', 'display.in_app_tips', 'false'), _set('engine', 'voice.voice_chat_mode', 'gpt-live'),
-        _set('bad engine', 'voice.voice_chat_mode', 'loud'),
+        _set('tips', 'display.in_app_tips', 'false'), _set('gemini engine', 'voice.voice_chat_mode', 'gemini-live'),
+        _set('engine', 'voice.voice_chat_mode', 'gpt-live'), _set('bad engine', 'voice.voice_chat_mode', 'loud'),
     ]
     out, home, _ = _run(tmp_path, steps)
     saved = _yaml(home)
@@ -183,4 +183,5 @@ def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_h
     assert out['get approvals zap']['value'] == 'off', out['get approvals zap']
     assert out['zap off']['value'] == '0' and saved['approvals']['mode'] == 'manual', out
     assert saved['display']['in_app_tips'] is False and saved['voice']['voice_chat_mode'] == 'gpt-live'
+    assert out['gemini engine'] == {'key': 'voice.voice_chat_mode', 'value': 'gemini-live'}, out['gemini engine']
     assert out['bad engine'] == 'ERR:invalid_params', out['bad engine']

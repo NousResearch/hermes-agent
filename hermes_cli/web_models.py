@@ -281,6 +281,15 @@ class VoiceLiveSessionRequest(BaseModel):
     sdp: str
     history: Optional[list[dict[str, Any]]] = None
 
+class GeminiLiveTokenRequest(BaseModel):
+    """POST /api/audio/voice-live/gemini/token: optional prior text turns
+    (``{"type":"message","role":..,"content":[..]}``) to seed the Gemini Live session and the
+    ``resume_handle`` of a session being resumed. Nothing else: model, voice and persona come
+    from ``voice.gemini_live`` and are locked into the minted token."""
+    model_config = ConfigDict(extra="forbid")
+    history: Optional[list[dict[str, Any]]] = None
+    resume_handle: Optional[str] = Field(None, max_length=4096)
+
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
     (``desktop:read-aloud``, ``desktop:conversation``); ``active`` True acquires + warms, False releases."""

@@ -18,6 +18,9 @@ Division of labour (the Live API has no tools of its own in client mode):
 Vendor contract: https://developers.openai.com/api/docs/guides/live (+ live-delegation,
 voice-webrtc). Billing is $0.05/min of session time on the OpenAI key, separate from the
 Hermes turn.
+
+The sibling ``gemini-live`` engine (``speech/voice/gemini_live.py``) shares this module's persona
+and delegation seam; only the vendor transport and credentials differ.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional
 from hermes_cli.urllib_security import open_credentialed_url
+from speech.voice.gemini_live import GEMINI_LIVE_MODE, resolve_gemini_live_status
+from speech.voice.persona import LIVE_PERSONA
 
 logger = logging.getLogger(__name__)
 
@@ -41,32 +46,6 @@ DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
 GPT_LIVE_VOICES = (
     "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian",
     "bossa", "tempo", "beacon", "delta", "cinder",
-)
-
-# Persona for the voice layer. Short on purpose: the live model has a small context window and
-# the vendor guide asks for role + style + a labelled delegation policy, nothing more. The
-# backend (Hermes) carries the real instructions, tools and memory.
-LIVE_PERSONA = (
-    "You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. "
-    "Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly "
-    "and focus on the next helpful step.\n\n"
-    "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with "
-    "the main response.\n\n"
-    "Interruption policy: Stop speaking when the user interrupts. Listen to what they say.\n\n"
-    "Delegation policy:\n"
-    "Backend tools:\n"
-    "- Hermes agent: a full AI agent with tools — it can run commands, read and edit files, "
-    "browse the web, search, remember things across sessions, schedule tasks, and reason "
-    "carefully about anything. It is the one who actually does work and knows facts.\n\n"
-    "Delegate to the backend when:\n"
-    "- The user asks a question that needs facts, current information, or careful reasoning.\n"
-    "- The user asks you to do, check, find, make, fix, run or remember anything.\n"
-    "- A correction changes work already requested.\n\n"
-    "Do not delegate to the backend when:\n"
-    "- The user greets you, makes small talk, or asks you to repeat a result already provided.\n"
-    "- You need a brief clarification to understand the request.\n\n"
-    "Delegate before giving an answer that depends on backend work. Do not guess the result "
-    "while waiting; say briefly that you are checking, then wait for the result."
 )
 
 # Per-turn note prepended to the MODEL INPUT (never the byte-stable system prompt) when a turn
@@ -106,10 +85,14 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default) or ``gpt-live``. Accepts the underscore spelling too."""
+    """``chained`` (default), ``gpt-live`` or ``gemini-live``. Accepts the underscore spelling too."""
     raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
     mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
-    return GPT_LIVE_MODE if mode in {GPT_LIVE_MODE, "gptlive", "live"} else CHAINED_MODE
+    if mode in {GPT_LIVE_MODE, "gptlive", "live"}:
+        return GPT_LIVE_MODE
+    if mode in {GEMINI_LIVE_MODE, "geminilive", "gemini"}:
+        return GEMINI_LIVE_MODE
+    return CHAINED_MODE
 
 
 def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
@@ -129,19 +112,34 @@ def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
     return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
 
 
-def resolve_gpt_live_status() -> dict[str, Any]:
-    """Non-secret readiness verdict for the client: which mode is selected and whether GPT-Live
-    can start (a key resolves). Never returns the key."""
-    voice = _voice_section()
-    mode = voice_chat_mode(voice)
+def _gpt_live_engine_status(voice: dict[str, Any]) -> dict[str, Any]:
     live = _live_section(voice)
     api_key, _base = _resolve_credentials(live)
     return {
-        "mode": mode,
         "available": bool(api_key),
         "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
         "voice": str(live.get("voice") or DEFAULT_LIVE_VOICE),
+    }
+
+
+def resolve_voice_live_status() -> dict[str, Any]:
+    """Readiness for every live engine plus the selected ``mode``.
+
+    The top-level ``available``/``reason``/``model``/``voice`` stay the GPT-Live values whatever
+    the mode: an older Desktop enables its GPT-Live radio from them and would otherwise misread
+    a Gemini verdict. Newer clients read the per-engine ``engines`` block. Never returns a key.
+    """
+    voice = _voice_section()
+    gpt = _gpt_live_engine_status(voice)
+    gemini = resolve_gemini_live_status(voice)
+    return {
+        "mode": voice_chat_mode(voice),
+        **gpt,
+        "engines": {
+            GPT_LIVE_MODE: gpt,
+            GEMINI_LIVE_MODE: gemini,
+        },
     }
 
 

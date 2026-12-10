@@ -31,6 +31,14 @@ def test_engine_choice_reaches_the_config_file_and_round_trips(config_home):
     assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "chained"
 
 
+def test_gemini_live_engine_is_accepted_and_normalised_on_write(config_home):
+    assert _set("gemini-live")["result"] == {"key": "voice.voice_chat_mode", "value": "gemini-live"}
+    assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gemini-live"
+
+    assert _set(" Gemini-Live ")["result"]["value"] == "gemini-live"
+    assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gemini-live"
+
+
 def test_unknown_engine_is_refused_rather_than_written(config_home):
     answer = _set("realtime")
 

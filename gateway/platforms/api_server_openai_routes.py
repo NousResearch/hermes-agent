@@ -543,10 +543,18 @@ class _ResponsesStream:
         ``hermes.status`` custom event; not a Responses output item."""
         await self.response.write(self._api._sse_frame(payload, event="hermes.status"))
 
+    async def emit_tool_generating(self, payload: dict[str, Any]) -> None:
+        """Tool-call argument generation as a ``hermes.tool.progress`` custom event.
+
+        Fires before the spec-native ``function_call`` item exists; the payload carries
+        ``status: preparing`` and no ``call_id`` because the call id is not knowable yet."""
+        await self.response.write(self._api._sse_frame(payload, event="hermes.tool.progress"))
+
     # queue tag -> (method name, payload adapter)
     _TAG_HANDLERS = {
         "__tool_started__": ("emit_tool_started", lambda p: p),
         "__tool_completed__": ("emit_tool_completed", lambda p: p),
+        "__tool_generating__": ("emit_tool_generating", lambda p: p),
         "__commentary__": ("emit_commentary", lambda p: p["text"]),
         "__reasoning__": ("emit_reasoning_delta", lambda p: p),
         "__status__": ("emit_status", lambda p: p),
@@ -987,6 +995,19 @@ class OpenAICompatRoutesMixin:
                 _stream_q.put_threadsafe(("__tool_progress__", {
                     "tool": function_name, "toolCallId": tool_call_id, "status": "completed"}))
 
+            def _on_tool_gen(tool_name):
+                """``hermes.tool.progress`` status=preparing while arguments stream.
+
+                The call id is not knowable until argument generation finishes, so this
+                event intentionally carries none: clients must not correlate it with the
+                later running/completed pair. ``_``-prefixed internal tools stay off the wire.
+                """
+                if not tool_name or tool_name.startswith("_"):
+                    return
+                from agent.display import get_tool_emoji
+                _stream_q.put_threadsafe(("__tool_progress__", {
+                    "tool": tool_name, "emoji": get_tool_emoji(tool_name), "status": "preparing"}))
+
             # tool_progress_callback deliberately NOT wired: it would duplicate the structured
             # start/complete callbacks (which carry the tool_call id).
             # The completion id doubles as the run id; on_done drops the approval mapping once the
@@ -995,7 +1016,8 @@ class OpenAICompatRoutesMixin:
                 request, completion_id, _stream_q, session_id)
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
-                tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
+                tool_complete_callback=_on_tool_complete, tool_gen_callback=_on_tool_gen,
+                approval_notify_callback=approval_notify,
                 approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
@@ -1435,6 +1457,19 @@ class OpenAICompatRoutesMixin:
                     "tool_call_id": tool_call_id, "name": function_name,
                     "arguments": function_args or {}, "result": function_result}))
 
+            def _on_tool_gen(tool_name):
+                """Generation progress for a tool call whose arguments are still streaming.
+
+                Responses has no spec-native event for this phase, so it rides the same custom
+                ``hermes.tool.progress`` event as Chat Completions with ``status: preparing``.
+                The call id does not exist yet, so the payload carries none.
+                """
+                if not tool_name or tool_name.startswith("_"):
+                    return
+                from agent.display import get_tool_emoji
+                _stream_q.put_threadsafe(("__tool_generating__", {
+                    "tool": tool_name, "emoji": get_tool_emoji(tool_name), "status": "preparing"}))
+
             def _on_commentary(text, *, already_streamed: bool = False):
                 # Already-streamed text went out as output_text.delta of the final item; a second
                 # copy as a commentary item would duplicate it.
@@ -1443,6 +1478,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, run_agent=run_agent, tool_progress_callback=_on_tool_progress,
                 tool_start_callback=_on_tool_start, tool_complete_callback=_on_tool_complete,
+                tool_gen_callback=_on_tool_gen,
                 interim_assistant_callback=_on_commentary, **run_kwargs)
             return await self._write_sse_responses(
                 request=request, response_id=response_id,

@@ -567,7 +567,9 @@ export const en: Translations = {
     exitHud: 'Exit HUD mode',
     resetHudLayout: 'Reset HUD size and position',
     layoutEditor: 'Layout editor',
-    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`
+    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`,
+    pinWindow: 'Keep window on top',
+    unpinWindow: 'Stop keeping window on top'
   },
 
   keybinds: {

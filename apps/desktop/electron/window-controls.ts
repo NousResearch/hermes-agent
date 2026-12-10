@@ -1,4 +1,4 @@
-export type WindowControlAction = 'close' | 'minimize' | 'toggle-maximize'
+export type WindowControlAction = 'close' | 'minimize' | 'set-always-on-top' | 'toggle-maximize'
 
 /**
  * Windows, plain Linux and WSLg all draw their caption buttons in the renderer
@@ -18,6 +18,7 @@ interface ControllableWindow {
   isMaximized?: () => boolean
   maximize?: () => void
   minimize?: () => void
+  setAlwaysOnTop?: (flag: boolean) => void
   unmaximize?: () => void
 }
 
@@ -65,7 +66,10 @@ export function windowControlState(win: ControllableWindow | null | undefined, c
 }
 
 interface WindowControlIpc {
-  on(channel: string, listener: (event: { sender: Electron.WebContents }, action: unknown) => void): unknown
+  on(
+    channel: string,
+    listener: (event: { sender: Electron.WebContents }, action: unknown, value?: unknown) => void
+  ): unknown
 }
 
 // Registers the renderer → main channel that the Windows/Linux/WSLg window-control buttons
@@ -75,7 +79,19 @@ export function registerWindowControlIpc(
   ipcMain: WindowControlIpc,
   resolveWindow: (sender: Electron.WebContents) => ControllableWindow | null | undefined
 ): void {
-  ipcMain.on('hermes:window-control', (event, action) => {
-    performWindowControl(resolveWindow(event.sender), typeof action === 'string' ? action : '')
+  ipcMain.on('hermes:window-control', (event, action, value) => {
+    const win = resolveWindow(event.sender)
+
+    if (action === 'set-always-on-top') {
+      // The renderer owns the PREFERENCE (it persists across windows and
+      // relaunches); main only applies it to this one window.
+      if (win && !win.isDestroyed?.() && win.setAlwaysOnTop) {
+        win.setAlwaysOnTop(value === true)
+      }
+
+      return
+    }
+
+    performWindowControl(win, typeof action === 'string' ? action : '')
   })
 }

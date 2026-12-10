@@ -96,7 +96,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     custom: customWindowControlsEnabled(),
     minimize: () => ipcRenderer.send('hermes:window-control', 'minimize'),
     toggleMaximize: () => ipcRenderer.send('hermes:window-control', 'toggle-maximize'),
-    close: () => ipcRenderer.send('hermes:window-control', 'close')
+    close: () => ipcRenderer.send('hermes:window-control', 'close'),
+    // Pin the window above every other app window. The renderer owns the
+    // preference; main applies it to the window that asked.
+    setAlwaysOnTop: (on: boolean) => ipcRenderer.send('hermes:window-control', 'set-always-on-top', Boolean(on))
   },
   wakeIndicator: {
     getState: () => ipcRenderer.invoke('hermes:wake-indicator:get'),

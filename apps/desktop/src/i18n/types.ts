@@ -593,6 +593,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     resetHudLayout: string
     layoutEditor: string
     layoutEditorTitle: (modifier: string) => string
+    pinWindow: string
+    unpinWindow: string
   }
 
   keybinds: {

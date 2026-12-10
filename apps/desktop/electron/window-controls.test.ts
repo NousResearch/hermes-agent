@@ -5,6 +5,7 @@ import { describe, test } from 'vitest'
 import { customWindowControlsEnabled, performWindowControl, registerWindowControlIpc } from './window-controls'
 
 class FakeWindow {
+  alwaysOnTop = false
   closed = false
   focusCalls = 0
   maximized = false
@@ -32,6 +33,10 @@ class FakeWindow {
 
   minimize() {
     this.minimized = true
+  }
+
+  setAlwaysOnTop(flag: boolean) {
+    this.alwaysOnTop = flag
   }
 
   unmaximize() {
@@ -94,11 +99,11 @@ test('macOS keeps its native traffic lights', () => {
 
 describe('registerWindowControlIpc', () => {
   function fakeIpc() {
-    const handlers = new Map<string, (event: { sender: unknown }, action: unknown) => void>()
+    const handlers = new Map<string, (event: { sender: unknown }, action: unknown, value?: unknown) => void>()
 
     return {
       handlers,
-      on(channel: string, listener: (event: { sender: unknown }, action: unknown) => void) {
+      on(channel: string, listener: (event: { sender: unknown }, action: unknown, value?: unknown) => void) {
         handlers.set(channel, listener)
       }
     }
@@ -136,5 +141,25 @@ describe('registerWindowControlIpc', () => {
     registerWindowControlIpc(ipc as Parameters<typeof registerWindowControlIpc>[0], () => win)
     ipc.handlers.get('hermes:window-control')?.({ sender: {} }, { action: 'minimize' })
     assert.equal(win.minimized, false)
+  })
+
+  test('applies the always-on-top request to the window that asked', () => {
+    const ipc = fakeIpc()
+    const win = new FakeWindow()
+
+    registerWindowControlIpc(ipc as Parameters<typeof registerWindowControlIpc>[0], () => win)
+
+    const handler = ipc.handlers.get('hermes:window-control')
+
+    handler({ sender: {} }, 'set-always-on-top', true)
+    assert.equal(win.alwaysOnTop, true)
+
+    handler({ sender: {} }, 'set-always-on-top', false)
+    assert.equal(win.alwaysOnTop, false)
+
+    // Anything but an explicit true unpins: a malformed payload must never be
+    // read as "keep this window in front of every other app".
+    handler({ sender: {} }, 'set-always-on-top', 'true')
+    assert.equal(win.alwaysOnTop, false)
   })
 })

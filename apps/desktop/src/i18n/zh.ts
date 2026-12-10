@@ -391,7 +391,9 @@ export const zhOverrides = {
     exitHud: '退出 HUD 模式',
     resetHudLayout: '重置 HUD 大小和位置',
     layoutEditor: '布局编辑器',
-    layoutEditorTitle: mod => `布局编辑器 — ${mod} 点击重置布局`
+    layoutEditorTitle: mod => `布局编辑器 — ${mod} 点击重置布局`,
+    pinWindow: '窗口置顶',
+    unpinWindow: '取消窗口置顶'
   },
 
   keybinds: {

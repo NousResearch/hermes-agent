@@ -601,7 +601,9 @@ export const frOverrides = {
     exitHud: 'Quitter le mode HUD',
     resetHudLayout: 'Réinitialiser la taille et la position du HUD',
     layoutEditor: 'Éditeur de disposition',
-    layoutEditorTitle: mod => `Éditeur de disposition — ${mod}-clic réinitialise la disposition`
+    layoutEditorTitle: mod => `Éditeur de disposition — ${mod}-clic réinitialise la disposition`,
+    pinWindow: 'Garder la fenêtre au premier plan',
+    unpinWindow: 'Ne plus garder la fenêtre au premier plan'
   },
   keybinds: {
     title: 'Raccourcis clavier',

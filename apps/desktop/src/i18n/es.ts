@@ -604,7 +604,9 @@ export const esOverrides = {
     exitHud: 'Salir del modo HUD',
     resetHudLayout: 'Restablecer el tamaño y la posición del HUD',
     layoutEditor: 'Editor de diseño',
-    layoutEditorTitle: mod => `Editor de diseño — clic ${mod} restablece el diseño`
+    layoutEditorTitle: mod => `Editor de diseño — clic ${mod} restablece el diseño`,
+    pinWindow: 'Mantener la ventana encima',
+    unpinWindow: 'Dejar de mantener la ventana encima'
   },
   keybinds: {
     title: 'Atajos de teclado',

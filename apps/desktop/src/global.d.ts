@@ -151,6 +151,8 @@ declare global {
         minimize: () => void
         toggleMaximize: () => void
         close: () => void
+        /** Keep this window above other apps' windows (pin). Persisted by the renderer. */
+        setAlwaysOnTop?: (on: boolean) => void
       }
       wakeIndicator?: {
         getState: () => Promise<WakeIndicatorState>

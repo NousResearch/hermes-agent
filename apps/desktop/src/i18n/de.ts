@@ -601,7 +601,9 @@ export const deOverrides = {
     exitHud: 'HUD-Modus beenden',
     resetHudLayout: 'HUD-Größe und -Position zurücksetzen',
     layoutEditor: 'Layout-Editor',
-    layoutEditorTitle: mod => `Layout-Editor — ${mod}-Klick setzt das Layout zurück`
+    layoutEditorTitle: mod => `Layout-Editor — ${mod}-Klick setzt das Layout zurück`,
+    pinWindow: 'Fenster im Vordergrund halten',
+    unpinWindow: 'Fenster nicht mehr im Vordergrund halten'
   },
   keybinds: {
     title: 'Tastaturkürzel',

@@ -9,7 +9,7 @@ import '../redesign/page-section.css'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
-import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
+import { type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent, useEffect } from 'react'
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
@@ -114,6 +114,7 @@ import { $botChatScopes } from '@/store/session-states'
 import { watchUnreadWriteGuard } from '@/store/session-unread-remote'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
+import { applyAlwaysOnTopPreference } from '@/store/window-pin'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
@@ -353,6 +354,7 @@ const toolPanes = (portal: boolean) => [
     render: renderReviewPane
   }
 ]
+
 registry.registerMany(toolPanes($portalShell.get()))
 $portalShell.listen(portal => registry.registerMany(toolPanes(portal)))
 installDeveloperToolPanelWidth()
@@ -880,6 +882,16 @@ export function ContribController() {
   const statusbarVisible = useStore($statusbarShown)
 
   usePresenceRoute()
+
+  // A fresh BrowserWindow starts unpinned; the pin is a preference of the user's,
+  // not of the window, so it is re-applied whenever the main window boots. HUD
+  // and pop-out windows are out of scope: the HUD is always-on-top by design and
+  // must not be un-pinned by a preference that belongs to the main window.
+  useEffect(() => {
+    if (isMainWindow()) {
+      applyAlwaysOnTopPreference()
+    }
+  }, [])
 
   // HUD mode is the SAME app with its frame removed: the wiring (gateway,
   // sessions, streams, submit) mounts identically, and only the shell around

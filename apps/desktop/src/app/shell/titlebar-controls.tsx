@@ -45,6 +45,7 @@ import {
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { usePortalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
+import { $alwaysOnTop, canPinWindow, toggleAlwaysOnTop } from '@/store/window-pin'
 
 import {
   $workspaceIsPage,
@@ -207,6 +208,7 @@ export function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
   const [shownOverlayId = FILE_BROWSER_PANE_ID] = overlayPanes
   const leftOverlayId = overlayPanes.has(CHAT_SIDEBAR_PANE_ID) ? shownOverlayId : CHAT_SIDEBAR_PANE_ID
   const rightOverlayId = overlayPanes.has(CHAT_SIDEBAR_PANE_ID) ? FILE_BROWSER_PANE_ID : shownOverlayId
+
   const edge = (id: string, dockedOpen: boolean, toggleDocked: () => void): SidebarEdge => {
     const open = overlayChrome ? overlayPanes.has(id) : dockedOpen
     const revealMode = open ? 'close' : 'open'
@@ -387,6 +389,7 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const panesFlipped = useStore($panesFlipped)
   const unreadCount = useStore($unreadSessionCount)
   const appActionsSide = useStore($titlebarAppActionsSide)
+  const alwaysOnTop = useStore($alwaysOnTop)
   const interfaceMode = useStore($interfaceMode)
   const unreadBadge = unreadCount > 0 ? unreadCount : undefined
   const unreadHint = unreadBadge ? ` · ${t.titlebar.unreadSessions(unreadBadge)}` : ''
@@ -564,6 +567,21 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     )
   }
 
+  // Keep the window above every other app. The glyph carries the state
+  // (`pinned` / `pin`); the preference outlives the window, main applies it.
+  const pinTool: TitlebarTool = {
+    ...TITLEBAR_FIXED_TOOLS.pin,
+    active: alwaysOnTop,
+    hidden: bandHidden.has('pin') || !canPinWindow(),
+    icon: <TitlebarIcon name={alwaysOnTop ? 'pinned' : 'pin'} />,
+    id: 'pin',
+    label: alwaysOnTop ? t.titlebar.unpinWindow : t.titlebar.pinWindow,
+    onSelect: () => {
+      triggerHaptic('tap')
+      toggleAlwaysOnTop()
+    }
+  }
+
   const visibleLeftTools = (
     appActionsSide === 'left'
       ? [...historyTools, sidebarTool, ...systemTools, ...leftTools]
@@ -572,7 +590,7 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const visibleSystemTools = appActionsSide === 'right' ? systemTools.filter(visibleTool) : []
   const visiblePaneTools = tools.filter(visibleTool)
-  const visibleRightFixedTools = [flipTool, rightSidebarTool].filter(visibleTool)
+  const visibleRightFixedTools = [flipTool, rightSidebarTool, pinTool].filter(visibleTool)
 
   return (
     <>

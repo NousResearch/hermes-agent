@@ -82,18 +82,43 @@ def client_request(request_json, derived=None):
     return request
 
 
+def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
+    """The keys whose values differ between the frozen request and the retry, as
+    ``same_create_request`` compares them; empty when it matches. Names only: a value may be
+    a credential, and the refusal that carries them is logged and framed to the client."""
+    derived = json.loads(saved_json).get('route_derived')
+    saved = client_request(saved_json, derived)
+    retry = client_request(retry_json, derived)
+    if saved == retry:
+        return []
+    fallback = json.loads(retry_json)
+    if fallback.get('model_requested') == fallback.get('model'):
+        fallback.pop('model_requested', None)
+        fallback.pop('route_derived', None)
+    if json.loads(saved_json) == fallback:
+        return []
+    # ``route_derived`` is the owner's provenance (the fields the route filled), not a field the
+    # client sent: naming it would send it chasing a value a retry cannot set.
+    keys = sorted(key for key in set(saved) | set(retry)
+                  if key != 'route_derived' and saved.get(key) != retry.get(key))
+    return keys or ['request']
+
+
 def same_create_request(saved_json, retry_json):
     """Whether a create retry carries the frozen request it resumes: one check for a retry that finds the
     session committed and one staged before it was. The saved receipt's provenance names the owner's
     fields; one from before a same-name alias got ``model_requested`` compares exactly, as it did."""
-    derived = json.loads(saved_json).get('route_derived')
-    if client_request(saved_json, derived) == client_request(retry_json, derived):
-        return True
-    retry = json.loads(retry_json)
-    if retry.get('model_requested') == retry.get('model'):
-        retry.pop('model_requested', None)
-        retry.pop('route_derived', None)
-    return json.loads(saved_json) == retry
+    return not _changed_request_fields(saved_json, retry_json)
+
+
+def create_divergence(saved_policy, retry_json, retry_params):
+    """The fields a refused exact retry changed, for the refusal's ``detail`` (``same_create_retry``
+    said no): the frozen request's keys, plus ``client_env`` when the retried map is not the one the
+    session froze. Names only — never a value, which may be a credential."""
+    fields = _changed_request_fields(saved_policy['request_json'], retry_json)
+    if not retry_matches(saved_policy, retry_params):
+        fields.append('client_env')
+    return fields
 
 
 def same_create_retry(saved_policy, retry_json, client_request):

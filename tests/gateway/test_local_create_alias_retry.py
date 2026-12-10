@@ -255,6 +255,33 @@ PROMPT = 'HERMES_EPHEMERAL_SYSTEM_PROMPT'  # kept by the rules of a client the g
 
 
 @pytest.mark.asyncio
+async def test_a_refused_retry_names_the_request_field_that_changed(owner):
+    """The refusal is the client's only clue (#167404): a retry under the same id that changed its
+    model names the divergent keys instead of the bare "same frozen request"."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    _create(authority, connection, _params(home, model='same-name'))
+    with pytest.raises(AuthorityRefusal) as refused:
+        _create(authority, connection, _params(home, model='other-model'))
+    assert refused.value.reason == 'invalid_params'
+    assert refused.value.detail == (
+        'a resumed request_id must carry the same frozen request; changed: model, model_requested')
+
+
+@pytest.mark.asyncio
+async def test_a_refused_retry_names_a_changed_client_env_without_its_values(owner):
+    """A changed client environment is one field, never a value dump: the refusal names
+    ``client_env`` and carries no environment name or value (#167404)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    _create(authority, connection, _params(home, model='alias-key', client_env={PROMPT: 'P'}))
+    with pytest.raises(AuthorityRefusal) as refused:
+        _create(authority, connection, _params(home, model='alias-key', client_env={PROMPT: 'Q'}))
+    assert refused.value.detail == (
+        'a resumed request_id must carry the same frozen request; changed: client_env')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('first, second', [({PROMPT: 'P'}, {PROMPT: 'Q'}), ({PROMPT: 'P'}, None),
                                            (None, {PROMPT: 'P'}), ({PROMPT: 'P'}, {})])
 async def test_an_overlapping_alias_retry_with_another_client_env_never_takes_the_held_key(owner, first, second):

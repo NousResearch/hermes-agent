@@ -786,6 +786,29 @@ def _identity_verb_error(exc: Exception) -> str:
     return f"{name}: {exc}"
 
 
+def _refresh_live_local_policies(runner, profile_dir: Path, profile_store) -> None:
+    """Refresh any cached LocalSessionAdapter policies for *profile_dir* after a live
+    ``migrate-profile-identity`` rekey so resumed chats see the updated ``config_secret_ref``."""
+    registry = getattr(runner, "session_authorities", None)
+    authority = registry.for_home(profile_dir) if registry is not None else None
+    if authority is None:
+        return
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_policy import restore_policy
+    from persistence.core.errors import AuthorityRefusal
+    adapter = local_adapter_map(authority).get(Platform.LOCAL)
+    policies = getattr(adapter, "policies", None)
+    if not policies:
+        return
+    for chat_id in list(policies):
+        try:
+            receipt = profile_store.bindings.receipt(chat_id)
+        except (AuthorityRefusal, KeyError):
+            continue
+        policies[chat_id] = restore_policy(receipt.policy)
+
+
 def migrate_profile_identity_verb(runner):
     """Build the ``migrate-profile-identity`` control-verb handler for ``hermes profile rename``
     (#111926). The live multiplexer owns the routing index in memory and writes it back
@@ -812,6 +835,7 @@ def migrate_profile_identity_verb(runner):
                 profile_store = open_persistence(scope)
                 acquired.append(profile_store)
                 db_counts["profile"] = profile_store.profile_identity.rekey_profile(old, new).as_dict()
+                _refresh_live_local_policies(runner, scope.profile_dir, profile_store)
             rekeyed = store.rekey_profile_routing(old, new)
             return {"ok": True, "rekeyed": rekeyed, "db": db_counts}
         except Exception as exc:

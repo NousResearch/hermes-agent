@@ -3235,12 +3235,12 @@ def main():
         from pm.paths import install_root
         maybe_run_boot_bootstrap(install_root())
 
-    # Every dispatch, including fast chat/serve, gets one passive PM verdict.
+    # Every dispatch but --help/--version (a remote's 15 s probe) gets one passive PM verdict.
     try:
-        from hermes_cli.venv_sync import check_runtime
+        from hermes_cli.venv_sync import _METADATA_FLAGS, check_runtime
         from pm.paths import install_root
 
-        problem = check_runtime(install_root())
+        problem = None if _METADATA_FLAGS & set(sys.argv[1:]) else check_runtime(install_root())
         if problem:
             print(f"⚠ {problem}", file=sys.stderr)
     except Exception:

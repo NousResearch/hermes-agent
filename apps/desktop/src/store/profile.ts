@@ -20,6 +20,7 @@ import {
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
+import { noteCommittedDraftOwner, noteFreshSessionServed } from '@/store/draft-url-sync'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -514,6 +515,7 @@ const $freshSessionServed = atom(0)
 
 export function markFreshSessionServed(request: number): void {
   $freshSessionServed.set(Math.max($freshSessionServed.get(), request))
+  noteFreshSessionServed(request)
 }
 
 /** Resolves once the chat controller has served fresh-draft `request` (the
@@ -980,6 +982,12 @@ export async function ensureGatewayAgent(
     return ensureGatewayProfile(target)
   }
 
+  if (signal?.aborted) {
+    return
+  }
+
+  profileSelectionRevision += 1
+
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled
   // switch, and the first to re-acquire starts a new one the rest must also
@@ -1251,8 +1259,14 @@ export function newSessionInProfile(name: string): void {
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
   requestFreshSession()
+  const intent = currentNewChatIntent()
+  const request = $freshSessionRequest.get()
+  const connectionId = profilePickConnectionId(target) ?? LOCAL_CONNECTION_ID
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`, async () => commitPick())
+  runRailSwitch(target, `Failed to open profile "${target}"`, async () => {
+    commitPick()
+    noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
+  })
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1284,9 +1298,14 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession()
+  const intent = currentNewChatIntent()
+  const request = $freshSessionRequest.get()
   // #81094: surface the failed dial instead of failing silently.
   void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
-    .then(commitPick)
+    .then(() => {
+      commitPick()
+      noteCommittedDraftOwner(captured, intent, request)
+    })
     .catch((error: unknown) => {
       notifyError(error, `Failed to open profile "${captured.profile}"`)
     })

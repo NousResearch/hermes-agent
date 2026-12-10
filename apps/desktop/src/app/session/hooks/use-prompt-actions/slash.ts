@@ -1,4 +1,4 @@
-import { skillInvocationText } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
@@ -31,6 +31,8 @@ import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
 import { $composerAttachments, setComposerDraft } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
+import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { setPetScale } from '@/store/pet-gallery'
@@ -1255,6 +1257,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // Capture the source the swap landed on (null on the v1 profile path)
             // so the draft's owner matches the socket that will mint it.
             captureNewChatSource()
+            noteCommittedDraftOwner(
+              { connectionId: activeGatewayConnectionId() ?? LOCAL_CONNECTION_ID, profile: key },
+              currentNewChatIntent()
+            )
             notify({ kind: 'success', message: copy.newChatsProfile(match.name) })
           } catch (err) {
             if (intent === currentNewChatIntent()) {

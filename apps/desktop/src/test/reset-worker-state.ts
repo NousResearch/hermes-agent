@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { batch } from 'nanostores'
 
 import { clearPlaybackSourceCache } from '@/lib/playback-source-cache'
+import { _resetDraftUrlSyncForTests } from '@/store/draft-url-sync'
 
 import { MockApiClient } from './mock-api-client'
 
@@ -190,6 +191,7 @@ export function clearHermesGlobalKeys(target: object): void {
 export function resetSharedDesktopTestCaches(): void {
   MockApiClient.clearMockResponses()
   clearPlaybackSourceCache()
+  _resetDraftUrlSyncForTests()
 }
 
 export function flushNanostoresBatchQueue(): void {

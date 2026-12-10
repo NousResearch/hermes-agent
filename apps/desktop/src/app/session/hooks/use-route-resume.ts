@@ -1,7 +1,14 @@
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
-import { isNewChatRoute, routeSessionId, routeSessionOwnerFromHash, sessionRouteOwner } from '@/app/routes'
-import { clearStaleBrowserProfileSearch } from '@/lib/browser-session-url'
+import {
+  isNewChatRoute,
+  routePathname,
+  routeSessionId,
+  routeSessionOwnerFromHash,
+  sessionRouteOwner
+} from '@/app/routes'
+import { adoptRoutedNewChatOwner, isRoutedDraftOwnerActive } from '@/app/session/routed-draft-owner'
+import { clearStaleBrowserProfileSearch, routeNewChatOwnerFromHash } from '@/lib/browser-session-url'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
@@ -42,7 +49,16 @@ interface RouteResumeOptions {
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   selectedStoredSessionId: string | null
   selectedStoredSessionIdRef: MutableRefObject<string | null>
-  startFreshSessionDraft: (options: boolean | { replaceRoute?: boolean; rotateFreshDraftKey?: boolean }) => unknown
+  startFreshSessionDraft: (
+    options:
+      | boolean
+      | {
+          preserveProfileSwitch?: boolean
+          preserveRoute?: boolean
+          replaceRoute?: boolean
+          rotateFreshDraftKey?: boolean
+        }
+  ) => unknown
 }
 
 // Bounded auto-retry for a stranded session window. A resume can fail terminally
@@ -71,6 +87,14 @@ function routeOwnerForSession(
   const raw = window.location.hash.replace(/^#/, '')
 
   return routeSessionId(raw) === routedSessionId ? routeSessionOwnerFromHash() : null
+}
+
+function routeOwnerForNewChat(locationSearch: string | undefined): SessionProfileRoute | null {
+  if (locationSearch !== undefined) {
+    return sessionRouteOwner(locationSearch)
+  }
+
+  return routeNewChatOwnerFromHash()
 }
 
 function routeOwnerKeyFor(owner: SessionProfileRoute | null): string {
@@ -113,8 +137,8 @@ function isPendingResumeRequest(
 ): boolean {
   return Boolean(
     routedSessionId &&
-      sessionResumeRequest?.sessionId === routedSessionId &&
-      sessionResumeRequest.sequence > handledSequence
+    sessionResumeRequest?.sessionId === routedSessionId &&
+    sessionResumeRequest.sequence > handledSequence
   )
 }
 
@@ -123,13 +147,16 @@ function syncRoutedBrowserUrl(
   routedSessionId: string | null,
   sessionResumeRequest: SessionResumeRequest | null,
   routeOwner: SessionProfileRoute | null,
+  draftOwner: SessionProfileRoute | null,
   explicitlyRequested: boolean
 ): void {
-  if (currentView !== 'chat' || !routedSessionId) {
+  if (currentView !== 'chat') {
     return
   }
 
-  const urlOwner = (explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ?? routeOwner
+  const urlOwner = routedSessionId
+    ? ((explicitlyRequested ? sessionResumeRequest?.ownerRoute : undefined) ?? routeOwner)
+    : draftOwner
 
   if (urlOwner) {
     clearStaleBrowserProfileSearch(urlOwner)
@@ -192,18 +219,67 @@ function rawHashLooksLikeSession(): boolean {
     return false
   }
 
-  const hash = window.location.hash.replace(/^#/, '')
+  const path = routePathname(window.location.hash.replace(/^#/, ''))
 
-  if (!hash || hash === '/') {
+  if (!path || path === '/') {
     return false
   }
 
   return (
-    !hash.startsWith('/settings') &&
-    !hash.startsWith('/capabilities') &&
-    !hash.startsWith('/messaging') &&
-    !hash.startsWith('/artifacts')
+    !path.startsWith('/settings') &&
+    !path.startsWith('/capabilities') &&
+    !path.startsWith('/messaging') &&
+    !path.startsWith('/artifacts')
   )
+}
+
+function syncNewChatDraftRoute({
+  activeSessionId,
+  bootResumeRef,
+  draftOwner,
+  freshDraftReady,
+  gatewayBecameOpen,
+  pathnameChanged,
+  selectedStoredSessionId,
+  startFreshSessionDraft
+}: {
+  activeSessionId: string | null
+  bootResumeRef: MutableRefObject<boolean>
+  draftOwner: SessionProfileRoute | null
+  freshDraftReady: boolean
+  gatewayBecameOpen: boolean
+  pathnameChanged: boolean
+  selectedStoredSessionId: string | null
+  startFreshSessionDraft: RouteResumeOptions['startFreshSessionDraft']
+}): void {
+  const needsDraftReset = Boolean(selectedStoredSessionId || activeSessionId || !freshDraftReady)
+
+  if (!draftOwner) {
+    if (needsDraftReset) {
+      bootResumeRef.current = false
+      startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
+    }
+
+    return
+  }
+
+  if (!needsDraftReset && !pathnameChanged && !gatewayBecameOpen) {
+    return
+  }
+
+  if (needsDraftReset) {
+    bootResumeRef.current = false
+    startFreshSessionDraft({
+      preserveProfileSwitch: true,
+      preserveRoute: true,
+      replaceRoute: true,
+      rotateFreshDraftKey: false
+    })
+  }
+
+  if (!isRoutedDraftOwnerActive(draftOwner)) {
+    adoptRoutedNewChatOwner(draftOwner)
+  }
 }
 
 export function useRouteResume({
@@ -251,7 +327,8 @@ export function useRouteResume({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const currentRouteOwner = routeOwnerForSession(routedSessionId, locationSearch)
-    const currentRouteOwnerKey = routeOwnerKeyFor(currentRouteOwner)
+    const currentDraftOwner = isNewChatRoute(locationPathname) ? routeOwnerForNewChat(locationSearch) : null
+    const currentRouteOwnerKey = routeOwnerKeyFor(currentRouteOwner ?? currentDraftOwner)
     const gatewayOpen = gatewayState === 'open'
     const { ownerChangedOnSamePath, pathnameChanged } = routeTransition(
       lastPathnameRef.current,
@@ -273,7 +350,14 @@ export function useRouteResume({
     lastRouteOwnerKeyRef.current = currentRouteOwnerKey
     seenGatewayStateRef.current = true
     wasGatewayOpenRef.current = gatewayOpen
-    syncRoutedBrowserUrl(currentView, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
+    syncRoutedBrowserUrl(
+      currentView,
+      routedSessionId,
+      sessionResumeRequest,
+      currentRouteOwner,
+      currentDraftOwner,
+      explicitlyRequested
+    )
 
     if (currentView !== 'chat' || !gatewayOpen) {
       return
@@ -366,15 +450,17 @@ export function useRouteResume({
       return
     }
 
-    if (
-      isNewChatRoute(locationPathname) &&
-      !creatingSessionRef.current &&
-      (selectedStoredSessionId || activeSessionId || !freshDraftReady) &&
-      !rawHashLooksLikeSession()
-    ) {
-      // A fresh draft is a real navigation — any later resume homes normally.
-      bootResumeRef.current = false
-      startFreshSessionDraft({ replaceRoute: true, rotateFreshDraftKey: false })
+    if (isNewChatRoute(locationPathname) && !creatingSessionRef.current && !rawHashLooksLikeSession()) {
+      syncNewChatDraftRoute({
+        activeSessionId,
+        bootResumeRef,
+        draftOwner: currentDraftOwner,
+        freshDraftReady,
+        gatewayBecameOpen,
+        pathnameChanged,
+        selectedStoredSessionId,
+        startFreshSessionDraft
+      })
     }
   }, [
     activeSessionId,

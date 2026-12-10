@@ -2,16 +2,20 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
+import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
 import { warnIfConfigIssues } from '@/store/config-issues-warning'
+import { $committedDraftOwner, $freshSessionServedCount } from '@/store/draft-url-sync'
 import {
   $freshSessionRequest,
   $freshSessionRequestOptions,
+  currentNewChatIntent,
   markFreshSessionServed,
   refreshActiveProfile
 } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
-import { SETTINGS_ROUTE } from '../routes'
+import { isNewChatRoute, NEW_CHAT_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { $restartPreviewServer } from './panes'
 
@@ -57,11 +61,11 @@ export function usePublishRestartPreviewServer(restartPreviewServer: RestartPrev
   }, [restartPreviewServer])
 }
 
+type FreshSessionStarter = (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
+
 // A profile switch/create drops to a fresh new-session draft so the
 // previously open session doesn't bleed across contexts. Skip initial value.
-export function useFreshSessionRequest(
-  startFreshSessionDraft: (options: { preserveProfileSwitch: true; preserveRoute?: boolean }) => void
-) {
+export function useFreshSessionRequest(startFreshSessionDraft: FreshSessionStarter) {
   const freshSessionRequest = useStore($freshSessionRequest)
   const lastFreshRef = useRef(freshSessionRequest)
 
@@ -76,6 +80,71 @@ export function useFreshSessionRequest(
     // it without the reset's notice sweep taking it away.
     markFreshSessionServed(freshSessionRequest)
   }, [freshSessionRequest, startFreshSessionDraft])
+}
+
+export function useBrowserDraftUrlSync(
+  navigate: NavigateFunction,
+  locationPathname: string,
+  selectedStoredSessionId: null | string,
+  activeSessionId: null | string
+) {
+  const committed = useStore($committedDraftOwner)
+  const served = useStore($freshSessionServedCount)
+  const handledSequenceRef = useRef(0)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot sequence watermark, not an atom mirror
+  useEffect(() => {
+    if (!committed || committed.sequence <= handledSequenceRef.current) {
+      return
+    }
+
+    if (currentNewChatIntent() !== committed.intent) {
+      handledSequenceRef.current = committed.sequence
+
+      return
+    }
+
+    if (served < committed.request) {
+      return
+    }
+
+    if (selectedStoredSessionId || activeSessionId || $selectedStoredSessionId.get() || $activeSessionId.get()) {
+      const liveSession = Boolean($selectedStoredSessionId.get() || $activeSessionId.get())
+
+      if (liveSession) {
+        handledSequenceRef.current = committed.sequence
+      }
+
+      return
+    }
+
+    if (!isNewChatRoute(locationPathname)) {
+      // HashRouter updates window.location.hash before React commits the transition to '/'.
+      const rawHash = typeof window === 'undefined' ? '' : window.location.hash.replace(/^#/, '') || NEW_CHAT_ROUTE
+
+      if (isNewChatRoute(rawHash)) {
+        return
+      }
+
+      handledSequenceRef.current = committed.sequence
+
+      return
+    }
+
+    handledSequenceRef.current = committed.sequence
+    syncBrowserNewChatUrl(committed.route, navigate)
+  }, [activeSessionId, committed, locationPathname, navigate, selectedStoredSessionId, served])
+}
+
+export function useFreshSessionSync(
+  startFreshSessionDraft: FreshSessionStarter,
+  navigate: NavigateFunction,
+  locationPathname: string,
+  selectedStoredSessionId: null | string,
+  activeSessionId: null | string
+) {
+  useFreshSessionRequest(startFreshSessionDraft)
+  useBrowserDraftUrlSync(navigate, locationPathname, selectedStoredSessionId, activeSessionId)
 }
 
 // Swapping the live gateway to another source or profile must re-pull that

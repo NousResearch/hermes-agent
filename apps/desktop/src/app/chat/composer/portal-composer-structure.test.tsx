@@ -3,6 +3,7 @@ import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui
 import type { ThreadMessageLike } from '@assistant-ui/react'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
+import { useLayoutEffect } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -131,8 +132,20 @@ describe('portal composer card structure (HADESK-378)', () => {
   })
 })
 
-function DictatingComposer() {
+function DictatingComposer({
+  draft = '',
+  partial,
+  status = 'recording'
+}: {
+  draft?: string
+  partial?: string
+  status?: 'recording' | 'transcribing'
+}) {
   const runtime = useRuntime()
+
+  useLayoutEffect(() => {
+    runtime.thread.composer.setText(draft)
+  }, [draft, runtime])
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -157,16 +170,20 @@ function DictatingComposer() {
               status: 'idle'
             }}
             dictation={{
-              activity: { elapsedSeconds: 2, levelStore: atom(0.4), status: 'recording' },
+              activity: { elapsedSeconds: 2, levelStore: atom(0.4), partial, status },
               cancel: vi.fn(),
-              status: 'recording',
+              status,
               stop: vi.fn(),
               stopAndSend: vi.fn()
             }}
             disabled={false}
             editorRef={{ current: null }}
             hasComposerPayload={false}
-            input={<div contentEditable data-slot="composer-rich-input" role="textbox" />}
+            input={
+              <div contentEditable data-slot="composer-rich-input" role="textbox" suppressContentEditableWarning>
+                {draft}
+              </div>
+            }
             model={{ canSwitch: false, model: 'm', provider: 'p' }}
             onDictate={vi.fn()}
             onInsertText={vi.fn()}
@@ -198,6 +215,56 @@ describe('portal composer while dictating (HADESK-378)', () => {
     expect(container.querySelector('.portal-composer-add')).toBeNull()
     expect(container.querySelector('.portal-composer-tools')).toBeNull()
     expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
+  })
+})
+
+describe('portal composer live dictation transcript (HADESK-621)', () => {
+  it('stays a plain strip while the engine streams nothing', () => {
+    const { container } = render(<DictatingComposer />)
+
+    expect(container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
+  })
+
+  it('leaves the draft in the editor above the live words and the words alone in the pane', async () => {
+    const { container } = render(<DictatingComposer draft="Hi, can you summarize" partial="three?" />)
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const pane = container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
+    const strip = container.querySelector<HTMLElement>("[data-slot='portal-dictation-strip']")
+
+    // The draft keeps the editor it was typed in — never a second copy inside the pane.
+    expect(editor!.textContent).toBe('Hi, can you summarize')
+    await waitFor(() => expect(container.querySelector('.portal-composer-body')!.hasAttribute('data-empty')).toBe(false))
+    expect(editor!.compareDocumentPosition(pane!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(pane!.textContent).toBe('three?')
+    // Directly above the strip, inside the same card.
+    expect(strip!.previousElementSibling).toBe(pane)
+    expect(pane!.getAttribute('aria-live')).toBe('polite')
+    expect(pane!.hasAttribute('data-live')).toBe(true)
+  })
+
+  it('grows with the hypothesis, settles on transcribe and leaves with the take', () => {
+    const view = render(<DictatingComposer partial="three" />)
+
+    view.rerender(<DictatingComposer partial="three four" />)
+
+    const grown = view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
+
+    expect(grown!.textContent).toBe('three four')
+    expect(grown!.querySelectorAll('.portal-dictation-transcript-word')).toHaveLength(2)
+
+    // The stream stopped: the words stay, the reveal layer is dropped.
+    view.rerender(<DictatingComposer partial="three four" status="transcribing" />)
+
+    const settled = view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
+
+    expect(settled!.textContent).toBe('three four')
+    expect(settled!.hasAttribute('data-live')).toBe(false)
+
+    // Cancel / stop clears the partial with the take: the card is its plain strip again.
+    view.rerender(<DictatingComposer />)
+    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
+    expect(view.container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
   })
 })
 

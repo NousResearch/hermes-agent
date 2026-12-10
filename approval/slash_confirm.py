@@ -45,10 +45,23 @@ def get_pending(session_key: str) -> Optional[dict[str, Any]]:
         return dict(entry) if entry else None
 
 
-def clear(session_key: str) -> None:
-    """Drop the pending confirm for ``session_key`` without running it."""
+def clear(
+    session_key: str,
+    *,
+    confirm_id: Optional[str] = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> bool:
+    """Drop the pending confirm for ``session_key`` without running it.
+
+    When *confirm_id* is given, only pop if the current pending entry matches it.
+    Returns True iff a live (non-stale) confirmation was dropped.
+    """
     with _lock:
+        entry = _pending.get(session_key)
+        if not entry or (confirm_id is not None and entry.get("confirm_id") != confirm_id):
+            return False
         _pending.pop(session_key, None)
+        return not _is_stale(entry, timeout)
 
 
 def _is_stale(entry: dict[str, Any], timeout: float) -> bool:

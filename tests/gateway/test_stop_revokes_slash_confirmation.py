@@ -1,0 +1,134 @@
+"""Regression tests: messaging /stop revokes pending slash-command confirmations."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from agent.i18n import t
+from approval import slash_confirm
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource
+
+
+@pytest.fixture(autouse=True)
+def _clean_slash_confirm():
+    slash_confirm._pending.clear()
+    yield
+    slash_confirm._pending.clear()
+
+
+def _runner() -> GatewayRunner:
+    return GatewayRunner(
+        config=GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="x")})
+    )
+
+
+def _stop_event(chat_id: str, *, user_id: str = "u1", chat_type: str = "dm", thread_id: str | None = None) -> MessageEvent:
+    source = SessionSource(
+        platform=Platform.TELEGRAM, chat_id=chat_id, chat_type=chat_type,
+        user_id=user_id, user_name=user_id, thread_id=thread_id,
+    )
+    return MessageEvent(text="/stop", message_type=MessageType.TEXT, source=source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["idle", "busy"])
+async def test_stop_revokes_pending_slash_confirmation(path: str):
+    runner = _runner()
+    event = _stop_event(f"mine-{path}")
+    other_event = _stop_event(f"other-{path}")
+    session_key = runner._session_key_for_source(event.source)
+    other_key = runner._session_key_for_source(other_event.source)
+    calls: list[str] = []
+
+    async def mine_handler(choice: str) -> str:
+        calls.append(choice)
+        return "executed"
+
+    async def other_handler(choice: str) -> str:
+        return f"other:{choice}"
+
+    slash_confirm.register(session_key, "c1", "new", mine_handler)
+    slash_confirm.register(other_key, "c2", "new", other_handler)
+
+    if path == "busy":
+        async def _assert_revoked_before_await(_quick_key: str) -> None:
+            assert slash_confirm.get_pending(_quick_key) is None
+
+        runner._hm_stop_owner_turn = _assert_revoked_before_await
+        handled, reply = await runner._hm_busy_slash_or_photo(event, event.source, session_key)
+        assert handled is True
+    else:
+        reply = await runner._handle_stop_command(event)
+
+    assert str(reply) == t("gateway.stop.stopped")
+    assert slash_confirm.get_pending(session_key) is None
+    assert await slash_confirm.resolve(session_key, "c1", "once") is None
+    assert calls == []
+    assert await slash_confirm.resolve(other_key, "c2", "once") == "other:once"
+
+
+@pytest.mark.asyncio
+async def test_idle_stop_cleans_stale_slash_confirmation_with_no_active_reply():
+    runner = _runner()
+    event = _stop_event("stale-chat")
+    session_key = runner._session_key_for_source(event.source)
+
+    async def handler(_choice: str) -> str:
+        return "executed"
+
+    slash_confirm.register(session_key, "c-stale", "new", handler)
+    slash_confirm._pending[session_key]["created_at"] = time.time() - (slash_confirm.DEFAULT_TIMEOUT_SECONDS + 60)
+
+    reply = await runner._handle_stop_command(event)
+
+    assert reply == t("gateway.stop.no_active")
+    assert slash_confirm.get_pending(session_key) is None
+
+
+@pytest.mark.asyncio
+async def test_direct_busy_stop_command_revokes_pending_slash_confirmation():
+    runner = _runner()
+    event = _stop_event("direct-busy")
+    session_key = runner._session_key_for_source(event.source)
+
+    async def handler(_choice: str) -> str:
+        return "executed"
+
+    slash_confirm.register(session_key, "c-direct", "new", handler)
+
+    reply = await runner._busy_stop_command(event, session_key, event.source)
+
+    assert str(reply) == t("gateway.stop.stopped")
+    assert slash_confirm.get_pending(session_key) is None
+    assert await slash_confirm.resolve(session_key, "c-direct", "once") is None
+
+
+@pytest.mark.asyncio
+async def test_shared_chat_stop_respects_slash_confirm_requester_authority():
+    runner = _runner()
+    alice_stop = _stop_event("-100group", user_id="alice", chat_type="group", thread_id="t1")
+    bob_stop = _stop_event("-100group", user_id="bob", chat_type="group", thread_id="t1")
+    session_key = runner._session_key_for_source(alice_stop.source)
+    assert runner._session_key_for_source(bob_stop.source) == session_key
+
+    async def handler(_choice: str) -> str:
+        return "executed"
+
+    slash_confirm.register(
+        session_key, "c-group", "new", handler,
+        authority={"requester_id": "alice", "requester_name": "Alice", "chat_type": "group", "approvers": []},
+    )
+
+    bob_reply = await runner._handle_stop_command(bob_stop)
+    assert bob_reply == t("gateway.stop.no_active")
+    assert (slash_confirm.get_pending(session_key) or {}).get("confirm_id") == "c-group"
+
+    alice_reply = await runner._handle_stop_command(alice_stop)
+    assert str(alice_reply) == t("gateway.stop.stopped")
+    assert slash_confirm.get_pending(session_key) is None
+    assert await slash_confirm.resolve(session_key, "c-group", "once") is None

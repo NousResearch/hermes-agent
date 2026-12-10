@@ -3,7 +3,8 @@
 The installer's example config ships ``model.base_url: https://openrouter.ai/api/v1``; switching
 ``model.provider`` to ``openai-codex`` without clearing it must keep the Codex bearer on its own
 endpoint on every route that reads ``model.base_url`` (chat pool row, singleton OAuth credential,
-auxiliary client), while an arbitrary proxy or a local relay stays the override.
+auxiliary client) and when a session saved with that URL is resumed (CLI, TUI/Desktop), while an
+arbitrary proxy or a local relay stays the override.
 """
 
 import json
@@ -14,7 +15,8 @@ import pytest
 
 CHATGPT = "https://chatgpt.com/backend-api/codex"
 KEY = "sentinel-codex-key"
-LEFTOVER = ["https://openrouter.ai/api/v1", "https://api.deepseek.com/v1", "https://inference-api.nousresearch.com/v1"]
+LEFTOVER = ["https://openrouter.ai/api/v1", "https://eu.openrouter.ai/api/v1", "https://api.deepseek.com/v1",
+            "https://inference-api.nousresearch.com/v1"]
 PROXIES = ["https://codex-proxy.example.test/backend-api/codex", "http://127.0.0.1:8400/backend-api/codex"]
 
 
@@ -78,3 +80,36 @@ def test_setup_written_codex_url_routes_without_a_warning(monkeypatch, caplog):
     with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
         assert _routes(monkeypatch, CHATGPT) == {"chat_pool": CHATGPT, "aux_pool": CHATGPT, "singleton": CHATGPT}
     assert "Ignoring model.base_url" not in caplog.text
+
+
+def _saved_session(base_url: str) -> dict:
+    """A session row an older build saved while the leftover URL was paired with openai-codex."""
+    return {"model": "gpt-5.5", "model_config": json.dumps(
+        {"provider": "openai-codex", "base_url": base_url, "api_mode": "codex_responses"})}
+
+
+def _resumed_routes(monkeypatch, saved_url: str) -> dict:
+    """The (endpoint, credential) pair CLI ``--resume`` and the TUI/Desktop resume give a saved Codex session."""
+    import cli as cli_mod
+    from tui_gateway.server import _resolve_agent_model_runtime, _stored_session_runtime_overrides
+
+    _write_pool(_home(monkeypatch, CHATGPT))
+    stub = object.__new__(cli_mod.HermesCLI)
+    stub.model, stub.provider, stub.requested_provider = "ambient-model", "openrouter", "openrouter"
+    stub.base_url, stub.api_key, stub.api_mode, stub.agent = "https://openrouter.ai/api/v1", "ambient-key", "", None
+    stub._console_print = lambda s: None
+    stub._restore_session_model(_saved_session(saved_url), quiet=True)
+    stored = _stored_session_runtime_overrides(_saved_session(saved_url))
+    _, tui = _resolve_agent_model_runtime(stored["model_override"], stored.get("provider_override"))
+    return {"cli": (stub.base_url, stub.api_key), "tui": (tui["base_url"], tui["api_key"])}
+
+
+@pytest.mark.parametrize("leftover", LEFTOVER[:2])
+def test_resumed_codex_session_drops_another_providers_saved_endpoint(monkeypatch, leftover):
+    assert _resumed_routes(monkeypatch, leftover) == {"cli": (CHATGPT, KEY), "tui": (CHATGPT, KEY)}
+
+
+@pytest.mark.parametrize("proxy", PROXIES)
+def test_resumed_codex_session_keeps_its_saved_proxy(monkeypatch, proxy):
+    assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
+

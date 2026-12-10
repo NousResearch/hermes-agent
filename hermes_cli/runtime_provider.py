@@ -38,6 +38,7 @@ from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.
 from hermes_constants import OPENROUTER_BASE_URL
 from providers import list_providers
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
+from hermes_cli.route_identity import provider_owns_route
 from utils import base_url_host_matches, base_url_hostname, base_url_path, env_int, same_base_url_origin
 
 
@@ -418,17 +419,24 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     A persisted session route that pairs one provider with another's endpoint is left over from a
     switch that kept the old URL (openai-codex + the Nous Portal URL sent the Codex slug to the Portal).
     Only registered providers are judged: a custom or proxy URL is never another provider's canonical one.
+    openai-codex also drops any URL on another provider's inference host (the same rule its
+    ``model.base_url`` override follows), so a saved route cannot pair the Codex bearer with that vendor.
     """
-    pconfig = PROVIDER_REGISTRY.get(str(provider or "").strip().lower())
+    key = str(provider or "").strip().lower()
+    pconfig = PROVIDER_REGISTRY.get(key)
     url = str(base_url or "").strip().rstrip("/")
     if pconfig is None or not url or url == (pconfig.inference_base_url or "").rstrip("/"):
         return False
-    return any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values())
+    if any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values()):
+        return True
+    return key == "openai-codex" and _is_other_provider_inference_host(key, url)
 
 
 def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
     """True when ``base_url``'s host is the inference host of a registered provider other than
-    ``provider`` (exact host, from the auth registry and the provider profiles; loopback never counts).
+    ``provider``: an exact host from the auth registry or the provider profiles, or a host the URL ->
+    provider recognizer assigns to another provider (regional routes such as eu.openrouter.ai).
+    Loopback never counts.
 
     Such a URL is a leftover from a provider switch (the installer's OpenRouter ``model.base_url``
     kept after moving to openai-codex), not a proxy: honouring it sends ``provider``'s credential to
@@ -439,7 +447,7 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
         return False
     hosts = {base_url_hostname(pc.inference_base_url or "").lower() for pid, pc in PROVIDER_REGISTRY.items() if pid != provider}
     hosts.update(p.get_hostname().lower() for p in list_providers() if p.name != provider)
-    return host in hosts
+    return host in hosts or provider_owns_route(provider, base_url, {}) is False
 
 
 def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:

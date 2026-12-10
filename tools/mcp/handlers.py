@@ -30,7 +30,8 @@ from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
-    _AdmissionLapsed, _call_admission, _check_call_admission, _foreign_admission, _resolve_server_key, _server_key)
+    _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
+    _resolve_server_key, _server_key)
 from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -383,7 +384,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
     if not lapsed:
         return result
     # health: allow PLC0415 -- registration imports this module at its top: a module-level import is a cycle
-    if _detach_lapsed_adoption(key, _models._mcp_registry_scope(), admitted):
+    adopter_scope = _models._effective_caller_scope()
+    if adopter_scope is not None and _detach_lapsed_adoption(key, adopter_scope, admitted):
         logger.warning("MCP server '%s': the shared connection this profile adopted now runs with "
                        "another identity; detached, the next discovery re-evaluates it", server_name)
     return _RefusedRetry(tool_error(
@@ -746,7 +748,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         with _store.lock:
-            parallel = _server_key(server_name) in _store.parallel_safe
+            parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
         report = current_tool_progress()
 

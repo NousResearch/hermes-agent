@@ -187,10 +187,11 @@ function VersionDetailsList({
 }: VersionDetailsProps & { track: SourceUpdateTrack | null }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
-  // On Electron Desktop, `$desktopVersion` describes the local client build while a backend
-  // overlay targets the remote machine; label and group the backend channel beside the backend
-  // version row instead of mixing it into local client build provenance.
-  const backendChannelOnDesktop = target === 'backend' && version.platform !== 'browser'
+  // A backend target always describes the connected machine's track — including in the
+  // browser/Webapp on a relayed connection, where `$desktopVersion` can come from the
+  // serving host rather than the selected remote machine. Label and group it beside the
+  // version rows instead of under local build provenance.
+  const backendChannel = target === 'backend'
 
   const source =
     version.source === 'ci' ? 'CI' : version.source ? version.source[0].toUpperCase() + version.source.slice(1) : null
@@ -200,7 +201,7 @@ function VersionDetailsList({
   return (
     <dl className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-3 text-sm">
       <VersionRows show={showVersions} version={version} />
-      {backendChannelOnDesktop && (
+      {backendChannel && (
         <ChannelRow action={channelAction} label={t.settings.about.channel.backendTitle} track={track} />
       )}
       {version.commit && (
@@ -218,7 +219,7 @@ function VersionDetailsList({
           </dd>
         </div>
       )}
-      {!backendChannelOnDesktop && <ChannelRow action={channelAction} track={track} />}
+      {!backendChannel && <ChannelRow action={channelAction} track={track} />}
       {source && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsBuildOrigin}</dt>

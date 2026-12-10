@@ -186,7 +186,7 @@ describe('VersionDetails', () => {
     expect(screen.queryByText('Channel')).toBeNull()
   })
 
-  it('attributes backend channel provenance separately on desktop builds vs same-host browser builds', () => {
+  it('attributes backend channel provenance explicitly on both desktop and browser builds', () => {
     $backendUpdateStatus.set({ supported: true, channel: 'canary', channelSelectable: true })
 
     // On Electron Desktop targeting a remote backend, label the channel explicitly as the backend's
@@ -212,14 +212,16 @@ describe('VersionDetails', () => {
     expect(labels.indexOf('Machine update channel')).toBeLessThan(labels.indexOf('Commit'))
     cleanup()
 
-    // In the browser/Webapp, version already represents the served host, so bare "Channel" applies.
+    // In the browser/Webapp (including relayed connections where `$desktopVersion` comes from
+    // the serving host), backend target still uses the explicit machine/backend channel label.
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <VersionDetails target="backend" version={{ ...baseVersion, platform: 'browser' }} />
       </I18nProvider>
     )
 
-    expect(screen.getByText('Channel')).toBeTruthy()
+    expect(screen.queryByText('Channel')).toBeNull()
+    expect(screen.getByText('Machine update channel')).toBeTruthy()
     expect(screen.getByText('Canary')).toBeTruthy()
   })
 })

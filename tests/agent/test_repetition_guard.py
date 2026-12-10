@@ -6,7 +6,11 @@ import random
 
 import pytest
 
-from agent.repetition_guard import MIN_FRAGMENT_LENGTH, is_repetition_dominated
+from agent.repetition_guard import (
+    MIN_FRAGMENT_LENGTH,
+    is_repetition_dominated,
+    is_runaway_repetition,
+)
 
 # The exact sentence from the #86581 incident (echoed hundreds of times by
 # the model before the provider cut it off at finish_reason=length).
@@ -81,6 +85,30 @@ class TestRepetitionGuard:
         filler = " ".join(f"unique filler token {i}" for i in range(3000))
         text = filler + ("\n" + _INCIDENT_ECHO + "\n") * 30
         assert is_repetition_dominated(text) is False
+
+    def test_varying_repeated_media_directives_flag_runaway(self):
+        # Regression for #167167: changing paths defeat single-line and 60-char
+        # window checks, but repeated directive bursts dominate the fragment.
+        blocks = [
+            f"Day {i:03d}: Example update {i:03d}\n"
+            + f"MEDIA:/tmp/hermes-test/clip-{i:03d}.ogg\n" * 5
+            for i in range(132)
+        ]
+        sample = "\n".join(blocks)
+        assert is_repetition_dominated(sample) is True
+        assert is_runaway_repetition(sample) is True
+
+    def test_intentional_multi_attachment_response_not_flagged(self):
+        # Distinct MEDIA: directives (one per attachment) are legitimate.
+        blocks = [
+            f"Clip {i:03d} summary with unique commentary about topic {i:03d}.\n"
+            f"MEDIA:/tmp/hermes-test/clip-{i:03d}.ogg\n"
+            for i in range(25)
+        ]
+        sample = "\n".join(blocks)
+        assert len(sample) >= MIN_FRAGMENT_LENGTH
+        assert is_repetition_dominated(sample) is False
+        assert is_runaway_repetition(sample) is False
 
     def test_non_string_inputs(self):
         assert is_repetition_dominated("") is False

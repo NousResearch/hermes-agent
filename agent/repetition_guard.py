@@ -154,10 +154,29 @@ def is_runaway_repetition(text: str) -> bool:
     return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
 
 
+# Aggregate repeated-line check: multiple distinct lines each repeated at least this many
+# times (e.g., changing MEDIA: directives repeated in bursts, #167167) whose duplicate copies
+# alone cover half the fragment. Short lines (braces, delimiters) are excluded so structured
+# JSON/YAML snapshots do not false-positive.
+_AGGREGATE_LINE_MIN_COUNT = 3
+_AGGREGATE_LINE_MIN_LEN = 20
+
+
 def _line_repetition_dominated(text: str, n: int) -> bool:
-    """True when a single normalized line covers half the fragment via repeats."""
+    """True when one line repeats enough to cover half the fragment, or when duplicate copies
+    of non-trivial lines (each appearing 3+ times) collectively cover half the fragment."""
     counts = Counter(norm for norm in (line.strip() for line in text.splitlines()) if norm)
-    return any(c >= _MIN_REPEAT_COUNT and c * len(line) >= n * _DOMINANCE_RATIO for line, c in counts.items())
+    threshold = n * _DOMINANCE_RATIO
+    if any(c >= _MIN_REPEAT_COUNT and c * len(line) >= threshold for line, c in counts.items()):
+        return True
+    dup_chars = 0
+    dup_lines = 0
+    for line, c in counts.items():
+        if c >= _AGGREGATE_LINE_MIN_COUNT and len(line) >= _AGGREGATE_LINE_MIN_LEN:
+            extra = c - 1
+            dup_lines += extra
+            dup_chars += extra * len(line)
+    return dup_lines >= _MIN_REPEAT_COUNT and dup_chars >= threshold
 
 
 class RunawayStreamWatch:

@@ -394,8 +394,11 @@ def _skill_not_found_error(name: str, suffix: str = "") -> str:
     return base + suffix
 
 
-def _validate_file_path(file_path: str) -> Optional[str]:
-    """Validate a write_file/remove_file path: under an allowed subdir, no escape."""
+def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str]:
+    """Validate a write_file/remove_file path: under an allowed subdir, no escape. A write never lands the
+    catalog marker's name anywhere in the skill (``provenance._is_catalog_marker``, the hub strip's own
+    predicate): only a catalog provider writes that file. ``remove_file`` may still clear one that arrived
+    by hand (a plugin tree copied under ``templates/``), which is an ordinary file below the skill root."""
     from utils.path_safety import has_traversal_component
     if not file_path:
         return "file_path is required."
@@ -403,6 +406,9 @@ def _validate_file_path(file_path: str) -> Optional[str]:
     # Traversal first, so the SKILL.md exception is unreachable by a traversal-laden path.
     if has_traversal_component(file_path):
         return "Path traversal ('..') is not allowed."
+    if writing and provenance._is_catalog_marker(file_path):
+        return (f"'{provenance.MARKER}' is the skill catalog marker; only a catalog provider writes it, so no "
+                f"path part may carry that name. Got: '{file_path}'")
     # SKILL.md lives at the skill root; accept 'SKILL.md' and '<skill>/SKILL.md'.
     if parts and parts[-1] == "SKILL.md" and len(parts) in (1, 2):
         return None
@@ -414,12 +420,12 @@ def _validate_file_path(file_path: str) -> Optional[str]:
     return None
 
 
-def _resolve_supporting_file(skill_dir: Path, file_path: str):
+def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
     from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
-    err = _validate_file_path(file_path) or validate_within_dir(target, skill_dir)
+    err = _validate_file_path(file_path, writing=writing) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
 
 
@@ -689,12 +695,12 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
 
 def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     """Remove a supporting file from any skill directory."""
-    if err := _validate_file_path(file_path):
+    if err := _validate_file_path(file_path, writing=False):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "remove_file")
     if guard:
         return guard
-    target, err = _resolve_supporting_file(skill_dir, file_path)
+    target, err = _resolve_supporting_file(skill_dir, file_path, writing=False)
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path

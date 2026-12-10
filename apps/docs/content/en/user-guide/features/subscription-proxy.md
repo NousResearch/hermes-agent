@@ -133,10 +133,14 @@ Edit `~/.openviking/ov.conf`:
     "provider": "openai",
     "model": "Hermes-4-70B",
     "api_base": "http://127.0.0.1:8645/v1",
-    "api_key": "unused-proxy-attaches-real-creds"
+    "api_key": "<token printed by hermes proxy start>"
   }
 }
 ```
+
+Set `api_key` to the token `hermes proxy start` prints (also in
+`~/.hermes/proxy_token`). To keep the same value across restarts, pin it with
+`HERMES_PROXY_TOKEN` as described above.
 
 Then start your proxy in a terminal alongside `openviking-server`:
 

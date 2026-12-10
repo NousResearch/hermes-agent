@@ -104,10 +104,12 @@ Hermes proxy upstream adapters
     "provider": "openai",
     "model": "Hermes-4-70B",
     "api_base": "http://127.0.0.1:8645/v1",
-    "api_key": "unused-proxy-attaches-real-creds"
+    "api_key": "<hermes proxy start 打印的令牌>"
   }
 }
 ```
+
+将 `api_key` 设为 `hermes proxy start` 打印的令牌（也保存在 `~/.hermes/proxy_token` 中）。若要在重启后保持同一个值，请按上文所述用 `HERMES_PROXY_TOKEN` 固定它。
 
 然后在终端中与 `openviking-server` 一起启动代理：
 

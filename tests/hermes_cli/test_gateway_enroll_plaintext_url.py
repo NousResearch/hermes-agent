@@ -13,7 +13,9 @@ import threading
 import urllib.request
 from argparse import Namespace
 from contextlib import redirect_stdout
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.response import addinfourl
 
 import pytest
 
@@ -45,7 +47,7 @@ def _enroll(connector_url: str) -> tuple[int, str]:
 @pytest.mark.parametrize("url", ["ws://relay.example/relay", "http://relay.example"])
 def test_enroll_refuses_a_plaintext_remote_connector_before_sending_tokens(monkeypatch, url):
     sent = []
-    monkeypatch.setattr(gateway_enroll, "open_credentialed_url",
+    monkeypatch.setattr(gateway_enroll, "open_tls_or_loopback_url",
                         lambda req, timeout=None: sent.append(req.full_url) or pytest.fail("request sent"))
 
     code, out = _enroll(url)
@@ -88,3 +90,37 @@ def test_enroll_over_loopback_plaintext_still_works(tmp_path, monkeypatch):
     assert code == 0, out
     assert _Connector.seen == [("/relay/enroll", "Bearer sentinel-identity", "sentinel-enroll")]
     assert "GATEWAY_RELAY_SECRET=sentinel-secret" in (tmp_path / ".hermes" / ".env").read_text()
+
+
+class _Reply(addinfourl):
+    msg = "stand-in"  # urllib's error processor reads the status text
+
+
+class _RedirectToPlaintext(urllib.request.BaseHandler):
+    """In-process transport: ``https://`` answers 302 to plaintext, plaintext answers a secret."""
+
+    handler_order = 490  # ahead of the real HTTP(S) handlers
+    hops: list = []
+
+    def _open(self, req):
+        _RedirectToPlaintext.hops.append(req.full_url)
+        headers = Message()
+        if req.type == "https":
+            headers["Location"] = "http://relay.example/relay/enroll"
+            return _Reply(io.BytesIO(b""), headers, req.full_url, 302)
+        return _Reply(io.BytesIO(b'{"secret":"sentinel-minted"}'), headers, req.full_url, 200)
+
+    http_open = https_open = _open
+
+
+def test_enroll_refuses_a_redirect_from_tls_to_plaintext(tmp_path, monkeypatch):
+    _RedirectToPlaintext.hops = []
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _RedirectToPlaintext()))
+
+    code, out = _enroll("wss://relay.example/relay")
+
+    assert code == 1
+    assert "redirect refused" in out
+    assert _RedirectToPlaintext.hops == ["https://relay.example/relay/enroll"]
+    assert not (tmp_path / ".hermes" / ".env").exists()

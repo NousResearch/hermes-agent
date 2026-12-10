@@ -16,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
+from hermes_cli.urllib_security import open_tls_or_loopback_url, require_tls_or_loopback
 
 
 def _default_gateway_id() -> str:
@@ -80,7 +80,7 @@ def _post_enroll(
         },
     )
     try:
-        with open_credentialed_url(req, timeout=timeout) as resp:
+        with open_tls_or_loopback_url(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         detail = ""

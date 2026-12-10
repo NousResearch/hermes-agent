@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import logging
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -83,6 +84,25 @@ class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
         return redirected
 
 
+class _TlsOrLoopbackRedirectHandler(SafeCredentialRedirectHandler):
+    """Refuse a redirect hop that fails ``require_tls_or_loopback`` or leaves ``https://``.
+
+    Header stripping protects the request, not the reply: a caller that stores what the
+    server answers (a minted relay secret) may only accept it from a hop it could have sent
+    the request to."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            require_tls_or_loopback(target)
+            if url_origin(req.full_url)[0] == "https" and url_origin(target)[0] != "https":
+                raise ValueError(f"{target} leaves https://")
+        except ValueError as exc:
+            fp.close()
+            raise urllib.error.URLError(f"redirect refused: {exc}") from exc
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class _CrossOriginRequestSanitizer(urllib.request.BaseHandler):
     """Strip headers after installed request processors have run."""
 
@@ -117,7 +137,7 @@ def _resolved_https_context() -> ssl.SSLContext | None:
     return None
 
 
-def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None):
+def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None, redirect_handler=None):
     """Clone the installed opener's handlers, replacing redirect policy only.
 
     A plaintext ``http://`` loopback URL is opened without a proxy: its headers travel in
@@ -149,7 +169,7 @@ def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None)
         handlers.append(urllib.request.ProxyHandler({}))
     if replace_https:
         handlers.append(_https_handler_cls(context=ssl_context))
-    handlers.append(SafeCredentialRedirectHandler(original_url))
+    handlers.append(redirect_handler or SafeCredentialRedirectHandler(original_url))
     handlers.append(_CrossOriginRequestSanitizer(original_url))
     secured = urllib.request.build_opener(*handlers)
     # OpenerDirector injects addheaders after request processors (bypassing the
@@ -180,13 +200,36 @@ def open_credentialed_url(
     (``agent.ssl_verify.install_truststore``).
     """
     if opener_factory is None:
-        opener = _secure_opener_from_installed_policy(request.full_url, ssl_context=ssl_context)
-        for name, value in getattr(opener, "_hermes_initial_addheaders", ()):
-            if not request.has_header(name):
-                request.add_header(name, value)
-    else:
-        opener = opener_factory(SafeCredentialRedirectHandler(request.full_url))
+        return _open_with(_secure_opener_from_installed_policy(request.full_url, ssl_context=ssl_context), request, timeout)
+    return opener_factory(SafeCredentialRedirectHandler(request.full_url)).open(request, timeout=timeout)
+
+
+def open_tls_or_loopback_url(request: urllib.request.Request, *, timeout: float):
+    """``open_credentialed_url`` for a request whose reply is stored as a credential.
+
+    The URL and every redirect hop must pass ``require_tls_or_loopback`` and a redirect never
+    leaves ``https://``, so neither the request nor the reply crosses the network in clear
+    text. A refusal raises ``urllib.error.URLError`` before anything is sent to that hop."""
+    try:
+        require_tls_or_loopback(request.full_url)
+    except ValueError as exc:
+        raise urllib.error.URLError(str(exc)) from exc
+    redirects = _TlsOrLoopbackRedirectHandler(request.full_url)
+    return _open_with(_secure_opener_from_installed_policy(request.full_url, redirect_handler=redirects), request, timeout)
+
+
+def _open_with(opener, request: urllib.request.Request, timeout: float):
+    """Open ``request`` with a cloned opener, carrying its ``addheaders`` on the first hop only."""
+    for name, value in getattr(opener, "_hermes_initial_addheaders", ()):
+        if not request.has_header(name):
+            request.add_header(name, value)
     return opener.open(request, timeout=timeout)
 
 
-__all__ = ["SafeCredentialRedirectHandler", "open_credentialed_url", "require_tls_or_loopback", "url_origin"]
+__all__ = [
+    "SafeCredentialRedirectHandler",
+    "open_credentialed_url",
+    "open_tls_or_loopback_url",
+    "require_tls_or_loopback",
+    "url_origin",
+]

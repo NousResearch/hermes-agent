@@ -9,11 +9,15 @@ talk to a local stand-in connector.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import threading
 import urllib.error
+import urllib.request
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.response import addinfourl
 
 import pytest
 
@@ -46,7 +50,7 @@ def sent(monkeypatch):
         calls.append((req.full_url, req.get_header("Authorization") or ""))
         raise urllib.error.URLError("recorded, not sent")
 
-    monkeypatch.setattr("gateway.relay.open_credentialed_url", _record)
+    monkeypatch.setattr("gateway.relay.open_tls_or_loopback_url", _record)
     monkeypatch.setattr("gateway.relay.link.open_credentialed_url", _record)
     return calls
 
@@ -99,6 +103,61 @@ def test_self_provision_over_loopback_plaintext_still_provisions(monkeypatch, lo
 
     assert _Connector.seen == [("/relay/provision", "Bearer sentinel-identity")]
     assert os.environ["GATEWAY_RELAY_SECRET"] == "sentinel-secret"
+
+
+class _Reply(addinfourl):
+    msg = "stand-in"  # urllib's error processor reads the status text
+
+
+def _redirecting_opener(location: str, hops: list):
+    """An installed urllib opener whose transport answers every request to ``relay.example`` or
+    loopback in-process: the first request gets a 302 to ``location``, any later one the
+    connector's credentials. Nothing reaches the network."""
+
+    class _Transport(urllib.request.BaseHandler):
+        handler_order = 490  # ahead of the real HTTP(S) handlers
+
+        def _open(self, req):
+            hops.append(req.full_url)
+            headers = Message()
+            body, code = b'{"secret":"sentinel-minted","deliveryKey":"d","tenant":"t","gatewayId":"g"}', 200
+            if len(hops) == 1:
+                headers["Location"], body, code = location, b"", 302
+            return _Reply(io.BytesIO(body), headers, req.full_url, code)
+
+        http_open = https_open = _open
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _Transport())
+
+
+@pytest.mark.parametrize("dial_url, location", [
+    ("wss://relay.example/relay", "http://relay.example/relay/provision"),
+    ("wss://relay.example/relay", "http://127.0.0.1:9/relay/provision"),
+    ("ws://127.0.0.1:9/relay", "http://relay.example/relay/provision"),
+])
+def test_self_provision_refuses_a_redirect_to_a_plaintext_hop(monkeypatch, dial_url, location):
+    hops: list = []
+    monkeypatch.setattr(urllib.request, "_opener", _redirecting_opener(location, hops))
+    monkeypatch.setenv("GATEWAY_RELAY_URL", dial_url)
+    monkeypatch.setattr(relay, "_resolve_relay_identity_token", lambda: "sentinel-identity")
+
+    assert relay.self_provision_relay() is False
+
+    assert len(hops) == 1  # the plaintext hop is never opened
+    assert "redirect refused" in (relay.relay_provision_problem() or "")
+    assert not os.environ.get("GATEWAY_RELAY_SECRET")
+
+
+def test_self_provision_follows_a_redirect_that_stays_on_tls(monkeypatch):
+    hops: list = []
+    monkeypatch.setattr(urllib.request, "_opener", _redirecting_opener("https://relay-2.example/relay/provision", hops))
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "wss://relay.example/relay")
+    monkeypatch.setattr(relay, "_resolve_relay_identity_token", lambda: "sentinel-identity")
+
+    assert relay.self_provision_relay() is True
+
+    assert hops == ["https://relay.example/relay/provision", "https://relay-2.example/relay/provision"]
+    assert os.environ["GATEWAY_RELAY_SECRET"] == "sentinel-minted"
 
 
 def test_policy_is_not_posted_in_plaintext_to_a_remote_host(monkeypatch):

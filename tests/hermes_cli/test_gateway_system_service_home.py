@@ -1878,12 +1878,15 @@ def test_restart_of_a_unit_it_will_not_rewrite_still_targets_that_units_gateway(
     assert "could not be read" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("installed", [SERVICE_USER, "1001"], ids=["name", "numeric-uid"])
+@pytest.mark.parametrize("installed", [SERVICE_USER, None], ids=["name", "numeric-uid"])
 def test_the_planned_stop_repair_keeps_the_installed_account(service_account, monkeypatch, capsys,
                                                              installed):
     """The reinstall the planned-stop note prints names the unit's account (``--run-as-user``), so run
     from an administrator's sudo it does not pick SUDO_USER. ``--run-as-user`` takes a name: a unit
-    whose User= is a uid gets no command, only what to supply."""
+    whose User= is a uid gets no command, only what to supply. The uid is never this process's (or the
+    fixture account's): a unit running as the caller writes its own marker and prints no note."""
+    if installed is None:
+        installed = str(max(os.geteuid(), os.getuid()) + 1)
     _install(False)
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", f"User={installed}\n"))

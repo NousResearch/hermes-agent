@@ -6,8 +6,11 @@ Sibling of ``agent/conversation_compression.py``; reached through the agent's
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import contextlib
+import hashlib
 import logging
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Optional
@@ -18,10 +21,232 @@ logger = logging.getLogger(__name__)
 # 4 MB leaves headroom under Anthropic's 5 MB; shrinking loses quality but only
 # runs after a confirmed provider rejection, so the alternative is failure.
 _IMAGE_SHRINK_TARGET_BYTES = 4 * 1024 * 1024
+_MIN_413_IMAGE_BYTES = 256 * 1024
+_MIN_413_PER_IMAGE_BYTES = 128 * 1024
+_DEFAULT_413_TOTAL_IMAGE_BUDGET = 4 * 1024 * 1024
+_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET = 1536 * 1024
+_PAYLOAD_LIMIT_MIN_BYTES = 64 * 1024
+_PAYLOAD_LIMIT_MAX_BYTES = 512 * 1024 * 1024
+_SHRUNK_IMAGE_CACHE_MAX = 32
+_BYTE_UNIT_MULTIPLIERS = {
+    "byte": 1,
+    "bytes": 1,
+    "kb": 1024,
+    "kib": 1024,
+    "mb": 1024 * 1024,
+    "mib": 1024 * 1024,
+    "gb": 1024 * 1024 * 1024,
+    "gib": 1024 * 1024 * 1024,
+}
+_BYTE_SIZE_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*(bytes?|kib|kb|mib|mb|gib|gb)\b", re.IGNORECASE)
 _IMAGE_SUFFIX_BY_MIME = {
     "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp", "image/jpeg": ".jpg", "image/jpg": ".jpg",
     "image/bmp": ".bmp",
 }
+
+
+def parse_payload_limit_bytes(error_msg: str) -> Optional[int]:
+    """Parse a provider-declared HTTP body byte cap from a 413 error string, or None.
+
+    When a message states both the sent size and the cap (e.g. ``"18.5 MB exceeds 10 MB"``),
+    the smaller valid size is the cap because 413 fires only when ``sent > cap``.
+    """
+    if not isinstance(error_msg, str) or not error_msg:
+        return None
+    candidates: list[int] = []
+    for raw_num, raw_unit in _BYTE_SIZE_RE.findall(error_msg):
+        mult = _BYTE_UNIT_MULTIPLIERS.get(raw_unit.lower())
+        if not mult:
+            continue
+        size = int(float(raw_num) * mult)
+        if _PAYLOAD_LIMIT_MIN_BYTES <= size <= _PAYLOAD_LIMIT_MAX_BYTES:
+            candidates.append(size)
+    return min(candidates) if candidates else None
+
+
+def _extract_part_data_url(part: Any) -> Optional[str]:
+    """Inline ``data:`` URL carried by an Anthropic or OpenAI image part, else None."""
+    if not isinstance(part, dict):
+        return None
+    ptype = part.get("type")
+    if ptype == "image":
+        url = _source_to_data_url(part.get("source"))
+    elif ptype in {"image_url", "input_image"}:
+        image_value = part.get("image_url")
+        url = image_value.get("url") if isinstance(image_value, dict) else image_value
+    else:
+        return None
+    return url if isinstance(url, str) and url.startswith("data:") else None
+
+
+def _replace_part_data_url(part: dict, new_url: str) -> Optional[dict]:
+    """Return a copy-on-write replacement part holding ``new_url``, or None if unsupported."""
+    ptype = part.get("type")
+    if ptype == "image":
+        source = part.get("source")
+        if isinstance(source, dict):
+            return {**part, "source": _write_data_url_to_source(source, new_url)}
+        return None
+    if ptype in {"image_url", "input_image"}:
+        image_value = part.get("image_url")
+        if isinstance(image_value, dict):
+            return {**part, "image_url": {**image_value, "url": new_url}}
+        if isinstance(image_value, str):
+            return {**part, "image_url": new_url}
+    return None
+
+
+def _iter_data_url_parts(api_messages: list):
+    """Yield ``(msg_idx, part_idx, part, url)`` for every inline ``data:`` image part."""
+    for msg_idx, msg in enumerate(api_messages or ()):
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part_idx, part in enumerate(content):
+            url = _extract_part_data_url(part)
+            if url is not None:
+                yield msg_idx, part_idx, part, url
+
+
+def _water_fill_per_image_budget(lengths: list[int], total_budget: int) -> Optional[int]:
+    """Per-image ceiling that fits ``lengths`` within ``total_budget`` without taxing small parts."""
+    remaining = total_budget
+    pending = sorted(lengths)
+    for idx, size in enumerate(pending):
+        share = remaining // (len(pending) - idx)
+        if size <= share:
+            remaining -= size
+        else:
+            target = max(_MIN_413_PER_IMAGE_BYTES, min(_IMAGE_SHRINK_TARGET_BYTES, share))
+            return target if max(pending) > target else None
+    return None
+
+
+def compute_payload_image_target_bytes(
+    api_messages: list,
+    *,
+    total_serialized_bytes: int,
+    error_msg: str = "",
+    aggressive: bool = False,
+) -> Optional[int]:
+    """Compute a per-image byte budget for HTTP 413 shrink recovery, or None when images
+    are not a meaningful contributor to the oversized request."""
+    lengths = [len(url) for _, _, _, url in _iter_data_url_parts(api_messages)]
+    if not lengths:
+        return None
+    total_img = sum(lengths)
+    if total_img < _MIN_413_IMAGE_BYTES:
+        return None
+    # Tiny icons in a text-dominated 413 cannot rescue the body; let compaction run directly.
+    if (
+        max(lengths) <= _IMAGE_SHRINK_TARGET_BYTES
+        and total_img < 1024 * 1024
+        and total_serialized_bytes > 0
+        and total_img < total_serialized_bytes * 0.15
+    ):
+        return None
+    limit_bytes = parse_payload_limit_bytes(error_msg)
+    if limit_bytes is not None and not aggressive:
+        non_image = max(0, total_serialized_bytes - total_img)
+        # Reserve 30% of the declared body limit for system prompt, tool schemas and JSON framing.
+        safe_body = int(limit_bytes * 0.70)
+        budget_from_cap = max(_MIN_413_PER_IMAGE_BYTES * len(lengths), safe_body - non_image)
+        total_budget = min(budget_from_cap, int(total_img * 0.65))
+    elif aggressive:
+        total_budget = min(_AGGRESSIVE_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.40))
+    else:
+        total_budget = min(_DEFAULT_413_TOTAL_IMAGE_BUDGET, int(total_img * 0.45))
+    return _water_fill_per_image_budget(lengths, total_budget)
+
+
+def snapshot_image_urls(api_messages: list) -> dict[tuple[int, int], str]:
+    """Capture ``{(msg_idx, part_idx): data_url}`` before a shrink pass."""
+    return {(m_idx, p_idx): url for m_idx, p_idx, _, url in _iter_data_url_parts(api_messages)}
+
+
+def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messages: list) -> dict[str, str]:
+    """Map ``original_url -> new_url`` for every inline image part replaced since ``before``."""
+    if not before:
+        return {}
+    replacements: dict[str, str] = {}
+    for m_idx, p_idx, _, new_url in _iter_data_url_parts(api_messages):
+        orig_url = before.get((m_idx, p_idx))
+        if orig_url and orig_url != new_url:
+            replacements[orig_url] = new_url
+    return replacements
+
+
+def _route_cache_key(agent: Any) -> tuple[str, str, str]:
+    return (
+        str(getattr(agent, "provider", "") or "").strip().lower(),
+        str(getattr(agent, "base_url", "") or "").strip().rstrip("/").lower(),
+        str(getattr(agent, "model", "") or "").strip().lower(),
+    )
+
+
+def _url_digest(url: str) -> str:
+    return hashlib.sha256(url.encode("ascii", "replace")).hexdigest()
+
+
+def record_shrunk_image_replacements(agent: Any, replacements: dict[str, str]) -> None:
+    """Remember shrunk data URLs per ``(provider, base_url, model)`` so later tool-loop
+    iterations and replayed turns reuse the exact same bytes without mutating canonical history."""
+    if not replacements:
+        return
+    cache = getattr(agent, "_shrunk_image_cache", None)
+    if not isinstance(cache, OrderedDict):
+        cache = OrderedDict()
+        agent._shrunk_image_cache = cache
+    rkey = _route_cache_key(agent)
+    for orig_url, shrunk_url in replacements.items():
+        if not orig_url or not shrunk_url or orig_url == shrunk_url:
+            continue
+        # If pass 2 further shrank a pass-1 result, update the earlier key to point straight to pass 2.
+        for existing_key, existing_val in list(cache.items()):
+            if existing_key[0] == rkey and existing_val == orig_url:
+                cache[existing_key] = shrunk_url
+                cache.move_to_end(existing_key)
+        entry_key = (rkey, _url_digest(orig_url))
+        cache[entry_key] = shrunk_url
+        cache.move_to_end(entry_key)
+        while len(cache) > _SHRUNK_IMAGE_CACHE_MAX:
+            cache.popitem(last=False)
+
+
+def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
+    """Apply previously shrunk data URLs for the active route copy-on-write onto ``api_messages``."""
+    cache = getattr(agent, "_shrunk_image_cache", None)
+    if not cache or not api_messages:
+        return 0
+    rkey = _route_cache_key(agent)
+    if not any(key[0] == rkey for key in cache):
+        return 0
+    replaced = 0
+    for msg in api_messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        new_content: list | None = None
+        for part_idx, part in enumerate(content):
+            url = _extract_part_data_url(part)
+            if url is None:
+                continue
+            shrunk = cache.get((rkey, _url_digest(url)))
+            if shrunk is None or shrunk == url:
+                continue
+            replacement = _replace_part_data_url(part, shrunk)
+            if replacement is not None:
+                if new_content is None:
+                    new_content = list(content)
+                new_content[part_idx] = replacement
+                replaced += 1
+        if new_content is not None:
+            msg["content"] = new_content
+    return replaced
 
 
 def _data_url_mime(header: str, default: str = "image/jpeg") -> str:
@@ -47,16 +272,25 @@ def _decode_pixels(data_url: str) -> Optional[tuple]:
         return None
 
 
-def _shrink_data_url(url: str, *, max_dimension: int, resize_fn: Any) -> tuple:
+def _shrink_data_url(
+    url: str,
+    *,
+    max_dimension: int,
+    resize_fn: Any,
+    target_bytes: Optional[int] = None,
+    force_jpeg: bool = False,
+) -> tuple:
     """Return ``(resized_url, unshrinkable)`` for a data URL.
     ``resized_url`` is None when no rewrite applied. ``unshrinkable`` is True only when the image violated a
     constraint and resizing failed to satisfy that same constraint, so the caller knows a retry is pointless.
     The accept gate MUST use the axis that triggered the shrink: a pixel downscale can re-encode to MORE bytes
     (PNG non-monotonic); a byte-only reject wedges."""
-    target_bytes = _IMAGE_SHRINK_TARGET_BYTES
+    effective_target = (
+        target_bytes if isinstance(target_bytes, int) and target_bytes > 0 else _IMAGE_SHRINK_TARGET_BYTES
+    )
     if not isinstance(url, str) or not url.startswith("data:"):
         return None, False
-    triggered_by = "bytes" if len(url) > target_bytes else None  # over byte budget
+    triggered_by = "bytes" if len(url) > effective_target else None  # over byte budget
     if triggered_by is None:
         # Bytes fine; check pixels against the provider cap (tiny bytes, huge pixels).
         dims = _decode_pixels(url)
@@ -74,9 +308,14 @@ def _shrink_data_url(url: str, *, max_dimension: int, resize_fn: Any) -> tuple:
         try:
             tmp.write(raw)
             tmp.close()
-            resized = resize_fn(
-                Path(tmp.name), mime_type=mime, max_base64_bytes=target_bytes, max_dimension=max_dimension
-            )
+            resize_kwargs: dict[str, Any] = {
+                "mime_type": mime,
+                "max_base64_bytes": effective_target,
+                "max_dimension": max_dimension,
+            }
+            if force_jpeg:
+                resize_kwargs["force_jpeg"] = True
+            resized = resize_fn(Path(tmp.name), **resize_kwargs)
         finally:
             with contextlib.suppress(Exception):
                 Path(tmp.name).unlink(missing_ok=True)
@@ -119,11 +358,23 @@ def _write_data_url_to_source(source: dict, data_url: str) -> dict:
     return {**source, "type": "base64", "media_type": _data_url_mime(header), "data": data}
 
 
-def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int = 8000) -> bool:
-    """Re-encode oversized native image parts to recover from image-too-large errors.
-    Mutates ``api_messages`` in place. Returns True if any part was replaced, False if nothing to shrink or
-    Pillow could not help. Targets data-URL parts over 4 MB or ``max_dimension`` (Anthropic's per-side pixel
-    cap, parsed from the rejection by the caller); http(s) image URLs are left untouched."""
+def try_shrink_image_parts_in_messages(
+    api_messages: list,
+    *,
+    max_dimension: int = 8000,
+    target_bytes: Optional[int] = None,
+    force_jpeg: bool = False,
+    allow_partial: bool = False,
+) -> bool:
+    """Re-encode oversized native image parts to recover from image-too-large or 413 errors.
+    Mutates ``api_messages`` copy-on-write. Returns True if any part was replaced, False if nothing
+    to shrink or Pillow could not help. Targets data-URL parts over ``target_bytes`` (default 4 MB)
+    or ``max_dimension``; http(s) image URLs are left untouched.
+
+    When ``allow_partial=True`` (whole-body HTTP 413 recovery), shrinking most bytes succeeds even
+    if another image could not be decoded or shrunk further, provided total inline image bytes
+    actually fell by at least 5%. Per-image caps (Anthropic 400) keep ``allow_partial=False``.
+    """
     if not api_messages:
         return False
     try:
@@ -131,13 +382,22 @@ def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int
     except Exception as exc:
         logger.warning("image-shrink recovery: vision_tools unavailable — %s", exc)
         return False
+    effective_target = (
+        target_bytes if isinstance(target_bytes, int) and target_bytes > 0 else _IMAGE_SHRINK_TARGET_BYTES
+    )
     changed_count = 0
-    # Track over-target parts that could not be shrunk: if any remain, a retry
-    # re-sends the same payload and wastes the single retry budget.
     unshrinkable_oversized = 0
+    bytes_before = 0
+    bytes_after = 0
 
     def _shrink(url: Any) -> tuple:
-        return _shrink_data_url(url, max_dimension=max_dimension, resize_fn=_resize_image_for_vision)
+        return _shrink_data_url(
+            url,
+            max_dimension=max_dimension,
+            resize_fn=_resize_image_for_vision,
+            target_bytes=effective_target,
+            force_jpeg=force_jpeg,
+        )
 
     for msg in api_messages:
         if not isinstance(msg, dict):
@@ -149,49 +409,40 @@ def try_shrink_image_parts_in_messages(api_messages: list, *, max_dimension: int
         # content list and reassign msg["content"] on the per-call copy.
         new_content: list | None = None
         for part_idx, part in enumerate(content):
-            if not isinstance(part, dict):
+            url = _extract_part_data_url(part)
+            if url is None:
                 continue
-            ptype = part.get("type")
-            replacement = None
-            if ptype == "image":
-                source = part.get("source")
-                resized, unshrinkable = _shrink(_source_to_data_url(source) or "")
-                if resized and isinstance(source, dict):
-                    replacement = {**part, "source": _write_data_url_to_source(source, resized)}
-            elif ptype in {"image_url", "input_image"}:
-                image_value = part.get("image_url")
-                # OpenAI chat.completions: {"image_url": {"url": "data:..."}}
-                # OpenAI Responses: {"image_url": "data:..."}
-                if isinstance(image_value, dict):
-                    resized, unshrinkable = _shrink(image_value.get("url", ""))
-                    if resized:
-                        replacement = {**part, "image_url": {**image_value, "url": resized}}
-                elif isinstance(image_value, str):
-                    resized, unshrinkable = _shrink(image_value)
-                    if resized:
-                        replacement = {**part, "image_url": resized}
-                else:
-                    continue
-            else:
-                continue
-            if replacement is not None:
+            bytes_before += len(url)
+            resized, unshrinkable = _shrink(url)
+            replacement = _replace_part_data_url(part, resized) if resized else None
+            if replacement is not None and resized is not None:
                 if new_content is None:
                     new_content = list(content)
                 new_content[part_idx] = replacement
                 changed_count += 1
-            elif unshrinkable:
-                unshrinkable_oversized += 1
+                bytes_after += len(resized)
+            else:
+                bytes_after += len(url)
+                if unshrinkable:
+                    unshrinkable_oversized += 1
         if new_content is not None:
             msg["content"] = new_content
-    target_mb = _IMAGE_SHRINK_TARGET_BYTES / (1024 * 1024)
+    target_mb = effective_target / (1024 * 1024)
     if changed_count:
-        logger.info("image-shrink recovery: re-encoded %d image part(s) to fit under %.0f MB", changed_count, target_mb)
+        logger.info("image-shrink recovery: re-encoded %d image part(s) to fit under %.2f MB", changed_count, target_mb)
     if unshrinkable_oversized:
+        if allow_partial and changed_count > 0 and bytes_before > 0 and bytes_after < bytes_before * 0.95:
+            logger.info(
+                "image-shrink recovery: %d image part(s) stayed unshrinkable, but total inline image "
+                "payload shrank (%d -> %d bytes) — retrying",
+                unshrinkable_oversized, bytes_before, bytes_after,
+            )
+            return True
         # An unshrinkable oversized image makes retry pointless; signal no progress even
         # if others shrank so the caller surfaces the original error.
         logger.warning(
             "image-shrink recovery: %d oversized image part(s) could not be "
-            "shrunk under %.0f MB — not retrying (would re-send rejected payload)", unshrinkable_oversized,
+            "shrunk under %.2f MB — not retrying (would re-send rejected payload)", unshrinkable_oversized,
             target_mb,
         )
         return False

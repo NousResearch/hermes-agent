@@ -51,7 +51,7 @@ _STATIC_FEATURE_FLAGS = {
     "run_approval_response": True, "tool_progress_events": True, "approval_events": True,
     "session_resources": True, "model_options": True, "session_chat": True,
     "session_chat_streaming": True, "session_fork": True, "session_model_lock": True,
-    "reasoning_streaming": True,
+    "reasoning_streaming": True, "session_cwd": True,
     "admin_config_rw": False, "jobs_admin": False, "memory_write_api": False,
     "skills_api": True, "audio_api": False, "realtime_voice": False,
     "session_continuity_header": "X-Hermes-Session-Id",
@@ -117,6 +117,8 @@ from gateway.platforms import api_server_drain as _api_drain
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
+from gateway.platforms import api_server_sessions as _api_sessions
+from gateway.platforms.api_server_sessions import session_row as _session_row
 from gateway.platforms.base import (
     MEDIA_TAG_CLEANUP_RE, BasePlatformAdapter, SendResult, _terminal_sentinel_start, is_network_accessible,
     validate_media_delivery_path)
@@ -138,19 +140,6 @@ from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, 
 
 
 logger = logging.getLogger(__name__)
-
-
-def _session_row(session, entry=None) -> dict[str, Any]:
-    """The session row fields the adapter reads, from a session record and, for a listing row, its entry."""
-    row = {key: getattr(session, key) for key in (
-        "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason", "message_count",
-        "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
-        "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd", "api_call_count", "parent_session_id", "pinned",
-        "archived", "hidden", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)}
-    if entry is not None:
-        row.update(last_active=entry.last_active, preview=entry.preview)
-        row.update({"_lineage_root_id": entry.lineage_root_id} if entry.lineage_root_id is not None else {})
-    return row
 
 
 async def _call_verifier(verifier, *args, **kwargs):
@@ -2442,7 +2431,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "message_count", "tool_call_count", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
             "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id", "pinned", "archived", "hidden")
+            "_lineage_root_id", "pinned", "archived", "hidden", "cwd", "project_id")
         payload = {key: session.get(key) for key in safe_keys if key in session}
         # SQLite stores the flags as 0/1.
         payload.update(
@@ -2536,7 +2525,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             entries = await store.aio.sessions.list_sessions(SessionQuery(
                 sources=(source,) if source else None, include_children=include_children,
                 order=SessionOrder.LAST_ACTIVE, include_pinned=True, search_text=title_filter,
-                include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                include_hidden=include_hidden, workspace_key=request.query.get("workspace") or None),
+                SessionWindow(limit=limit, offset=offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]
@@ -2591,6 +2581,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         system_prompt = body.get("system_prompt")
         if system_prompt is not None and not isinstance(system_prompt, str):
             return _error_response("system_prompt must be a string", 400, code="invalid_system_prompt")
+        if (bad_cwd := await asyncio.to_thread(_api_sessions.invalid_cwd, body)) is not None:
+            return _error_response(bad_cwd, 400, code="invalid_cwd")
         source = self._normalize_session_source(body.get("source") or "api_server")
         runtime_request = self._session_runtime_request_from_body(body)
         lock_error = self._runtime_lock_error(runtime_request)
@@ -2612,6 +2604,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             session = _session_row(await store.aio.sessions.create_exclusive(
                 session_id, source=source, model=model_name, model_config=model_config, system_prompt=system_prompt,
                 title=None if (title := body.get("title")) is None else str(title)))
+            session = await _api_sessions.store_cwd(store, session_id, body) or session
         except SessionExists as exc:  # a live row, or a deleted id's fence: refused now, not on every turn
             return _error_response(f"{exc}: {session_id}", 409, code=exc.code)
         except RetiredSessionError:
@@ -2640,13 +2633,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if err:
             return err
         # pinned/archived/unread are durable desktop-sidebar flags.
-        unknown = sorted(set(body) - {"title", "end_reason", "pinned", "archived", "hidden", "unread"})
+        unknown = sorted(set(body) - {"title", "end_reason", "pinned", "archived", "hidden", "unread", "cwd"})
         if unknown:
             return _error_response(
                 f"Unsupported session fields: {', '.join(unknown)}", 400, code="unsupported_session_field")
         for flag in ("pinned", "archived", "hidden", "unread"):
             if flag in body and not isinstance(body[flag], bool):
                 return _error_response(f"'{flag}' must be a boolean", 400, code="invalid_session_field")
+        if (bad_cwd := await asyncio.to_thread(_api_sessions.invalid_cwd, body)) is not None:
+            return _error_response(bad_cwd, 400, code="invalid_cwd")
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return self._session_db_unavailable()
@@ -2668,6 +2663,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 await setter(session_id, body[flag])
         if "unread" in body:
             await sessions.set_read(session_id, read=not body["unread"])
+        await _api_sessions.store_cwd(store, session_id, body)
         if body.get("end_reason"):
             await sessions.end(session_id, str(body["end_reason"]))
         session = _session_row(updated) if (updated := await sessions.get(session_id)) is not None else session
@@ -3505,7 +3501,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _bind_api_server_session(
         *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
-        session_history_delivery: str = "") -> list:
+        session_history_delivery: str = "", cwd: str = "") -> list:
         """Bind an API turn with push disabled and history delivery default-denied.
 
         Only routes whose continuation reads SessionDB may pass "1". An omitted
@@ -3513,10 +3509,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
         ``profile`` is the ``/p/<profile>/`` prefix serving the request (``""`` = default). It must
         reach ``HERMES_SESSION_PROFILE``: the persistent-Docker container key is derived from it, so an
-        unbound profile collapses every profile's turns onto the default sandbox (#96370)."""
+        unbound profile collapses every profile's turns onto the default sandbox (#96370).
+        ``cwd`` is the session's working directory (``api_server_sessions``); the turn's tools start there."""
         from gateway.session_context import set_session_vars
+        from tools.terminal_tool import record_session_cwd
+        record_session_cwd(session_key, cwd)  # an empty cwd records nothing
         return set_session_vars(
-            platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
+            platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id, cwd=cwd,
             profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery)
 
     def _turn_runtime_metadata(
@@ -3644,7 +3643,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 tokens = self._bind_api_server_session(
                     chat_id=session_id or "", session_key=gateway_session_key or session_id or "",
                     session_id=session_id or "", profile=request_profile or "",
-                    session_history_delivery=session_history_delivery)
+                    session_history_delivery=session_history_delivery,
+                    cwd=_api_sessions.stored_cwd(self._store_beside(self._ensure_store()), session_id))
                 agent = None
                 from agent.notification_presentation import notification_turn
                 from gateway.warning_notifications import diagnostic_turn_muted

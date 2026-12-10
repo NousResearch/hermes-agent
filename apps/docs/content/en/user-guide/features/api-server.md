@@ -718,10 +718,10 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`) |
-| `POST` | `/api/sessions` | Create an empty session |
+| `GET` | `/api/sessions` | List sessions (paginated — `limit`, `offset`, `source`, `include_children`; `workspace=<abs path>` lists one folder's sessions) |
+| `POST` | `/api/sessions` | Create an empty session (optional `cwd`, see [Session working directory](#session-working-directory)) |
 | `GET` | `/api/sessions/{id}` | Read session metadata |
-| `PATCH` | `/api/sessions/{id}` | Update title or `end_reason` |
+| `PATCH` | `/api/sessions/{id}` | Update `title`, `end_reason`, `pinned`, `archived`, `hidden`, `unread` or `cwd` |
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
@@ -740,6 +740,23 @@ curl -X POST http://localhost:8642/api/sessions/$ID/fork \
 curl -N -X POST http://localhost:8642/api/sessions/$ID/chat/stream \
   -H "Authorization: Bearer $API_SERVER_KEY" \
   -d '{"input": "what files changed in the last hour?"}'
+```
+
+### Session working directory
+
+A session can be anchored to a project folder on the API-server host. `POST /api/sessions` and `PATCH /api/sessions/{id}` accept an optional `cwd`: an absolute path to an existing directory (anything else is a `400` with code `invalid_cwd`). It is stored on the session and returned as `cwd` in every session object, and `/v1/capabilities` advertises it as `features.session_cwd`.
+
+Every turn of that session, whichever door runs it (`/v1/runs`, `/api/sessions/{id}/chat`, a Chat Completions or Responses request carrying the session id), then runs in that folder:
+
+- the agent's working directory is the folder, and its [context files](./context-files.md) (`AGENTS.md`, `.hermes.md`, ...) load from it;
+- the terminal and file tools start there on the local backend; a `cd` holds for the rest of the turn, and the next turn starts in the folder again.
+
+Moving `cwd` with `PATCH` takes effect on the next turn: the session's agent and system prompt are rebuilt once for the new folder. Sessions without a `cwd` keep the shared `terminal.cwd`. If the folder is deleted later, turns fall back to `terminal.cwd` and a warning is logged. `GET /api/sessions?workspace=<folder>` lists the sessions whose `cwd` is that folder or below it (or whose git repository root is that folder).
+
+```bash
+curl -X POST http://localhost:8642/api/sessions \
+  -H "Authorization: Bearer $API_SERVER_KEY" \
+  -d '{"title": "website redesign", "cwd": "/home/me/projects/website"}'
 ```
 
 ## Skills and toolsets discovery

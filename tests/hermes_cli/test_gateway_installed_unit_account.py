@@ -263,3 +263,19 @@ def test_the_allowlist_is_what_the_generator_writes():
     keys = generated_service_keys()
     assert {"User", "Group", "WatchdogSec", "NotifyAccess", "ExecStop", "RestartSteps", "RestartMaxDelaySec"} <= keys
     assert not keys & {"DynamicUser", "PrivateUsers", "ProtectSystem", "Description", "WantedBy"}
+
+
+def test_a_default_named_unit_that_is_not_the_selected_one_gets_no_repair_command(tmp_path, monkeypatch, capsys):
+    """The exact unit path is checked before either repair form: a ``hermes-gateway.service`` elsewhere
+    than the one this process selects would be another unit after ``sudo``, so no command is printed."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "custom home"))
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path / "selected")
+    other = tmp_path / "elsewhere" / "hermes-gateway.service"
+    other.parent.mkdir()
+    other.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
+    assert gw.get_systemd_unit_path(system=True) != other
+
+    assert gso.refuse_unknown_unit_account(other)
+
+    out = capsys.readouterr().out
+    assert "sudo" not in out and "Select this unit's original home" in out

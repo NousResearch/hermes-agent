@@ -91,13 +91,14 @@ WantedBy={"multi-user.target" if u.identity else "default.target"}
 
 
 def repair_command_prefix(unit_path: Path) -> str | None:
-    """Keep a non-default unit selected when sudo clears the environment."""
+    """Keep a non-default unit selected when sudo clears the environment. None unless *unit_path* is
+    exactly the unit this process selects (checked first: a default name elsewhere is another unit)."""
     from hermes_cli import gateway as gw
 
-    if unit_path.name == "hermes-gateway.service":
-        return "sudo"
     if unit_path != gw.get_systemd_unit_path(system=True):
         return None
+    if unit_path.name == "hermes-gateway.service":
+        return "sudo"
     return shlex.join(("sudo", "env", f"HERMES_HOME={gw.get_hermes_home().resolve()}"))
 
 

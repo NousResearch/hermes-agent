@@ -4,6 +4,7 @@ Real ``hermes backup`` of a source home, real ``hermes import --keep-host`` into
 that looks like a Hermes Cloud agent (Nous sign-in, platform config, NOUS_* keys), then the undo.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -424,6 +425,50 @@ def test_undo_after_an_import_run_twice_brings_back_the_files_only_the_second_ru
     assert len(list((dst / "backups").glob("pre-transfer-*.zip"))) == 1
 
     assert _run(monkeypatch, dst, _undo_point(dst), keep_host=True) is None
+    assert marker.read_text() == "original\n"
+
+
+@pytest.mark.parametrize("refusal", [errno.EXDEV, errno.EBUSY], ids=["cross-device", "busy"])
+def test_a_second_run_that_cannot_rename_its_extended_undo_point_leaves_it_and_restores_nothing(
+        homes, monkeypatch, capsys, install_memory_provider, refusal):
+    """The second run adds the files it will replace to the first run's undo point by renaming a full
+    copy over it. When that rename fails, the undo point keeps its bytes (no copy is written over it,
+    even one that runs out of space), no staged copy is left, and the run refuses before replacing
+    anything."""
+    import shutil
+    src, dst, tmp = homes
+    install_memory_provider(src, "provider-state")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+    _write(tmp, "provider-state/marker.txt", "original\n")
+    marker = tmp / "provider-state/marker.txt"
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    undo = _undo_point(dst)
+    before = undo.read_bytes()
+    real_replace, real_copy = os.replace, shutil.copyfile
+
+    def replace(src_path, dst_path, *args, **kwargs):
+        if Path(dst_path) == undo:
+            raise OSError(refusal, "rename refused")
+        return real_replace(src_path, dst_path, *args, **kwargs)
+
+    def copy_out_of_space(src_path, dst_path, *args, **kwargs):
+        if Path(dst_path) == undo:
+            Path(dst_path).write_bytes(Path(src_path).read_bytes()[:12])
+            raise OSError(errno.ENOSPC, "no space left")
+        return real_copy(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(shutil, "copyfile", copy_out_of_space)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as refused:
+        _run(monkeypatch, dst, archive, keep_host=True)
+
+    assert refused.value.code == 1
+    assert "could not back up this agent first (the undo point)" in capsys.readouterr().out
+    assert undo.read_bytes() == before
+    assert list(undo.parent.glob("*.partial")) == []
     assert marker.read_text() == "original\n"
 
 

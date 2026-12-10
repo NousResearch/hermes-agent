@@ -56,6 +56,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import secrets
 import shutil
 import zipfile
@@ -344,7 +345,8 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optio
 def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
     """``undo``, an unfinished import's undo point, holding as well the existing files at
     ``external_targets`` it lacks: running that import again can replace files its first run left
-    out. The archive is extended in a copy beside it and swapped in whole; None when one is a link."""
+    out. The archive is extended in a copy beside it, flushed, and renamed over it: never written in
+    place, so a failure (``OSError``) leaves the undo point as it was. None when one is a link."""
     with zipfile.ZipFile(undo) as zf:
         held = set(zf.namelist())
     missing = {name: target for name, target in external_targets.items()
@@ -353,7 +355,7 @@ def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -
         logger.warning("Undo point cannot include linked external state: %s", undo)
         return None
     if missing:
-        from utils import atomic_replace, mkstemp_beside
+        from utils import fsync_directory, mkstemp_beside
         fd, staged = mkstemp_beside(undo, suffix=".partial")
         try:
             with open(fd, "wb") as out, undo.open("rb") as src:
@@ -361,7 +363,10 @@ def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -
             with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
                 for name, target in missing.items():
                     zf.write(target, name)
-            atomic_replace(staged, undo)
+            with open(staged, "rb+") as flushed:
+                os.fsync(flushed.fileno())
+            os.replace(staged, undo)  # the copy fallbacks of atomic_replace() write over the undo point
+            fsync_directory(undo.parent)
         finally:
             Path(staged).unlink(missing_ok=True)  # gone once swapped in
     return undo

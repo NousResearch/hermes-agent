@@ -24,7 +24,7 @@ from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
 )
-from browser.supervisor_frames import FrameInfo, FrameTrackingMixin
+from browser.supervisor_frames import FrameContext, FrameInfo, FrameTrackingMixin
 
 # ``websockets`` costs ~22 ms at import and is only needed once a supervisor connects.
 if TYPE_CHECKING:
@@ -130,6 +130,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
+        self._iframe_sessions: dict[str, str] = {}  # child session -> parent session, supervisor loop only
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -221,7 +222,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
 
     def evaluate_runtime(self, expression: str, *, return_by_value: bool = True,
                          await_promise: bool = True, timeout: float = 10.0,
-                         session_id: Optional[str] = None) -> dict[str, Any]:
+                         session_id: Optional[str] = None, frame: FrameContext | None = None,
+                         secret: bool = False) -> dict[str, Any]:
         """Evaluate ``expression`` in the page's Runtime context over the live WS.
         Returns ``{"ok": True, "result", "result_type", "document"}`` or ``{"ok": False, "error"}``;
         ``document`` names the top-level document the script was sent to (see ``insert_text``).
@@ -248,7 +250,12 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             # The document count is read on the loop BEFORE the script is sent: a navigation whose
             # event lands later (before or after the script ran) moves the count past it.
             document = self._document_of(session_id)
-            return await self._cdp("Runtime.evaluate", params, session_id=session_id, timeout=timeout), document
+            if session_id != self.current_page_session():
+                return {}, document
+            target_session = frame.session_id if frame else session_id
+            if frame:
+                params["contextId"] = frame.context_id
+            return await self._cdp("Runtime.evaluate", params, session_id=target_session, timeout=timeout), document
 
         def _run_eval(by_value: bool) -> tuple[dict[str, Any], int]:
             # userGesture: clipboard / fullscreen APIs need user activation.
@@ -259,6 +266,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         try:
             response, document = _run_eval(return_by_value)
         except Exception as exc:
+            if secret:
+                return _fail("The browser could not run the vault script.")
             # Deep-serializing live DOM nodes / NodeLists / Window can blow past
             # CDP's recursion guard (``Object reference chain is too long``).
             # Retry once with returnByValue=False so Chrome returns the description.
@@ -269,10 +278,14 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             except Exception as exc2:
                 return _err(exc2)
 
+        if not response:
+            return _fail(_SESSION_CHANGED, code="session_changed")
         # Response: {"result": {"result": {"type", "value", ...}, "exceptionDetails"?}}
         result_payload = response.get("result", {}) if isinstance(response, dict) else {}
         exception_details = result_payload.get("exceptionDetails")
         if exception_details:
+            if secret:
+                return _fail("The browser could not run the vault script.")
             exc_text = exception_details.get("text") or "JavaScript exception"
             description = (exception_details.get("exception") or {}).get("description")
             return _fail(f"{exc_text}: {description}" if description else exc_text)
@@ -287,6 +300,16 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             # Non-serializable (functions, DOM nodes…) — give the model the browser's description.
             value = result_obj.get("description") or result_obj.get("unserializableValue")
         return {"ok": True, "result": value, "result_type": result_type, "document": document}
+
+    def page_frame_contexts(self, session_id: str, *, timeout: float = 3.0) -> list[FrameContext]:
+        """Return frame worlds for this tab, or nothing if the pinned session moved."""
+        loop = self._loop
+        if loop is None or session_id != self.current_page_session():
+            return []
+        try:
+            return _schedule(self._frame_contexts(session_id, timeout=timeout), loop, timeout=2 * timeout + 1)
+        except (RuntimeError, TimeoutError):
+            return []
 
     def _document_of(self, session_id: Optional[str]) -> int:
         with self._state_lock:
@@ -360,7 +383,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             self._driven_target_id = target_id
 
     def focus_page(self, origin: str | tuple[str, ...], *, accept: Optional[str] = None,
-                   timeout: float = 10.0) -> dict[str, Any]:
+                   include_frames: bool = False, timeout: float = 10.0) -> dict[str, Any]:
         """Re-attach the supervisor's page session to an open page target on ``origin``
         (``scheme://host[:port]``, or a tuple of them for an item saved for several sites). The
         initial attach picks the FIRST page target, but tools that open their own tabs (browser_exec)
@@ -409,7 +432,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 if probe:
                     probed = await self._cdp("Runtime.evaluate", {"expression": probe, "returnByValue": True},
                                              session_id=sid, timeout=timeout)
-                    if not probed.get("result", {}).get("result", {}).get("value"):
+                    matches = probed.get("result", {}).get("result", {}).get("value")
+                    if not matches and include_frames:
+                        matches = await self._probe_child_frames(sid, probe, timeout=timeout)
+                    if not matches:
                         await self._cdp("Target.detachFromTarget", {"sessionId": sid}, timeout=timeout)
                         continue
                 with self._state_lock:
@@ -483,7 +509,10 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         reconnect_failures, last_success_at, backoff = 0, 0.0, 0.5
         import websockets  # deferred: only supervisors that connect pay the import
         from agent.proxy_bypass import loopback_connect_kwargs
-        connect_kwargs = {"max_size": 50 * 1024 * 1024, **loopback_connect_kwargs(self.cdp_url)}
+        # WebSocket DEBUG frame logging includes the raw Runtime.evaluate payload.
+        wire_logger = logging.Logger("hermes.cdp.transport", level=logging.WARNING)
+        connect_kwargs = {"max_size": 50 * 1024 * 1024, "logger": wire_logger,
+                          **loopback_connect_kwargs(self.cdp_url)}
         while not self._stop_requested:
             try:
                 self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs), timeout=10.0)
@@ -506,6 +535,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                 # are deliberately kept — they reconcile as fresh events arrive (worst case a
                 # stale dialog entry is rejected with "no dialog is showing", logged only).
                 self._page_session_id = None
+                self._iframe_sessions.clear()
                 await self._attach_initial_page()
                 self._set_active(True)
                 last_success_at = time.time()

@@ -611,10 +611,11 @@ A persistent **CDP supervisor** — one WebSocket per task subscribed to Page/Ru
 Uses saved logins, passwords, cards, addresses and one-time codes on the
 current page without the secrets ever entering the conversation. The agent
 calls `browser_vault(action="list")` to see saved items as handles, then `fill`,
-`save_login`, `enter_code` or `unlock` (1Password / Bitwarden). Fills are
-refused unless the page origin matches the saved item. See the
-[credential vault](credential-vault.md) page for setup, password-manager
-backends, and headless use.
+`save_login`, `enter_code` or `unlock` (1Password / Bitwarden). A bound item
+requires an exact page origin match. Card fills always require confirmation,
+including cards without a saved origin. The managed CDP browser can fill
+approved payment iframes. See [credential vault](credential-vault.md) for
+setup, password-manager backends, and headless use.
 
 ## Turning browsing off
 

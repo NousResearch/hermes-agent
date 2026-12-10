@@ -1,18 +1,16 @@
 """``hermes vault`` — manage the local encrypted autofill vault.
 
 Subcommands:
-- ``hermes vault add``   interactive wizard; the password is read via
-  getpass (never echoed, never accepted as argv). The login identifier is
-  visible metadata and prompted normally.
+- ``hermes vault add``   interactive wizard with masked password and payment
+  prompts. A card can omit its site origin and require approval at checkout.
+  The login identifier is visible metadata and prompted normally.
 - ``hermes vault list``  metadata — labels, kinds, identifiers, origins,
-  handles. Passwords are never shown.
+  handles. Secret values are omitted.
 - ``hermes vault rm``    remove an item by handle/id.
 - ``hermes vault key``   where the vault key lives; ``key migrate --to keychain|file`` moves it.
 
-The vault backs the password-blind browser autofill tools
-(``browser_vault`` list / fill): the agent sees handles
-and login identifiers, types the identifier itself, and fills the password
-server-side without ever seeing it.
+The vault backs the browser autofill tool, ``browser_vault``. The tool lists
+handles and metadata and fills credentials server-side.
 """
 
 from __future__ import annotations
@@ -26,6 +24,15 @@ def _console():
     return Console()
 
 
+def _checkout_origin(kind: str) -> str | None:
+    if kind == "payment":
+        return input("Site origin (Enter to approve at each checkout): ").strip() or None
+    origin = ""
+    while not origin:
+        origin = input("Site origin the item may be filled on (e.g. https://shop.example.com): ").strip()
+    return origin
+
+
 def _cmd_add(args) -> None:
     from agent.vault_store import (
         LOGIN_IDENTIFIER_TYPES,
@@ -36,9 +43,7 @@ def _cmd_add(args) -> None:
 
     c = _console()
     c.print(
-        "[bold]Add a vault item[/] (the password is encrypted at rest and the "
-        "agent never sees it; the identifier is visible metadata the agent "
-        "can type itself)"
+        "[bold]Add a vault item[/] (secret values are encrypted at rest, and the identifier is visible metadata)"
     )
 
     kind = (args.kind or "").strip().lower()
@@ -88,10 +93,9 @@ def _cmd_add(args) -> None:
             from agent.vault_store import ADDRESS_FIELDS, PAYMENT_FIELDS, REQUIRED_FIELDS
 
             fields = PAYMENT_FIELDS if kind == "payment" else ADDRESS_FIELDS
-            origin = ""
-            while not origin:
-                origin = input("Site origin the item may be filled on (e.g. https://shop.example.com): ").strip()
-            c.print(f"[dim]{kind} fields are filled only on that origin; card values are read hidden.[/]")
+            origin = _checkout_origin(kind)
+            if kind == "payment":
+                c.print("[dim]Card details are entered in masked prompts. Every fill requires approval.[/]")
             secret = {}
             for field in fields:
                 required = field in REQUIRED_FIELDS[kind]
@@ -134,9 +138,9 @@ def _cmd_list(args) -> None:
         for source, meta in rows:
             table.add_row(meta.id, source, meta.kind, meta.label, meta.identifier or "-", meta.origin or "-")
         c.print(table)
-        c.print("[dim]Passwords are never shown; the agent fills them server-side from the handle.[/]")
+        c.print("[dim]The vault fills secret values server-side using the handle.[/]")
     for name in locked:
-        c.print(f"[yellow]{name}[/] is enabled but locked — the agent will ask you to unlock it when it needs a login.")
+        c.print(f"[yellow]{name}[/] is enabled but locked — the agent will ask you to unlock it when it needs a saved item.")
 
 
 def _cmd_sources(args) -> None:

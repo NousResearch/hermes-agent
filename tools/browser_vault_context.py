@@ -41,8 +41,12 @@ def snapshot_refusal(backend, handle, meta, page_origin):
     if type(backend).fill_context is LoginBackend.fill_context:
         return None
     fresh = backend.get_meta(handle)
-    if fresh is not None and fresh.kind == meta.kind and page_origin in saved_origins(fresh):
-        return None
+    if fresh is not None and fresh.kind == meta.kind:
+        origins = saved_origins(fresh)
+        if page_origin in origins and saved_origins(meta) and (meta.kind != "payment" or fresh.label == meta.label):
+            return None
+        if meta.kind == "payment" and not saved_origins(meta) and not origins and fresh.label == meta.label:
+            return None
     return {"success": False, "error_type": "origin_mismatch",
             "error": (f"Refused: the saved item changed before the fill and no longer binds {page_origin}. "
                       "Nothing was resolved or written.")}

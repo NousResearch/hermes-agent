@@ -8,12 +8,7 @@ import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/
 import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
@@ -135,8 +130,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
   const tokenUsage = usage[owner.profile]?.tokens
 
-  const open = (choice: AgentChoiceSheet) =>
-    navigate(agentPageHref(owner, { kind: 'overview', choice }))
+  const open = (choice: AgentChoiceSheet) => navigate(agentPageHref(owner, { kind: 'overview', choice }))
 
   const setupReason = needsSetupReason(tools.data, copy)
 
@@ -200,10 +194,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
   // Offline, a row is its label alone and opens nothing; a row whose own read failed reads
   // Couldn't load with its Retry while the rest of the page keeps working.
-  const row = (
-    title: string,
-    options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }
-  ) =>
+  const row = (title: string, options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }) =>
     machineOffline ? (
       <OverviewRow description={options.description} offline title={title} />
     ) : (
@@ -368,8 +359,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             description: copy.pluginsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'plugins' })),
             onRetry: plugins.failed ? plugins.retry : undefined,
-            value:
-              plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.pluginsNone
+            value: plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.pluginsNone
           })}
           {row(copy.websiteLogins, {
             description: copy.websiteLoginsDescription,
@@ -490,28 +480,20 @@ export function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owne
     )
   }
 
-  const row = (
-    <OverviewRow
-      onClick={() => void open().then(opened)}
-      title={b.screen.portalTitle}
-      value={says}
-    />
-  )
+  const row = <OverviewRow onClick={() => void open().then(opened)} title={b.screen.portalTitle} value={says} />
 
   // A screen that is installed and off starts from here; one that is not installed is the pane's
   // business, behind the row.
-  return tone === 'off' ? (
-    section(
-      <div className="agent-overview-screen-stopped">
-        {row}
-        <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
-          {b.screen.heroStart}
-        </Button>
-      </div>
-    )
-  ) : (
-    section(row)
-  )
+  return tone === 'off'
+    ? section(
+        <div className="agent-overview-screen-stopped">
+          {row}
+          <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
+            {b.screen.heroStart}
+          </Button>
+        </div>
+      )
+    : section(row)
 }
 
 function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
@@ -712,9 +694,8 @@ function useAgentMachineLabel(owner: AgentRouteOwner) {
     gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
 
   return (
-    agents.find(
-      agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId
-    )?.gateway ?? gateway
+    agents.find(agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId)
+      ?.gateway ?? gateway
   )
 }
 
@@ -743,9 +724,7 @@ function useAgentMachineOffline(owner: AgentRouteOwner): 'other' | 'selected' | 
 
   const source = roster?.sources.find(candidate => machineOrderKey(candidate.connectionId) === key)
 
-  return source && !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn
-    ? 'other'
-    : false
+  return source && !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn ? 'other' : false
 }
 
 /** Profiles available to switch between on the viewed agent's own machine: this window's live

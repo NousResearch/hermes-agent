@@ -91,15 +91,16 @@ def _bearer_and_base() -> tuple[str, str]:
     dial_url = relay_url()
     if not dial_url:
         raise RelayLinkError("relay_not_configured", "Team Gateway is not configured on this instance.")
+    # Before the secret: self-provisioning is refused for this URL, so "not provisioned" would never clear.
+    try:
+        base = _connector_url(dial_url, "")
+    except ValueError as exc:
+        raise RelayLinkError("relay_url_not_encrypted", f"Team Gateway's address {exc}.") from exc
     gateway_id, secret = relay_connection_auth()
     if not (gateway_id and secret):
         raise RelayLinkError(
             "relay_not_provisioned",
             "The gateway has not connected to Team Gateway yet. Wait a minute and try again.")
-    try:
-        base = _connector_url(dial_url, "")
-    except ValueError as exc:
-        raise RelayLinkError("relay_url_not_encrypted", f"Team Gateway's address {exc}.") from exc
     return make_upgrade_token(gateway_id, secret), base
 
 

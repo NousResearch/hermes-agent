@@ -174,14 +174,19 @@ def test_policy_is_not_posted_in_plaintext_to_a_remote_host(monkeypatch):
     assert posted == []
 
 
-def test_link_request_refuses_a_plaintext_remote_relay(monkeypatch, sent):
+@pytest.mark.parametrize("action", ["request", "status"])
+@pytest.mark.parametrize("pinned_secret", [True, False], ids=["pinned-secret", "no-secret"])
+def test_link_request_refuses_a_plaintext_remote_relay(monkeypatch, sent, pinned_secret, action):
+    # Without a pinned secret the gateway can never provision one for this URL, so the
+    # answer must name the URL, not "not connected yet, wait a minute".
     monkeypatch.setenv("GATEWAY_RELAY_URL", "ws://relay.example/relay")
-    monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-sentinel")
-    monkeypatch.setenv("GATEWAY_RELAY_SECRET", "sentinel-secret")
+    if pinned_secret:
+        monkeypatch.setenv("GATEWAY_RELAY_ID", "gw-sentinel")
+        monkeypatch.setenv("GATEWAY_RELAY_SECRET", "sentinel-secret")
     monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "telegram")
     monkeypatch.setenv("GATEWAY_RELAY_BOT_IDS", json.dumps({"telegram": {"botId": "42", "username": "@SentinelBot"}}))
 
-    result = link.relay_link_verb({"action": "request", "platform": "telegram"})
+    result = link.relay_link_verb({"action": action, "platform": "telegram"})
 
     assert result["ok"] is False and result["error"] == "relay_url_not_encrypted"
     assert "wss://" in result["message"]

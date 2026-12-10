@@ -352,6 +352,30 @@ describe('list session-scroll restore', () => {
     expect(switchedViewport.scrollTop).toBe(SCROLL_H - CLIENT_H)
   })
 
+  it('clears the switch mask promptly when the incoming chat is already streaming', async () => {
+    // A running bottom target never reports a stable height: streamed tokens
+    // grow scrollHeight every frame, so the restore's 16-frame cap used to hold
+    // the paint mask for ~270–500 ms over a visibly streaming chat (HADESK-620).
+    const surface = (key: string) => (
+      <div data-chat-surface="">
+        <ScrollHarness isRunning messages={sessionMessages(key, 3)} sessionKey={key} />
+      </div>
+    )
+
+    const { container, rerender } = render(surface('a'))
+    const root = container.querySelector<HTMLElement>('[data-chat-surface]')!
+
+    await settleScroll(10)
+    rerender(surface('b'))
+
+    for (let frame = 0; frame < 2; frame += 1) {
+      scrollHeightValue += 120
+      await settleScroll(1)
+    }
+
+    expect(root.getAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBeNull()
+  })
+
   it('keeps a bottom-pinned reader pinned while a running turn grows the content (#118482)', async () => {
     // use-stick-to-bottom follows a content resize on the next animation frame,
     // so streamed growth paints at the stale scrollTop and the viewport drifts

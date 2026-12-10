@@ -799,6 +799,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 profile={modelOptionsProfile || activeGatewayProfile}
                 queueSessionKey={queueSessionKey}
                 sessionId={activeSessionId}
+                sessionLoading={loadingSession}
                 state={chatBarState}
               />
             </Suspense>

@@ -37,6 +37,23 @@ describe('holdSessionSwitching', () => {
     expect(surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe(false)
   })
 
+  it('does not let an earlier holder’s safety timer clear a later phase still holding', () => {
+    const { surface, child } = surfaceWithChild()
+
+    holdSessionSwitching(child)
+    vi.advanceTimersByTime(300)
+    holdSessionSwitching(child)
+
+    // The first holder's timer fires at 500 ms, while the second (acquired at
+    // 300 ms) is still within its own window.
+    vi.advanceTimersByTime(200)
+    expect(surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe(true)
+
+    // Only the later holder's own timer ends the mask.
+    vi.advanceTimersByTime(300)
+    expect(surface.hasAttribute(SESSION_SWITCHING_ATTRIBUTE)).toBe(false)
+  })
+
   it('keeps the marker until the last hold releases, then clears it immediately', () => {
     const { surface, child } = surfaceWithChild()
 

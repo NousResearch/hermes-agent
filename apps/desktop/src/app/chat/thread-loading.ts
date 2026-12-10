@@ -30,21 +30,6 @@ export function threadLoadingState(
   return undefined
 }
 
-/** Whether the chat bar stays mounted for this render.
- *
- *  A loader is not a reason to unmount the composer. It used to hide during
- *  every cold load, so switching A→B dropped the input (draft, attachments,
- *  caret, focus), the docked bar vanished, and it popped back in once B
- *  resumed — the chat-switch flicker in HADESK-620. The transient-list-refresh
- *  case (#117375) is the same bug at a smaller scale: once the surface had
- *  rendered its composer, a loader frame must not unmount it.
- *
- *  The composer stays docked through chat switches and only the states with no
- *  live runtime to send to (exhausted resume, spectator watch window) hide it. */
-export function composerStaysMounted({ hideComposer }: { hideComposer: boolean }): boolean {
-  return !hideComposer
-}
-
 export function routedSessionIsLoading({
   activeSessionId,
   knownHistory,

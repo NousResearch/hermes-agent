@@ -100,6 +100,9 @@ interface UseComposerQueueArgs {
   /** Ask the owner to replace a server-queued admission with edited text (default: through the
    *  active gateway, routed to the session's owner). */
   replaceServerQueued?: (admissionId: string, text: string, submissionId: string) => Promise<unknown>
+  /** The routed session is still loading: its runtime may still be the previous chat's, so the
+   *  queue waits for the switch to settle before auto-draining (HADESK-620). */
+  sessionLoading?: boolean
   sessionId: string | null | undefined
 }
 
@@ -134,6 +137,7 @@ export function useComposerQueue({
   queueEditRef,
   queueSessionKey,
   sessionId,
+  sessionLoading = false,
   replaceServerQueued = (admissionId, text, submissionId) => {
     const gateway = activeGateway()
 
@@ -813,7 +817,10 @@ export function useComposerQueue({
   useEffect(() => {
     // Match the background drainer: preserve the retry budget while session
     // discovery runs at boot, on a gateway/profile switch, or over an empty list.
-    if (sessionsLoading) {
+    // A chat switch is the same window for a different reason: busy/idle still
+    // describe the OUTGOING chat until the new runtime resumes, so draining here
+    // would send the new chat's queued turn into the old one (HADESK-620).
+    if (sessionsLoading || sessionLoading) {
       return
     }
 
@@ -822,7 +829,7 @@ export function useComposerQueue({
     if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, queueLength: queuedPrompts.length })) {
       return autoDrainNext()
     }
-  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
+  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionLoading, sessionsLoading])
 
   // Queue-edit cleanup: on session swap the scope effect already stashed the
   // edit snapshot; only restore into the composer when still on the same scope.

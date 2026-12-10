@@ -2,12 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 
-import {
-  composerStaysMounted,
-  lastVisibleMessageIsUser,
-  routedSessionIsLoading,
-  threadLoadingState
-} from './thread-loading'
+import { lastVisibleMessageIsUser, routedSessionIsLoading, threadLoadingState } from './thread-loading'
 
 function message(id: string, role: ChatMessage['role'], hidden = false): ChatMessage {
   return {
@@ -65,17 +60,5 @@ describe('routedSessionIsLoading', () => {
         messagesEmpty: true
       })
     ).toBe(false)
-  })
-})
-
-describe('composerStaysMounted', () => {
-  it('keeps the composer mounted while a chat switch loads the next transcript', () => {
-    // The switch names a different route whose transcript is still loading;
-    // hiding the docked composer here is what caused the pop-out/pop-in.
-    expect(composerStaysMounted({ hideComposer: false })).toBe(true)
-  })
-
-  it('hides the composer only when the surface has no live runtime to send to', () => {
-    expect(composerStaysMounted({ hideComposer: true })).toBe(false)
   })
 })

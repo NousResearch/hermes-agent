@@ -27,6 +27,7 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
+import { newSessionDraftAnnouncedFor } from '@/store/composer'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
@@ -384,6 +385,7 @@ export function ChatBar({
   profile,
   queueSessionKey,
   sessionId,
+  sessionLoading = false,
   state,
   onCancel,
   onChangeCwd,
@@ -512,6 +514,10 @@ export function ChatBar({
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
+  // Runtime-bound controls (send, model/effort switch, queue actions) stay off
+  // while the next chat's runtime is still coming up: the props beside them are
+  // still the previous chat's. The input itself stays editable.
+  const composerControlsDisabled = controlsDisabled(disabled, backendTransition, sessionLoading)
 
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
@@ -592,7 +598,8 @@ export function ChatBar({
     onSubmit,
     queueEditRef,
     queueSessionKey,
-    sessionId
+    sessionId,
+    sessionLoading
   })
 
   const statusStackVisible = queuedPrompts.length > 0 || statusPresent
@@ -680,6 +687,7 @@ export function ChatBar({
     queueEdit,
     queuedPrompts,
     sessionId,
+    sessionLoading,
     setComposerText,
     stashAt,
     rememberDraftRetry,
@@ -706,6 +714,18 @@ export function ChatBar({
     triggerKeyConsumedRef,
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
+
+  // A completion popover or the "Add URL" dialog belongs to the session it was
+  // opened on. ChatBar survives a chat switch (HADESK-620), so close them when
+  // the composer's scope moves to another session.
+  const closeTriggerRef = useRef(closeTrigger)
+  closeTriggerRef.current = closeTrigger
+
+  useEffect(() => {
+    closeTriggerRef.current()
+    setUrlOpen(false)
+    setUrlValue('')
+  }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
   // Pull the live contentEditable text into draftRef + the AUI composer state
   // (which drives `hasComposerPayload` → the send button). Shared by the input
@@ -1351,6 +1371,11 @@ export function ChatBar({
       }
     },
     sessionId,
+    sessionKey: activeQueueSessionKey,
+    // Snapshot during render: the draft engine's layout effect consumes the
+    // announcement before the voice engine's effect runs, and only that
+    // handoff (not a real chat switch) may keep voice running (HADESK-620).
+    sessionHandoff: newSessionDraftAnnouncedFor(activeQueueSessionKey),
     target: scope.target
   })
 
@@ -1399,7 +1424,7 @@ export function ChatBar({
         onToggleMute: conversation.toggleMute,
         status: conversation.status
       }}
-      disabled={controlsDisabled(disabled, backendTransition)}
+      disabled={composerControlsDisabled}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}
@@ -1701,7 +1726,7 @@ export function ChatBar({
                       conversation={conversation}
                       conversationActive={voiceConversationActive}
                       dictate={dictate}
-                      disabled={controlsDisabled(disabled, backendTransition)}
+                      disabled={composerControlsDisabled}
                       editorRef={editorRef}
                       guidedChat={guidedChat}
                       hasComposerPayload={hasComposerPayload}
@@ -1737,12 +1762,12 @@ export function ChatBar({
                       attachments={attachments}
                       busy={busy}
                       clearDraft={clearDraft}
-                      compactDisabled={controlsDisabled(disabled, backendTransition)}
+                      compactDisabled={composerControlsDisabled}
                       compactSheet={compactSheet}
                       contextMenu={contextMenu}
                       controls={controls}
                       cwd={cwd}
-                      disabled={disabled}
+                      disabled={composerControlsDisabled}
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}

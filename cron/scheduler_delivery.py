@@ -20,6 +20,7 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from cron import inbox as _inbox
+from cron.bot_chat_fallback import with_existing_bot_chats
 
 
 # Log-record parity with the origin module.
@@ -805,10 +806,9 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
     import uuid
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
-    from bots.live_delivery import (
-        deliver_to_live_owner, find_canonical_live_owner, read_delivery_result,
-    )
+    from bots.live_delivery import find_canonical_live_owner, read_delivery_result
     from cron.bot_chat_legacy import deferrable_failure, park
+    from cron.inbox_messages import deliver_routine_result
 
     job_id = job.get("id", "?")
     profile_label = profile or "(own)"
@@ -849,7 +849,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
             try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
-                receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
+                receipt = deliver_routine_result(home, owner, message, job, delivery_id=key,
                     **({"notification_category": "diagnostic"} if for_failure else {}))
             except Exception as exc:
                 if (why := deferrable_failure(exc)) is None:
@@ -1824,7 +1824,7 @@ def _deliver_result(
     job.pop("_bot_chat_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
     skipped: list = []
-    targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
+    targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
         job["_delivery_reached_none"] = (
             outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None

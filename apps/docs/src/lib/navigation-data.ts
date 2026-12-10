@@ -107,6 +107,7 @@ const navigation: NavigationConfig = {
           label: 'Automation',
           items: [
             'user-guide/features/cron',
+            'user-guide/features/watching-accounts',
             'reference/automation-blueprints-catalog',
             'user-guide/features/delegation',
             'user-guide/features/kanban',

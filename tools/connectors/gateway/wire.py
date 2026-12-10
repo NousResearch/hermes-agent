@@ -15,6 +15,9 @@ CONNECTOR_SCHEMAS_PATH = f"{CONNECTORS_PATH}/schemas"
 CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
+CONNECTOR_EVENTS_PATH = f"{CONNECTORS_PATH}/events"
+# The longest the events long-poll holds a request open (CONNECTOR_EVENTS_MAX_WAIT_SECONDS).
+CONNECTOR_EVENTS_MAX_WAIT_SECONDS = 25
 CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
 # The gateway's cap on a staged file's declared size.
 CONNECTOR_FILE_MAX_BYTES = 20 * 1024 * 1024
@@ -334,3 +337,35 @@ class ConnectorConnectionsResponse(_Wire):
     summary: ConnectorConnectionsSummary = Field(
         default_factory=ConnectorConnectionsSummary
     )
+
+
+# ---- watched-account events (hermes-portal #2566, packages/contracts/src/connectors/events.ts) ----
+
+class ConnectorWatchTrigger(_Wire):
+    slug: str
+    type: Literal["webhook", "poll"]
+    fallback_reason: Optional[str] = Field(default=None, alias="fallbackReason")
+    polling_interval_minutes: Optional[float] = Field(default=None, alias="pollingIntervalMinutes")
+
+
+class ConnectorWatchResponse(_Wire):
+    connection_id: str = Field(alias="connectionId")
+    connector: str
+    watched: bool
+    triggers: list[ConnectorWatchTrigger]
+
+
+class ConnectorEvent(_Wire):
+    cursor: str
+    connection_id: str = Field(alias="connectionId")
+    connector: str
+    trigger_slug: str = Field(alias="triggerSlug")
+    occurred_at: Optional[str] = Field(default=None, alias="occurredAt")
+    received_at: str = Field(alias="receivedAt")
+    # The trigger's own payload; None when it was over the gateway's size cap.
+    data: Optional[dict[str, Any]] = None
+
+
+class ConnectorEventsResponse(_Wire):
+    events: list[ConnectorEvent]
+    cursor: str

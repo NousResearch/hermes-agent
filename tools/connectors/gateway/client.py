@@ -12,6 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
+from urllib.parse import quote
 
 import requests
 from pydantic import ValidationError
@@ -205,6 +206,22 @@ class ConnectorClient:
                 return None
             raise
         return self._checked(wire.ConnectorAccount, reply, "connector account").model_dump(by_alias=True)
+
+    def watch_account(self, connection_id: str, *, on: bool) -> dict[str, Any]:
+        """Mirror the user's watch consent (PUT/DELETE accounts/{id}/watch) so the gateway pushes the
+        account's changes. A gateway without event push answers 404; a connector without push
+        triggers 409 ``watch_unsupported``: the caller keeps pulling either way."""
+        path = f"{wire.CONNECTOR_ACCOUNTS_PATH}/{quote(connection_id, safe='')}/watch"
+        reply = self._request("PUT" if on else "DELETE", path, {} if on else None, retries=0)
+        return self._checked(wire.ConnectorWatchResponse, reply, "connector watch").model_dump(by_alias=True)
+
+    def events(self, cursor: str, *, wait: int = 0) -> dict[str, Any]:
+        """The caller's watched-account events after ``cursor``, oldest first. ``wait`` seconds
+        long-poll an empty read; the answer's cursor equals ``cursor`` when nothing arrived."""
+        wait = max(0, min(int(wait), wire.CONNECTOR_EVENTS_MAX_WAIT_SECONDS))
+        path = f"{wire.CONNECTOR_EVENTS_PATH}?cursor={quote(cursor, safe='')}&wait={wait}"
+        reply = self._request("GET", path, None, timeout=DEFAULT_TIMEOUT_SECONDS + wait, retries=0)
+        return self._checked(wire.ConnectorEventsResponse, reply, "connector events").model_dump(by_alias=True)
 
     def stage_file(self, *, toolkit: str, tool: str, filename: str, mimetype: str, size: int) -> dict[str, Any]:
         """A presigned upload for one file input: ``{upload_url, headers, descriptor, expires_at}``.

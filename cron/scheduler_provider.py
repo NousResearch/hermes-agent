@@ -133,6 +133,18 @@ def _profile_cron_scope(home):
         reset_hermes_home_override(home_token)
 
 
+def drain_awareness_posts() -> None:
+    """After each tick, in the gateway: post the awareness messages a worker left waiting for main
+    Hermes's chat (``awareness.posts``). A managed gateway runs every job in a worker process, which
+    cannot reach the chat's owner in this one. A failure leaves the rows for the next tick."""
+    from awareness.pipeline import drain_waiting_posts
+
+    try:
+        drain_waiting_posts()
+    except Exception:  # health: allow BLE001 -- a failed drain must never fail the tick; the rows stay
+        logger.warning("awareness: waiting messages not posted yet", exc_info=True)
+
+
 class CronScheduler(ABC):
     """Decides WHEN a due cron job fires. Only ``name`` + ``start`` are required; keep every other
     hook NON-abstract with a safe default (``test_abc_growth_stays_additive``)."""
@@ -603,6 +615,7 @@ class InProcessCronScheduler(CronScheduler):
                         verbose=False, adapters=adapters, loop=loop, sync=False,
                         can_dispatch=can_dispatch,
                     )
+                    drain_awareness_posts()
                 ok = True
             except BaseException as e:
                 # BaseException, not Exception: a SystemExit must not silently kill the ticker;
@@ -681,6 +694,7 @@ class InProcessCronScheduler(CronScheduler):
                                 verbose=False, adapters=tick_adapters_for(_pname), loop=loop,
                                 sync=False, can_dispatch=can_dispatch,
                             )
+                            drain_awareness_posts()
                     except CronTickYielded as e:
                         # Yield for THIS profile only; one fresh gateway must not stop others.
                         logger.info("Cron tick yielded for profile at %s: %s", home, e)

@@ -1,4 +1,6 @@
-"""``hermes connectors``: list, connect, rename and remove hosted connector accounts."""
+"""``hermes connectors``: list, connect, rename and remove hosted connector accounts; ``call`` runs one
+read-only app tool for a check script and prints its JSON result; ``watch`` turns an account's change
+watcher on or off."""
 
 from __future__ import annotations
 
@@ -64,11 +66,30 @@ def _list(args) -> int:
     if not rows:
         print("No connectors are available.")
         return 0
+    watched = _watched_keys()
     width = max(len(str(r.get("connector", ""))) for r in rows)
     for row in sorted(rows, key=lambda r: str(r.get("connector", ""))):
+        app = str(row.get("connector", ""))
         state = "connected" if row.get("connected") else "not connected"
-        print(f"{str(row.get('connector', '')).ljust(width)}  {state}")
+        watching = _watched_labels(app)
+        print(f"{app.ljust(width)}  {state.ljust(13)}  {'watching ' + ', '.join(watching) if watching else ''}".rstrip())
+    for key in sorted(k for k in watched if k.startswith("mcp:")):
+        print(f"{key.ljust(width)}  {'mcp server'.ljust(13)}  watching")
     return 0
+
+
+def _watched_keys() -> list[str]:
+    """Keys of the watched accounts: ``gmail@conn_1`` (by connection id), ``gmail/work`` or ``gmail``
+    (saved by name), ``mcp:mail``."""
+    from awareness.consent import watched_accounts
+
+    return [account.key for account in watched_accounts()]
+
+
+def _watched_labels(app: str) -> list[str]:
+    from awareness.consent import watched_accounts
+
+    return sorted({a.label for a in watched_accounts() if a.app == app})
 
 
 def _accounts(args) -> int:
@@ -82,16 +103,129 @@ def _accounts(args) -> int:
     if not shown and not retired:
         print(f"You have no {app} account." if app else "You have no connected accounts.")
         return 0
-    table = [(str(r.get("connector", "")), _display_name(r), str(r.get("status", "")) + (" (retired)" if r.get("disabled") else ""))
+    watched = set(_watched_keys())
+    table = [(str(r.get("connector", "")), _display_name(r), str(r.get("status", "")) + (" (retired)" if r.get("disabled") else ""),
+              "watching" if _is_watched(r, watched) else "")
              for r in sorted(shown, key=lambda r: (str(r.get("connector", "")), _account_name(r)))]
     if table:
         app_width = max(len(row[0]) for row in table)
         name_width = max(len(row[1]) for row in table)
-        for connector, name, status in table:
-            print(f"{connector.ljust(app_width)}  {name.ljust(name_width)}  {status}")
+        status_width = max(len(row[2]) for row in table)
+        for connector, name, status, watching in table:
+            print(f"{connector.ljust(app_width)}  {name.ljust(name_width)}  {status.ljust(status_width)}  {watching}".rstrip())
     if retired and not args.all:
         print(f"{len(retired)} retired (use --all to list)")
     return 0
+
+
+def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
+    """An entry with a connection id matches only that connection (a new account reusing a removed
+    one's name is not watched); a name-keyed entry matches by name."""
+    app = str(row.get("connector", "")).lower()
+    if row.get("connectionId") and f"{app}@{row['connectionId']}" in watched:
+        return True
+    return app in watched or (bool(row.get("alias")) and f"{app}/{row['alias']}" in watched)
+
+
+def _hosted_watch_check(app: str, name: str | None) -> dict[str, Any] | None:
+    """A signed-in profile may only watch an account it has, addressed the way reads address it.
+    Returns its Portal row (None when not signed in), whose connection id keys the watch."""
+    from tools.connectors import connectors_available
+    from tools.connectors.gateway.errors import GatewayAuthError
+
+    try:
+        rows = [r for r in _app_accounts(app) if not r.get("disabled")] if connectors_available() else None
+    except GatewayAuthError:
+        rows = None
+    if rows is None:
+        # Consent is the user's to give before signing in; the watcher reports itself broken until then.
+        print("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "
+              "(hermes auth upgrade) and connect the account.", file=sys.stderr)
+        return None
+    if name:
+        row = _match_named(app, rows, name)
+        if not row.get("alias"):
+            _fail(f"Name this account first, so its watcher can address it: "
+                  f"hermes connectors rename {app} {name} --to <new-name>")
+        return row
+    if not rows:
+        _fail(f"You have no {app} account. Connect one: hermes connectors connect {app}")
+    if len(rows) > 1:
+        _fail(f"You have more than one {app} account. Watch one by name, for example "
+              f"{app}/{_account_name(rows[0])}. {_names_hint(app, rows)}")
+    return rows[0]
+
+
+def _with_connection(account, row: dict[str, Any] | None):
+    """``account`` keyed by the Portal row's stable connection id, when there is one."""
+    if row is None or not row.get("connectionId"):
+        return account
+    return account.with_connection(str(row["connectionId"]), str(row.get("alias") or "") or None)
+
+
+def _set_watch(account, on: bool) -> None:
+    from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
+
+    if on:
+        job, push = start_watching(account)
+        print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
+              f"wakes the agent only for what needs you (hermes awareness status). "
+              f"Stop: hermes connectors watch {account.label} off")
+        if push:
+            print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
+        return
+    print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
+
+
+def _watch(args) -> int:
+    from awareness.consent import WatchAccount, main_profile_refusal
+    from awareness.watchers import DEFINITIONS
+    from tools.connectors.gateway.errors import ToolGatewayError
+
+    try:
+        account = WatchAccount.parse(args.account)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    on = args.state == "on"
+    if on and (refusal := main_profile_refusal()):
+        print(refusal, file=sys.stderr)
+        return 1
+    try:
+        if on and account.app is not None:
+            if account.app not in DEFINITIONS:
+                print(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
+                      f"{', '.join(sorted(DEFINITIONS))}.", file=sys.stderr)
+                return 2
+            account = _with_connection(account, _hosted_watch_check(account.app, account.account))
+        _set_watch(account, on)
+    except (_CommandError, ToolGatewayError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
+    """After a connect: watch only on an explicit yes (asked on a terminal, default no)."""
+    from awareness.consent import WatchAccount, main_profile_refusal
+    from awareness.watchers import DEFINITIONS
+
+    if app not in DEFINITIONS or choice is False or main_profile_refusal():
+        return
+    if choice is None:
+        if not sys.stdin.isatty():
+            return
+        answer = input("Let Hermes watch this account? It checks for new changes every 5 minutes, reads only, "
+                       "and wakes the agent only for what needs you. [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print(f"Not watching. Turn it on anytime: hermes connectors watch {app}{'/' + alias if alias else ''} on")
+            return
+    account = WatchAccount.parse(f"{app}/{alias}" if alias else app)
+    try:
+        row = _hosted_watch_check(app, alias)
+    except _CommandError:
+        row = None  # the watcher resolves its connection id on its first tick
+    _set_watch(_with_connection(account, row), True)
 
 
 def _wait_for_link(start, app: str) -> dict[str, Any]:
@@ -161,7 +295,10 @@ def _connect(args) -> int:
         live.close(start.operation)
         print("\nStopped waiting.")
         return 130
-    return _report_connect(app, name, target)
+    status = _report_connect(app, name, target)
+    if status == 0 and target.get("state") == "connected" and not args.reconnect:
+        _offer_watch(app, alias, args.watch)
+    return status
 
 
 def _rename(args) -> int:
@@ -218,6 +355,33 @@ def _disconnect(args) -> int:
     return 0
 
 
+def _call(args) -> int:
+    """Exit statuses are the script contract: 0 ok, 3 not signed in, 2 refused, 1 any other failure."""
+    import json
+
+    from tools.connectors import ConnectorReadError, ReadRequest, connector_read
+
+    try:
+        arguments = json.loads(args.call_args)
+    except ValueError as exc:
+        print(f"--args is not valid JSON: {exc}", file=sys.stderr)
+        return 2
+    try:
+        request = ReadRequest.parse({"app": args.app, "tool": args.tool, "account": args.account,
+                                     "arguments": arguments, "mcp": args.mcp})
+        result = connector_read(request, connect_mcp=True)
+    except ConnectorReadError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_status
+    finally:
+        if args.mcp:
+            from tools.mcp.runtime import shutdown_mcp_servers
+
+            shutdown_mcp_servers()
+    print(json.dumps(result, ensure_ascii=False, default=str))
+    return 0
+
+
 _ACTIONS: dict[str, Callable[[Any], int]] = {
     "list": _list,
     "ls": _list,
@@ -232,7 +396,14 @@ def cmd_connectors(args) -> int:
     from tools.connectors import connectors_available
     from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
 
-    handler = _ACTIONS.get(getattr(args, "connectors_action", None) or "list")
+    action = getattr(args, "connectors_action", None) or "list"
+    if action == "call":
+        # Its own gate: an MCP server needs no Portal sign-in, and a missing sign-in is exit 3.
+        return _call(args)
+    if action == "watch":
+        # Consent is local config: an MCP server or a not-yet-signed-in profile can still choose it.
+        return _watch(args)
+    handler = _ACTIONS.get(action)
     if handler is None:
         print(f"Unknown connectors action: {args.connectors_action}", file=sys.stderr)
         return 2

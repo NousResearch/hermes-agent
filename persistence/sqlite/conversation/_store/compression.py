@@ -77,6 +77,9 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # would leave the Inbox the moment its chat compressed, or re-badge
                                    # as unread on the rotation.
                                    "cron_inbox", "cron_inbox_continued",
+                                   # A working thread (persistence.conversation.sessions.WORKING_THREAD_KEY)
+                                   # stays out of the chat lists and their counts on every continuation.
+                                   "working_thread",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")

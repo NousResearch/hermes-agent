@@ -95,7 +95,8 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
 | `hermes acp` | Run Hermes as an ACP server for editor integration. |
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
-| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts. |
+| `hermes connectors` | List, connect, rename and disconnect hosted connector accounts; `call` runs one read-only app tool for scripts; `watch` turns an account's change watcher on or off. |
+| `hermes awareness` | Inspect the change queue the account watchers fill, and what watching cost. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
@@ -1741,13 +1742,65 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 
 | Subcommand | Description |
 |------------|-------------|
-| `list` | List connectors and whether each is connected. |
+| `list` | List connectors, whether each is connected, and which accounts are watched. |
 | `accounts [app] [--all]` | List accounts, for one app or all of them. `--all` includes retired accounts. |
-| `connect <app> [--alias NAME] [--reconnect [--force]]` | Print the link to connect an account, then wait until it is connected or the deadline passes. Ctrl-C stops waiting. `--alias` names the account; a new name adds another account. `--reconnect` repairs the named account and deletes nothing; on an account that is already connected it says so and does nothing unless `--force` is given. |
+| `connect <app> [--alias NAME] [--reconnect [--force]] [--watch\|--no-watch]` | Print the link to connect an account, then wait until it is connected or the deadline passes. Ctrl-C stops waiting. `--alias` names the account; a new name adds another account. `--reconnect` repairs the named account and deletes nothing; on an account that is already connected it says so and does nothing unless `--force` is given. After a new account connects, it asks whether Hermes may watch it (default no); `--watch` / `--no-watch` answer up front. |
 | `rename <app> <name-or-label> --to <new>` | Rename an account. An unnamed account is matched by its app label. |
 | `disconnect <app> [--alias NAME] [--yes]` | Remove an account. Asks to confirm unless you pass `--yes`. |
+| `call <app> <tool> [--account NAME] [--args JSON] [--mcp]` | Run one read-only app tool and print its JSON result; see [below](#hermes-connectors-call). |
+| `watch <account> on\|off` | Let Hermes watch an account for changes, or stop. `<account>` is `<app>`, `<app>/<name>` or `mcp:<server>`. Turning it on creates the account's built-in `Watch <account>` job (every 5 minutes, no model tokens); off removes it. Needs no sign-in to record the choice. See [Watching accounts](../user-guide/features/watching-accounts.md). |
 
 Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."
+
+### `hermes connectors call`
+
+```bash
+hermes connectors call <app> <tool> [--account NAME] [--args JSON] [--mcp]
+```
+
+Runs one **read-only** tool of a connected app and prints its result as JSON on stdout, for check
+scripts such as a [cron watcher](../user-guide/features/cron.md#watching-a-connected-app). `--args` is
+the tool's arguments as a JSON object; `--account` picks a named hosted account when the app has
+several; `--mcp` means `<app>` is an MCP server configured in this profile (it is started for the call
+and stopped after it).
+
+Which tools run:
+
+- **MCP servers:** a tool the server marks `readOnlyHint: true`, on a server that is not
+  `trust: untrusted`.
+- **Hosted connectors:** hosted tools carry no read-only hint, so only the tools on Hermes' read list
+  (`tools/connectors/read_allowlist.py`: reading mail, threads, labels and drafts in Gmail; events,
+  calendars and free slots in Google Calendar; history, threads, channels, users and search in Slack;
+  search, pages and databases in Notion; issues, projects and comments in Linear) that Nous Portal
+  also classifies as reads.
+
+Anything else is refused. The exit status is the contract a script relies on:
+
+| Exit | Meaning |
+|------|---------|
+| `0` | Success; the JSON is `{"response": ..., "account": ...}`. |
+| `3` | Not signed in to Nous Portal, the account is not connected, its sign-in expired, or the MCP server needs `hermes mcp login`. The user has to fix it. |
+| `2` | Refused: not a read-only tool, an unknown app or tool, or bad arguments. No retry fixes it. |
+| `1` | Any other failure (network, the app's own error). A later run may work. |
+
+The message for a non-zero exit goes to stderr. The call reads as the profile it runs under: a cron
+script of profile `work` uses `work`'s accounts and MCP servers.
+
+## `hermes awareness`
+
+```bash
+hermes awareness queue [--all] [--limit N] [--drain] [--json]
+hermes awareness status [--json]
+```
+
+Shows the change queue the [account watchers](../user-guide/features/watching-accounts.md) fill: new
+mail, calendar changes and Slack messages from the accounts you watch, oldest first, then each
+account's cursor. `--all` includes changes already handed on; `--drain` hands the listed new changes
+on (marks them drained) to the next triage. `status` prints, per watched account, the last 24 hours:
+changes seen, filtered, queued, triage calls, wakes, items the daily cap held back, broken-watcher
+notices and model cost, plus "Hermes stepped in N times today" (and, only once the daily limit
+held something back, "Daily limit reached: Hermes saved N more for your digest"), the learned quiet
+hours and the learned digest time.
 
 ## `hermes plugins`
 

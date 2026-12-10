@@ -10,6 +10,8 @@ from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA, manage_catalog
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.managed import run_managed_action
 from tools.connectors.mcp import run_mcp_operation
+from tools.connectors.read_tool import CONNECTOR_READ_SCHEMA, handle_connector_read
+from tools.connectors.read_tool import TOOLSET as READ_TOOLSET
 from tools.connectors.targets import ALIAS_PATTERN, ALL_ACTIONS, MCP_ACTIONS, normalize_targets, validate_action
 from tools.registry import registry, tool_error
 
@@ -170,4 +172,12 @@ registry.register(
     schema=MANAGE_CATALOG_SCHEMA,
     handler=lambda args, **kw: manage_catalog(args, session_id=kw.get("session_id")),
     emoji="🧩",
+)
+
+registry.register(
+    name="connector_read",
+    toolset=READ_TOOLSET,
+    schema=CONNECTOR_READ_SCHEMA,
+    handler=handle_connector_read,
+    emoji="👀",
 )

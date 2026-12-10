@@ -1,8 +1,15 @@
 """The Inbox (``cron/inbox.py``) on the canonical gateway: list, mark-read, and continuing an item.
 
 ``inbox.list`` / ``inbox.read`` read and write the owning profile's store only, like every session
-method; read state is the session's own ``last_read_at`` watermark, so a second client (the mobile app)
-sees the same unread items.
+method; a run's read state is the session's own ``last_read_at`` watermark, so a second client (the
+mobile app) sees the same unread items.
+
+Two kinds of item. A ``run`` is a cron run's session (every client lists these; the default). A
+``message`` is a message the profile posted into an ongoing chat (an awareness wake or digest in main
+Hermes's chat, a bot's routine result in its Bot Chat), indexed in ``cron/inbox_messages.py``; only a
+client that asks (``kinds``) gets them, so an older Desktop keeps seeing exactly its run items. A
+message item names the chat's LIVE tip (resolved by the chat's title through its compression
+lineage) and the message's row there, or no row once it is gone.
 
 Continuing: a message typed into a FINISHED inbox run is no longer refused ``cron_session_read_only``.
 On that first continuation the run's frozen cron policy is re-resolved ONCE as a fresh interactive
@@ -73,14 +80,33 @@ def _item(store, session_id):
             'unread': unread, 'running': record.ended_at is None and not continued}
 
 
-def _list(store, limit):
+def _message_item(store, home, message):
+    from cron.inbox_messages import locate
+    chat_id, row_id = locate(store, home, message)
+    return {'session_id': chat_id, 'job_id': '', 'job_name': message.headline, 'delivered_at': message.delivered_at,
+            'preview': message.headline, 'unread': message.unread, 'running': False, 'kind': 'message',
+            'record_id': message.record_id, 'message_id': row_id, 'chat_title': message.chat_title,
+            'headline': message.headline, 'source': message.source}
+
+
+def _messages(store, limit):
+    from cron.inbox_messages import list_messages
+    home = store.scope.profile_dir
+    return [item for message in list_messages(home, limit=limit) if (item := _message_item(store, home, message))['session_id']]
+
+
+def _list(store, limit, kinds=('run',)):
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
     # session, and a compressed root never appears: its continuation child carries the marker). Reading
     # an item costs two more queries, so only the newest LIST_MAX are read; the unread badge counts that
     # window. The page is its newest *limit* by delivery time.
-    ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
-    items = [item for sid in ids if (item := _item(store, sid)) is not None]
+    items = []
+    if 'run' in kinds:
+        ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
+        items = [item for sid in ids if (item := _item(store, sid)) is not None]
+    if 'message' in kinds:
+        items += _messages(store, LIST_MAX)
     items.sort(key=lambda item: item['delivered_at'], reverse=True)
     return {'items': items[:limit], 'unread_count': sum(item['unread'] for item in items)}
 
@@ -91,7 +117,17 @@ async def list_items(connection, ref, params):
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    kinds = params.get('kinds', ['run'])
+    if not isinstance(kinds, list) or not kinds or not set(kinds) <= {'run', 'message'}:
+        raise AuthorityRefusal('invalid_params', field='kinds', detail="a non-empty list of 'run' and 'message'")
+    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit, tuple(kinds))
+
+
+def _mark_message(store, session_id, record_id, read):
+    from cron.inbox_messages import mark_read as mark_record
+    if mark_record(store.scope.profile_dir, record_id, read) is None:
+        raise AuthorityRefusal('not_found')
+    return {'session_id': session_id, 'unread': not read, 'record_id': record_id}
 
 
 def _mark(store, session_id, read):
@@ -107,6 +143,11 @@ async def mark_read(connection, ref, params):
     read = params.get('read', True)
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
+    if params.get('kind', 'run') == 'message':
+        if not isinstance(params.get('record_id'), str) or not params['record_id']:
+            raise AuthorityRefusal('invalid_params', field='record_id', detail="required for kind='message'")
+        return await asyncio.to_thread(_mark_message, authority_persistence(connection.authority),
+                                       params['session_id'], params['record_id'], read)
     return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
 
 

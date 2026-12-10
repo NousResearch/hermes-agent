@@ -180,6 +180,12 @@ def reset_current_observability_context(tokens: _Tokens) -> None:
     _approval_turn_id.reset(turn_token)
 
 
+def get_current_session_id() -> str:
+    """The session id the running tool call belongs to ("" outside one): the call's observability
+    binding (tools.calls), else the turn's session env."""
+    return _approval_session_id.get() or _session_env("HERMES_SESSION_ID")
+
+
 def get_current_session_key(default: str = "default") -> str:
     """Return the active session key: approval contextvar → session_context → os.environ."""
     if session_key := _approval_session_key.get():

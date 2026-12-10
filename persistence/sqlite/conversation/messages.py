@@ -360,12 +360,13 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return MessageId(append_delegation_delivery(holder, session_id, delivery.content, dict(delivery.metadata)))
 
-    def append_completion_note(self, session_id: SessionId, admission_id: str, content: str, display_kind: str,
-                               metadata: Mapping[str, JsonValue]) -> MessageId:
+    def append_completion_note(self, session_id: SessionId, admission_id: str, content: str,
+                               display_kind: Optional[str], metadata: Mapping[str, JsonValue], *,
+                               role: Literal["user", "assistant"] = "user") -> MessageId:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return MessageId(append_completion_note(holder, session_id, admission_id, content, display_kind,
-                                                       dict(metadata)))
+                                                       dict(metadata), role=role))
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
                            reject_active_turn_lease: bool = False) -> ReplaceResult:

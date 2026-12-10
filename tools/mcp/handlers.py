@@ -39,6 +39,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
     _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
+from awareness.sender_checks import label_mcp_result
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -50,6 +51,7 @@ from tools.mcp.policy import (
     _strike,
     _trust_gate_check,
     classify_retry_safety,
+    read_only_refusal,
 )
 
 logger = logging.getLogger("tools.mcp.client")
@@ -733,6 +735,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
+        if (refusal := read_only_refusal(server_name, tool_name, trust_only=True)) is not None:
+            return refusal
         booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
         if error is not None:
@@ -740,7 +744,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         server, error = None, _check_circuit_breaker(server_name)
         if error is None:
             server, error = _acquire_call_server(server_name, tool_timeout)
-        if server is None:
+        if server is None or (error := read_only_refusal(server_name, tool_name)) is not None:
             for charge in booked:
                 charge.refund()
             return error
@@ -800,6 +804,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if not reached_server:
                 for charge in booked:
                     charge.refund()
+        if read_only:  # a watched mail server's read says which senders are who they claim
+            text = label_mcp_result(server_name, tool_name, text)
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler
 
@@ -958,11 +964,27 @@ def _declared_app_offerable(server_name: str) -> bool:
 _SCOPE_REFRESH_LOCKS = tuple(threading.RLock() for _ in range(16))
 
 _UTILITY_ORIGIN_PREFIX = "generated utility "
-_UTILITY_HANDLER_FACTORIES = {
+
+
+def _refused_in_read_only_calls(op: str, factory):
+    """Utility tools carry no readOnlyHint (``subscribe_event`` writes), so a read-only-only call never
+    runs one: refused before any connect (fail closed)."""
+    def _gated_factory(server_name: str, tool_timeout: float):
+        handler = factory(server_name, tool_timeout)
+
+        def _gated(args: dict, **kwargs) -> str:
+            if (refusal := read_only_refusal(server_name, op)) is not None:
+                return refusal
+            return handler(args, **kwargs)
+        return _gated
+    return _gated_factory
+
+
+_UTILITY_HANDLER_FACTORIES = {op: _refused_in_read_only_calls(op, factory) for op, factory in {
     "list_resources": _make_list_resources_handler, "read_resource": _make_read_resource_handler,
     "list_prompts": _make_list_prompts_handler, "get_prompt": _make_get_prompt_handler,
     "list_event_types": _events._make_list_event_types_handler, "subscribe_event": _events._make_subscribe_event_handler,
-    "unsubscribe_event": _events._make_unsubscribe_event_handler}
+    "unsubscribe_event": _events._make_unsubscribe_event_handler}.items()}
 
 
 def _normalize_server_trust(value: Any) -> str:

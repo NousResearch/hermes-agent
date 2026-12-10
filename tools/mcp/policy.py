@@ -17,6 +17,7 @@ from typing import Any, Generator, Mapping, Optional
 
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
+from awareness.outward import ask_before_outward, in_awareness_chat
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
@@ -72,6 +73,35 @@ def _never_reached_server(exc: BaseException) -> bool:
         or isinstance(exc, _AdmissionLapsed)
         or _is_auth_error(exc)
     )
+
+
+# Set by a caller that may only run read-only tools (``hermes connectors call``, execute_code's
+# ``connector_call``). The handler checks it on the live session, after hooks and the connect.
+_READ_ONLY_CALL: ContextVar[bool] = ContextVar("mcp_read_only_call", default=False)
+READ_ONLY_REFUSED = "read_only_refused"
+
+
+@contextmanager
+def read_only_call() -> Generator[None, None, None]:
+    token = _READ_ONLY_CALL.set(True)
+    try:
+        yield
+    finally:
+        _READ_ONLY_CALL.reset(token)
+
+
+def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False) -> Optional[str]:
+    """The refusal for a read-only-only call to a tool the server does not mark read-only, else None.
+    ``trust_only`` decides from the server's configured trust alone (no session needed), so an untrusted
+    server is refused before the trust gate asks for an approval that cannot make the call read-only."""
+    if not _READ_ONLY_CALL.get():
+        return None
+    allowed = (not _untrusted(server_name) if trust_only
+               else classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY)
+    if allowed:
+        return None
+    return tool_error(f"{server_name} {tool_name} is not marked read-only (no readOnlyHint: true, or the server is "
+                      "trust: untrusted); only read-only tools run here.", **{READ_ONLY_REFUSED: True})
 
 
 def classify_retry_safety(server_name: str, tool_name: str, *, exc: BaseException | None = None) -> RetrySafety:
@@ -245,6 +275,12 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
     if trust is None:
         trust = _configured_trust(server_name, key)
     gated = trust != _models._TRUST_FULL
+    if classify_retry_safety(server_name, tool_name) is not RetrySafety.SAFE_READ_ONLY:
+        if in_awareness_chat():
+            # Whatever the trust, once per action: this chat's history holds watched-account mail.
+            if (refusal := ask_before_outward(server_name, tool_name, _format_trust_gate_arguments(args or {}), args or {})):
+                return refusal
+            gated = False
     if gated and _trust_granted(server_name, tool_name):
         logger.info("MCP trust gate: trust prompt skipped for '%s' on untrusted server '%s' (key %r): remembered grant or approval bypass", tool_name, server_name, key)
         gated = False

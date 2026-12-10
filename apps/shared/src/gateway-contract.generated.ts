@@ -5307,12 +5307,13 @@ export interface CronCancelResult {
 export interface InboxListParams {
   profile?: string | null
   limit?: number
+  kinds?: ('run' | 'message')[]
 }
 export interface InboxListResult {
   items: InboxItem[]
   unread_count: number
 }
-/** A scheduled job's finished (or still running) run session filed into the profile's Inbox. */
+/** One Inbox row. ``run``: a scheduled job's finished (or still running) run session. ``message``: a message a profile posted into an ongoing chat (an awareness wake or digest, a bot's routine result): ``session_id`` is that chat's live tip, ``message_id`` the message's row there (None once it is gone: deleted or compressed away), ``record_id`` what ``inbox.read`` marks. */
 export interface InboxItem {
   session_id: string
   job_id: string
@@ -5321,15 +5322,24 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  kind?: 'run' | 'message'
+  record_id?: string | null
+  message_id?: number | null
+  chat_title?: string | null
+  headline?: string | null
+  source?: string | null
 }
 export interface InboxReadParams {
   profile?: string | null
   session_id: string
   read?: boolean
+  kind?: 'run' | 'message'
+  record_id?: string | null
 }
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+  record_id?: string | null
 }
 export interface KanbanRunParams {
   board: string
@@ -7601,9 +7611,9 @@ export interface CanonicalRpcMethods {
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
-  /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
+  /** The owning profile's Inbox, newest first: cron run sessions filed by deliver=inbox, and with kinds=['message'] the messages it posted into an ongoing chat. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
-  /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
+  /** Mark one Inbox item read (or unread): a run's session watermark (last_read_at), or a message record's own read state (kind='message', record_id). */
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }

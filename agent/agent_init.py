@@ -39,6 +39,7 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+from awareness.session import scoped_toolsets
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
@@ -992,8 +993,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         disabled_toolsets, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))  # pin restore reads both
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
-    agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
-        enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
+    agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+        quiet_mode=agent.quiet_mode, skip_tool_search_assembly=getattr(agent, "tools_direct", False)) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
     # expose kanban_show interactively, and children/cron runs inherit the env var, without
@@ -2062,6 +2063,8 @@ def init_agent(
         prefill_messages = []
         fallback_model = {}
     _install_safe_stdio()
+    # An awareness wake (written over third-party mail) runs read-only; the user's own turns there get their tools plus its reads.
+    enabled_toolsets, disabled_toolsets, tools_direct = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
 
     _params = locals()
     for _name in _PASSTHROUGH_PARAMS:
@@ -2069,7 +2072,6 @@ def init_agent(
     for _name in _GATEWAY_IDENTITY_PARAMS:
         setattr(agent, f"_{_name}", _params[_name])
     agent.session_cwd = cwd or None
-    # Shared iteration budget: parent creates, children inherit.
     agent.iteration_budget = iteration_budget or IterationBudget(max_iterations)
     # CLI replaces this with _cprint so raw ANSI status lines go through prompt_toolkit's
     # renderer (StdoutProxy would mangle them). None = builtins.print.
@@ -2102,14 +2104,12 @@ def init_agent(
     _resolve_api_mode(agent, api_mode, provider_name, base_url)
     _finalize_routing(agent, api_mode, credential_pool)
 
-    # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:
         setattr(agent, _cb, _params[_cb])
     agent.suppress_status_output = False
 
     _set_defaults(agent, _CONTROL_STATE)
 
-    # Early config readers must reach the file handlers on first initialization.
     _setup_logging(agent)
 
     # reasoning_content echo opt-in; switch_model / fallback / restore keep it in sync.

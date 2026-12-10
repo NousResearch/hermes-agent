@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
@@ -806,6 +806,16 @@ def _close_mcp_stderr_logs(*, scope: Optional[str] = None) -> None:
                 logger.warning("Could not close MCP stderr log for %s", key, exc_info=True)
 
 
+# (profile home key, server name) -> the running stdio server's stderr tee, so a caller can read what
+# THAT server logged (the shared log interleaves every server of the profile).
+_SERVER_STDERR: dict[tuple[str, str], "_StderrTee"] = {}
+
+
+def server_stderr(server: str) -> Optional["_StderrTee"]:
+    """The current profile's stderr tee for stdio server ``server``, or None (not stdio, not started)."""
+    return _SERVER_STDERR.get((hermes_home_key(), server))
+
+
 class _StderrTee:
     """A stdio child's stderr, copied into the shared log one stamped line at a time while the last few KB
     stay readable (raw), so a server that dies at startup can say why on the MCP status surfaces instead of
@@ -813,10 +823,13 @@ class _StderrTee:
 
     _TAIL_BYTES = 16384
 
-    def __init__(self, log_fh: Any):
+    def __init__(self, log_fh: Any, server: Optional[str] = None):
         read_fd, write_fd = os.pipe()
         self.sink = os.fdopen(write_fd, "wb", buffering=0)
         self._log, self._tail = log_fh, bytearray()
+        self.received = 0  # bytes this server wrote so far: a mark for since()
+        if server is not None:
+            _SERVER_STDERR[(hermes_home_key(), server)] = self
         self._reader = threading.Thread(target=self._pump, args=(read_fd,), name="mcp-stderr", daemon=True)
         self._reader.start()
 
@@ -826,6 +839,7 @@ class _StderrTee:
         with os.fdopen(read_fd, "rb", buffering=0) as source:
             while chunk := source.read(65536):
                 self._tail = (self._tail + chunk)[-self._TAIL_BYTES:]
+                self.received += len(chunk)
                 *lines, pending = (pending + decoder.decode(chunk)).split("\n")
                 self._write_lines(lines)
         if rest := pending + decoder.decode(b"", final=True):
@@ -839,6 +853,11 @@ class _StderrTee:
             self._log.flush()
         except (OSError, ValueError):
             pass
+
+    def since(self, mark: int) -> str:
+        """What this server wrote after ``mark`` (a past ``received``), as far as the tail still holds."""
+        new = self.received - mark
+        return self._tail[-new:].decode("utf-8", errors="replace") if new > 0 else ""
 
     def close(self, timeout: float = 2.0) -> str:
         """Close our write end and give the reader *timeout* to drain (a surviving grandchild can keep

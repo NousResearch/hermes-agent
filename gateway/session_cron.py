@@ -62,22 +62,66 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
 
 
-def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
+def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False):
     """Admit a cron result into local chat *chat_id*'s FIFO; at the head it is written into the chat's
-    history as a note, never a turn (``session_completion_notes``). A local chat has no push transport
-    (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only the owner in this
-    process can deliver. Called off the owner loop; None once admitted, else the error."""
+    history as a note, never a turn (``session_completion_notes``); *as_bot* writes it as the profile's
+    own (``assistant``) message, never a turn even when the note would otherwise wake one. A local chat
+    has no push transport (``LocalSessionAdapter.send`` only acknowledges a turn's own output), so only
+    the owner in this process can deliver. Called off the owner loop; None once admitted, else the error."""
     owner = owner_for_home(home)
     if owner is None:
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
-    metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+    metadata = {**({'notification_category': 'diagnostic'} if diagnostic else {}),
+                **({'completion_posts_as_bot': True} if as_bot else {})}
     try:
         admitted = asyncio.run_coroutine_threadsafe(
             _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
     return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
+
+
+async def _canonical_bot_chat_tip(authority):
+    """The profile's Bot Chat tip, found by its title; minted through the Bot Chat door when there is
+    none (``session_bot._create_bot_chat``: lookup and creation under the titled-create lock, so a
+    chat Desktop or a delivery minted meanwhile is adopted, never doubled), born hidden as Bot Mode
+    requires. A chat minted here opens the way New Agent creation opens one: its intro turn is
+    admitted first, so the post queued behind it (the FIFO) lands after the bot introduced itself.
+    '' when the door minted nothing and no chat holds the title."""
+    from bots.roster_probe import BOT_INTRO_PROMPT
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_contract import Submission
+    store = authority_persistence(authority)
+    row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
+    if row is None:
+        actor = _actor(authority, None)
+        ref = await _create_bot_chat(authority, actor, hidden=True)
+        if ref is not None:
+            await authority.submit(actor, Submission(request_id=f'bot-chat-intro:{ref.session_id}', ref=ref,
+                                                     payload={'text': BOT_INTRO_PROMPT}, intent='queue'))
+            return ref.session_id
+        row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
+        if row is None:
+            return ''
+    return await asyncio.to_thread(store.lineage.tip, row.session_id) or row.session_id
+
+
+def post_to_bot_chat(home, text):
+    """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
+    ``(error, chat_id)``, error None once admitted. A note at the FIFO head, never a turn
+    (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it."""
+    owner = owner_for_home(home)
+    if owner is None:
+        return 'no gateway in this process owns the Bot Chat', ''
+    authority, loop = owner
+    try:
+        chat_id = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
+    except (AuthorityRefusal, TimeoutError) as exc:
+        return f'the Bot Chat could not be opened: {exc!r}', ''
+    if not chat_id:
+        return 'the Bot Chat could not be created', ''
+    return deliver_to_local_chat(home, chat_id, text, as_bot=True), chat_id
 
 
 def current_execution():

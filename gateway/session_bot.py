@@ -341,18 +341,18 @@ def _displace_bot_chat(store, sid):
     return store.sessions.retitle_canonical_bot_chat(sid, name)
 
 
-async def _create_bot_chat(authority, actor, *, displace=None):
+async def _create_bot_chat(authority, actor, *, displace=None, hidden=False):
     """No Bot Chat yet (or *displace*, an API conversation holding its title, is moved aside first): mint it the way ``hermes chat --in ~ -c "Bot Chat" --create-if-missing``
     did on the CLI lane this door replaced, so a fresh profile's first delivery has somewhere
     to land instead of being recorded as failed. Same owner step as ``session.create`` with a
     title: lookup, creation and title run under the authority's titled-create lock, with the
     commits off the owner loop (N90). Creation is the actor's own capability; a submit-only
-    principal (owner recovery) still gets ``not_found``."""
+    principal (owner recovery) still gets ``not_found``. *hidden*: born hidden, as Bot Mode's own
+    create asks (``session.create hidden``), in the same write as the title."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('not_found')
     from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
     from gateway.session_local_recovery import restore_local_session
-    from gateway.session_local_title import title_new_session
     from gateway.session_runtime_workers import tracked_write
     store = authority_persistence(authority)
     lock = getattr(authority, '_titled_create_lock', None)
@@ -383,8 +383,15 @@ async def _create_bot_chat(authority, actor, *, displace=None):
         if isinstance(ref, dict):
             await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))
             ref = restore_local_session(authority, ref['session_id'])
-        await tracked_write(authority, partial(title_new_session, authority, ref, 'Bot Chat'))
+        await tracked_write(authority, partial(_title_bot_chat, authority, store, ref, hidden))
         return ref
+
+
+def _title_bot_chat(authority, store, ref, hidden):
+    from gateway.session_local_title import title_new_session
+    title_new_session(authority, ref, 'Bot Chat')
+    if hidden:
+        store.sessions.set_hidden(ref.session_id, True)
 
 
 def _bot_chat_creation_id(authority, actor):

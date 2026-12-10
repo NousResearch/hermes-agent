@@ -130,6 +130,17 @@ BOUNDARY_END_REASONS: frozenset[str] = frozenset(
 #: Sources every human session picker leaves out (workers, tool integrations, one-shot runs).
 INTERNAL_LISTING_SOURCES = ("kanban", "tool", "oneshot")
 
+#: The ``model_config`` key that files a session to the Inbox (``cron/inbox.py``'s ``INBOX_MARKER``). A
+#: listing that names no sources leaves a row out when it or its live compression tip carries it: the
+#: Inbox lists it, whatever its source.
+INBOX_MARKER_KEY = "cron_inbox"
+
+#: The ``model_config`` key of a working thread: a session whose words reach the user somewhere else (the
+#: awareness session, which speaks in the Inbox, a Bot Chat or a home channel). Its producer stamps it on
+#: every row of the lineage and compression carries it. It is in no listing that names no sources and in
+#: no count in the listing's shape (an agent card's "N chats"); its value names the producer.
+WORKING_THREAD_KEY = "working_thread"
+
 #: Maximum sanitized title length; a longer title is a ``ValueError``.
 MAX_TITLE_LENGTH = 100
 
@@ -505,7 +516,7 @@ class SessionRecord:
 
 @dataclass(frozen=True, slots=True)
 class SessionQuery:
-    """Filters of ``list_sessions`` with the listing's defaults: children (except branch and reset children) excluded, archived and hidden excluded, compression roots projected to their tips. ``id_query`` and ``search_text`` apply in ``LAST_ACTIVE`` order only; ``local_created_sources`` restricts ``source='local'`` rows to those creating surfaces."""
+    """Filters of ``list_sessions`` with the listing's defaults: children (except branch and reset children) excluded, archived and hidden excluded, Inbox items (:data:`INBOX_MARKER_KEY`) and working threads (:data:`WORKING_THREAD_KEY`) excluded unless ``sources`` names them, compression roots projected to their tips. ``id_query`` and ``search_text`` apply in ``LAST_ACTIVE`` order only; ``local_created_sources`` restricts ``source='local'`` rows to those creating surfaces."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -529,7 +540,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Filters of ``count_sessions``; children are counted unless ``exclude_children``, which counts in the listing's shape: Inbox items and working threads are then left out as :class:`SessionQuery` leaves them out."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()

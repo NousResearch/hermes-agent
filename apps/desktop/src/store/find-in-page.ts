@@ -174,16 +174,38 @@ export function settleFindRoute(sessionId: null | string): () => void {
   return () => {
     routedSessionId = null
 
-    if (pending && carry === pending) {
+    // Any carry still aimed at the chat being left dies with it (including one
+    // a same-chat click made after this route settled); one aimed at the next
+    // chat survives.
+    if (carry && carry.sessionId === sessionId) {
       stopCarryWatch?.()
       carry = null
     }
   }
 }
 
+const FTS_OPERATORS = new Set(['AND', 'NOT', 'OR'])
+
+/**
+ * The strings a carried sidebar query can highlight, best first. The sidebar's
+ * search matches a quoted phrase or any of its words (with prefix stars), while
+ * the find bar highlights one literal string, so readiness and highlighting both
+ * take the first of these the chat actually shows.
+ */
+export function findCarryTerms(query: string): string[] {
+  const phrases = [...query.matchAll(/"([^"]+)"/g)].map(match => match[1])
+  const words = query
+    .replace(/"[^"]*"/g, ' ')
+    .split(/\s+/)
+    .filter(word => !FTS_OPERATORS.has(word))
+  const terms = [query.replaceAll('"', ''), ...phrases, ...words].map(term => term.replaceAll('*', '').trim())
+
+  return [...new Set(terms.filter(Boolean))]
+}
+
 function watchCarry(pending: FindCarry): void {
   stopCarryWatch?.()
-  const needle = pending.query.toLowerCase()
+  const terms = findCarryTerms(pending.query)
   let frame = 0
   const observer = new MutationObserver(schedule)
 
@@ -214,8 +236,10 @@ function watchCarry(pending: FindCarry): void {
   // The transcript loads after the route settles, so wait for the words to render.
   function check() {
     frame = 0
+    const text = resolveCurrentFindScope()?.textContent?.toLowerCase() ?? ''
+    const term = terms.find(candidate => text.includes(candidate.toLowerCase()))
 
-    if (!resolveCurrentFindScope()?.textContent?.toLowerCase().includes(needle)) {
+    if (!term || routedSessionId !== pending.sessionId) {
       return
     }
 
@@ -231,7 +255,7 @@ function watchCarry(pending: FindCarry): void {
     stop()
     carry = null
     openFindBar()
-    void setFindQuery(pending.query)
+    void setFindQuery(term)
   }
 
   observer.observe(document.body, { characterData: true, childList: true, subtree: true })

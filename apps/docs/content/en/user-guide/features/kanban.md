@@ -52,6 +52,12 @@ Declare PR work at creation with `--completion-contract OWNER/REPO` (or an exact
 accepts the same `completion_contract`. Use `local-only` for intentionally local
 work; existing and undeclared cards retain that default. Prose URLs are not policy.
 
+Re-gate an existing card with `hermes kanban edit <id> --completion-contract C`.
+The contract is a gate rather than a task field, so the change is validated the
+same way, recorded as a `completion_contract_changed` event carrying the old and
+new value, and refused while a worker holds a live claim on the card — a card
+must not be re-graded mid-run.
+
 After publishing, pass `metadata.published_pr` to completion. The first matching
 URL binds the card permanently; retries cannot substitute a green sibling PR.
 CLI `show --json` and `kanban_show` expose the persisted contract.
@@ -1507,6 +1513,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `assigned` | `{assignee}` | Assignee changed (including unassignment). |
 | `edited` | `{fields}` | Title or body updated. |
 | `reprioritized` | `{priority}` | Priority changed. |
+| `completion_contract_changed` | `{from, to}` | PR-acceptance contract replaced (`kanban edit --completion-contract`). A card that never set one reads as `local-only`. |
 | `status` | `{status}` | Dashboard drag-drop wrote a status directly (e.g. `todo → ready`). Carries the `run_id` of the run that was reclaimed when dragging off `running`; otherwise `run_id` is NULL. |
 
 **Worker telemetry** (about the execution process, not the logical task):

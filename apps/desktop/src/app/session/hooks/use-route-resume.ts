@@ -260,6 +260,29 @@ function rawHashLooksLikeSession(): boolean {
   )
 }
 
+function adoptDraftOwnerIfNeeded(
+  draftOwner: SessionProfileRoute,
+  pathnameChanged: boolean,
+  traversedHistory: boolean,
+  reconcilePreservedDraft: boolean
+): void {
+  if (isRoutedDraftOwnerActive(draftOwner)) {
+    return
+  }
+
+  const explicitNavigation = pathnameChanged || traversedHistory
+
+  if (!explicitNavigation && isRoutedDraftSupersededByPick(draftOwner)) {
+    return
+  }
+
+  if (reconcilePreservedDraft && !explicitNavigation) {
+    adoptRoutedNewChatOwner(draftOwner, { preserveFailureRetry: true })
+  } else {
+    adoptRoutedNewChatOwner(draftOwner)
+  }
+}
+
 function syncNewChatDraftRoute({
   activeSessionId,
   bootResumeRef,
@@ -317,12 +340,7 @@ function syncNewChatDraftRoute({
     })
   }
 
-  if (
-    !isRoutedDraftOwnerActive(draftOwner) &&
-    (pathnameChanged || traversedHistory || !isRoutedDraftSupersededByPick(draftOwner))
-  ) {
-    adoptRoutedNewChatOwner(draftOwner)
-  }
+  adoptDraftOwnerIfNeeded(draftOwner, pathnameChanged, traversedHistory, reconcilePreservedDraft)
 }
 
 interface PendingPopstate {

@@ -581,9 +581,12 @@ $activeGatewayProfile.subscribe(value => {
 export const $gatewaySwapTarget = atom<string | null>(null)
 
 // A new swap supersedes an earlier rail failure: its strip names a switch the
-// user has since moved on from.
+// user has since moved on from. Recovery back to the preserved draft owner opts
+// out so the failed pick's Retry affordance remains intact.
+let suppressFailureDismissOnSwap = false
+
 $gatewaySwapTarget.listen(target => {
-  if (target) {
+  if (target && !suppressFailureDismissOnSwap) {
     dismissProfileSwitchFailure()
   }
 })
@@ -939,6 +942,8 @@ export async function openGatewayAgent(connectionId: string, profile: string): P
 // null-connectionId profile fallthrough.
 export interface EnsureGatewayAgentOptions {
   beforeActivate?: () => boolean
+  /** Keep an existing rail-switch failure Retry strip intact while restoring the prior owner. */
+  preserveFailureRetry?: boolean
   /** Interactive rail picks surface a failed dial without changing other callers. */
   rejectIfNotActivated?: boolean
   /** Revokes this caller's right to activate or publish after async work. */
@@ -976,7 +981,7 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
-  { beforeActivate, rejectIfNotActivated, signal }: EnsureGatewayAgentOptions = {}
+  { beforeActivate, preserveFailureRetry, rejectIfNotActivated, signal }: EnsureGatewayAgentOptions = {}
 ): Promise<void> {
   const target = normalizeProfileKey(profile)
   const connection = (connectionId ?? '').trim() || null
@@ -1003,7 +1008,13 @@ export async function ensureGatewayAgent(
     return
   }
 
-  $gatewaySwapTarget.set(target)
+  suppressFailureDismissOnSwap = preserveFailureRetry === true
+
+  try {
+    $gatewaySwapTarget.set(target)
+  } finally {
+    suppressFailureDismissOnSwap = false
+  }
 
   const activationWork = (async () => {
     if (signal?.aborted) {

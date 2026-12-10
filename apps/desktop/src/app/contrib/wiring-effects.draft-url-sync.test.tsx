@@ -14,11 +14,12 @@ import { deferred } from '@/test/deferred'
 const ensureGatewayForAgent = vi.hoisted(() => vi.fn())
 const ensureGatewayForProfile = vi.hoisted(() => vi.fn())
 const activeConnection = vi.hoisted(() => ({ current: 'local' }))
+const activeProfile = vi.hoisted(() => ({ current: 'default' }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof GatewayStore>()),
   activeGatewayConnectionId: () => activeConnection.current,
-  activeGatewayProfileKey: () => 'default',
+  activeGatewayProfileKey: () => activeProfile.current,
   ensureGatewayForAgent: (...args: unknown[]) => ensureGatewayForAgent(...args),
   ensureGatewayForProfile: (...args: unknown[]) => ensureGatewayForProfile(...args)
 }))
@@ -28,7 +29,14 @@ vi.mock('@/store/notifications', async importOriginal => ({
   notifyError: vi.fn()
 }))
 
-import { $activeGatewayProfile, newSessionInAgent, newSessionInProfile, resolveNewChatOwnerRoute } from '@/store/profile'
+import {
+  $activeGatewayProfile,
+  $newChatProfile,
+  newSessionInAgent,
+  newSessionInProfile,
+  resolveNewChatOwnerRoute
+} from '@/store/profile'
+import { $profileSwitchFailure } from '@/store/profile-switch-state'
 
 import { useBrowserDraftUrlSync, useFreshSessionRequest } from './wiring-effects'
 
@@ -149,19 +157,24 @@ function RouteAndDraftSyncHarness({ gatewayState }: { gatewayState: string }) {
 beforeEach(() => {
   _resetDraftUrlSyncForTests()
   activeConnection.current = 'local'
+  activeProfile.current = 'default'
   $activeGatewayProfile.set('default')
   ensureGatewayForAgent.mockReset().mockImplementation(
-    async (connectionId: string, _profile: string, options?: { signal?: AbortSignal }) => {
+    async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
       if (options?.signal?.aborted) {
         return false
       }
 
       activeConnection.current = connectionId
+      activeProfile.current = profile
 
       return true
     }
   )
-  ensureGatewayForProfile.mockReset().mockResolvedValue(undefined)
+  ensureGatewayForProfile.mockReset().mockImplementation(async (profile: string) => {
+    activeConnection.current = 'local'
+    activeProfile.current = profile
+  })
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
   setSelectedStoredSessionId(null)
   setActiveSessionId(null)
@@ -671,6 +684,167 @@ describe('useBrowserDraftUrlSync', () => {
       expect(activeConnection.current).toBe('hosted-a')
     } finally {
       pickB.resolve(false)
+    }
+  })
+
+  it('keeps profile-switch Retry working when preserved-draft recovery runs after a failed pick', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    const { rerender } = render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="connecting" />
+      </HashRouter>
+    )
+
+    const pickBeta = deferred<void>()
+    const recoverAlpha = deferred<boolean>()
+    ensureGatewayForProfile.mockImplementationOnce(async () => pickBeta.promise)
+
+    try {
+      act(() => {
+        newSessionInProfile('beta')
+      })
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+
+      // Gateway reopens onto local/default while beta is still pending.
+      rerender(
+        <HashRouter>
+          <RouteAndDraftSyncHarness gatewayState="open" />
+        </HashRouter>
+      )
+      expect(ensureGatewayForAgent).not.toHaveBeenCalled()
+
+      // beta fails -> foreground reconciles back to alpha, while Retry for beta stays intact.
+      let recoverySignal: AbortSignal | undefined
+      ensureGatewayForAgent.mockImplementationOnce(
+        async (connectionId: string, _profile: string, options?: { signal?: AbortSignal }) => {
+          recoverySignal = options?.signal
+          const ok = await recoverAlpha.promise
+
+          if (ok && !options?.signal?.aborted) {
+            activeConnection.current = connectionId
+          }
+
+          return ok
+        }
+      )
+
+      await act(async () => {
+        pickBeta.reject(new Error('beta offline'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      expect($profileSwitchFailure.get()?.profile).toBe('beta')
+
+      // Recovery finishes -> foreground is alpha, yet Retry is still available and clickable.
+      await act(async () => {
+        recoverAlpha.resolve(true)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      await waitFor(() => expect($activeGatewayProfile.get()).toBe('alpha'))
+      expect(activeConnection.current).toBe('hosted-a')
+      expect(recoverySignal?.aborted).toBe(false)
+      expect($profileSwitchFailure.get()?.profile).toBe('beta')
+
+      // Clicking Retry re-runs beta and commits its URL when it succeeds.
+      ensureGatewayForProfile.mockImplementationOnce(async (profile: string) => {
+        activeConnection.current = 'local'
+        activeProfile.current = profile
+      })
+      act(() => {
+        $profileSwitchFailure.get()?.retry()
+      })
+
+      await waitFor(() => expect(window.location.search).toBe('?profile=beta'))
+      expect(window.location.hash).toBe('#/')
+      expect($activeGatewayProfile.get()).toBe('beta')
+      expect($newChatProfile.get()).toBe('beta')
+      expect(resolveNewChatOwnerRoute()).toBeNull()
+      expect($profileSwitchFailure.get()).toBeNull()
+    } finally {
+      pickBeta.resolve()
+      recoverAlpha.resolve(false)
+    }
+  })
+
+  it('aborts an in-flight preserved-draft recovery dial when the user clicks Retry', async () => {
+    window.history.replaceState(null, '', '/#/?connection=hosted-a&profile=alpha')
+    const { rerender } = render(
+      <HashRouter>
+        <RouteAndDraftSyncHarness gatewayState="connecting" />
+      </HashRouter>
+    )
+
+    const pickBeta = deferred<void>()
+    const recoverAlpha = deferred<boolean>()
+    ensureGatewayForProfile.mockImplementationOnce(async () => pickBeta.promise)
+
+    try {
+      act(() => {
+        newSessionInProfile('beta')
+      })
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+
+      rerender(
+        <HashRouter>
+          <RouteAndDraftSyncHarness gatewayState="open" />
+        </HashRouter>
+      )
+
+      let recoverySignal: AbortSignal | undefined
+      ensureGatewayForAgent.mockImplementationOnce(
+        async (connectionId: string, _profile: string, options?: { signal?: AbortSignal }) => {
+          recoverySignal = options?.signal
+          const ok = await recoverAlpha.promise
+
+          if (ok && !options?.signal?.aborted) {
+            activeConnection.current = connectionId
+          }
+
+          return ok
+        }
+      )
+
+      await act(async () => {
+        pickBeta.reject(new Error('beta offline'))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      expect(recoverySignal?.aborted).toBe(false)
+      expect($profileSwitchFailure.get()?.profile).toBe('beta')
+
+      // Click Retry BEFORE recovery finishes -> recovery aborts immediately and beta wins.
+      ensureGatewayForProfile.mockImplementationOnce(async (profile: string) => {
+        activeConnection.current = 'local'
+        activeProfile.current = profile
+      })
+      act(() => {
+        $profileSwitchFailure.get()?.retry()
+      })
+
+      expect(recoverySignal?.aborted).toBe(true)
+
+      await act(async () => {
+        recoverAlpha.resolve(true)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      await waitFor(() => expect(window.location.search).toBe('?profile=beta'))
+      expect(window.location.hash).toBe('#/')
+      expect($activeGatewayProfile.get()).toBe('beta')
+      expect(activeConnection.current).toBe('local')
+      expect($newChatProfile.get()).toBe('beta')
+      expect(resolveNewChatOwnerRoute()).toBeNull()
+      expect($profileSwitchFailure.get()).toBeNull()
+    } finally {
+      pickBeta.resolve()
+      recoverAlpha.resolve(false)
     }
   })
 })

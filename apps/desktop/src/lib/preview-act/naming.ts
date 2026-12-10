@@ -49,29 +49,32 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
   const clamp = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
 
   const labelOf = (el: Element): string => {
-    const aria = el.getAttribute('aria-label')
+    // The label becomes the element's name and the ref coined from it, so no
+    // secret control's contents may reach it: not a secret control's own text
+    // or `value` attribute, not a secret descendant's or labelling element's
+    // text, and no candidate that repeats what the control holds (a page can
+    // mirror typing into `aria-label`, `placeholder`, `title`).
+    const secret = secrets.isSecretControl(el)
+    const usable = (text: string) => !!text && !secrets.echoes(el, text)
+    const aria = el.getAttribute('aria-label') || ''
 
-    if (aria) {
+    if (usable(aria)) {
       return clamp(aria, 80)
     }
 
-    // A secret control's own text and `value` attribute are its contents (a
-    // textarea's body, a page that mirrors what was typed into the attribute),
-    // and the label becomes the element's name and the ref coined from it.
-    const secret = secrets.isSecretControl(el)
     const labelledBy = el.getAttribute('aria-labelledby')
     const labelled = labelledBy ? doc.getElementById(labelledBy) : null
     const source = labelled || (secret ? null : el)
-    const text = ((source && source.textContent) || '').trim().replace(/\s+/g, ' ')
+    const text = (source ? secrets.textOf(source) : '').trim().replace(/\s+/g, ' ')
 
-    if (text) {
+    if (usable(text)) {
       return clamp(text, 80)
     }
 
     for (const attr of secret ? ['placeholder', 'title', 'alt', 'name'] : ['placeholder', 'title', 'alt', 'name', 'value']) {
-      const value = el.getAttribute(attr)
+      const value = el.getAttribute(attr) || ''
 
-      if (value) {
+      if (usable(value)) {
         return clamp(value, 80)
       }
     }

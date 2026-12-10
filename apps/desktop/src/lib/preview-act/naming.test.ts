@@ -120,6 +120,35 @@ describe('labelOf', () => {
     expect(naming().labelOf(el('<textarea name="secret">Made-Up-Secret-123</textarea>'))).toBe('secret')
   })
 
+  it('leaves a secret field out of the text it would lend another element', () => {
+    const row = el('<div role="button">Row <textarea name="api_token">Made-Up-Secret-123</textarea></div>')
+
+    expect(naming().labelOf(row)).toBe('Row')
+
+    document.body.innerHTML =
+      '<input id="pw" type="password" aria-labelledby="body" /><textarea id="body" data-secret>Made-Up-Secret-123</textarea>'
+
+    expect(naming().labelOf(document.getElementById('pw')!)).toBe('')
+  })
+
+  // A page can copy what was typed into the box's own metadata.
+  it('skips any label source of a secret field that repeats what it holds', () => {
+    for (const attr of ['aria-label', 'placeholder', 'title']) {
+      const box = el('<input type="password" name="pw" />') as HTMLInputElement
+
+      box.value = 'Made-Up-Secret-123'
+      box.setAttribute(attr, 'made-up-secret-123')
+
+      expect(naming().labelOf(box)).toBe('pw')
+    }
+
+    const box = el('<input type="password" aria-label="Password" />') as HTMLInputElement
+
+    box.value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(box)).toBe('Password')
+  })
+
   it('still names an ordinary control after its value attribute', () => {
     expect(naming().labelOf(el('<input type="submit" value="Send" />'))).toBe('Send')
   })
@@ -164,6 +193,30 @@ describe('valueOf', () => {
     expect(valueOf(el('<input autocomplete="current-password" value="Made-Up-Secret-123" />'))).toBe('filled')
     expect(valueOf(el('<textarea id="client-secret">Made-Up-Secret-123</textarea>'))).toBe('filled')
     expect(valueOf(el('<input name="api_token" />'))).toBe('')
+  })
+
+  it('honours an explicit data-secret marker on native controls', () => {
+    const { valueOf } = naming()
+
+    expect(valueOf(el('<input data-secret value="Made-Up-Secret-123" />'))).toBe('filled')
+    expect(valueOf(el('<textarea data-secret>Made-Up-Secret-123</textarea>'))).toBe('filled')
+    expect(valueOf(el('<select data-secret><option>Made-Up-Secret-123</option></select>'))).toBe('filled')
+    expect(valueOf(el('<input autocomplete="one-time-code" value="123456" />'))).toBe('filled')
+  })
+
+  // A show-password toggle turns the same box, holding the same contents,
+  // into `type=text`; each trip into the page builds a fresh kit.
+  it('keeps a password box secret after it is switched to plain text', () => {
+    const box = el('<input type="password" />') as HTMLInputElement
+
+    box.value = 'Made-Up-Secret-123'
+
+    expect(naming().valueOf(box)).toBe('filled')
+
+    box.type = 'text'
+
+    expect(naming().valueOf(box)).toBe('filled')
+    expect(naming().labelOf(box)).toBe('')
   })
 
   it('still reports the state of a tickable control whose name reads like a secret', () => {

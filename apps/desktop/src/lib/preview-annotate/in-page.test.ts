@@ -458,3 +458,73 @@ describe('annotateInPage overlay', () => {
     api.teardown()
   })
 })
+
+describe('annotate secret fields', () => {
+  /** Pick `target` through the overlay as the guest page gets it: injected as
+   *  source, with the shared secret rule shipped alongside. */
+  async function pick(target: Element) {
+    ;(target as HTMLElement).getBoundingClientRect = () =>
+      ({ bottom: 60, height: 50, left: 0, right: 200, top: 10, width: 200, x: 0, y: 10 }) as DOMRect
+    document.elementFromPoint = () => target
+
+    const api = new Function('return ' + annotateInPageSource())() as AnnotateInPage
+    api.install()
+    const pending = api.wait()
+    const host = document.querySelector('hermes-annotate') as HTMLElement
+
+    host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 20, clientY: 20 }))
+    host.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: 21, clientY: 21 }))
+
+    const event = await pending
+    api.teardown()
+
+    return JSON.stringify(event.type === 'pick-element' ? event.identity : null)
+  }
+
+  const wrapped = (html: string) => {
+    const wrap = document.createElement('div')
+    wrap.innerHTML = html
+    document.body.appendChild(wrap)
+
+    return wrap
+  }
+
+  it('redacts a data-secret native control', async () => {
+    const wrap = wrapped('<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>')
+
+    expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
+  })
+
+  it('drops the options of a secret select', async () => {
+    const wrap = wrapped('<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>')
+
+    expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
+  })
+
+  it('redacts metadata that repeats what a password box holds', async () => {
+    const wrap = wrapped('<input type="password" placeholder="Password" />')
+    const box = wrap.querySelector('input')!
+    box.value = 'Made-Up-Secret-123'
+
+    for (const attr of ['aria-label', 'title', 'data-mirror']) {
+      box.setAttribute(attr, box.value)
+    }
+
+    const picked = await pick(wrap)
+
+    expect(picked).not.toMatch(/Made-Up-Secret/)
+    expect(picked).toContain('Password')
+  })
+
+  it('keeps a password box redacted after a show-password toggle', async () => {
+    // The page prefilled one secret; the user typed another over it.
+    const wrap = wrapped('<input type="password" value="Made-Up-Secret-1" />')
+    const box = wrap.querySelector('input')!
+    box.value = 'Made-Up-Secret-2'
+
+    await pick(wrap)
+    box.type = 'text'
+
+    expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
+  })
+})

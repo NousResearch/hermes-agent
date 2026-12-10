@@ -277,7 +277,7 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
    * not always show up as attributes. Target text is taken from this same
    * clone so a textarea body cannot leak after the HTML is clean.
    */
-  const { isSecretControl, looksSecret } = secrets
+  const { echoes, isSecretControl, looksSecret } = secrets
 
   const clearControlValue = (node: Element): void => {
     const tag = node.tagName.toLowerCase()
@@ -294,8 +294,10 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       node.textContent = '[redacted]'
     }
 
-    if (node.hasAttribute('data-secret') && tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
-      node.textContent = '[redacted]'
+    // A select's options are its possible contents; anything else secret
+    // (a contenteditable, a `data-secret` node) holds them as text.
+    if (tag !== 'input' && tag !== 'textarea') {
+      node.textContent = tag === 'select' ? '' : '[redacted]'
     }
   }
 
@@ -308,26 +310,31 @@ function annotateInPageCore(doc: Document, secrets: SecretKit): AnnotateInPage {
       return null
     }
 
+    // Classified on the live nodes, not the copies: whether a box was ever a
+    // password is remembered per element, and the copy is a new element.
+    const originals: Element[] = [el]
     const nodes: Element[] = [clone]
+    const liveNested = el.querySelectorAll('*')
     const nested = clone.querySelectorAll('*')
 
     for (let i = 0; i < nested.length; i++) {
+      originals.push(liveNested[i])
       nodes.push(nested[i])
     }
 
-    for (const node of nodes) {
-      const names = node.getAttributeNames()
+    nodes.forEach((node, i) => {
+      const live = originals[i]
 
-      for (const name of names) {
-        if (looksSecret(name)) {
+      for (const name of node.getAttributeNames()) {
+        if (looksSecret(name) || echoes(live, node.getAttribute(name) || '')) {
           node.setAttribute(name, '[redacted]')
         }
       }
 
-      if (isSecretControl(node)) {
+      if (isSecretControl(live)) {
         clearControlValue(node)
       }
-    }
+    })
 
     return clone
   }

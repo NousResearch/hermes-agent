@@ -116,6 +116,59 @@ describe('secret-shaped fields', () => {
 
     expect(leaks(injected(document, {}, { kind: 'elements' }))).toBe(false)
   })
+
+  it('lists data-secret native controls without their contents', () => {
+    page(`
+      <input data-secret value="Made-Up-Secret-1" />
+      <textarea data-secret>Made-Up-Secret-2</textarea>
+      <select data-secret><option value="Made-Up-Secret-3">Made-Up-Secret-3</option></select>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+  })
+
+  it('keeps a secret field out of the names of the elements around it', () => {
+    page(`
+      <div role="button">Row <textarea name="api_token">Made-Up-Secret-1</textarea></div>
+      <input id="pw" type="password" aria-labelledby="copy" />
+      <textarea id="copy" name="api_token">Made-Up-Secret-1</textarea>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+    expect(leaks(actInPage(document, {}, { kind: 'locate', selector: '#pw' }))).toBe(false)
+  })
+
+  it('never names a password box after metadata that repeats its contents', () => {
+    page('<input id="pw" type="password" /><button>Go</button>')
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    const holder: PreviewActHolder = {}
+    inventory(holder)
+
+    for (const attr of ['aria-label', 'placeholder', 'title']) {
+      pw.setAttribute(attr, pw.value)
+
+      expect(leaks(inventory({}))).toBe(false)
+      expect(leaks(inventory(holder))).toBe(false)
+      expect(leaks(actInPage(document, {}, { kind: 'locate', selector: '#pw' }))).toBe(false)
+      pw.removeAttribute(attr)
+    }
+  })
+
+  // Every trip into the page evaluates the engine afresh, so the memory of
+  // which boxes were passwords has to outlive one evaluation.
+  it('keeps a password box secret after a show-password toggle', () => {
+    page('<input id="pw" type="password" /><button>Show</button>')
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+
+    trip()
+    pw.type = 'text'
+
+    expect(leaks(trip())).toBe(false)
+    expect(leaks(inventory({}))).toBe(false)
+  })
 })
 
 describe('elements', () => {

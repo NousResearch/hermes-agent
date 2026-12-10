@@ -1162,14 +1162,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 return False
         return True
 
-    async def _preflight_completion_delivery(self, evt: dict) -> _CompletionClaim:
+    async def _preflight_completion_delivery(self, evt: dict, claim: Optional[_CompletionClaim] = None) -> _CompletionClaim:
         """Claim the durable row (async delegations) and verify the target before adapter acceptance.
 
         Adapter acceptance is not proof of delivery: the inner resolver can still fail closed inside
         the pipeline after acceptance, falsely acking the durable row. Verifying first gives drops an
-        honest durable disposition.
+        honest durable disposition. Fills the caller's ``claim`` as it goes, so a cancel or error after
+        the durable claim still leaves its id for the caller's settle.
         """
-        claim = self._CompletionClaim()
+        claim = claim if claim is not None else self._CompletionClaim()
         evt_type = evt.get("type")
         if evt_type == "async_delegation" and not await self._completion_delivery_ready(evt):
             claim.proceed, claim.early_result = False, False
@@ -1300,7 +1301,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         claim = self._CompletionClaim()
         accepted = identity_claimed = refused = False
         try:
-            claim = await self._preflight_completion_delivery(evt)
+            claim = await self._preflight_completion_delivery(evt, claim)
             if not claim.proceed:
                 return claim.early_result
             if getattr(self, 'session_authority', None) is not None:

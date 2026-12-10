@@ -7,25 +7,30 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
+import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import type { Contribution } from '@/contrib/types'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { hostHas } from '@/lib/host-capabilities'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
+import { $userSessionOpenRevision, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '../store'
+import { $routeCollapsedPanes } from '../store-route-collapse'
 
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
@@ -48,8 +53,81 @@ export function narrowOverlayWidth(ctx: TrackContext, tree: LayoutNode | null, r
   return track ?? paneChrome(revealed).width ?? '18rem'
 }
 
+interface OverlayStyleInput {
+  /** The revealed zone is the chat sidebar's (it holds the core `sessions` pane). */
+  chatSidebar: boolean
+  overlayWidth: string | null
+  portal: boolean
+  side: 'left' | 'right'
+  titlebarHeight: number
+  wcOverlap: { height: number; y: number } | null
+}
+
+/** Match the pane's docked width (sessions ~237px, files its rail width) instead of a fat fixed
+ *  20rem — capped for tiny screens. The top inset keeps the tab strip below the band on the browser
+ *  host and in the redesign, else below the native window controls (macOS traffic lights); the
+ *  spacer the overlay draws keeps that band draggable, mirroring TreeGroup's reservation. The
+ *  redesign's left overlay is a sheet (portal-shell.css places it past the rail): the chat sidebar
+ *  takes the sheet token; any other pane (a plugin's) keeps the width it declared, within the room
+ *  a sheet may take. */
+export function overlayStyle({
+  chatSidebar,
+  overlayWidth,
+  portal,
+  side,
+  titlebarHeight,
+  wcOverlap
+}: OverlayStyleInput): CSSProperties {
+  const underBand = portal || hostHas('narrowOverlayChrome')
+  const controlsTop = wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
+
+  if (portal && side === 'left') {
+    return {
+      paddingTop: titlebarHeight,
+      width: chatSidebar
+        ? 'var(--portal-sheet-panel-width)'
+        : `min(${overlayWidth ?? '18rem'}, var(--portal-sheet-panel-max-width))`
+    }
+  }
+
+  const width = `min(${overlayWidth ?? '18rem'}, 85vw)`
+
+  // The redesign's right sheet gets its top padding from CSS: the band inset normally, and the
+  // 34px self-drawn window-control bar under [data-window-controls-end] (portal-shell.css). The
+  // global/developer rails take space outside this overlay's layout root.
+  if (portal) {
+    return { maxWidth: 'var(--portal-sheet-end-max-width, 100%)', width }
+  }
+
+  return { paddingTop: underBand ? titlebarHeight : controlsTop, width }
+}
+
+/** A touch screen has no hover to leave the overlay by, so the browser host closes it on a tap
+ *  outside; the redesign's sheet does on every host. Native classic lets that click reach the app
+ *  and keeps the overlay until Escape, the toggle or hover-out. */
+const dismissesOnTapOutside = (portal: boolean) => portal || hostHas('tapOutsideDismiss')
+
+/** A touch screen synthesizes mouse enters on every tap, so in the redesign, where the band's menu
+ *  opens the sheet, a tap near the edge would re-open a sheet the user just closed. */
+const revealsOnHover = (portal: boolean, touch: boolean) => !(portal && touch)
+
+/** Hover-intent strips on each edge that has a collapsed pane. */
+function EdgeStrips({ onEnter, sides }: { onEnter: (side: string) => void; sides: readonly string[] }) {
+  return sides.map(side => (
+    <div
+      className={cn('absolute inset-y-0 z-30 w-1.5', side === 'left' ? 'left-0' : 'right-0')}
+      key={side}
+      onMouseEnter={() => onEnter(side)}
+    />
+  ))
+}
+
 export function NarrowOverlays() {
   const titlebarHeight = useTitlebarHeight()
+  // The redesign draws a revealed pane as a sheet on every host (app/shell/shell-sheet.ts): a visible
+  // scrim that a tap dismisses, the panel starting under the band, sized by its sheet token.
+  const portal = usePortalShell()
+  const touchPointer = useStore($touchPointer)
   const narrow = useStore($narrowViewport)
   const solo = useStore($chatOnboardingSolo)
   const tree = useStore($layoutTree)
@@ -57,7 +135,27 @@ export function NarrowOverlays() {
   const paneStates = useStore($paneStates)
   const stableHosts = useStablePaneHosts()
   const hiddenPanes = useStore($hiddenTreePanes)
+  const routeCollapsed = useStore($routeCollapsedPanes)
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
+
+  // A chat opened from this drawer is an explicit open intent: dismiss the
+  // Portal sheet so the transcript it revealed is actually visible. Keyed on the
+  // intent revision, NOT on $activeSessionId — choosing a chat that is already
+  // on screen (a tile, or main) moves focus without changing the active id,
+  // and the sheet has to close in that case too. Listen rather than subscribe
+  // so mounting or toggling into Portal after an earlier open never dismisses a
+  // revealed drawer, and keep Classic pinned overlays untouched.
+  useEffect(() => {
+    if (!portal) {
+      return
+    }
+
+    return $userSessionOpenRevision.listen(revision => {
+      if (revision !== LAUNCH_USER_SESSION_OPEN) {
+        setReveal(null)
+      }
+    })
+  }, [portal])
 
   // The revealed overlay spans the full viewport height (inset-y-0 below), so
   // its tab strip starts at the top edge — under the native window controls
@@ -67,6 +165,7 @@ export function NarrowOverlays() {
   const overlayRef = useRef<HTMLDivElement>(null)
   const outsidePress = useRef<{ id: number; x: number; y: number } | null>(null)
   const wcOverlap = useWindowControlsOverlap(overlayRef, reveal !== null)
+  const wcDragOverlap = windowControlsDragOverlap(wcOverlap)
 
   const onMouseLeave = useCallback<MouseEventHandler<HTMLDivElement>>(event => {
     // The overlay's chrome and its stable guest are DOM siblings, but one
@@ -90,18 +189,27 @@ export function NarrowOverlays() {
   const collapsibles = useMemo(
     // Solo adopts sidebar panes without their surrounding sidebar chrome.
     // Suppress every reveal path while those panes are intentionally hidden.
-    () => (solo ? [] : panes.filter(p => paneChrome(p).collapsible && inTree.has(p.id) && !hiddenPanes.has(p.id))),
-    [solo, panes, inTree, hiddenPanes]
+    () =>
+      solo
+        ? []
+        : panes.filter(
+            p => paneChrome(p).collapsible && inTree.has(p.id) && !hiddenPanes.has(p.id) && !routeCollapsed.has(p.id)
+          ),
+    [solo, panes, inTree, hiddenPanes, routeCollapsed]
   )
 
-  const collapsiblesRef = useRef(collapsibles)
-  collapsiblesRef.current = collapsibles
+  const panesRef = useRef(panes)
+  panesRef.current = panes
 
   useEffect(() => {
     const active = narrow && !solo && reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
     const zone = active && tree ? findGroupOfPane(tree, active.id) : null
     const visible = active ? collapsibles.filter(p => (zone ? zone.panes.includes(p.id) : p.id === active.id)) : []
-    $narrowOverlayPaneIds.set(new Set(visible.flatMap(p => [p.id, ...(paneChrome(p).revealAliases ?? [])])))
+    // The REVEALED pane's ids lead, its zone mates and aliases behind (the set's readers name the
+    // sheet on screen from its first entry: closeOpenSheet, the band's side buttons). Only the
+    // revealed pane's own id closes the overlay on a native window, so the order is load-bearing.
+    const ordered = active ? [active, ...visible.filter(p => p.id !== active.id)] : []
+    $narrowOverlayPaneIds.set(new Set(ordered.flatMap(p => [p.id, ...(paneChrome(p).revealAliases ?? [])])))
 
     return () => $narrowOverlayPaneIds.set(new Set())
   }, [narrow, solo, reveal, collapsibles, tree])
@@ -123,7 +231,18 @@ export function NarrowOverlays() {
         return
       }
 
-      const match = collapsiblesRef.current.find(p => p.id === id || paneChrome(p).revealAliases?.includes(id))
+      // Open actions can unhide a pane and dispatch before React paints that change.
+      const currentTree = $layoutTree.get()
+
+      const match = panesRef.current.find(
+        p =>
+          paneChrome(p).collapsible &&
+          !$hiddenTreePanes.get().has(p.id) &&
+          !$routeCollapsedPanes.get().has(p.id) &&
+          currentTree &&
+          findGroupOfPane(currentTree, p.id) &&
+          (p.id === id || paneChrome(p).revealAliases?.includes(id))
+      )
 
       if (!match) {
         return
@@ -141,7 +260,9 @@ export function NarrowOverlays() {
           // The browser host's titlebar Hide names the zone (its alias) while a
           // zone mate may be showing; native close names one pane, as on main.
           const currentTree = $layoutTree.get()
-          const targetZone = currentTree && hostHas('narrowOverlayChrome') ? findGroupOfPane(currentTree, match.id) : null
+
+          const targetZone =
+            currentTree && hostHas('narrowOverlayChrome') ? findGroupOfPane(currentTree, match.id) : null
 
           return current && (current.id === match.id || targetZone?.panes.includes(current.id)) ? null : current
         }
@@ -167,10 +288,6 @@ export function NarrowOverlays() {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [narrow, solo])
-
-  if (!narrow || solo || collapsibles.length === 0) {
-    return null
-  }
 
   const sideOf = (c: Contribution) => (paneChrome(c).placement === 'left' ? 'left' : 'right')
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
@@ -204,12 +321,19 @@ export function NarrowOverlays() {
     return shown.length > 0 ? shown : [revealed]
   })()
 
+  const tabKeyboardProps = usePaneTabKeyboard(
+    zonePanes.map(pane => pane.id),
+    revealed?.id ?? '',
+    overlayRef
+  )
+
+  if (!narrow || solo || collapsibles.length === 0) {
+    return null
+  }
+
   return (
     <>
-      {/* A touch screen has no hover to leave the overlay by, so the browser
-          host closes it on a tap outside. Native Desktop lets that click reach
-          the app and keeps the overlay until Escape, the toggle or hover-out. */}
-      {revealed && hostHas('tapOutsideDismiss') && (
+      {revealed && dismissesOnTapOutside(portal) && (
         <div
           aria-hidden="true"
           className="absolute inset-0 z-30"
@@ -245,20 +369,18 @@ export function NarrowOverlays() {
           }}
         />
       )}
-      {/* Hover-intent strips on each edge that has a collapsed pane. */}
-      {sides.map(side => (
-        <div
-          className={cn('absolute inset-y-0 z-30 w-1.5', side === 'left' ? 'left-0' : 'right-0')}
-          key={side}
-          onMouseEnter={() => {
+      {revealsOnHover(portal, touchPointer) && (
+        <EdgeStrips
+          onEnter={side => {
             const first = collapsibles.find(p => sideOf(p) === side)
 
             if (first) {
               setReveal(current => (current?.pinned ? current : { id: first.id, pinned: false }))
             }
           }}
+          sides={sides}
         />
-      ))}
+      )}
 
       {revealed && (
         <div
@@ -273,27 +395,23 @@ export function NarrowOverlays() {
           // through text. Contract: `[data-glass-opaque]` in styles.css.
           data-glass-opaque=""
           data-narrow-overlay={revealed.id}
+          data-narrow-overlay-side={sideOf(revealed)}
           onMouseLeave={onMouseLeave}
           ref={overlayRef}
-          // Match the pane's docked width (sessions ~237px, files its rail
-          // width) instead of a fat fixed 20rem — capped for tiny screens.
-          // paddingTop keeps the tab strip below the native window controls
-          // (macOS traffic lights); the spacer above keeps that band
-          // draggable, mirroring TreeGroup's reservation.
-          style={{
-            paddingTop: hostHas('narrowOverlayChrome')
-              ? titlebarHeight
-              : wcOverlap
-                ? wcOverlap.y + wcOverlap.height
-                : undefined,
-            width: `min(${overlayWidth}, 85vw)`
-          }}
+          style={overlayStyle({
+            chatSidebar: zonePanes.some(pane => pane.id === 'sessions'),
+            overlayWidth,
+            portal,
+            side: sideOf(revealed),
+            titlebarHeight,
+            wcOverlap
+          })}
         >
-          {wcOverlap && (
+          {wcDragOverlap && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
-              style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
+              className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
+              style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
             />
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip
@@ -302,16 +420,19 @@ export function NarrowOverlays() {
             <PaneTabStrip>
               {zonePanes.map(pane => (
                 <PaneTab
+                  {...tabKeyboardProps(pane.id)}
                   active={pane.id === revealed.id}
                   aria-selected={pane.id === revealed.id}
                   data-narrow-overlay-tab={pane.id}
                   key={pane.id}
+                  onActivate={() => setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))}
                   onPointerDown={event => {
                     if (event.button === 0) {
                       event.preventDefault()
                       setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))
                     }
                   }}
+                  role="tab"
                 >
                   <PaneTabLabel>{pane.title ?? pane.id}</PaneTabLabel>
                 </PaneTab>

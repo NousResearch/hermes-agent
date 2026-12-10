@@ -12,21 +12,23 @@ import time
 import urllib.parse
 from fastapi import APIRouter
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, http_failure, is_redacted_credential_preview,
-    redacted_credential_preview, scoped_to_thread,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
+    is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import refusing_locked_omissions
-from hermes_cli.web_deps import LateState, late
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
+from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
-    _apply_main_model_assignment, _denormalize_config_from_web, drop_model_key, _normalize_config_for_web, _schema_with_dynamic_provider_options,
+    _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
     _validated_main_model_selection,
 )
 from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
-from hermes_cli.config_providers import _canonical_api_mode, _custom_provider_entry_to_provider_config
+from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config_providers import (
+    _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
+)
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -44,7 +46,6 @@ load_env = late("load_env", "hermes_cli.config")
 remove_env_value = late("remove_env_value", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
 save_env_value = late("save_env_value", "hermes_cli.config")
-_CONFIG_MUTATION_LOCK = LateState("_CONFIG_MUTATION_LOCK")
 
 # Simple rate limiter for the reveal endpoint
 _reveal_timestamps: list[float] = []
@@ -92,6 +93,22 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
 
+@config_router.get("/api/config/issues")
+async def get_config_issues(profile: Optional[str] = None):
+    """The startup config.yaml warnings (``print_config_warnings``) for clients that never see stderr.
+
+    The gateway and classic CLI print these at launch; Desktop and the dashboard read them here so a
+    section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
+    """
+    from hermes_cli.config import validate_config_structure
+
+    try:
+        issues = await scoped_to_thread(profile, validate_config_structure)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
+
+
 @config_router.get("/api/config/defaults")
 async def get_defaults():
     return DEFAULT_CONFIG
@@ -101,9 +118,12 @@ async def get_defaults():
 async def get_schema(profile: Optional[str] = None):
     # Discovery-driven provider options (voice command providers + memory
     # provider plugins) are merged per-request so providers added after server
-    # start still show up, scoped to the requested profile's config.
-    with _config_profile_scope(profile):
-        fields = _schema_with_dynamic_provider_options()
+    # start still show up, scoped to the requested profile's config. That merge
+    # walks the schema and scans plugin dirs on disk, so it runs on a worker
+    # thread: on the event loop it froze every other request — including
+    # /api/ws — for as long as the scan took. asyncio.to_thread copies the
+    # contextvar context, so the profile override stays scoped to the worker.
+    fields = await config_scoped_to_thread(profile, _schema_with_dynamic_provider_options)
     return {"fields": fields, "category_order": _CATEGORY_ORDER}
 
 
@@ -111,8 +131,47 @@ async def get_schema(profile: Optional[str] = None):
 async def get_egress_status(profile: Optional[str] = None):
     """Dashboard/Desktop-readable egress proxy status and remediation text."""
     from hermes_cli.proxy_cli import format_status_text
-    with _config_profile_scope(profile):  # reads the profile's ``proxy:`` config block
-        return {"text": format_status_text()}
+    # Reads the profile's ``proxy:`` config block from disk; on the event loop
+    # that read stalled every other dashboard request for its duration.
+    return {"text": await config_scoped_to_thread(profile, format_status_text)}
+
+
+def _drop_carried_route_state(existing: dict, merged: dict) -> None:
+    """The form never sends key_env/api_mode and re-sends base_url unchanged, so the merge keeps
+    the old route's under a new ``model``/``auxiliary.<task>``/``delegation`` provider (#141832)."""
+    from hermes_cli.config_route_guard import drop_carried_route_state
+    drop_carried_route_state(existing.get("model"), merged.get("model"), merged)
+    deleg = merged.get("delegation")
+    # A keyless delegation.base_url runs on the PARENT's key (_resolve_delegation_credentials), so a drop
+    # there sends the main model's key to the new URL; only a named provider resolves its own key.
+    if not (isinstance(deleg, dict) and deleg.get("base_url")
+            and str(deleg.get("provider") or "").strip().lower() in ("", "custom", "auto")):
+        drop_carried_route_state(existing.get("delegation"), deleg, merged)
+    old_aux, new_aux = existing.get("auxiliary"), merged.get("auxiliary")
+    if isinstance(old_aux, dict) and isinstance(new_aux, dict):
+        for task, block in new_aux.items():
+            drop_carried_route_state(old_aux.get(task), block, merged)
+
+
+def _without_paths(config: dict, paths: list[list[str]]) -> dict:
+    """*config* without each key path (``ConfigUpdate`` admits only ``UNSETTABLE_CONFIG_BLOCKS``
+    entries), copying the dicts on the way so *config* keeps its own. Applied BEFORE the merge, so
+    an entry the same save removes and re-creates is replaced, not merged over the old one. A
+    YAML key matches its segment by its string form: an unquoted ``42:`` loads as an int, and the
+    client (JSON) names it ``"42"``. A missing path is already unset. The caller saves through
+    ``save_config`` → ``atomic_config_replace``, the full-state writer a deliberate removal takes."""
+    result = dict(config)
+    for path in paths:
+        node = result
+        for key in path[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                break
+            node[key] = node = dict(child)
+        else:
+            for raw in [raw for raw in node if str(raw) == path[-1]]:
+                del node[raw]
+    return result
 
 
 @router.put("/api/config")
@@ -122,16 +181,22 @@ async def update_config(
     def _run():
         approvals_mode_changed = False
         with _profile_scope(body.profile or profile):
+            # save_config skips a package-managed config.yaml with only a stderr note; answering ok
+            # would report a save (or a Delete) that never happened. 409, not 403: the Desktop
+            # transport reads 403 as an auth rejection.
+            if is_managed():
+                raise HTTPException(status_code=409, detail=" ".join(format_managed_message("save configuration").split()))
             # The dashboard form is schema-driven; root keys absent from the
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
             # full-replace — the frontend can only overwrite what it sends.
-            with _CONFIG_MUTATION_LOCK:
+            with CONFIG_MUTATION_LOCK:
                 # Strict read: the merge below builds a new dict, so a swallowed read error here
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
-                merged = _deep_merge(existing, incoming)
+                merged = _deep_merge(_without_paths(existing, body.unset), incoming)
+                _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a
@@ -352,15 +417,16 @@ def _save_env_credential(key: str, value: str, provider_setup: bool = False) -> 
 
 
 # Live credential probes keyed by env var: (url, auth) where auth is "bearer"
-# (Authorization header) or "query" (?key=). A cheap read-only call that 401s
-# on a bad token — enough to catch a mistyped key before it's persisted.
+# (Authorization header) or the name of the header the provider's own requests
+# carry the key in. A cheap read-only call that 401s on a bad token — enough to
+# catch a mistyped key before it's persisted.
 # Providers absent here (or local endpoints) are not network-validated; the
 # client treats those as "unknown".
 _CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1/key", "bearer"),
     "OPENAI_API_KEY": ("https://api.openai.com/v1/models", "bearer"),
     "XAI_API_KEY": ("https://api.x.ai/v1/models", "bearer"),
-    "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "query"),
+    "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
 }
 
 
@@ -462,6 +528,23 @@ def _endpoint_row(
     }
 
 
+def _endpoint_runtime(provider: str, model: str, base_url: str) -> Any:
+    """The runtime an endpoint row stands for, in the shape the context resolver reads."""
+    from types import SimpleNamespace
+    return SimpleNamespace(model=model, provider=provider, base_url=base_url)
+
+
+def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, base_url: str) -> Optional[int]:
+    """The context ceiling the editor must show: the one the runtime resolves for this endpoint's
+    model and route (``model.context_length`` when it describes this route, else the endpoint's
+    per-model, then entry-level, override). Showing another level made the panel display a value
+    the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
+    from agent.context_pin import configured_context_length_for_runtime
+    if not model or not base_url:
+        return None
+    return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
+
+
 def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
     """True when ``model.provider`` points at this ``providers`` entry.
 
@@ -494,10 +577,11 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 continue
             endpoint_id = str(provider_id)
             models = _models_from_custom_endpoint_entry(raw_entry)
+            model = str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else ""))
             endpoints.append(_endpoint_row(
-                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url,
-                str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else "")),
-                models, raw_entry.get("context_length"), bool(raw_entry.get("discover_models", True)),
+                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
+                models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
+                bool(raw_entry.get("discover_models", True)),
                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
             ))
 
@@ -518,17 +602,18 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
         seen_ids.add(endpoint_id)
         models = _models_from_custom_endpoint_entry(entry)
         is_current = is_bare_custom and entry["base_url"].rstrip("/") == current_base_url.rstrip("/")
+        model = str(entry.get("model") or (models[0] if models else ""))
         endpoints.append(_endpoint_row(
-            endpoint_id, entry["name"], entry["base_url"],
-            str(entry.get("model") or (models[0] if models else "")), models,
-            entry.get("context_length"), bool(entry.get("discover_models", True)),
+            endpoint_id, entry["name"], entry["base_url"], model, models,
+            _endpoint_context_length(cfg, "custom", model, entry["base_url"]), bool(entry.get("discover_models", True)),
             entry, is_current, "custom_providers",
         ))
 
     if is_bare_custom and not any(e["id"] == "custom" or e["is_current"] for e in endpoints):
         endpoints.insert(0, _endpoint_row(
             "custom", "Custom", current_base_url, current_model, [current_model] if current_model else [],
-            model_cfg.get("context_length"), True, model_cfg, True, "direct-config",
+            _endpoint_context_length(cfg, current_provider, current_model, current_base_url), True, model_cfg, True,
+            "direct-config",
         ))
 
     return {
@@ -569,6 +654,139 @@ def _detach_main_model_from_provider(cfg: dict[str, Any], provider_key: str, ent
     for field in ("provider", "base_url", "api_key", "key_env"):
         model_cfg.pop(field, None)
     cfg["model"] = model_cfg
+
+
+_SNAKE_ORIGIN_BOUND_FIELDS = ("api_key", "key_env", "api_key_env", "key_cmd", "extra_headers")
+# The readers accept camelCase aliases (``apiKey``/``keyEnv``/``apiKeyEnv``) for the same credentials.
+_ORIGIN_BOUND_FIELDS = (*_SNAKE_ORIGIN_BOUND_FIELDS,
+                        *(camel for camel, snake in _CAMEL_ALIASES.items() if snake in _SNAKE_ORIGIN_BOUND_FIELDS))
+
+
+def _pooled_keys_left_on(old_url: str, new_url: str, pool_keys: tuple[str, ...]) -> bool:
+    """Bind the entry's manual pool rows that recorded no address to *old_url* (they were entered
+    while the entry pointed there), then report whether any manual row stays bound to another
+    origin than *new_url*. Those rows never serve the new address (``entry_scoped_pool``)."""
+    from agent.credential_pool import _is_manual_source, load_pool
+    from agent.custom_entry_pool import bind_unrecorded_rows, recorded_address
+    from utils import same_base_url_origin
+
+    left = False
+    for key in dict.fromkeys(k for k in pool_keys if k):
+        pool = load_pool(key)
+        bind_unrecorded_rows(pool, old_url)
+        left |= any(_is_manual_source(str(row.source or "")) and not same_base_url_origin(recorded_address(row, key), new_url)
+                    for row in pool.entries())
+    return left
+
+
+def _drop_credentials_on_origin_move(entry: dict[str, Any], existing: dict[str, Any], new_url: str,
+                                     submitted_key: Optional[str], pool_keys: tuple[str, ...] = ()) -> None:
+    """Strip *entry*'s stored credentials when the edit changes the endpoint's origin.
+
+    Raises 400 when credentials exist (config fields, or ``hermes auth add`` / dashboard pool
+    rows for the entry) and the payload left the key untouched (``None``): reusing them would
+    authenticate to a host they were never entered for. Pool rows stay bound to the old origin.
+    """
+    from utils import same_base_url_origin
+
+    # Migrated, legacy and hand-written entries store the address under ``api``/``url``/``baseUrl`` too.
+    old_url = next((url for url in (str(existing.get(field) or "").strip() for field in ENDPOINT_ADDRESS_FIELDS)
+                    if url and not same_base_url_origin(url, new_url)), "")
+    if not old_url:
+        return
+    stored = [field for field in _ORIGIN_BOUND_FIELDS if entry.get(field)]
+    # Always run: it binds unrecorded rows to old_url, which config credentials must not short-circuit.
+    pooled_left = _pooled_keys_left_on(old_url, new_url, pool_keys)
+    if (stored or pooled_left) and submitted_key is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"The saved API key is for {old_url}, not {new_url}. "
+                    "Enter the API key for the new address to save this change."),
+        )
+    for field in stored:
+        if field != "key_env":  # _apply_endpoint_key clears or rewrites it, and its .env value
+            entry.pop(field)
+
+
+def _drop_stale_addresses(entry: dict[str, Any]) -> None:
+    """``base_url`` is the address from now on; a stale ``api``/``url``/``baseUrl`` would outrank or shadow it."""
+    for field in ENDPOINT_ADDRESS_FIELDS:
+        if field != "base_url":
+            entry.pop(field, None)
+
+
+def _store_endpoint_key(entry: dict[str, Any], env_var: str, key: str, base_url: str, own_provider: Any) -> None:
+    """Save the key to ``.env`` and point the row at it; refuse (400) a variable another endpoint
+    reads, so a save never sends this endpoint's key to that host."""
+    from hermes_cli.config_secret_refs import store_secret
+    try:
+        store_secret(env_var, key, base_url, own_provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    entry["key_env"] = env_var
+    entry.pop("api_key", None)
+
+
+def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpoint_id: str, base_url: str,
+                        stored_key: Any) -> None:
+    from hermes_cli.config_secret_refs import dashboard_endpoint_key_env
+    env_var = dashboard_endpoint_key_env(entry, endpoint_id)
+    submitted_key = body.api_key.strip() if body.api_key is not None else None
+    if submitted_key:
+        # ``${KEY_ENV}`` is the GET display for key_env entries; the helper covers the
+        # sentinel and legacy masks. Either one is display-only, current or stale.
+        if _ENV_REF_RE.fullmatch(submitted_key) or is_redacted_credential_preview(submitted_key):
+            raise HTTPException(status_code=400, detail=REDACTED_CREDENTIAL_WRITE_DETAIL)
+        _store_endpoint_key(entry, env_var, submitted_key, base_url, stored_key)
+    elif submitted_key is not None:
+        # Blank field means "clear the key", not "leave it alone". Keep a variable another block
+        # still reads: model.api_key (the main picker reuses this row's variable) or a legacy name.
+        from hermes_cli.config import read_raw_config
+        from hermes_cli.config_secret_refs import env_reference_owners
+        raw = read_raw_config()
+        own = raw["providers"].get(stored_key) if isinstance(raw.get("providers"), dict) else None
+        if not any(block is not own for block in env_reference_owners(raw, env_var)):
+            remove_env_value(env_var)
+        entry.pop("key_env", None)
+        entry.pop("api_key", None)
+    elif str(entry.get("api_key") or "").strip() and not _config_api_key_is_env_ref(endpoint_id):
+        # Migrate a plaintext key an earlier release wrote, on the next save,
+        # without the user having to re-enter it.
+        _store_endpoint_key(entry, env_var, entry["api_key"].strip(), base_url, stored_key)
+
+
+def _apply_context_length(entry: dict[str, Any], model: str, body: CustomEndpointUpdate) -> None:
+    """A PRESENT ``context_length`` that is null or <= 0 (the panel's "Auto") CLEARS the
+    stored override at both levels; an omitted one is a partial update and leaves it,
+    the same contract the Settings write-back documents in web_server_config.py."""
+    if "context_length" not in body.model_fields_set:
+        return
+    levels = (entry, entry["models"][model])
+    if body.context_length is not None and body.context_length > 0:
+        for level in levels:
+            level["context_length"] = int(body.context_length)
+    else:
+        for level in levels:
+            level.pop("context_length", None)
+
+
+def _apply_context_pin(cfg: dict[str, Any], endpoint_id: str, model: str, base_url: str,
+                       body: CustomEndpointUpdate) -> None:
+    """Carry an edited Context to ``model.context_length`` when that pin is what this endpoint's
+    runtime reads: it outranks the endpoint's own override, so clearing only the endpoint left the
+    agent on the old ceiling while the panel showed Auto, and setting one never took effect."""
+    if "context_length" not in body.model_fields_set:
+        return
+    from agent.agent_init import config_context_length_for_runtime
+    model_cfg = cfg.get("model")
+    if not isinstance(model_cfg, dict):
+        return
+    if config_context_length_for_runtime(_endpoint_runtime(endpoint_id, model, base_url), cfg) is None:
+        return
+    if body.context_length is not None and body.context_length > 0:
+        model_cfg["context_length"] = int(body.context_length)
+    else:
+        model_cfg.pop("context_length", None)
 
 
 def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> tuple[str, dict[str, Any]]:
@@ -626,6 +844,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
     # credentials — ``request_overrides``); rebuilding from scratch silently
     # dropped them on an unrelated edit.
     entry: dict[str, Any] = dict(existing)
+    _drop_stale_addresses(entry)
     entry.update({
         "name": name, "base_url": base_url, "model": model,
         "discover_models": bool(body.discover_models),
@@ -672,7 +891,8 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         from hermes_constants import parse_reasoning_effort
         effort = (alias.reasoning_effort or "").strip().lower()
         if parse_reasoning_effort(effort) is not None:
-            agent_cfg = cfg.get("agent") if isinstance(cfg.get("agent"), dict) else {}
+            raw_agent_cfg = cfg.get("agent")
+            agent_cfg: dict[str, Any] = raw_agent_cfg if isinstance(raw_agent_cfg, dict) else {}
             overrides = agent_cfg.get("reasoning_overrides")
             overrides = dict(overrides) if isinstance(overrides, dict) else {}
             overrides[canonical] = effort
@@ -681,35 +901,22 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         model = canonical
         entry["model"] = model
         models_map.setdefault(model, {})
-    if body.context_length and body.context_length > 0:
-        entry["context_length"] = int(body.context_length)
-        entry["models"][model]["context_length"] = int(body.context_length)
+    _apply_context_length(entry, model, body)
+
+    # A stored credential (and hand-written headers, which may carry one) is
+    # bound to the origin it was entered for: an edit that moves the endpoint
+    # to another scheme/host/port must supply that host's key, or an explicit
+    # blank for none, rather than ship the old secret to the new address.
+    from agent.credential_pool import _pool_keys_for_custom_entry, _normalize_custom_pool_name
+    pool_keys = _pool_keys_for_custom_entry(_normalize_custom_pool_name(str(existing.get("name") or name)),
+                                            {"provider_key": endpoint_id})
+    _drop_credentials_on_origin_move(entry, existing, base_url, body.api_key, tuple(pool_keys))
 
     # API keys never belong in config.yaml: write to .env and reference it via
     # ``key_env`` — the indirection built-in providers use and that
     # runtime_provider.py resolves at load time.
     # See #69449.
-    env_var = custom_endpoint_key_env(endpoint_id)
-    submitted_key = body.api_key.strip() if body.api_key is not None else None
-    if submitted_key:
-        # ``${KEY_ENV}`` is the GET display for key_env entries; the helper covers the
-        # sentinel and legacy masks. Either one is display-only, current or stale.
-        if _ENV_REF_RE.fullmatch(submitted_key) or is_redacted_credential_preview(submitted_key):
-            raise HTTPException(status_code=400, detail=REDACTED_CREDENTIAL_WRITE_DETAIL)
-        save_env_value(env_var, submitted_key)
-        entry["key_env"] = env_var
-        entry.pop("api_key", None)
-    elif submitted_key is not None:
-        # Blank field means "clear the key", not "leave it alone".
-        remove_env_value(env_var)
-        entry.pop("key_env", None)
-        entry.pop("api_key", None)
-    elif str(entry.get("api_key") or "").strip() and not _config_api_key_is_env_ref(endpoint_id):
-        # Migrate a plaintext key an earlier release wrote, on the next save,
-        # without the user having to re-enter it.
-        save_env_value(env_var, entry["api_key"].strip())
-        entry["key_env"] = env_var
-        entry.pop("api_key", None)
+    _apply_endpoint_key(entry, body, endpoint_id, base_url, stored_key)
 
     if stored_key is not None and stored_key != endpoint_id:
         providers.pop(stored_key, None)
@@ -717,11 +924,13 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
     cfg["providers"] = providers
 
     if body.make_default:
+        from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
         result = _validated_main_model_selection(cfg, endpoint_id, model, base_url)
-        cfg["model"] = _apply_main_model_assignment(cfg.get("model", {}), result)
+        cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]
             drop_model_key(cfg["model"], "api_key")
+    _apply_context_pin(cfg, endpoint_id, model, base_url, body)
 
     return endpoint_id, entry
 
@@ -748,9 +957,9 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
     """Create or update a v12+ ``providers`` custom endpoint entry."""
     with http_failure("POST /api/providers/custom-endpoints failed", 500, detail="Failed to save custom endpoint"):
         # Sync-def endpoints run on worker threads: the load→mutate→save span
-        # holds _CONFIG_MUTATION_LOCK so a concurrent config autosave cannot
+        # holds CONFIG_MUTATION_LOCK so a concurrent config autosave cannot
         # drop this write (or vice versa).
-        with _config_profile_scope(profile), _CONFIG_MUTATION_LOCK:
+        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
             cfg = load_config()
             providers = cfg.get("providers")
             created = _resolve_custom_endpoint_entry(
@@ -780,11 +989,12 @@ def _record_custom_endpoint_setup(home: Any) -> None:
 @router.post("/api/providers/custom-endpoints/{endpoint_id}/activate")
 def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
     """Set a configured custom endpoint as the default model provider."""
+    from hermes_cli.model_assignment import apply_main_model_assignment, drop_model_key
     with http_failure(
         f"POST /api/providers/custom-endpoints/{endpoint_id}/activate failed", 500,
         detail="Failed to activate custom endpoint",
     ):
-        with _config_profile_scope(profile), _CONFIG_MUTATION_LOCK:  # RMW span
+        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
             cfg = load_config()
             stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
             if entry is None:
@@ -808,7 +1018,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
             if not model or not base_url:
                 raise HTTPException(status_code=400, detail="custom endpoint is incomplete")
 
-            model_cfg = _apply_main_model_assignment(
+            model_cfg = apply_main_model_assignment(
                 cfg.get("model", {}), _validated_main_model_selection(cfg, provider_key, model, base_url))
             if entry.get("key_env"):
                 model_cfg["key_env"] = entry["key_env"]
@@ -837,7 +1047,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         f"DELETE /api/providers/custom-endpoints/{endpoint_id} failed", 500,
         detail="Failed to delete custom endpoint",
     ):
-        with _config_profile_scope(profile), _CONFIG_MUTATION_LOCK:  # RMW span
+        with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
             cfg = load_config()
             providers = cfg.get("providers")
             stored_key, entry = _resolve_custom_endpoint_entry(providers, endpoint_id)
@@ -851,7 +1061,11 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
                 if _pop_legacy_custom_provider(cfg, provider_key) is None:
                     raise HTTPException(status_code=404, detail="custom endpoint not found")
             _detach_main_model_from_provider(cfg, provider_key, entry)
-            remove_env_value(custom_endpoint_key_env(provider_key))
+            from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, env_still_referenced
+            env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
+                       else custom_endpoint_key_env(provider_key))
+            if not env_still_referenced(cfg, env_var):  # another block may still read the key
+                remove_env_value(env_var)
             save_config(cfg)
             response = _custom_endpoint_response(cfg)
         response["ok"] = True
@@ -1048,20 +1262,19 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
 
     url, auth = probe
     if key == "GEMINI_API_KEY":
-        from agent.gemini_native_adapter import normalize_gemini_base_url
+        from agent.gemini_urls import normalize_gemini_base_url
         # Normalize guarantees the version segment; the key itself never decides the surface —
         # AQ. keys exist for both AI Studio and Vertex express mode (#115306).
         url = normalize_gemini_base_url(url.rsplit("/models", 1)[0]) + "/models"
     headers = {"Accept": "application/json"}
-    params = {}
     if auth == "bearer":
         headers["Authorization"] = f"Bearer {value}"
     else:
-        params["key"] = value
+        headers[auth] = value
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
-            resp = await client.get(url, headers=headers, params=params)
+            resp = await client.get(url, headers=headers)
     except Exception:
         return {"ok": False, "reachable": False, "message": "Could not reach the provider to verify the key."}
 

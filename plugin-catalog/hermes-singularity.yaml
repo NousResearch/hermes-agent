@@ -1,0 +1,20 @@
+name: hermes-singularity
+title: Singularity
+repo: https://github.com/AnonUseless/hermes-singularity
+sha: 2c8c41445069df3a97d0f505f5ae71104adcbffb
+description: "A Hermes Desktop theme with a deep night sky behind the window: three layers of parallax stars over a hazy Milky Way, occasional comets, and a gravity well under your cursor that pulls the sky into a black disc ringed with lensed starlight. Disclosure — theme-only desktop plugin: it registers one theme through the plugin SDK, and while the theme is active its stylesheet clears the window's field backgrounds and veils the sessions sidebar (the scene fades back behind text); it also adds one canvas behind the app and draws the sky on it with WebGL, watches the root element's theme, mode and accent attributes to show, recolour or remove that canvas, and reads the pointer's position inside the window for the gravity well (in memory only, never recorded). No images or fonts; no network requests; no agent tools or hooks; honours prefers-reduced-motion. Structure follows Adolanium's Borealis (MIT)."
+maintainer: AnonUseless
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/AnonUseless/hermes-singularity#readme
+version: "0.1.0"
+image: https://raw.githubusercontent.com/AnonUseless/hermes-singularity/2c8c41445069df3a97d0f505f5ae71104adcbffb/assets/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/AnonUseless/hermes-singularity/2c8c41445069df3a97d0f505f5ae71104adcbffb/media/shots/sky.png
+  - https://raw.githubusercontent.com/AnonUseless/hermes-singularity/2c8c41445069df3a97d0f505f5ae71104adcbffb/media/shots/well.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

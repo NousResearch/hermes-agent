@@ -34,7 +34,7 @@ export function ChatDropOverlay({ kind }: { kind: DragKind }) {
       <div
         className={cn(
           DROP_SHEET_CLASS,
-          DROP_SHEET_BLUR_CLASS,
+          kind && DROP_SHEET_BLUR_CLASS,
           'absolute inset-2 border-[color-mix(in_srgb,var(--dt-composer-ring)_55%,transparent)] bg-[color-mix(in_srgb,var(--dt-card)_55%,transparent)]'
         )}
       />

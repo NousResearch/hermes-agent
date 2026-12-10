@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+import sys
+import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
@@ -21,6 +24,46 @@ def ack_failure(answer):
     return "host control socket did not answer"
 
 
+#: How long a caller follows a ``pending`` answer: the rescan horizon the not-confirmed messages name.
+SETTLE_SECONDS = 30.0
+
+
+def _settle_pending(request, name: str, *, settle: float):
+    """Send ``request`` and follow a ``pending`` answer to the host operation's own outcome.
+
+    The verbs answer within 5 s and keep working after that, so ``pending`` is a slow operation (a
+    loaded host took 5.75 s to serve a profile back), not a refused one. A host that says ``follow``
+    keeps the operation's result until it is read: each follow-up blocks up to 5 s on the host and
+    returns ``served``/``unserved`` once the teardown or adapter setup really finished, or the error
+    that ended it (parked during startup). Never the served list: it changes mid-operation. An older
+    host (no ``follow``), ``settle`` passing, or a host that stops answering keeps the pending answer,
+    which callers report as not confirmed.
+    """
+    answer = request(name)
+    deadline = time.monotonic() + settle
+    while (isinstance(answer, dict) and answer.get("pending") and answer.get("follow")
+           and not answer.get("error") and time.monotonic() < deadline):
+        followed = request(name, follow=True)
+        if followed is None:
+            break
+        answer = followed
+    return answer
+
+
+def serve_profile_hot(host_home, name, *, settle: float = SETTLE_SECONDS):
+    """``serve-profile`` for ``name``, with a ``pending`` answer followed to its outcome."""
+    from gateway.control_socket import request_serve_profile_hot
+    return _settle_pending(lambda n, **kw: request_serve_profile_hot(host_home, n, **kw), name,
+                           settle=settle)
+
+
+def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
+    """``unserve-profile`` for ``name``, with a ``pending`` answer followed to its outcome."""
+    from gateway.control_socket import request_unserve_profile
+    return _settle_pending(lambda n, **kw: request_unserve_profile(host_home, n, **kw), name,
+                           settle=settle)
+
+
 def mark_planned_stop(pid: int | None = None) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
     try:
@@ -31,6 +74,55 @@ def mark_planned_stop(pid: int | None = None) -> None:
             write_planned_stop_marker(pid)
     except Exception:
         pass
+
+
+def host_needs_start(owner) -> bool:
+    """``start --all`` must still start the full host gateway: none runs, or the one running is the
+    dashboard's ``--sessions-only`` gateway AND a full start can take over (an installed service, or
+    Windows' direct spawn). Read-only: the start then retires that one gateway, right before the start.
+    With no replacement it says so and the running gateway is left alone."""
+    if owner is None:
+        return True
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    if not running_gateway_is_sessions_only(owner.home, owner.pid):
+        return False
+    if _direct_spawn_host() or _host_service_installed(owner.home):
+        return True
+    print("ℹ The running host gateway serves dashboard sessions only, and no gateway service is installed "
+          "to replace it. Install one (hermes gateway install) or run the full gateway (hermes gateway run).")
+    return False
+
+
+def clear_host_for_all_start(owner) -> bool:
+    """Right before ``start --all`` starts the host gateway. With an owner (``host_needs_start`` admitted
+    the dashboard's sessions-only gateway) retire that one gateway, leaving every other profile's gateway
+    running; False when it stays (live work, or it would not stop). With none, sweep stale gateways."""
+    if owner is not None:
+        from gateway.status import get_running_pid
+        from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner
+        # An owner that idle-exited meanwhile is gone too: start the host gateway all the same.
+        return retire_sessions_only_owner(owner.home, owner.pid) or get_running_pid(
+            Path(owner.home) / "gateway.pid", cleanup_stale=False) != owner.pid
+    from hermes_cli import gateway as gw
+    killed = gw.kill_gateway_processes(all_profiles=True)
+    if killed:
+        print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
+        gw._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
+        gw._wait_for_api_server_port_free()
+    return True
+
+
+def _direct_spawn_host() -> bool:
+    """Windows' ``gateway start`` spawns the gateway itself when no task is installed."""
+    return sys.platform == "win32"
+
+
+def _host_service_installed(home) -> bool:
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+    try:
+        return discover_existing_gateway_service(Path(home), deadline=time.monotonic() + 10.0) is not None
+    except (RuntimeStartError, TimeoutError, OSError):
+        return False
 
 
 def host_scope_for_all_verb(owner):
@@ -63,7 +155,6 @@ def restart_all_verb_scope(owner):
 def profile_lifecycle(command: str, args) -> bool:
     """True when a named-profile command was handled (including an unconfirmed request)."""
     from hermes_cli import gateway as gw
-    from gateway.control_socket import request_unserve_profile, request_serve_profile_hot
 
     name = gw._current_profile_name()
     if not name or name == "default" or getattr(args, "all", False) or getattr(args, "force", False):
@@ -89,7 +180,7 @@ def profile_lifecycle(command: str, args) -> bool:
             if live_default_gateway_pid() is None:
                 return False  # Unpark even when today's normal start path must start the host first.
         host_home = owner.home if owner is not None else get_default_hermes_root()
-        answer = request_serve_profile_hot(host_home, name)
+        answer = serve_profile_hot(host_home, name)
         if ack_confirmed(answer, "served", name):
             print(f"Profile '{name}' served by the host gateway.")
         else:
@@ -110,7 +201,7 @@ def profile_lifecycle(command: str, args) -> bool:
     if command == "stop":
         # Persist intent BEFORE teardown: the periodic rescan must not re-add this profile.
         marker.touch()
-        answer = request_unserve_profile(host_home, name)
+        answer = unserve_profile(host_home, name)
         if ack_confirmed(answer, "unserved", name):
             print(f"Profile '{name}' parked; its bots and cron are stopped. "
                   f"Start again with: hermes -p {name} gateway start")
@@ -119,11 +210,11 @@ def profile_lifecycle(command: str, args) -> bool:
             print("The host drops it on its next rescan (within 30s).")
         return True
 
-    answer = request_unserve_profile(host_home, name)
+    answer = unserve_profile(host_home, name)
     if not ack_confirmed(answer, "unserved", name):
         print(f"Profile '{name}' restart was not confirmed: {ack_failure(answer)}.")
         return True
-    answer = request_serve_profile_hot(host_home, name)
+    answer = serve_profile_hot(host_home, name)
     if ack_confirmed(answer, "served", name):
         print(f"Profile '{name}' restarted by the host gateway.")
     else:
@@ -182,12 +273,14 @@ def _pid_owned_by_home(pid: int, home) -> bool:
     from gateway.status import _same_hermes_home
     from hermes_cli.dashboard_procs import _hermes_home_for_pid
 
+    # Launch-home gateway.pid pins this exact incarnation to *home* (a host never writes gateway.pid
+    # into a served profile), so accept it even if host-gateway.json carries a stale home (#164491).
+    if _launch_record_owns(pid, home):
+        return True
     record = hr.read_record(hr.ROLE_GATEWAY)
     is_host = record is not None and record.pid == pid and hr.record_names_live_owner(record)
     if is_host and not _same_hermes_home(host_attach.record_home(record), home):
         return False  # the live host, launched from another home
-    if _launch_record_owns(pid, home):
-        return True
     if is_host:
         host_attach.invalidate_host_gateway_cache()
         owner = host_attach.host_gateway()

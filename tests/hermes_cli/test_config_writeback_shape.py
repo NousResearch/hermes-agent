@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import config
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 
 _DOCUMENTS = [
@@ -28,7 +28,10 @@ def test_writeback_readers_require_an_existing_mapping(tmp_path, document, reada
     if document is not None:
         path.write_text(document, encoding="utf-8")
 
-    if readable:
+    if read is config.read_user_config_raw and document in ("", "# interrupted edit\n", "null\n"):
+        # An empty read retains its provenance so a later write can recheck the file.
+        assert isinstance(read(path), config.EmptyConfigRead)
+    elif readable:
         assert read(path) == ({"custom": "${MY_SETTING}"} if document and "custom:" in document else {})
     else:
         with pytest.raises(RuntimeError, match="must be a mapping"):
@@ -43,10 +46,10 @@ def _raw_roundtrip(path):
 
 
 def _gateway_roundtrip(path):
-    from gateway.session_tui_config import _write_profile_config
+    from gateway.session_tui_config import _set_profile_leaf, _write_profile_config
 
     connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(path.parent)))
-    _write_profile_config(connection, lambda data: data.setdefault("display", {}).update(message_reactions=True))
+    _write_profile_config(connection, lambda data: _set_profile_leaf(data, "display.message_reactions", True))
 
 
 @pytest.mark.parametrize("document,readable", _DOCUMENTS)
@@ -64,6 +67,7 @@ def test_profile_setting_write_preserves_unusable_documents(tmp_path, document, 
             assert saved["custom"] == "${MY_SETTING}"
             assert "# keep" in path.read_text(encoding="utf-8")
     else:
-        with pytest.raises((RuntimeError, RuntimeStoreError)):
+        error = AuthorityRefusal if write is _gateway_roundtrip else RuntimeError
+        with pytest.raises(error):
             write(path)
         assert path.read_text(encoding="utf-8") == document

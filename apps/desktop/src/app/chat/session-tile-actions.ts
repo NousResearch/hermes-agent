@@ -17,14 +17,14 @@ import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
-import { clearClarifyRequest } from '@/store/clarify'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
-import { clearAllPrompts } from '@/store/prompts'
+import { isReadOnlyRuntimeId, isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import {
   requestForSessionProfile,
@@ -41,9 +41,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
-import { clearSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos } from '@/store/todos'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { GatewayRequester } from '../contrib/types'
@@ -55,7 +53,6 @@ import {
   applyRewindOptimistic,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
-  finalizeStoppedMessages,
   planConfirmedEdit,
   planConfirmedReload,
   planRestore,
@@ -65,6 +62,15 @@ import {
   sealAcceptedCorrection,
   type SurvivorUserRowIds
 } from '../session/hooks/use-prompt-actions/rewind'
+import {
+  beginStop,
+  claimStopRetry,
+  clearStoppedTurnPanels,
+  finishStop,
+  offerStopRetry,
+  revertStoppedTurn,
+  stopInterruptParams
+} from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
 import {
   isDeepTruncateRefusal,
@@ -339,7 +345,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: copy.slashCommandIgnoredBody
+            message: slashWithAttachmentsRefusal(visibleText, copy)
           })
 
           return false
@@ -353,7 +359,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       return await submitPromptText(rawText, options)
     },
-    [listTileSession, scope.attachments.$attachments, submitPromptText]
+    [copy, listTileSession, scope.attachments.$attachments, submitPromptText]
   )
 
   const cancelRun = useCallback(async () => {
@@ -361,39 +367,53 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
     // Frontend busy clears immediately; gateway wind-down can lag (#83855).
     markSessionRecentlyInterrupted(sessionId)
+    flushStreamDeltas(sessionId)
 
-    update(state => ({
-      ...state,
-      messages: finalizeStoppedMessages(state.messages, state.streamId),
-      busy: false,
-      awaitingResponse: false,
-      streamId: null,
-      pendingBranchGroup: null,
-      needsInput: false,
-      interrupted: true
-    }))
-
-    clearSessionTodos(sessionId)
-    clearSessionSubagents(sessionId)
-    resetSessionBackground(sessionId)
-    setSessionDraftingTool(sessionId, '')
-    clearAllPrompts(sessionId)
-    clearClarifyRequest(undefined, sessionId)
+    // The main chat's Stop, exactly (stop-turn.ts): the turn ends, its background processes and
+    // subagents do not.
+    const attempt = beginStop(sessionId, update)
+    const storedSessionId = storedIdRef.current
 
     try {
       await withSessionNotFoundResume(
         sessionId,
-        storedIdRef.current,
-        liveId => requestSessionGateway('session.interrupt', { session_id: liveId }),
+        storedSessionId,
+        liveId => requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
         {
           requestGateway: requestSessionGateway,
           onRecovered: bindRecoveredRuntime
         }
       )
+      // A new send while the Stop was pending owns the tile now: leave its panels.
+      if (finishStop(attempt, readState())) {
+        clearStoppedTurnPanels(sessionId)
+      }
     } catch (err) {
-      notifyError(err, copy.stopFailed)
+      const { before, stopped } = attempt
+      let retry = false
+
+      // The agent is still working: the tile reads running again, with a Retry for that same turn
+      // only. Not when the turn settled (or another Stop began) meanwhile: that state is newer.
+      if (finishStop(attempt, readState()) && before && stopped) {
+        const reverted = update(current => revertStoppedTurn(current, before, stopped))
+        retry = offerStopRetry(attempt, reverted)
+      }
+
+      const onRetry = () => {
+        // A tile rebound to another runtime since the refusal shows another chat's turn.
+        const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
+
+        if (claimStopRetry(attempt, current)) {
+          void cancelRunRef.current()
+        }
+      }
+
+      notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
     }
-  }, [bindRecoveredRuntime, copy.stopFailed, requestSessionGateway, update])
+  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
+
+  const cancelRunRef = useRef(cancelRun)
+  cancelRunRef.current = cancelRun
 
   // A hidden note mid-turn rides session.steer into the model's next tool
   // result: no optimistic bubble, no user turn. The main composer has the same
@@ -533,7 +553,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
-      confirmDeepTruncate?: boolean
+      confirmDeepTruncate?: boolean,
+      submissionId?: string,
+      attachmentRefs?: readonly string[]
     ) =>
       runRewindSubmit(
         requestSessionGateway,
@@ -549,7 +571,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
         truncateRowId,
         sourceText,
         rebindRowIds,
-        confirmDeepTruncate
+        confirmDeepTruncate,
+        submissionId,
+        attachmentRefs
       ),
     [bindRecoveredRuntime, requestSessionGateway]
   )
@@ -576,7 +600,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       const state = readState()
       const runtimeId = runtimeIdRef.current
 
-      if (!state || state.busy) {
+      if (!state || state.busy || isReadOnlyRuntimeId(runtimeId) || isStoredTranscriptReadOnly(storedIdRef.current)) {
         return
       }
 
@@ -610,7 +634,9 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
             plan.truncateRowId,
             plan.sourceText,
             durableRowIdsForRebind(messages),
-            plan.confirmDeepTruncate
+            plan.confirmDeepTruncate,
+            plan.submissionId,
+            plan.attachmentRefs
           )
         )
       } catch (err) {

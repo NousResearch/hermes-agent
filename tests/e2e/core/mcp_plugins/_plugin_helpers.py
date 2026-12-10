@@ -11,7 +11,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from tests.e2e.core.mcp_plugins._helpers import FIXTURE_SERVER, TURN_TIMEOUT, E2EHome, tagged_pids
 from tests.e2e.core.parity._drive_rpc import READY_TIMEOUT, RpcClient, StreamCapture
@@ -69,6 +69,30 @@ class TuiHost:
             raise AssertionError(f"{exc}\nhost stderr:\n{self.cap.stderr[-2000:]}") from exc
         out = (ev.get("payload") or {}).get("text")
         return out if isinstance(out, str) else json.dumps(out)
+
+    def turn_with_approvals(
+        self,
+        sid: str,
+        text: str,
+        decide: Callable[[dict[str, Any]], str],
+        timeout: float = TURN_TIMEOUT,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Submit one prompt, answer server→client ``approval`` requests via ``decide``, and wait for completion."""
+        approvals: list[dict[str, Any]] = []
+
+        def handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
+            if msg.get("method") != "approval":
+                return None
+            approvals.append(msg)
+            return {"choice": decide(msg)}
+
+        prev = self.rpc.on_server_request
+        self.rpc.on_server_request = handle_request
+        try:
+            reply = self.turn(sid, text, timeout=timeout)
+        finally:
+            self.rpc.on_server_request = prev
+        return reply, approvals
 
 
 @contextlib.contextmanager

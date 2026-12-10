@@ -2,9 +2,13 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const esPluginUpdate: PluginUpdateTranslations = {
+  capabilitiesTitle: 'Capacidades del host',
+  pinInspectionFailed: (pin, reason) => `No se pudo inspeccionar el commit ${pin}: ${reason}`,
+  pinInspectionMismatch: pin => `El commit ${pin} no se ha inspeccionado. Reintenta la revisión antes de instalar.`,
   folderAccess: {
     title: 'Acceso a carpetas',
-    hint: (name: string) => `${name} puede leer y modificar archivos en estas carpetas. Revocar el acceso surte efecto al instante.`,
+    hint: (name: string) =>
+      `${name} puede leer y modificar archivos en estas carpetas. Revocar el acceso surte efecto al instante.`,
     revoke: 'Revocar',
     revokeLabel: (path: string) => `Revocar el acceso a ${path}`,
     revoked: (name: string, path: string) => `${name} ya no puede usar ${path}.`,
@@ -30,5 +34,5 @@ export const esPluginUpdate: PluginUpdateTranslations = {
   updateScanConfirm: 'Actualizar de todos modos',
   updateScanBlocked: (name: string) =>
     `El análisis de seguridad bloqueó la actualización de ${name} (veredicto «peligroso»). No se puede omitir.`,
-  updatedGit: (name: string) => `${name} se actualizó al último commit.`,
+  updatedGit: (name: string) => `${name} se actualizó al último commit.`
 }

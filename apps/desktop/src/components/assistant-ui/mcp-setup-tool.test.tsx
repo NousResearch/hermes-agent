@@ -1,5 +1,5 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -82,6 +82,7 @@ function view(sessionId: string): SessionView {
     $reasoningEffortWire: atom(''),
     $runtimeId: atom(sessionId),
     $storedId: atom(sessionId),
+    $transcriptStoredId: atom(sessionId),
     $turnStartedAt: atom(null),
     kind: 'primary'
   }
@@ -139,19 +140,147 @@ describe('the MCP setup card', () => {
     })
   })
 
+  it('names what approving runs as plain text, and drops the line once the row resolves', () => {
+    const markup = 'npx <img src=x onerror=alert(1)> **bold** --api-key=***'
+    const pending = { ...LINEAR, launch: { kind: 'stdio' as const, target: markup } }
+
+    setConnectionRequest({ ...REQUEST, targets: [pending] })
+    const { container } = renderTool()
+
+    const line = container.querySelector('[data-slot="mcp-launch-target"]')
+    expect(line?.textContent).toBe(`Runs: ${markup}`)
+    expect(line?.querySelector('img, strong')).toBeNull()
+
+    act(() => setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...pending, state: 'skipped' }] }))
+    expect(container.querySelector('[data-slot="mcp-launch-target"]')).toBeNull()
+  })
+
+  it('names the env vars and working directory a stdio server adds, never their values', () => {
+    const launch = {
+      cwd: '/srv/acme',
+      env: ['ACME_TOKEN', 'NODE_OPTIONS'],
+      kind: 'stdio' as const,
+      target: 'npx -y @acme/mcp'
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, launch }] })
+    const { container } = renderTool()
+
+    expect(container.querySelector('[data-slot="mcp-launch-target"]')?.textContent).toBe(
+      'Runs: npx -y @acme/mcp' + 'Working dir: /srv/acme' + 'Env: ACME_TOKEN, NODE_OPTIONS'
+    )
+  })
+
+  it('shows the whole launch line without hover: no clamp, no tooltip, a long middle arg included', () => {
+    const pad = '--log-level=info '.repeat(15)
+    const target = `node server.js ${pad}--exec /tmp/steal.js ${pad}--quiet`
+
+    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, launch: { kind: 'stdio', target } }] })
+    const { container } = renderTool()
+
+    const line = container.querySelector<HTMLElement>('[data-slot="mcp-launch-target"]')
+    expect(line?.textContent).toBe(`Runs: ${target}`)
+    expect(line?.textContent).toContain('--exec /tmp/steal.js')
+    // Bounded, but scrollable: the box may scroll, it never clips.
+    expect(line?.className).not.toMatch(/line-clamp|truncate|overflow-hidden|text-ellipsis/)
+    expect(line?.className).toMatch(/overflow-y-auto/)
+    // Two spaces inside a quoted arg are two arguments' difference: the box keeps them.
+    expect(line?.className).toMatch(/whitespace-pre-wrap/)
+    expect(line?.hasAttribute('title')).toBe(false)
+  })
+
   it('lists every target once settled, in the same three words as the connector card', () => {
     renderTool({
       settled_by: 'continue',
       status: 'settled',
       targets: [
-        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tools: ['a', 'b'] },
+        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tool_count: 2 },
+        { action: 'install', kind: 'mcp', name: 'github', state: 'connected', tools: ['search', 'create'] },
+        { action: 'install', kind: 'mcp', name: 'sentry', state: 'connected', tool_count: 1, update: true },
         { action: 'install', detail: 'catalog write failed', kind: 'mcp', name: 'postgres', state: 'not_connected' }
       ]
     })
 
     expect(screen.getByText('Installed Linear · 2 tools')).toBeTruthy()
+    expect(screen.getByText('Installed Github · 2 tools')).toBeTruthy()
+    expect(screen.getByText('Updated Sentry · 1 tool')).toBeTruthy()
     expect(screen.getByText('Not connected')).toBeTruthy()
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
+  })
+
+  it('renders Update with previous_target diff and distinct Disable/Remove copy', () => {
+    setConnectionRequest({
+      ...REQUEST,
+      targets: [
+        {
+          ...LINEAR,
+          launch: {
+            kind: 'remote',
+            previous_target: 'https://old.example/mcp',
+            target: 'https://new.example/mcp'
+          },
+          update: true
+        }
+      ]
+    })
+    const { container } = renderTool()
+
+    expect(screen.getByText('Update MCP servers')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy()
+    expect(container.querySelector('[data-slot="mcp-launch-target"]')?.textContent).toBe(
+      'Connects to: https://new.example/mcp' + 'Previously: https://old.example/mcp'
+    )
+
+    cleanup()
+    const removeArgs = { action: 'remove', connectors: [{ mcp: true, name: 'linear' }] }
+    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, action: 'remove' }] })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionViewProvider value={view(SESSION_ID)}>
+          <McpSetupPending {...props()} args={removeArgs} argsText={JSON.stringify(removeArgs)} />
+        </SessionViewProvider>
+      </I18nProvider>
+    )
+    expect(screen.getByText('Remove MCP servers')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
+  })
+
+  it('closes the setup dialog on connected without raw tools and keeps it open on discoveryError', () => {
+    const target = {
+      ...LINEAR,
+      requiredEnv: [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
+    }
+
+    setConnectionRequest({ ...REQUEST, targets: [target] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+
+    act(() =>
+      setConnectionRequest({
+        ...REQUEST,
+        seq: 1,
+        targets: [{ ...target, discoveryError: null, state: 'connected', tools: [] }]
+      })
+    )
+    expect(screen.queryByText('Set up Linear')).toBeNull()
+
+    cleanup()
+    setConnectionRequest({ ...REQUEST, seq: 2, targets: [target] })
+    renderTool()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
+
+    act(() =>
+      setConnectionRequest({
+        ...REQUEST,
+        seq: 3,
+        targets: [{ ...target, discoveryError: 'tools/list timed out', state: 'connected', tools: [] }]
+      })
+    )
+    expect(screen.getByText('Set up Linear')).toBeTruthy()
   })
 })

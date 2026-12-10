@@ -5,9 +5,9 @@ Tolerate added gateway fields; callers receive plain dictionaries. Correlate res
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -28,9 +28,6 @@ ConnectorReturnTarget = Literal["hermes-desktop", "hermes-desktop-dev", "portal"
 # Who asked for a connect, so the gateway can attribute each minted link. The gateway sets
 # ``execute_link`` and ``portal`` itself; an older gateway ignores the field.
 ConnectorInitiator = Literal["agent_tool", "desktop_page", "card_retry"]
-
-# Hermes dispatch caps batches lower, so client-side chunking is deliberately absent.
-WIRE_BATCH_MAX = 25
 
 # Any string: a gateway newer than this client may add codes, and an unknown code still renders.
 ConnectorErrorCode = str
@@ -163,10 +160,40 @@ class ConnectorToolError(_Wire):
     family: Optional[str] = None
 
 
+class AccountChoiceDetails(_Wire):
+    kind: Literal["account_choice"]
+    accounts: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+ConnectorFailureDetails = AccountChoiceDetails
+
+_FAILURE_DETAILS_ALLOWED_CODES: dict[str, frozenset[str]] = {
+    "account_choice": frozenset({"ALIAS_REQUIRED", "ALIAS_UNKNOWN"}),
+}
+
+
 class ConnectorExecuteFailure(ConnectorToolError):
     """The body of a non-2xx single-call execute answer."""
 
+    details: Optional[ConnectorFailureDetails] = None
     request_id: Optional[str] = Field(default=None, alias="requestId")
+
+    @field_validator("details", mode="before")
+    @classmethod
+    def _ignore_unknown_details_kind(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            kind = value.get("kind")
+            if isinstance(kind, str) and kind and kind not in _FAILURE_DETAILS_ALLOWED_CODES:
+                return None
+        return value
+
+    @model_validator(mode="after")
+    def _check_details_code_pairing(self) -> ConnectorExecuteFailure:
+        if self.details is not None:
+            allowed = _FAILURE_DETAILS_ALLOWED_CODES.get(self.details.kind, frozenset())
+            if self.code not in allowed:
+                raise ValueError(f"details kind {self.details.kind!r} is not allowed for code {self.code!r}")
+        return self
 
 
 class ConnectorExecuteCall(_Wire):

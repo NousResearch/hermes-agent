@@ -31,6 +31,7 @@ import {
   formatFreshThreadRoomContext,
   GROUP_PROMPT_HEADER_PREFIX
 } from './group-round-prompt'
+import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
 
@@ -376,13 +377,13 @@ export async function ensureGroupChatSession(
           }
         }
       } catch (error: any) {
-        if (error?.code !== 4007) {
+        if (!isSessionAbsentError(error)) {
           const detail = error instanceof Error && error.message ? ` (${error.message})` : ''
           throw new Error(
             `Could not check ${member?.name || 'member'}'s group session${detail} — not starting a new one`
           )
         }
-        /* genuinely doesn't exist (4007) — try the next target / fall through to create */
+        /* genuinely doesn't exist — try the next target / fall through to create */
       }
     }
 
@@ -523,6 +524,21 @@ interface GatewayErrorLike {
   message?: unknown
 }
 
+/** "This session does not exist" from either backend: 4007 from a `hermes serve`
+ *  socket, a 4001 refusal whose reason is `not_found` from the gateway that owns
+ *  local sessions (gateway/session_controls.py). Only this answer may lead to
+ *  minting a fresh member session; every other failure fails closed. The
+ *  gateway also answers `not_found` for a row this caller may not read
+ *  (gateway/session_local_title.py folds permission_denied into it); treating that as
+ *  absent is safe, since such a row could not be resumed by this caller anyway. */
+export function isSessionAbsentError(error: GatewayErrorLike | null | undefined): boolean {
+  if (error?.code === 4007) {
+    return true
+  }
+
+  return error?.code === 4001 && (error.data?.reason === 'not_found' || error.message === 'not_found')
+}
+
 /** 4001-class "the runtime session was reaped" failure. Distinct from 4007
  *  ("genuinely never existed"), which must keep flowing to session.create. */
 export function isSessionGoneError(error: GatewayErrorLike | null | undefined): boolean {
@@ -546,26 +562,31 @@ export function isSessionGoneError(error: GatewayErrorLike | null | undefined): 
  *  closes mid-turn) get a no-op release. A failed acquire must not kill the
  *  turn — the catch-retry on submit still covers the race. */
 async function retainGroupTurnRoute(member: GroupMember): Promise<() => void> {
-  const noop = () => undefined
   let route: ProfileRoute | null = null
 
   try {
     route = botConnectionRoute(member)
   } catch {
-    return noop
+    return () => undefined
   }
 
-  if (!route || typeof host.retainProfile !== 'function') {
-    return noop
-  }
+  return (route ? await retainRouteSocket(route, { spawnPriority: 'foreground' }) : null) ?? (() => undefined)
+}
 
-  try {
-    const release = await host.retainProfile(route, { spawnPriority: 'foreground' })
+// Matches gateway/session_ingress_media.py::_ATTACHMENT_LIMIT — canonical
+// `prompt.submit` rejects `attachments` with more than 10 items (invalid_params).
+const MAX_GROUP_IMAGE_ATTACHMENTS = 10
 
-    return typeof release === 'function' ? release : noop
-  } catch {
-    return noop
-  }
+interface StagedImageAttachment {
+  mime: string
+  path: string
+}
+
+interface ImageAttachBytesResult {
+  attached?: boolean
+  message?: string
+  mime?: string
+  path?: string
 }
 
 /** prompt.submit with one belt-and-braces retry: when the runtime session was
@@ -577,13 +598,17 @@ async function submitGroupTurnPrompt(
   member: GroupMember,
   runtime: string,
   stored: null | string | true | undefined,
-  text: string
+  text: string,
+  attachments: StagedImageAttachment[] = []
 ): Promise<string> {
+  const submitParams = (sessionId: string) => ({
+    session_id: sessionId,
+    text,
+    ...(attachments.length ? { attachments } : {})
+  })
+
   try {
-    await requestForBot(member, 'prompt.submit', {
-      session_id: runtime,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(runtime))
 
     return runtime
   } catch (error: any) {
@@ -603,10 +628,7 @@ async function submitGroupTurnPrompt(
       throw error
     }
 
-    await requestForBot(member, 'prompt.submit', {
-      session_id: fresh,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(fresh))
 
     return fresh
   }
@@ -911,12 +933,17 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
   // Stage this delta's attachments into the member's session so the model
   // receives the actual payload with the prompt — the same attach RPCs the
   // 1:1 chat uses (they also work cross-connection, where the member's
-  // gateway can't see this machine's files). Images queue as vision tiles.
-  // PDFs and other files materialize in the session workspace via file.attach
-  // so file tools can read them; pdf.attach only rasterizes pages and needs
-  // pdftoppm, so a swallowed miss left the member with a filename and no file.
+  // gateway can't see this machine's files). On canonical gateways (including
+  // relayed `hermes serve`), `image.attach_bytes` only writes bytes to the
+  // profile image cache and returns `{ attached: true, path, mime }` for
+  // `prompt.submit`'s `attachments` field; legacy `hermes serve` queues onto
+  // the session directly and omits `mime`. PDFs and other files materialize in
+  // the session workspace via file.attach so file tools can read them;
+  // pdf.attach only rasterizes pages and needs pdftoppm, so a swallowed miss
+  // left the member with a filename and no file.
   const fileRefs: string[] = []
   const failed: string[] = []
+  const imageAttachments: StagedImageAttachment[] = []
 
   for (const img of Array.isArray(images) ? images : []) {
     if (!img || typeof img.data !== 'string' || !img.data) {
@@ -940,11 +967,23 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
           failed.push(label)
         }
       } else {
-        await requestForBot(member, 'image.attach_bytes', {
+        if (imageAttachments.length >= MAX_GROUP_IMAGE_ATTACHMENTS) {
+          failed.push(label)
+
+          continue
+        }
+
+        const res = (await requestForBot(member, 'image.attach_bytes', {
           session_id: runtime,
           content_base64: img.data,
           filename: label
-        })
+        })) as ImageAttachBytesResult | null | undefined
+
+        if (!res?.attached) {
+          failed.push(label)
+        } else if (typeof res.path === 'string' && res.path && typeof res.mime === 'string' && res.mime) {
+          imageAttachments.push({ mime: res.mime, path: res.path })
+        }
       }
     } catch (error) {
       failed.push(label)
@@ -952,7 +991,7 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
     }
   }
 
-  return { failed, fileRefs }
+  return { failed, fileRefs, imageAttachments }
 }
 
 interface GroupTurnPollContext {
@@ -1225,7 +1264,7 @@ async function runGroupChatMemberTurnLeased(
     // prompt lands after them.
     mirrorExternalGroupWrites(group, member, thread, snapshot?.messages)
 
-    const { failed, fileRefs } = await stageGroupTurnAttachments(member, runtime, images)
+    const { failed, fileRefs, imageAttachments } = await stageGroupTurnAttachments(member, runtime, images)
 
     if (!binding.isLive()) {
       return null
@@ -1243,7 +1282,7 @@ async function runGroupChatMemberTurnLeased(
     // #93602: one-shot recovery when the runtime session was reaped between
     // minting and submitting. Tracks the runtime id the submit landed on so
     // the poll fallback below targets a live session.
-    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText)
+    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText, imageAttachments)
 
     if (!binding.isLive()) {
       return null
@@ -1337,7 +1376,7 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     } catch (error: any) {
       // A session that genuinely no longer exists has nothing to harvest, and a marker that can
       // never resolve would keep the member out of every round; only unreachability keeps it.
-      if (error?.code === 4007) {
+      if (isSessionAbsentError(error)) {
         updateGroupChat(group, (r: GroupChatRoom) => {
           const next = {
             ...(r.stranded || {})

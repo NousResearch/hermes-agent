@@ -143,13 +143,15 @@ function collectCandidates(): string[] {
   }
 
   for (const scope of stashedDraftScopes()) {
-    if (!covered.has(scope)) {
+    if (!covered.has(scope) && !isFreshDraftScope(scope)) {
       candidates.add(scope)
     }
   }
 
+  // A new chat's queue is keyed by its fresh draft scope, never a session id (its first message
+  // waits there while the profile's backend restarts).
   for (const key of Object.keys($queuedPromptsBySession.get())) {
-    if (!covered.has(key)) {
+    if (!covered.has(key) && !isFreshDraftScope(key)) {
       candidates.add(key)
     }
   }

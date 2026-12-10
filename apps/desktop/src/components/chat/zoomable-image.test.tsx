@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
 import { I18nProvider } from '@/i18n/context'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
@@ -56,7 +57,11 @@ function percentageText(): string {
 }
 
 describe('ZoomableImage lightbox', () => {
+  let unregisterComposer: (() => void) | undefined
+
   afterEach(() => {
+    unregisterComposer?.()
+    unregisterComposer = undefined
     cleanup()
     resetTranscriptLightbox()
   })
@@ -69,21 +74,58 @@ describe('ZoomableImage lightbox', () => {
     expect(lightboxImg()).toBeTruthy()
   })
 
-  // The lightbox shell must be an invisible frame. styles.css paints every
-  // [data-slot='dialog-content'] with the themed elevated background, and that
-  // paint shows as a stray box whenever a zoomed/panned image no longer covers
-  // the whole shell (#99066).
-  it('renders the lightbox shell transparent, not as a painted box', async () => {
+  it('uses a compact-safe image size and a dark overlay in every mode', async () => {
     await renderImage()
     await openLightbox()
 
-    // The dialog role lands on Radix's Dialog.Content — the same node DialogContent styles.
-    const shell = screen.getByRole('dialog') as HTMLElement
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]')
 
-    expect(shell.getAttribute('data-slot')).toBe('dialog-content')
-    // The variant opts the shell out of the shared dialog paint.
-    expect(shell.getAttribute('data-variant')).toBe('media-lightbox')
+    expect(overlay?.classList.contains('media-lightbox-overlay')).toBe(true)
+
+    const img = lightboxImg()
+
+    expect(img.className).toContain('max-w-[calc(100vw-2rem)]')
+    expect(img.className).toContain('sm:max-w-[calc(100vw-12rem)]')
+    expect(img.className).toContain('max-h-[calc(100vh-5rem)]')
+    expect(screen.getByRole('dialog').className).toContain('max-w-[calc(100vw-2rem)]')
   })
+
+  it.each(['Escape', 'image click'] as const)(
+    'returns focus to the transcript opener after closing via %s',
+    async closeWith => {
+      const { container } = await renderImage()
+      container.dataset.chatSurface = ''
+      container.dataset.composerSurfaceId = 'image-chat'
+      const host = globalThis.document.createElement('div')
+      host.dataset.composerOwner = 'image-chat'
+      const editor = globalThis.document.createElement('div')
+      editor.dataset.slot = 'composer-rich-input'
+      editor.tabIndex = -1
+      host.append(editor)
+      container.append(host)
+      unregisterComposer = registerFloatingComposer('image-chat', { groupId: 'image-zone', target: 'main' })
+
+      const trigger = screen.getByRole('button', { name: /open image/i })
+      fireEvent.keyDown(globalThis.document, { key: 'Tab' })
+      trigger.focus()
+      fireEvent.keyUp(trigger, { key: 'Tab' })
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      await openLightbox()
+
+      await act(async () => {
+        if (closeWith === 'Escape') {
+          fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+        } else {
+          fireEvent.click(lightboxImg())
+        }
+      })
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull()
+        expect(globalThis.document.activeElement).toBe(trigger)
+      })
+    }
+  )
 
   it('wheel zooms toward the cursor and prevents the page from scrolling', async () => {
     await renderImage()
@@ -226,6 +268,176 @@ describe('ZoomableImage lightbox', () => {
     // Scale is unchanged (no pinch zoom), and the image panned the expected 60px.
     expect(scaleOf(img)).toBeCloseTo(1.25, 5)
     expect(translateX(img)).toBeCloseTo(60, 5)
+  })
+
+  // The toolbar buttons zoom about the stage centre, and a click on the part of
+  // the image box a zoomed-out image no longer covers closes the viewer.
+  it('keeps the image centred across button zooms and closes on a click beside a zoomed-out image', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 400, 300))
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    for (const name of [/zoom in/i, /zoom in/i, /zoom out/i, /zoom out/i, /zoom out/i]) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }))
+      })
+    }
+
+    expect(scaleOf(img)).toBeCloseTo(0.8, 5)
+    expect(img.style.transform).toMatch(/^translate\(0px, 0px\)/)
+
+    await act(async () => {
+      fireEvent.click(img.parentElement!)
+    })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    vi.restoreAllMocks()
+  })
+})
+
+describe('ZoomableImage gallery', () => {
+  afterEach(() => {
+    cleanup()
+    resetTranscriptLightbox()
+  })
+
+  const shown = () => (within(screen.getByRole('dialog')).getByRole('img') as HTMLImageElement).src
+
+  // The viewer owns the sideways arrows while open: a key it uses (or ignores
+  // at the gallery's end, or with no gallery) never reaches the page or dialog
+  // that rendered the thumbnails, where it would page the plugin catalog.
+  it('keeps every sideways arrow inside the viewer', async () => {
+    const outer = vi.fn()
+
+    await renderWithI18n(
+      <div onKeyDown={event => outer(event.key)}>
+        <section data-lightbox-gallery="">
+          <ZoomableImage alt="first" src="https://e.x/a.png" />
+          <ZoomableImage alt="second" src="https://e.x/b.png" />
+        </section>
+        <ZoomableImage alt="alone" src="https://e.x/z.png" />
+      </div>
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('first').closest('button')!)
+    })
+
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowRight']) {
+      await act(async () => {
+        fireEvent.keyDown(screen.getByRole('dialog'), { key })
+      })
+    }
+
+    expect(shown()).toBe('https://e.x/b.png')
+    await act(async () => {
+      fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('alone').closest('button')!)
+    })
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/z.png')
+    expect(outer).not.toHaveBeenCalledWith('ArrowLeft')
+    expect(outer).not.toHaveBeenCalledWith('ArrowRight')
+  })
+
+  // Closing lands on the thumbnail of the image the user stepped to, not on
+  // the page body (the first image's dialog, and the opener it captured, are gone).
+  it.each(['Escape', 'image click'] as const)('returns focus to the stepped-to thumbnail after %s', async closeWith => {
+    await renderWithI18n(
+      <section data-lightbox-gallery="">
+        <ZoomableImage alt="first" src="https://e.x/a.png" />
+        <ZoomableImage alt="second" src="https://e.x/b.png" />
+      </section>
+    )
+
+    const first = screen.getByAltText('first').closest('button')!
+    first.focus()
+    await act(async () => {
+      fireEvent.click(first)
+    })
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/b.png')
+
+    await act(async () => {
+      if (closeWith === 'Escape') {
+        fireEvent.keyDown(globalThis.document, { key: 'Escape' })
+      } else {
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('img'))
+      }
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(globalThis.document.activeElement).toBe(screen.getByAltText('second').closest('button'))
+    })
+  })
+
+  // A plugin's screenshots: the open viewer steps to the neighbouring images
+  // of its own gallery; an image outside any gallery gets no step arrows.
+  it('steps through the images of its gallery with the arrows, keys and a sideways swipe', async () => {
+    await renderWithI18n(
+      <>
+        <section data-lightbox-gallery="">
+          <ZoomableImage alt="first" src="https://e.x/a.png" />
+          <ZoomableImage alt="second" src="https://e.x/b.png" />
+          <ZoomableImage alt="third" src="https://e.x/c.png" />
+        </section>
+        <ZoomableImage alt="alone" src="https://e.x/z.png" />
+      </>
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('first').closest('button')!)
+    })
+    expect(shown()).toBe('https://e.x/a.png')
+    expect((screen.getByRole('button', { name: 'Previous image' }) as HTMLButtonElement).disabled).toBe(true)
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'ArrowRight' })
+    })
+    expect(shown()).toBe('https://e.x/b.png')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+    })
+    expect(shown()).toBe('https://e.x/c.png')
+    expect((screen.getByRole('button', { name: 'Next image' }) as HTMLButtonElement).disabled).toBe(true)
+
+    const swipeBack = async () => {
+      await act(async () => {
+        within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
+          new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
+        )
+      })
+    }
+
+    // One swipe steps once, even while it keeps scrolling over the image it
+    // landed on; the next step needs a pause between gestures.
+    await swipeBack()
+    expect(shown()).toBe('https://e.x/b.png')
+    await swipeBack()
+    expect(shown()).toBe('https://e.x/b.png')
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+    await swipeBack()
+    expect(shown()).toBe('https://e.x/a.png')
+
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('alone').closest('button')!)
+    })
+    expect(shown()).toBe('https://e.x/z.png')
+    expect(screen.queryByRole('button', { name: 'Next image' })).toBeNull()
   })
 })
 

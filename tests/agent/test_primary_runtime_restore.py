@@ -10,6 +10,8 @@ Verifies that:
 """
 
 import time
+from hermes_time import deadline_clock
+import pytest
 from unittest.mock import MagicMock, patch
 
 
@@ -38,8 +40,8 @@ def _make_agent(
 ):
     """Create a minimal AIAgent with optional fallback config."""
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         # Unit tests must not probe live endpoints. The compressor resolves
         # context length lazily via a real network call against base_url; for
@@ -103,10 +105,30 @@ class TestRestorePrimaryRuntime:
             assert agent._try_activate_fallback() is True
         assert verdict() == (True, False)
 
-        agent._codex_reasoning_replay_enabled, agent._codex_reasoning_replay_rejected = tripped
+        # The fallback never tripped; restoring the primary brings back the verdict it earned.
         with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
             assert agent._restore_primary_runtime() is True
-        assert verdict() == (True, False)
+        assert verdict() == tripped
+
+    def test_rejection_verdicts_stay_with_the_route_that_earned_them(self):
+        """A reasoning or stream_options rejection learned on one route must not shape the fallback
+        route's requests, and the primary gets its own verdicts back (not the fallback's) on restore."""
+        from agent.route_verdicts import ROUTE_REJECTION_FIELDS
+
+        agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
+        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        for name, value in primary.items():
+            setattr(agent, name, value)
+
+        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(_mock_resolve(), None)):
+            assert agent._try_activate_fallback() is True
+        assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == dict.fromkeys(ROUTE_REJECTION_FIELDS, False)
+
+        for name in ROUTE_REJECTION_FIELDS:
+            setattr(agent, name, not primary[name])
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
+            assert agent._restore_primary_runtime() is True
+        assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == primary
 
 
 
@@ -483,6 +505,35 @@ def _make_transport_error(error_type="ReadTimeout"):
     return cls("connection timed out")
 
 
+def _make_wrapped_transport_error(inner_cls, *, timeout=False):
+    """Real-SDK-shaped transport error: an OpenAI wrapper whose ``__cause__`` is a real
+    httpx error — the chain a dead loopback port actually produces (measured: ECONNREFUSED
+    -> ``APIConnectionError`` -> ``httpx.ConnectError`` [Errno 61]; read stall ->
+    ``APITimeoutError`` -> ``httpx.ReadTimeout``; closed-no-response ->
+    ``APIConnectionError`` -> ``httpx.ReadError``)."""
+    import httpx
+    from openai import APIConnectionError, APITimeoutError
+
+    request = httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions")
+    inner = inner_cls("transport failed", request=request)
+    err = APITimeoutError(request=request) if timeout else APIConnectionError(
+        message="Connection error.", request=request)
+    err.__cause__ = inner
+    return err
+
+
+def _make_agent_with_pending_fallback():
+    agent = _make_agent(
+        provider="custom",
+        fallback_model={
+            "provider": "custom", "model": "fallback-ok",
+            "base_url": "http://127.0.0.1:9/v1", "api_key": "fallback-key-1234",
+        },
+    )
+    assert agent._has_pending_fallback(), "precondition: fallback chain must be pending"
+    return agent
+
+
 class TestTryRecoverPrimaryTransport:
 
 
@@ -569,6 +620,110 @@ class TestTryRecoverPrimaryTransport:
 
         assert result is False
 
+    def test_recovery_after_a_pool_rotation_keeps_the_live_key(self):
+        """A rotation since the snapshot moved the primary to key B; the rebuild must not send key A."""
+        from agent.credential_pool import AUTH_TYPE_API_KEY, CredentialPool, PooledCredential
+        base_url = "https://api.deepseek.com/v1"
+        rows = [{"id": n, "label": n, "auth_type": AUTH_TYPE_API_KEY, "source": "manual", "priority": i,
+                 "access_token": f"sk-{n}-0123456789", "base_url": base_url} for i, n in enumerate(("a", "b"))]
+        pool = CredentialPool("deepseek", [PooledCredential.from_dict("deepseek", r) for r in rows])
+        agent = _make_agent(provider="deepseek", base_url=base_url)
+        agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
+        agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
+        agent._credential_pool = pool
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep"):
+            assert agent._swap_credential(pool.entries()[1]) is True  # what recover_with_credential_pool does
+            assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)
+        assert built.call_args.kwargs["api_key"] == "sk-b-0123456789"
+        assert (agent.api_key, agent._credential_pool_entry_id) == ("sk-b-0123456789", "b")
+
+    def test_recovery_keeps_the_live_key_after_the_custom_entry_is_edited(self):
+        """The pool is matched to the owner the snapshot saved, so moving the entry's URL in config
+        after the rotation must not send the rotated-out key A again."""
+        from agent.credential_pool import AUTH_TYPE_API_KEY, CredentialPool, PooledCredential
+        base_url = "https://my-llm.example.com/v1"
+        rows = [{"id": n, "label": n, "auth_type": AUTH_TYPE_API_KEY, "source": "manual", "priority": i,
+                 "access_token": f"sk-{n}-0123456789", "base_url": base_url} for i, n in enumerate(("a", "b"))]
+        pool = CredentialPool("myllm", [PooledCredential.from_dict("myllm", r) for r in rows])
+        built_on = {"providers": {"myllm": {"name": "myllm", "base_url": base_url}}}
+        edited = {"providers": {"myllm": {"name": "myllm", "base_url": "https://moved.example.com/v1"}}}
+        with patch("agent.credential_pool._load_config_safe", return_value=built_on):
+            agent = _make_agent(provider="custom", base_url=base_url)
+        assert agent._primary_runtime["custom_entry"]["name"] == "myllm"
+        agent._primary_runtime["api_key"] = agent._client_kwargs["api_key"] = agent.api_key = "sk-a-0123456789"
+        agent._primary_runtime["client_kwargs"]["api_key"] = "sk-a-0123456789"
+        agent._credential_pool = pool
+        with (patch("agent.credential_pool._load_config_safe", return_value=edited),
+              patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as built, patch("time.sleep")):
+            assert agent._swap_credential(pool.entries()[1]) is True
+            assert agent._try_recover_primary_transport(_make_transport_error(), retry_count=3, max_retries=3)
+        assert built.call_args.kwargs["api_key"] == "sk-b-0123456789"
+        assert (agent.api_key, agent._credential_pool_entry_id) == ("sk-b-0123456789", "b")
+
+
+    @pytest.mark.parametrize("inner,pending,rebuild", [
+        ("ConnectError", True, False), ("ConnectTimeout", True, False),  # socket never opened: chain first
+        ("ReadError", True, True), ("ReadTimeout", True, True),  # same SDK wrapper, stale pool: rebuild
+        ("ConnectError", False, True),  # nothing to fall back to: the rebuild is the only recovery
+    ])
+    def test_rebuild_before_fallback_only_when_the_socket_opened_or_no_chain(self, inner, pending, rebuild):
+        """#165075: a connect failure with a fallback pending skips the rebuild + 3-8 s sleep."""
+        import httpx
+        from agent.turn_api_error import rebuild_primary_before_fallback
+
+        agent = _make_agent_with_pending_fallback() if pending else _make_agent(provider="custom")
+        error = _make_wrapped_transport_error(getattr(httpx, inner), timeout=inner.endswith("Timeout"))
+        assert rebuild_primary_before_fallback(agent, error) is rebuild
+
+    @pytest.mark.parametrize("fallback_activates,rebuilt,action", [(True, 0, "break"), (False, 1, "continue")])
+    def test_deferred_rebuild_still_runs_when_no_fallback_activates(self, fallback_activates, rebuilt, action):
+        """A connect failure defers the rebuild to the pending chain, but when every entry is skipped
+        (credentials cooling down) the primary's one rebuild-and-retry is still owed."""
+        import httpx
+        from types import SimpleNamespace
+        from agent.error_classifier import ClassifiedError, FailoverReason
+        from agent.turn_api_error import settle_unrecovered_error
+
+        calls = []
+        agent = MagicMock(log_prefix="", _fallback_index=0, _fallback_activated=False)
+        agent._has_pending_fallback.return_value = True
+        agent._try_activate_fallback.return_value = fallback_activates
+        agent._try_recover_primary_transport.side_effect = lambda *a, **k: calls.append(1) or True
+        retry = SimpleNamespace(primary_recovery_attempted=False, has_retried_429=False,
+                                restart_with_redirected_messages=False)
+        classified = ClassifiedError(reason=FailoverReason.timeout, retryable=True)
+        with patch("agent.conversation_loop._arm_fallback_restart", lambda agent, msgs, prompt, retry: prompt), \
+                patch("agent.turn_recovery_autorecover.auto_recover_after_exhaustion", lambda *a, **k: None), \
+                patch("agent.turn_api_error.settle_delivered_partial", lambda *a, **k: False), \
+                patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"terminal": True}):
+            verdict = settle_unrecovered_error(
+                agent, api_error=_make_wrapped_transport_error(httpx.ConnectError), classified=classified,
+                _retry=retry, status_code=None, error_msg="Connection error.", is_context_length_error=False,
+                is_rate_limited=False, _is_zai_coding_overload=False, _provider="custom", _base="http://127.0.0.1:9/v1",
+                _model="m", messages=[], api_messages=[], api_kwargs={}, active_system_prompt="",
+                conversation_history=None, approx_tokens=10, retry_count=3, max_retries=3, compression_attempts=0,
+                api_call_count=1,
+            )
+        assert (len(calls), verdict.action) == (rebuilt, action)
+
+    def test_failed_fallback_install_leaves_the_primary_rebuild_owed(self):
+        """A fallback whose client install raises must not stay marked active: the turn is still on
+        the primary route, and the deferred rebuild (which skips an active fallback) is still owed."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        agent.api_key = agent._client_kwargs["api_key"] = "rotated-pool-key-9876"  # a pool rotation since startup
+        primary = (agent.provider, agent.model, agent.base_url, agent.api_key)
+        with patch("agent.auxiliary_client.resolve_provider_client",
+                   return_value=(_mock_resolve(base_url="http://127.0.0.1:9/v1"), None)), \
+                patch("agent.client_lifecycle._swap_fallback_clients", side_effect=RuntimeError("install failed")):
+            assert agent._try_activate_fallback() is False
+        assert agent._fallback_activated is False
+        assert (agent.provider, agent.model, agent.base_url, agent.api_key) == primary
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), patch("time.sleep"):
+            assert agent._try_recover_primary_transport(
+                _make_wrapped_transport_error(httpx.ConnectError), retry_count=3, max_retries=3) is True
+
 
 # =============================================================================
 # Integration: restore_primary_runtime called from run_conversation
@@ -624,7 +779,7 @@ class TestRateLimitCooldown:
         assert agent._fallback_activated is True
 
         # Manually set cooldown well into the future
-        agent._rate_limited_until = time.monotonic() + 60
+        agent._rate_limited_until = deadline_clock() + 60
 
         result = agent._restore_primary_runtime()
         assert result is False

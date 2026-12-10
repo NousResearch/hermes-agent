@@ -21,18 +21,24 @@ import {
   $vaultCodeRequests,
   $vaultSaveLoginRequests,
   $vaultUnlockRequests,
+  accessTarget,
+  type ApprovalRequest,
   clearApprovalRequest,
   clearSecretRequest,
   clearSudoRequest,
   clearVaultCodeRequest,
   clearVaultSaveLoginRequest,
   clearVaultUnlockRequest,
-  sessionApprovalRequests
+  networkTarget,
+  networkTargetName,
+  sessionApprovalRequests,
+  withSpaceRuns
 } from '@/store/prompts'
 import { requestRoute } from '@/store/recovery-requests'
 import { forgetServerRequest } from '@/store/server-requests'
 import { clearSetupBeat } from '@/store/setup-beat'
 import { clearThemePick } from '@/store/theme-pick'
+import { clearDeviceConsent } from '@/store/user-device'
 
 import type { GatewayEventContext } from './types'
 
@@ -92,6 +98,30 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
 // A display card has no targets to name.
 const connectionRequestNoticeBody = (request: ConnectionRequest): string =>
   request.targets.map(target => target.name).join(', ') || translateNow('connectors.title')
+
+/** What a withdrawn approval leaves in the chat on timeout: the line, and the toast's button.
+ *  A folder or site card says what was not granted. Its sender owns the wait, so its toast has
+ *  no button to the approval timeout setting. */
+function approvalTimeoutNotice(approval: ApprovalRequest) {
+  const access = accessTarget(approval)
+  const network = networkTarget(approval)
+
+  const notGranted = access
+    ? translateNow('assistant.approval.access.timedOut', withSpaceRuns(access.path))
+    : network
+      ? translateNow('assistant.approval.network.timedOut', withSpaceRuns(networkTargetName(network)))
+      : null
+
+  return {
+    action: notGranted
+      ? undefined
+      : {
+          label: translateNow('assistant.approval.openSafetySettings'),
+          onClick: () => requestRoute(SAFETY_SETTINGS_ROUTE)
+        },
+    line: notGranted ?? translateNow('assistant.approval.timedOutSystemLine')
+  }
+}
 
 /** The blocking-input family arrives as server→client REQUESTS (see
  *  `server-requests.ts`); the one EVENT in the family is `request.cancel`, the
@@ -212,7 +242,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
     // see; the tool row then shows a model-facing "BLOCKED" result. Say what
     // happened in human terms and point at the setting that controls the wait.
     if (payload?.reason === 'timeout' && sessionId) {
-      const line = translateNow('assistant.approval.timedOutSystemLine')
+      const { action, line } = approvalTimeoutNotice(approval)
 
       deps.flushQueuedDeltas(sessionId)
       deps.updateSessionState(sessionId, state => ({
@@ -225,10 +255,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
       notify({
         kind: 'warning',
         message: line,
-        action: {
-          label: translateNow('assistant.approval.openSafetySettings'),
-          onClick: () => requestRoute(SAFETY_SETTINGS_ROUTE)
-        }
+        action
       })
     }
   } else {
@@ -260,7 +287,9 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
 }
 
 function clearParkedCard({ deps, sessionId }: GatewayEventContext, requestId: string) {
-  if (sessionId && (clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
+  const device = clearDeviceConsent(requestId)
+
+  if (sessionId && (device || clearThemePick(requestId, sessionId) || clearSetupBeat(requestId, sessionId))) {
     deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 }

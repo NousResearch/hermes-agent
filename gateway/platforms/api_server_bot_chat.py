@@ -13,6 +13,7 @@ import logging
 from types import SimpleNamespace
 import uuid
 
+from gateway.platforms.api_server_sessions import session_row
 from gateway.platforms.api_server_store import authority_store
 from gateway.session_contract import SessionActor
 from persistence import AuthorityRefusal
@@ -45,7 +46,7 @@ async def create_peer_bot_chat(adapter, body):
             or body.get('id') or body.get('session_id')):
         return None
     from aiohttp import web
-    from gateway.platforms.api_server import _error_response, _session_row
+    from gateway.platforms.api_server import _error_response
     if unsupported := sorted(set(body) - _PEER_CREATE_FIELDS):
         return _error_response(
             f"Bot Chat creation refused: bot_chat_parameters_unsupported ({', '.join(unsupported)}); "
@@ -62,7 +63,7 @@ async def create_peer_bot_chat(adapter, body):
         return _error_response(f'Bot Chat creation refused: {exc.reason}', 503, code=exc.reason)
     if ref is None:
         return None
-    row = _session_row(await asyncio.to_thread(authority_store(authority).sessions.get, ref.session_id))
+    row = session_row(await asyncio.to_thread(authority_store(authority).sessions.get, ref.session_id))
     return web.json_response({'object': 'hermes.session', 'session': adapter._session_response(row)}, status=201)
 
 
@@ -106,7 +107,6 @@ async def reset_local_title_owner(store, title, include_hidden, source=None):
 
 
 def _reset_local_title_owner(store, title, include_hidden, source=None):
-    from gateway.platforms.api_server import _session_row
     row = store.sessions.get_by_title(title)
     if (row is None or row.end_reason != 'session_reset' or row.archived
             or (row.hidden and not include_hidden) or (source and row.source != source)):
@@ -116,7 +116,7 @@ def _reset_local_title_owner(store, title, include_hidden, source=None):
     except AuthorityRefusal:
         # A receipt missing an identity field still answers by the lineage it stores.
         lineage = store.bindings.conversation_ids(row.session_id)
-    return [_session_row(row)] if len(lineage) > 1 else []
+    return [session_row(row)] if len(lineage) > 1 else []
 
 
 def bot_chat_tip(authority, session_id):

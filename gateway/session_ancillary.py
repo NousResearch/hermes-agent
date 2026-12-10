@@ -220,8 +220,15 @@ async def approvals(connection, ref, params, *, ack=False):
         from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
-    return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
-                           'description': prompt['description'], 'choices': list(prompt['choices']),
+    # ``request_id`` is the ack handle (``approval.received``); the answer frame
+    # (``approval.respond``) is keyed by ``prompt_id`` + ``execution_generation``. A replay that
+    # carries only the ack handle leaves a reconnected client unable to answer the card at all: it
+    # has no generation to send, and every frame it can build is refused as
+    # ``invalid_params``/``stale_generation`` — the prompt then only dies of its timeout.
+    return {'approvals': [{'request_id': prompt['prompt_id'], 'prompt_id': prompt['prompt_id'],
+                           'execution_generation': prompt['execution_generation'],
+                           'command': prompt['command'], 'description': prompt['description'],
+                           'choices': list(prompt['choices']),
                            'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
 
 

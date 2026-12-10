@@ -3218,9 +3218,11 @@ export interface ApprovalPendingParams {
 export interface ApprovalPendingResult {
   approvals: PendingApproval[]
 }
-/** One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload`` renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool. */
+/** One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload`` renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool. ``request_id`` is what ``approval.received`` acknowledges; ``prompt_id`` and ``execution_generation`` are the fences ``approval.respond`` requires, so a client that learns of the card only from this replay can still answer it. ``prompt_id`` repeats ``request_id`` on purpose: the two are the same prompt, and neither name may be inferred from the other. */
 export interface PendingApproval {
   request_id?: string | null
+  prompt_id?: string | null
+  execution_generation?: number | null
   command?: string | null
   description?: string | null
   pattern_key?: string | null

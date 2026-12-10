@@ -28249,7 +28249,7 @@
       },
       "PendingApproval": {
         "additionalProperties": true,
-        "description": "One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.",
+        "description": "One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool.\n\n``request_id`` is what ``approval.received`` acknowledges; ``prompt_id`` and\n``execution_generation`` are the fences ``approval.respond`` requires, so a client that learns of\nthe card only from this replay can still answer it. ``prompt_id`` repeats ``request_id`` on\npurpose: the two are the same prompt, and neither name may be inferred from the other.",
         "properties": {
           "request_id": {
             "anyOf": [
@@ -28262,6 +28262,30 @@
             ],
             "default": null,
             "title": "Request Id"
+          },
+          "prompt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Id"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Generation"
           },
           "command": {
             "anyOf": [

@@ -896,7 +896,7 @@ class DockerEnvironment(BaseEnvironment):
                 logger.warning("Docker volume '%s' missing colon, skipping", vol)
                 continue
             volume_args.extend(["-v", vol])
-        workspace_explicitly_mounted = any(":/workspace" in v for v in volume_args)
+        workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
 
         host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
         windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)

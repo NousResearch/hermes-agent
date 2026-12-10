@@ -316,3 +316,14 @@ def test_containment_is_judged_on_the_resolved_path(docker_run_argv, live_env_re
         workdir=None, default_cwd="/workspace", session_key="svc-session", env_type="docker",
         mounted_host=str(service), env=env)
     assert resolved == ("/workspace" if dropped else path)
+
+
+def test_a_prefix_named_volume_does_not_count_as_the_workspace_mount(docker_run_argv, service, tmp_path):
+    """Only a volume whose destination is exactly /workspace replaces the sandbox's own /workspace."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+
+    _, argv = docker_run_argv(service, volumes=[f"{cache}:/workspace-cache"])
+
+    assert "--tmpfs" in argv and "/workspace:rw,exec,size=10g" in argv
+    assert argv[argv.index("-w") + 1] == "/workspace"

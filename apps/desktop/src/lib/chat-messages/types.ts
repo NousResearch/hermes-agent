@@ -227,6 +227,7 @@ export type GatewayEventPayload = {
   smart_denied?: boolean
   // secret.request (skill credential capture)
   env_var?: string
+  /** Also message.start of a messaging platform's turn: the user's message. */
   prompt?: string
   // vault.unlock.request (external password-manager unlock)
   backend?: string

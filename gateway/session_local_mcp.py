@@ -145,12 +145,14 @@ def _configs(servers, names, cwd):
 
 class _Held:
     """One session scope's editor connections. ``users`` executions borrow them right now; between
-    executions they stay connected only while the session has a viewer (``_viewed``)."""
+    executions they stay connected only while the session has a viewer (``_viewed``) or while
+    ``awaiting_viewer`` holds the connection a create-time discovery opened before any could exist."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.users = 0
         self.fingerprint = None
+        self.awaiting_viewer = False
 
 
 def _held(authority, scope):
@@ -176,13 +178,16 @@ def _disconnect(held, scope):
     from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers(scope=scope)
     held.fingerprint = None
+    held.awaiting_viewer = False
 
 
 @contextmanager
-def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
+def _borrowed(authority, scope, servers, names, cwd, *, partial=False, holds_for_viewer=False):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
     selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains.
+    ``holds_for_viewer``: the discovery itself, run before the session has a viewer, leaves its
+    connection held for the next borrow (the first turn) instead of closing it here."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
     held = _held(authority, scope)
@@ -211,7 +216,9 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
         finally:
             with held.lock:
                 held.users -= 1
-                if not held.users and not _viewed(authority, scope):
+                if not holds_for_viewer:
+                    held.awaiting_viewer = False  # the first borrow after the discovery consumed it
+                if not held.users and not held.awaiting_viewer and not _viewed(authority, scope):
                     _disconnect(held, scope)
 
 
@@ -229,10 +236,12 @@ def release_editor_mcp(authority, session_ids):
                 _disconnect(held, scope)
 
 
-def rebind_editor_mcp(authority, sid, policy, servers):
+def rebind_editor_mcp(authority, sid, policy, servers, *, awaiting_viewer=False):
     """``(policy, manifest changed)``: *policy* with its editor selection freshly discovered from
     *servers* under *sid*'s own scope (blocking). A broken server is left out of the frozen selection
-    (main skipped it too), so no later execution respawns it."""
+    (main skipped it too), so no later execution respawns it. *awaiting_viewer*: this discovery runs
+    at session/new, before the session has one, so hold its connection for the first turn (a
+    single-claim editor token admits only one ``initialize``)."""
     old = json.loads(policy.editor_mcp_json or 'null')
     toolsets = {name for name in policy.toolsets if not _frozen_toolset(old, name)}
     data = None
@@ -244,8 +253,10 @@ def rebind_editor_mcp(authority, sid, policy, servers):
                 raise AuthorityRefusal('session_busy')
             # Fresh discovery: a held connection keeps the schemas it was first frozen with.
             _disconnect(held, scope)
+            held.awaiting_viewer = awaiting_viewer
         names = _server_names(scope, servers)
-        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True) as (schemas, connected):
+        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True,
+                       holds_for_viewer=awaiting_viewer) as (schemas, connected):
             for i in sorted(set(names) - set(connected)):
                 logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
                                servers[i].get('name'), sid)
@@ -260,9 +271,11 @@ def rebind_editor_mcp(authority, sid, policy, servers):
 
 
 def bind_editor_mcp(authority, sid, policy, servers):
+    """At creation: discover the editor's servers and hold that connection for the session's first
+    viewer, which does not exist yet (``session/new`` binds before anything attaches)."""
     if not servers:
         return policy
-    policy, _ = rebind_editor_mcp(authority, sid, policy, servers)
+    policy, _ = rebind_editor_mcp(authority, sid, policy, servers, awaiting_viewer=True)
     attach_editor_mcp(authority, policy, servers)
     return policy
 

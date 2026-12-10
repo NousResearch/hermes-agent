@@ -42,6 +42,7 @@ def _systemd_owned_dashboard(monkeypatch, systemctl_calls: list):
     manage verb would hit polkit (no TTY) and ``sudo -n`` would need a password."""
     monkeypatch.setattr(main_dashboard, "_get_pid_cgroup_path", lambda pid: CGROUP if pid == DASH_PID else None)
     monkeypatch.setattr(main_dashboard, "_get_systemd_service_for_pid", lambda pid: UNIT if pid == DASH_PID else None)
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: (UNIT, "system") if pid == DASH_PID else None)
 
     def run_probe(cmd, *, timeout):
         systemctl_calls.append(list(cmd))

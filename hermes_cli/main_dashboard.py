@@ -265,17 +265,8 @@ def _get_systemd_service_for_pid(pid: int) -> str | None:
     restarts an unrelated service and leaves the dashboard down. None when the PID isn't part of
     a service, ownership can't be proved, the file is unreadable, or off Linux.
     """
-    for cg_path in _pid_systemd_cgroup_entries(pid):
-        if cg_path.endswith(".service"):
-            svc_name = cg_path.rsplit("/", 1)[-1]
-            if svc_name and _unit_main_pid_is(svc_name, cg_path, pid):
-                return svc_name
-    return None
-
-
-def _unit_main_pid_is(svc_name: str, cgroup_path: str, pid: int) -> bool:
-    """True when *svc_name*'s live ``MainPID`` is *pid* (read-only ``systemctl show``)."""
-    return _unit_main_pid_manager(svc_name, cgroup_path, pid) is not None
+    owner = _systemd_owner_for_pid(pid)
+    return owner[0] if owner else None
 
 
 def _unit_main_pid_manager(svc_name: str, cgroup_path: str, pid: int) -> str | None:
@@ -309,14 +300,14 @@ def _get_pid_cgroup_path(pid: int) -> str | None:
 
 
 def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:
-    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*; ``None`` when no unit
-    provably owns it (see :func:`_get_systemd_service_for_pid`). Scope is ``user``/``system``: from the
-    cgroup path, else (a custom ``Slice=``) the manager whose ``MainPID`` it is; ``None`` when unknown."""
-    unit = _get_systemd_service_for_pid(pid)
-    if unit is None:
-        return None
-    path = _get_pid_cgroup_path(pid) or ""
-    return unit, _extract_scope_from_cgroup(path) or (_unit_main_pid_manager(unit, path, pid) if path else None)
+    """``(unit, scope)`` of the systemd unit whose live ``MainPID`` is *pid*, scope being the manager
+    (``user``/``system``) that said so; ``None`` when no unit provably owns it (see
+    :func:`_get_systemd_service_for_pid`)."""
+    for cg_path in _pid_systemd_cgroup_entries(pid):
+        svc_name = cg_path.rsplit("/", 1)[-1] if cg_path.endswith(".service") else ""
+        if svc_name and (manager := _unit_main_pid_manager(svc_name, cg_path, pid)):
+            return svc_name, manager
+    return None
 
 
 def _systemd_restart_commands(unit: str, scope: str | None) -> list[str]:

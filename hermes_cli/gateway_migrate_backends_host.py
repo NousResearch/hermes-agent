@@ -924,14 +924,20 @@ class SystemHost:
         return (max(len(running), int(work.get("active_agents") or 0)),
                 sorted({str(unit.get("kind") or "work") for unit in running} - {"chat"}))
 
-    def stop_stray_gateway(self) -> Optional[int]:
-        """Stop this home's gateway when it runs outside its service (``gateway.stop_profile_gateway``: a planned
-        stop, SIGTERM, its orphans reaped) and wait until it is gone. Returns the pid stopped, None when none ran."""
+    def stop_stray_gateway(self, checked: int) -> Optional[int]:
+        """Stop this home's gateway *checked* (the pid the move checked) when it runs outside its service
+        (``gateway.stop_profile_gateway``: a planned stop, SIGTERM) and wait until it is gone. Returns the pid
+        stopped, None when none runs now. Raises, stopping nothing, when another process is this home's gateway
+        now or a systemd system unit runs *checked*: the move never checked or may never stop either."""
         from hermes_cli import gateway as gw
+        from hermes_cli.main_dashboard import _systemd_owner_for_pid
         state = self.gateway_state()
         pid = state["running_pid"]
-        if not pid or state["active"]:
+        if not pid:
             return None
+        if pid != checked or state["active"] or (_systemd_owner_for_pid(pid) or ("", None))[1] == "system":
+            raise RuntimeError(f"this home's gateway changed since the check (pid {pid}, checked {checked}), so it "
+                               f"was not stopped")
         run_quietly(gw.stop_profile_gateway)
         deadline = time.monotonic() + 60
         while self.gateway_pid() is not None:

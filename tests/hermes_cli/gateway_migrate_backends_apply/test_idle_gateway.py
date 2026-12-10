@@ -303,6 +303,42 @@ def test_a_system_gateway_that_starts_after_the_check_is_never_stopped_even_with
     assert "systemd system unit hermes@agent.service" in engine.status_payload(host)["message"]
 
 
+def test_a_gateway_that_starts_after_the_last_check_is_never_stopped_even_with_force(home, monkeypatch):
+    """#160209 review: the final stop's check sees no gateway; one started right after it is left alone."""
+    host = _host(home, idle_exit=False, system_unit="hermes@agent.service")
+    host.stray_pid = None
+    real_stop = engine._stop_stray_gateway
+
+    def a_gateway_starts_right_after_the_check(run, *, consent):
+        real_state = host.gateway_state
+
+        def state_then_start():
+            gs = real_state()
+            host.gateway_state, host.stray_pid = real_state, _GW
+            return gs
+        host.gateway_state = state_then_start
+        return real_stop(run, consent=consent)
+    monkeypatch.setattr(engine, "_stop_stray_gateway", a_gateway_starts_right_after_the_check)
+
+    engine.cmd_apply(host, _args(force_interrupt=True))
+
+    assert "stop_stray_gateway" not in host.calls and host.stray_pid == _GW
+
+
+@pytest.mark.parametrize(("now", "owner"), [(_ME + 1, None), (_ME, ("hermes@agent.service", "system"))],
+                         ids=["replaced", "system-unit"])
+def test_the_host_stops_only_the_gateway_it_checked(home, monkeypatch, now, owner):
+    from hermes_cli import gateway as gw
+    from hermes_cli import main_dashboard
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    monkeypatch.setattr(SystemHost, "gateway_state", lambda self: {"running_pid": now, "active": False})
+    monkeypatch.setattr(main_dashboard, "_systemd_owner_for_pid", lambda pid: owner)
+    monkeypatch.setattr(gw, "stop_profile_gateway", lambda: pytest.fail("stopped a gateway that was not checked"))
+
+    with pytest.raises(RuntimeError, match="changed since the check"):
+        SystemHost(home).stop_stray_gateway(_ME)
+
+
 @pytest.mark.parametrize(("cgroup", "manager"), [
     ("1:name=systemd:/system.slice/hermes@agent.service\n", "system"),  # cgroup v1
     ("0::/workload.slice/hermes@agent.service\n", "system"),  # v2, a custom Slice=

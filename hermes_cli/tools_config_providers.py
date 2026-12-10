@@ -355,7 +355,7 @@ def _web_tier_matches(provider: dict, config: dict) -> bool:
     try:
         from agent.web_search_provider import get_provider_env
 
-        key_var = {"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY"}.get(provider["web_backend"])
+        key_var = {"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY", "context": "CONTEXT_DEV_API_KEY"}.get(provider["web_backend"])
         has_key = bool(get_provider_env(key_var)) if key_var else False
     except Exception:
         has_key = False

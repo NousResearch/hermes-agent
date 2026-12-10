@@ -1,7 +1,7 @@
 """Web Search Provider ABC.
 
 The single plugin-facing surface every web provider (brave-free, ddgs, searxng,
-exa, parallel, tavily, keenable, firecrawl) implements; registered via
+exa, parallel, tavily, keenable, context, firecrawl) implements; registered via
 ``PluginContext.register_web_search_provider()`` and selected by
 ``web.search_backend`` / ``web.extract_backend`` / ``web.backend``.
 

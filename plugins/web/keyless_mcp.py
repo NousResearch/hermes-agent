@@ -1,4 +1,4 @@
-"""Keyless web search/extract via public free-tier endpoints (Exa, Parallel, Firecrawl, Keenable).
+"""Keyless web search/extract via public free-tier endpoints (Exa, Parallel, Firecrawl, Keenable, Context.dev).
 Resolved strictly LAST — after every keyed backend, the managed gateway, ddgs and custom plugin
 providers — so it never pre-empts a deliberate setup. Privacy: no user identifiers are sent;
 Parallel gets a random per-process ``session_id`` (rate limiting only) and its optional
@@ -42,6 +42,7 @@ _RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "ratelimit", "too many reques
 _VENDOR_HINTS = {
     "exa": ("Exa", "EXA_API_KEY", "https://exa.ai"), "parallel": ("Parallel", "PARALLEL_API_KEY", "https://parallel.ai"),
     "firecrawl": ("Firecrawl", "FIRECRAWL_API_KEY", "https://firecrawl.dev"), "keenable": ("Keenable", "KEENABLE_API_KEY", "https://keenable.ai"),
+    "context": ("Context.dev", "CONTEXT_DEV_API_KEY", "https://www.context.dev/signup"),
 }
 
 
@@ -55,7 +56,7 @@ def _is_rate_limitish(message: str) -> bool:
 # Anchored to the status the error starts with (after the ``Keyless <Vendor> search failed:`` prefix),
 # so a terminal error that echoes the query ("HTTP 400: invalid query 'http 503'") does not match.
 _VENDOR_REFUSAL_RE = re.compile(
-    r"\s*(?:keyless\s+\w+\s+search\s+failed:\s*)?"
+    r"\s*(?:keyless\s+[\w.]+\s+search\s+failed:\s*)?"
     r"(?:http(?:\s+status)?|status(?:\s+code)?|client\s+error|error\s+code)"
     r"\s*[:=']*\s*(?:40[123]|5\d\d)\b",
     re.IGNORECASE,
@@ -357,8 +358,19 @@ def keenable_extract_keyless(urls: list[str]) -> list[dict[str, Any]]:
     return _per_url(urls, _fetch, "keenable")
 
 
+# --- Context.dev keyless (api.context.dev, no Authorization header) -----------
+def context_search_keyless(query: str, limit: int = 5) -> dict[str, Any]:
+    from plugins.web.context.provider import search_rows
+    return _search("context", lambda: search_rows(query, limit, ""), Exception, lambda exc: _fail_msg("context", "search", exc))
+
+
+def context_extract_keyless(urls: list[str]) -> list[dict[str, Any]]:
+    from plugins.web.context.provider import scrape_page
+    return _per_url(urls, lambda url: scrape_page(url, ""), "context")
+
+
 # --- Round-robin ring + next-in-line failover (rate-limited free tiers) -------
-_KEYLESS_RING = ("exa", "parallel", "firecrawl", "keenable")
+_KEYLESS_RING = ("exa", "parallel", "firecrawl", "keenable", "context")
 
 # Late-bound lookups (not bare references) so ``patch.object(keyless_mcp, "<vendor>_search_keyless")``
 # is honored at call time. Tests also ``setitem`` these dicts directly.

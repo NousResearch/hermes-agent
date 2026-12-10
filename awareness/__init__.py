@@ -7,6 +7,9 @@ and once per digest, and wakes the main model only through ``rationing``.
 - ``queue``: the per-profile change queue and watcher cursors, in ``cron/executions.db``;
   ``drain_changes`` is the seam the triage step consumes.
 - ``watchers``: the built-in pull watcher definitions per app, as data.
+- ``watch_specs``: watchers Hermes writes for any other app (JSON compiled to the same definition),
+  their read-only check and their per-account store; ``authoring`` is the read-only turn that writes
+  one, ``watch_setup`` the approval card and the switch-on.
 - ``filters``: the free per-app rule table applied before anything is queued.
 - ``pull``: one watcher tick (read, filter, queue, then advance the cursor).
 - ``watch_jobs``: one built-in ``no_agent`` cron job per watched account, and its runner.

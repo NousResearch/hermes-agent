@@ -177,6 +177,43 @@ def _set_watch(account, on: bool) -> None:
     print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
 
 
+def _needs_setup(account) -> bool:
+    """Whether ``account`` has no built-in watcher, so Hermes writes one for the user to approve. An MCP
+    server that cannot be reached right now is watched as before (its first tick reports it)."""
+    from awareness.pull import WatcherBroken, builtin_watcher
+
+    try:
+        return builtin_watcher(account) is None
+    except WatcherBroken:
+        return False
+
+
+def _set_up_watch(account) -> int:
+    """Hermes writes the watcher (read-only tools only), shows the card, and watches only on yes."""
+    from awareness.watch_setup import SetupFailed, approve, card, propose
+
+    if not sys.stdin.isatty():
+        print(f"Hermes has no ready-made watcher for {account.label}. Run this in a terminal, or ask Hermes in "
+              f"chat to keep an eye on it, and Hermes sets one up for you to approve.", file=sys.stderr)
+        return 2
+    print(f"Hermes is setting up a watcher for {account.label} with its read-only tools...", flush=True)
+    try:
+        proposal = propose(account)
+    except SetupFailed as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    shown = card(proposal)
+    print(f"\n{shown.title}\n\n{shown.message}\n")
+    if input("Approve? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Not watching. Nothing was saved.")
+        return 0
+    job = approve(proposal)
+    print(f"Watching {account.label}: Hermes checks it every 5 minutes (scheduled job {job['id']}), reads only. "
+          f"Stop: hermes connectors watch {account.label} off")
+    return 0
+
+
+
 def _watch(args) -> int:
     from awareness.consent import WatchAccount, main_profile_refusal
     from awareness.watchers import DEFINITIONS
@@ -193,11 +230,9 @@ def _watch(args) -> int:
         return 1
     try:
         if on and account.app is not None:
-            if account.app not in DEFINITIONS:
-                print(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
-                      f"{', '.join(sorted(DEFINITIONS))}.", file=sys.stderr)
-                return 2
             account = _with_connection(account, _hosted_watch_check(account.app, account.account))
+        if on and (account.app not in DEFINITIONS if account.app is not None else _needs_setup(account)):
+            return _set_up_watch(account)
         _set_watch(account, on)
     except (_CommandError, ToolGatewayError) as exc:
         print(str(exc), file=sys.stderr)

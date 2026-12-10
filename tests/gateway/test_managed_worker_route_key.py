@@ -101,6 +101,66 @@ def test_keyless_worker_reads_its_own_profile_home_not_the_default(tmp_path, mon
     assert built['api_key'] == own
 
 
+def _anthropic_pool_frame(tmp_path, monkeypatch, rows):
+    """A key-less worker frame whose route is native Anthropic on a credential pool of *rows*."""
+    from hermes_constants import get_hermes_home
+    for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'):
+        monkeypatch.delenv(name, raising=False)
+    (get_hermes_home() / 'auth.json').write_text(json.dumps(
+        {'version': 1, 'providers': {}, 'credential_pool': {'anthropic': rows}}))
+    frame, _ = assignment(tmp_path, monkeypatch)
+    config = json.loads(frame['policy']['config_json'])
+    config['model'] = {'default': 'claude-haiku-4-5', 'provider': 'anthropic'}
+    request = {k: v for k, v in json.loads(frame['policy']['request_json']).items() if k not in ('provider', 'base_url')}
+    policy = {**frame['policy'], 'model': 'claude-haiku-4-5', 'config_json': json.dumps(config),
+              'request_json': json.dumps(request)}
+    return {**frame, 'policy': policy, 'api_key': None}
+
+
+def test_keyless_worker_rotates_past_a_dead_account_on_a_401(tmp_path, monkeypatch):
+    """A 401 whose refresh fails (revoked grant) moves the worker's agent to the route's next pool
+    entry, as an in-process turn does. Without the pool nothing can rotate, and the unbound refresh
+    of the dead account fails too, so the run ends on the 401."""
+    import time
+    from agent.error_classifier import FailoverReason
+    tokens = ['sk-ant-oat01-fake-' + secrets.token_hex(16) for _ in range(2)]
+    frame = _anthropic_pool_frame(tmp_path, monkeypatch, [
+        {'id': f'oauth{n}', 'label': f'anthropic-oauth-{n}', 'auth_type': 'oauth', 'priority': n,
+         'source': 'manual:hermes_pkce', 'access_token': token, 'refresh_token': 'fake-rt-' + secrets.token_hex(8),
+         'expires_at_ms': int(time.time() * 1000) + 30 * 60_000, 'base_url': 'https://api.anthropic.com'}
+        for n, token in enumerate(tokens)])
+    agent = _constructed_agent(frame, monkeypatch)
+    assert agent._anthropic_api_key == tokens[0]
+
+    def revoked(refresh_token, **kw):
+        raise RuntimeError('invalid_grant: refresh token revoked')
+    monkeypatch.setattr('agent.anthropic_credentials.refresh_anthropic_oauth_pure', revoked)
+    recovered = agent._recover_with_credential_pool(status_code=401, has_retried_429=False,
+                                                    classified_reason=FailoverReason.auth, error_context={})
+    assert recovered == (True, False)
+    assert agent._anthropic_api_key == tokens[1]
+
+
+def test_keyless_worker_rotates_its_routes_pool_on_a_429(tmp_path, monkeypatch):
+    """A quota wall on the first account moves the worker's agent to the route's next pool entry,
+    as an in-process turn does, instead of re-sending the exhausted key until the run exits
+    rate_limited."""
+    from agent.error_classifier import FailoverReason
+    keys = ['sk-ant-api03-fake-' + secrets.token_hex(16) for _ in range(2)]
+    frame = _anthropic_pool_frame(tmp_path, monkeypatch, [
+        {'id': f'k{n}', 'label': f'anthropic-key-{n}', 'auth_type': 'api_key', 'priority': n,
+         'source': 'manual', 'access_token': key, 'base_url': 'https://api.anthropic.com'}
+        for n, key in enumerate(keys)])
+    agent = _constructed_agent(frame, monkeypatch)
+    assert agent._anthropic_api_key == keys[0]
+    first = agent._recover_with_credential_pool(status_code=429, has_retried_429=False,
+                                                classified_reason=FailoverReason.rate_limit, error_context={})
+    second = agent._recover_with_credential_pool(status_code=429, has_retried_429=first[1],
+                                                 classified_reason=FailoverReason.rate_limit, error_context={})
+    assert (first, second) == ((False, True), (True, False))
+    assert agent._anthropic_api_key == keys[1]
+
+
 def test_bound_launch_key_wins_over_the_route_key(tmp_path, monkeypatch):
     launch = 'fake-launch-' + secrets.token_hex(8)
     monkeypatch.setenv(KEY_ENV, 'fake-route-' + secrets.token_hex(8))

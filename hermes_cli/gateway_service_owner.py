@@ -229,18 +229,39 @@ def adopted_foreign_service_account() -> str | None:
     """The account whose system unit's home this operation adopted, when that home is the active one
     and the account is not this process's; else None. Steps that load or save config skip then."""
     from hermes_constants import get_hermes_home
+    return foreign_service_home_account(get_hermes_home())
+
+
+def foreign_service_home_account(home: str | Path) -> str | None:
+    """``adopted_foreign_service_account`` for *home* instead of the active home."""
     operation = _operation.get()
-    return operation.foreign_homes.get(get_hermes_home().resolve()) if operation else None
+    return operation.foreign_homes.get(Path(home).resolve()) if operation else None
+
+
+def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
+    """Whether a config read for the service home *home*, run by the account *uid* (None: this process's),
+    must take the file on disk instead of the selected config backend: true for another account's home,
+    where the backend's client could lock or refresh credentials in it."""
+    return (uid is not None and uid != os.geteuid()) or bool(foreign_service_home_account(home))  # windows-footgun: ok — systemd only
 
 
 def timeout_config(read_raw_config) -> dict:
     """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
-    another account's adopted home (``adopted_foreign_service_account``) a parse error yields ``{}`` without
-    that reader's parse-failure report, which saves a copy of the broken file into the home."""
+    another account's adopted home (``adopted_foreign_service_account``) the file on disk, read directly:
+    not through the selected config backend (whose client could lock or refresh credentials there),
+    and ``{}`` on a parse error without the parse-failure report, which saves a copy of the broken file
+    into the home."""
     if not adopted_foreign_service_account():
         return read_raw_config()
-    from hermes_cli import config
-    return config._read_raw_config_impl(want_deepcopy=False, warn=False)
+    import hermes_yaml
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import local_file_layer
+    backend, home = local_file_layer(get_config_path())
+    try:
+        data = backend.read_user_doc(home)
+    except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def api_server_config(load_gateway_config):

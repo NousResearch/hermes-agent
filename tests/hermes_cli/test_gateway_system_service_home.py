@@ -215,12 +215,14 @@ def test_restart_all_in_the_service_homes_skips_the_api_port_wait_without_loadin
     assert service_account.snapshot() == before
 
 
-def _restart_live_service(service_account, monkeypatch, config_text: str) -> list[float]:
-    """``restart --system`` against a live service gateway whose home holds *config_text*; returns the
-    drain budgets the graceful restart waited with."""
+def _restart_live_service(service_account, monkeypatch, config_text: str, **env: str) -> list[float]:
+    """``restart --system`` against a live service gateway whose home holds *config_text*, with *env*
+    set after the install; returns the drain budgets the graceful restart waited with."""
     _install(False)
     (service_account.target_home / "config.yaml").write_text(config_text, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     for name in ("HERMES_RESTART_DRAIN_TIMEOUT", "HERMES_RESTART_AFTER_TURN_TIMEOUT", "HERMES_CRON_DRAIN_TIMEOUT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
@@ -248,6 +250,45 @@ def test_live_restart_waits_with_the_service_homes_drain_timeout(service_account
     budgets = _restart_live_service(service_account, monkeypatch, "agent:\n  restart_drain_timeout: 5000\n")
 
     assert len(budgets) == 1 and budgets[0] >= 5000
+
+
+def _select_remote_config_backend(monkeypatch) -> dict[str, str]:
+    """The bundled remote config backend with its default credentials and no network; returns the env
+    that selects it."""
+    from plugins.config_backends.remote import client
+
+    for name in [n for n in os.environ if "TOKEN_URL" in n]:
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(client, "request", lambda *a, **k: pytest.fail("unexpected network request"))
+    return {"HERMES_CONFIG_BACKEND": "remote", "HERMES_CONFIG_INSTANCE_ID": "test-instance"}
+
+
+def test_live_restart_reads_the_service_homes_local_config_under_a_remote_backend(service_account, monkeypatch):
+    env = _select_remote_config_backend(monkeypatch)
+    before = service_account.snapshot()[:2]
+
+    budgets = _restart_live_service(service_account, monkeypatch, "agent:\n  restart_drain_timeout: 5000\n", **env)
+
+    assert service_account.snapshot()[:2] == before  # no auth.lock or other file in the service home
+    assert len(budgets) == 1 and budgets[0] >= 5000
+
+
+def test_system_unit_for_another_uid_reads_its_watchdog_from_the_local_file_under_a_remote_backend(
+        service_account, monkeypatch):
+    target = service_account.target_home
+    (target / "config.yaml").write_text("gateway:\n  systemd_watchdog_seconds: 90\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "_system_service_identity",
+                        lambda run_as_user=None: (SERVICE_USER, SERVICE_USER, str(target.parent), os.geteuid() + 1))
+    monkeypatch.setenv("HERMES_RESTART_DRAIN_TIMEOUT", "60")  # this account's timeouts come from env, not config
+    monkeypatch.setenv("HERMES_CRON_DRAIN_TIMEOUT", "60")
+    for name, value in _select_remote_config_backend(monkeypatch).items():
+        monkeypatch.setenv(name, value)
+    before = service_account.snapshot()
+
+    unit = gw.generate_systemd_unit(system=True, run_as_user=SERVICE_USER)
+
+    assert service_account.snapshot() == before
+    assert "WatchdogSec=90s" in unit
 
 
 @pytest.mark.parametrize("argv", [("start", "--all", "--system"), ("stop", "--all", "--system"),

@@ -441,8 +441,9 @@ def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
     Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
-    selections to the local file and compare-and-swaps those bytes, and uninstall's ownership
-    check asks whether this directory holds a Hermes config. Neither carries the remote
+    selections to the local file and compare-and-swaps those bytes, uninstall's ownership
+    check asks whether this directory holds a Hermes config, and a root service command reads
+    another account's home without that account's credentials. None of them carries the remote
     backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent

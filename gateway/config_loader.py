@@ -496,7 +496,7 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
         set_env("SIGNAL_REQUIRE_MENTION", str(signal_cfg["require_mention"]).lower())
 
 
-def read_yaml_layers(home: Path, *, strict_managed: bool = False) -> dict:
+def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
     """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
 
     Raises on a malformed user file (the loader then falls back to env + gateway.json WITHOUT the
@@ -504,13 +504,18 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False) -> dict:
     values: a fleet host with no ``config.yaml`` must still honor them. Any pre-activation predicate
     (``gateway.relay.relay_explicitly_disabled``) reads through here so it cannot disagree with
     ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
-    dropping an unreadable or malformed managed layer.
+    dropping an unreadable or malformed managed layer. *local_file* reads the file on disk instead of
+    the selected config backend, whose client may lock or refresh credentials in *home*.
     """
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_exists, local_file_layer, read_config_doc
 
     config_path = Path(home) / "config.yaml"
     yaml_cfg: dict = {}
-    if config_exists(config_path):
+    if local_file:
+        backend, base = local_file_layer(config_path)
+        if backend.exists(base):
+            yaml_cfg = backend.read_user_doc(base) or {}
+    elif config_exists(config_path):
         yaml_cfg = read_config_doc(config_path) or {}
 
     from hermes_cli.config import _expand_env_vars
@@ -547,12 +552,14 @@ def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[],
         return fallback()
 
 
-def read_systemd_watchdog_setting(home: Path) -> Any:
+def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> Any:
     """``systemd_watchdog_seconds`` as ``load_gateway_config`` would resolve it for *home*, uncoerced.
 
     Read-only: a root ``gateway install --system`` reads the service user's home here, so this must
     not discover that home's plugins, bridge its settings into this process's env, back up its
-    config.yaml or create its directory skeleton — the full loader does all four.
+    config.yaml or create its directory skeleton — the full loader does all four. *local_file*
+    (another account's home) reads config.yaml on disk rather than through the selected config
+    backend (``read_yaml_layers``).
 
     Same fallbacks as the loader: a non-mapping gateway.json leaves the setting off (the loader's
     YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
@@ -573,7 +580,7 @@ def read_systemd_watchdog_setting(home: Path) -> Any:
 
     def overlay() -> dict:
         layered = copy.deepcopy(gw_data)
-        _yaml_platform_blocks(home, moved, layered)
+        _yaml_platform_blocks(home, moved, layered, local_file=local_file)
         return layered
 
     data = with_yaml_fallback(home, overlay, lambda: gw_data)
@@ -671,12 +678,12 @@ def platform_blocks(home: Path, *, also: frozenset = frozenset()) -> dict[str, d
     return blocks
 
 
-def _yaml_platform_blocks(home: Path, also: frozenset, gw_data: dict) -> dict:
+def _yaml_platform_blocks(home: Path, also: frozenset, gw_data: dict, *, local_file: bool = False) -> dict:
     """:func:`platform_blocks`' merged map over every layer, in the loader's order (:func:`_load_yaml_layer`);
-    raises where it would."""
+    raises where it would. *local_file*: as :func:`read_yaml_layers`."""
     from gateway.config import platform_value
     from hermes_cli import managed_scope
-    yaml_cfg = read_yaml_layers(home)
+    yaml_cfg = read_yaml_layers(home, local_file=local_file)
     yaml_cfg = yaml_cfg if isinstance(yaml_cfg, dict) else {}
     gateway_section = yaml_cfg.get("gateway")
     bridge_toplevel_keys(yaml_cfg, gateway_section, gw_data)

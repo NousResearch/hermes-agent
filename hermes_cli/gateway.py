@@ -2935,10 +2935,10 @@ def _stable_service_working_dir() -> str:
     return str(PROJECT_ROOT)
 
 
-def _systemd_watchdog_seconds(hermes_home: str | Path) -> int:
-    """Resolve the managed-overlay-aware watchdog setting for a service home, writing nothing there."""
+def _systemd_watchdog_seconds(hermes_home: str | Path, uid: int | None = None) -> int:
+    """Resolve the managed-overlay-aware watchdog setting for a service home run by *uid*, writing nothing there."""
     try:
-        return coerce_systemd_watchdog_seconds(read_systemd_watchdog_setting(Path(hermes_home)))
+        return coerce_systemd_watchdog_seconds(read_systemd_watchdog_setting(Path(hermes_home), local_file=gateway_service_owner.reads_local_config_only(hermes_home, uid)))
     except Exception:
         logger.debug("Could not resolve effective systemd watchdog configuration", exc_info=True)
         return 0
@@ -3082,7 +3082,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         env_lines = _ld_library_path_line(system=False)
         wanted_by = "default.target"
 
-    watchdog_seconds = _systemd_watchdog_seconds(hermes_home)
+    watchdog_seconds = _systemd_watchdog_seconds(hermes_home, uid if system else None)
     systemd_type, systemd_watchdog_directives = "simple", ""
     if watchdog_seconds > 0:
         systemd_type, systemd_watchdog_directives = "notify", f"NotifyAccess=main\nWatchdogSec={watchdog_seconds}s\n"

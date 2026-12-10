@@ -244,3 +244,17 @@ class TestSlashOwnerScope:
         await wire.slash("/plan")
         await wire.settle()
         assert wire.out == [("url", "plan", "reply to U1"), ("public", "reply to U2")]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("row", ["first-post-fails", "third-post-fails"])
+    async def test_failed_response_url_falls_back_to_the_whole_reply(self, adapter, monkeypatch, row):
+        """A reply longer than the response_url's post budget is cut there with a notice; when the
+        response_url fails, chat.postEphemeral delivers everything the user has not seen, uncut."""
+        wire = _SlashWire(adapter, monkeypatch, url_fails="all" if row == "first-post-fails" else {3})
+        monkeypatch.setattr(adapter, "_format_chunks", lambda content: content.split("|"))
+        adapter._message_handler = AsyncMock(return_value="A|B|C|D|E|F|G")
+        await wire.slash("/cmd")
+        await wire.settle()
+        seen = 0 if row == "first-post-fails" else 2
+        assert wire.out == ([("url", "cmd", c) for c in "ABCDEFG"[:seen]]
+                            + [("ephemeral", "U1", c) for c in "ABCDEFG"[seen:]])

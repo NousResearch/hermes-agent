@@ -11,7 +11,6 @@ from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 _CANCELLED = -1
-_POST_SETUP_RELAUNCH_ENV = "HERMES_MEMORY_SETUP_RELAUNCHED"
 
 
 def _curses_select(
@@ -87,8 +86,13 @@ def prepare_memory_provider_dependencies(provider_name: str) -> tuple[dict, str 
     if not inputs:
         return meta, None
     pm.sync_venv(explicit=True, **inputs)
+    from hermes_cli.plugins_loader import adopt_published_dependencies
     from pm.environments import running_from_selected_environment
     from pm.paths import repo_root
+
+    # The sync may publish a new generation; move onto it now when nothing already imported changes,
+    # so the provider's SDK imports in this process (setup wizard, Desktop backend) without a restart.
+    adopt_published_dependencies()
 
     return meta, "installed" if running_from_selected_environment(repo_root()) else "restart_required"
 
@@ -176,72 +180,12 @@ def _post_setup_hook(provider, config: dict) -> bool:
     return False
 
 
-def _run_provider_post_setup(provider_name: str) -> int:
-    """Run ``provider.post_setup`` inside a child process booted on the selected PM generation."""
-    from hermes_cli.config import load_config
-
-    match = _find_provider(_get_available_providers(), provider_name)
-    if not match:
-        print(f"  Memory provider '{provider_name}' not found.", file=sys.stderr)
-        return 1
-    _post_setup_hook(match[2], load_config())
-    return 0
-
-
-def _handoff_post_setup_to_selected_environment(provider_name: str) -> bool:
-    """Hand ``provider.post_setup`` off to the newly committed PM generation when ``pm.sync_venv``
-    built a fresh environment that this process has not booted into yet.
-
-    Uses ``pm.environments.venv_command(..., options=("-I",))`` so sealed payloads and source
-    installs both enter the new generation without inheriting ``PYTHONPATH`` or ``cwd`` (which
-    could otherwise shadow an SDK with a same-named plugin directory).
-    """
-    import subprocess
-    from pm.environments import selected_venv, venv_command
-    from pm.paths import repo_root
-
-    if os.environ.get(_POST_SETUP_RELAUNCH_ENV) == "1":
-        return False
-    try:
-        root = repo_root().resolve()
-        venv = selected_venv(root)
-        if not venv.is_dir():
-            return False
-        prefix = venv_command(root, venv, options=("-I",))
-    except (OSError, RuntimeError, ValueError):
-        return False
-    if not prefix or not Path(prefix[0]).is_file():
-        return False
-
-    code = (
-        "import sys; "
-        f"sys.path.insert(0, {str(root)!r}); "
-        "from hermes_cli.memory_setup import _run_provider_post_setup; "
-        "raise SystemExit(_run_provider_post_setup(sys.argv[1]))"
-    )
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env["HERMES_HOME"] = str(get_hermes_home())
-    env[_POST_SETUP_RELAUNCH_ENV] = "1"
-    print(f"  Continuing {provider_name} setup in the updated dependency environment...")
-    completed = subprocess.run(  # health: allow HX006 -- interactive post_setup wizard waits on user input
-        [*prefix, "-c", code, provider_name], env=env, check=False,
-    )
-    if completed.returncode != 0:
-        raise SystemExit(completed.returncode)
-    return True
-
-
 def _finish_post_setup(name: str, provider, config: dict, dep_status: str | None) -> bool:
-    """Run ``post_setup`` when the provider defines one, handing off when a new PM generation was
-    just committed so newly installed SDKs are importable on the first setup run."""
-    if not isinstance(config.get("memory"), dict):
-        config["memory"] = {}
-    if not hasattr(provider, "post_setup"):
-        return False
-    if dep_status == "restart_required":
-        if _handoff_post_setup_to_selected_environment(name):
-            return True
-        print(f"  Restart Hermes and re-run `hermes memory setup {name}` to finish configuring {name}.\n")
+    """Run ``post_setup`` when the provider defines one. True when the caller must stop: the wizard
+    ran, or its dependencies landed in a generation this process could not adopt, where the wizard
+    would only find its SDK missing (the next process boots into that generation)."""
+    if dep_status == "restart_required" and hasattr(provider, "post_setup"):
+        print(f"  Re-run `hermes memory setup {name}` to finish configuring {name}.\n")
         return True
     return _post_setup_hook(provider, config)
 

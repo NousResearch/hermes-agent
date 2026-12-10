@@ -1,5 +1,4 @@
 import re
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -163,97 +162,15 @@ def test_cmd_setup_enter_on_fresh_install_stays_builtin(tmp_path, monkeypatch):
     assert _setup_pressing_enter(tmp_path, monkeypatch, {})["provider"] == ""
 
 
-def test_post_setup_hands_off_to_selected_environment_on_restart_required(tmp_path, monkeypatch):
-    """When pm.sync_venv commits a new generation (restart_required), post_setup must run inside
-    that generation so newly installed SDKs are importable on the first setup run — even when
-    cwd contains a same-named plugin folder that would otherwise shadow the SDK."""
-    import json
-    import sys
-    import venv as stdlib_venv
-    import pytest
-    from pm import paths
-    from pm.environments import site_packages
-
-    home = tmp_path / "home"
-    plugins_dir = home / "plugins"
-    plugin_dir = plugins_dir / "shadowsdk"
-    plugin_dir.mkdir(parents=True)
-    # Minimal MemoryProvider plugin whose post_setup imports the SDK named `shadowsdk`
-    # and writes the resolved module's marker into home/post_setup_result.json.
-    (plugin_dir / "plugin.yaml").write_text("name: shadowsdk\n", encoding="utf-8")
-    (plugin_dir / "__init__.py").write_text(
-        "import json\n"
-        "from pathlib import Path\n"
-        "from agent.memory_provider import MemoryProvider\n"
-        "\n"
-        "class ShadowProvider(MemoryProvider):\n"
-        "    @property\n"
-        "    def name(self):\n"
-        "        return 'shadowsdk'\n"
-        "    def is_available(self):\n"
-        "        return True\n"
-        "    def initialize(self, session_id, **kwargs):\n"
-        "        return None\n"
-        "    def get_tool_schemas(self):\n"
-        "        return []\n"
-        "    def post_setup(self, hermes_home, config):\n"
-        "        import shadowsdk\n"
-        "        Path(hermes_home, 'post_setup_result.json').write_text(\n"
-        "            json.dumps({'sdk_origin': shadowsdk.SDK_ORIGIN}), encoding='utf-8'\n"
-        "        )\n"
-        "\n"
-        "def register(ctx):\n"
-        "    ctx.register_memory_provider(ShadowProvider())\n",
-        encoding="utf-8",
-    )
-
-    # Create a real venv representing the newly committed PM generation containing `shadowsdk`.
-    new_venv = tmp_path / "new_gen_venv"
-    stdlib_venv.EnvBuilder(with_pip=False, symlinks=(sys.platform != "win32")).create(new_venv)
-    gen_site = site_packages(new_venv)
-    gen_site.mkdir(parents=True, exist_ok=True)
-    # Mirror the parent test interpreter's site-packages via a .pth file so repo deps (ruamel etc.) load.
-    import sysconfig
-    parent_site = sysconfig.get_paths()["purelib"]
-    (gen_site / "_test_parent.pth").write_text(parent_site + "\n", encoding="utf-8")
-    (gen_site / "shadowsdk.py").write_text("SDK_ORIGIN = 'selected-generation-sdk'\n", encoding="utf-8")
-
-    # Confirm the parent process cannot import shadowsdk from the old environment.
-    with pytest.raises(ImportError):
-        __import__("shadowsdk")
-
-    # Even with cwd inside ~/.hermes/plugins (where folder `shadowsdk/` sits), isolated handoff
-    # must import the SDK from the new generation's site-packages, never the plugin directory.
-    monkeypatch.chdir(plugins_dir)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(memory_setup, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: "restart_required")
-    monkeypatch.setattr("pm.environments.selected_venv", lambda root: new_venv)
-    monkeypatch.setattr("pm.environments._payload_manifest", lambda root: None)
-    monkeypatch.setattr(paths, "repo_root", lambda: Path(memory_setup.__file__).resolve().parents[1])
-
-    in_process_post_setup = MagicMock(side_effect=AssertionError("post_setup must not run in stale parent"))
-    fake_provider = SimpleNamespace(post_setup=in_process_post_setup)
-    monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [("shadowsdk", "local", fake_provider)])
-
-    memory_setup.cmd_setup_provider("shadowsdk")
-
-    in_process_post_setup.assert_not_called()
-    result_file = home / "post_setup_result.json"
-    assert result_file.is_file()
-    assert json.loads(result_file.read_text(encoding="utf-8")) == {"sdk_origin": "selected-generation-sdk"}
-
-
-def test_post_setup_skips_stale_process_when_handoff_unavailable(tmp_path, monkeypatch, capsys):
-    """If restart_required cannot hand off to a selected venv, do not run post_setup in the stale
-    parent (which would fail on missing newly-installed SDKs); tell the user to re-run setup."""
+def test_post_setup_skips_a_process_that_could_not_adopt_the_new_generation(tmp_path, monkeypatch, capsys):
+    """When the dependencies landed in a generation this process could not adopt, post_setup would
+    find its SDK missing (Honcho then calls a retired installer and crashes): tell the user to re-run."""
     post_setup = MagicMock()
     provider = SimpleNamespace(post_setup=post_setup)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(memory_setup, "_get_available_providers", lambda: [("honcho", "local", provider)])
     monkeypatch.setattr(memory_setup, "_curses_select", lambda *args, **kwargs: 0)
     monkeypatch.setattr(memory_setup, "_install_dependencies", lambda name: "restart_required")
-    monkeypatch.setattr(memory_setup, "_handoff_post_setup_to_selected_environment", lambda name: False)
 
     memory_setup.cmd_setup_provider("honcho")
     memory_setup.cmd_setup(SimpleNamespace())
@@ -261,9 +178,3 @@ def test_post_setup_skips_stale_process_when_handoff_unavailable(tmp_path, monke
     post_setup.assert_not_called()
     out = capsys.readouterr().out
     assert "hermes memory setup honcho" in out
-
-
-def test_post_setup_handoff_respects_recursion_guard(monkeypatch):
-    """Once already relaunched into the selected environment, never spawn another handoff."""
-    monkeypatch.setenv(memory_setup._POST_SETUP_RELAUNCH_ENV, "1")
-    assert memory_setup._handoff_post_setup_to_selected_environment("honcho") is False

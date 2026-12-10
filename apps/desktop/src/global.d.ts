@@ -98,7 +98,7 @@ declare global {
       // re-dialing a dead remote forever. No-op for local backends (they
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
-      revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
+      revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) => Promise<{ ok: boolean; rebuilt: boolean }>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }
@@ -143,8 +143,9 @@ declare global {
       // reply). Resolves true for the first window to claim a key, false for
       // peers — so N open windows don't all fire the same cue.
       claimAmbientCue: (key: string) => Promise<boolean>
-      // Renderer-drawn min/max/close for WSLg (`custom` true there only), sent
-      // over hermes:window-control; Electron/OS chrome owns them elsewhere.
+      // Renderer-drawn min/max/close (Windows, Linux and WSLg; `custom` is true there and
+      // false on macOS, which keeps its native traffic lights), sent over
+      // hermes:window-control.
       windowControls: {
         custom: boolean
         minimize: () => void
@@ -1227,6 +1228,8 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  // An SSH connection's configured destination; `port` is absent for 22.
+  ssh?: { port?: null | number }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'

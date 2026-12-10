@@ -30,7 +30,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
-import { $profiles, profileLabel } from '@/store/profile'
+import { $profiles } from '@/store/profile'
 import { $gatewayState, $sessionProfilesUsage } from '@/store/session'
 import type { ProfileInfo, ToolsetInfo } from '@/types/hermes'
 
@@ -84,7 +84,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const botMode = useBotModeLoaded()
   const advanced = useStore($interfaceMode) === 'advanced'
   const usage = useStore($sessionProfilesUsage)
-  const profiles = useStore($profiles)
+  const switchProfiles = useMachineSwitchProfiles(owner)
   const connected = useStore($gatewayState) === 'open'
   const gateway = useAgentMachineLabel(owner)
   const offline = useAgentMachineOffline(owner)
@@ -92,7 +92,8 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
   const tools = useToolsetsQuery(owner)
-  const connectors = useConnectorsCount(owner)
+  // Its row opens the Connections page, which lists a signed-in ChatGPT: the count includes it too.
+  const connectors = useConnectorsCount(owner, true, true)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
@@ -254,7 +255,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" aria-label={t.simplifiedAgents.agents}>
-              {profiles.map(item => (
+              {switchProfiles.map(item => (
                 <DropdownMenuItem
                   disabled={item.name === owner.profile}
                   key={item.name}
@@ -264,7 +265,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
                     void navigate(`${SETTINGS_ROUTE}?${query}`)
                   }}
                 >
-                  {profileLabel(item)}
+                  {settingsScopeLabel(item)}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -745,4 +746,35 @@ function useAgentMachineOffline(owner: AgentRouteOwner): 'other' | 'selected' | 
   return source && !source.reachable && source.error !== 'connect-on-demand' && !source.needsSignIn
     ? 'other'
     : false
+}
+
+/** Profiles available to switch between on the viewed agent's own machine: this window's live
+ *  profiles when viewing the active machine, or the fleet roster's entries for a remote machine. */
+function useMachineSwitchProfiles(owner: AgentRouteOwner): Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>[] {
+  const roster = useStore($fleetRoster)
+  const active = useStore($activeConnectionId)
+  const profiles = useStore($profiles)
+  const key = machineOrderKey(owner.connectionId)
+
+  if (key === machineOrderKey(active)) {
+    return profiles
+  }
+
+  const seen = new Set<string>()
+  const remote: Pick<ProfileInfo, 'bot_title' | 'display_name' | 'name'>[] = []
+
+  for (const agent of roster?.agents ?? []) {
+    if (machineOrderKey(agent.connectionId) !== key || seen.has(agent.profile)) {
+      continue
+    }
+
+    seen.add(agent.profile)
+    remote.push({
+      bot_title: agent.profileMetadata?.title,
+      display_name: agent.profileMetadata?.display_name,
+      name: agent.profile
+    })
+  }
+
+  return remote.length ? remote : [{ name: owner.profile }]
 }

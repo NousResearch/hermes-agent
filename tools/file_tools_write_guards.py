@@ -433,10 +433,13 @@ def _get_container_mirror_prefix_for_task(task_id: str = "default") -> str | Non
     """Return the container-side Hermes mirror prefix for persistent Docker file tools."""
     try:
         from tools.terminal_tool import (
-            _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
+            _cached_env_on_backend, _env_lock, _get_env_config, _planned_backends,
+            _resolve_container_task_id)
         container_key = _resolve_container_task_id(task_id)
+        backends = _planned_backends(task_id)
         with _env_lock:
-            env = _active_environments.get(container_key) or _active_environments.get(task_id)
+            env = (_cached_env_on_backend(container_key, backends)
+                   or _cached_env_on_backend(task_id, backends))
         if env is not None:
             persistent_docker = (env.__class__.__name__ == "DockerEnvironment"
                                  and bool(getattr(env, "_persistent", False)))

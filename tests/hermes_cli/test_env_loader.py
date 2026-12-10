@@ -4,6 +4,7 @@ import os
 import pytest
 
 from hermes_cli.env_loader import load_hermes_dotenv
+from hermes_cli.profile_env import load_env_file
 
 
 def test_recovered_update_retry_skips_external_secret_sources(tmp_path, monkeypatch):
@@ -63,7 +64,6 @@ def test_bom_first_key_is_seen_by_installer_and_scrub_alike(tmp_path, monkeypatc
     profile scope). A BOM'd first line, ``export``, quotes and inline comments must not split them —
     a key one side sees and the other doesn't is a scrub miss."""
     from hermes_cli.env_loader import _env_keys_defined_in_dotenv
-    from agent.secret_scope import load_env_file
 
     home = tmp_path / "hermes"
     home.mkdir()

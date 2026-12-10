@@ -14,6 +14,8 @@
      for contrast. */
   --portal-surface-brand: var(--portal-raw-accent);
   --portal-text-on-brand: var(--portal-raw-accent-on);
+  /* The loading screen's subtitle (HADESK-464): the slate for this mode (see raw.css). */
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-dark);
   /* A brand-filled card under the pointer (the sidebar's Create an Account): a step toward the ink. */
   --portal-surface-brand-hover: color-mix(in srgb, var(--portal-surface-brand) 86%, var(--ui-base));
   --portal-text-brand: var(--portal-raw-accent-ink-dark);
@@ -364,6 +366,7 @@
 /* Light: Brand rev 491 + AA. The same alphas over #f2f2f2; strokes take one step more to stay visible. */
 :root[data-shell='portal']:not(.dark) {
   --portal-text-brand: var(--portal-raw-accent-ink-light);
+  --portal-loading-subtitle: var(--portal-raw-loading-subtitle-light);
   --portal-text-danger: var(--portal-raw-danger);
   --portal-surface-brand-selected: var(--portal-raw-brand-12);
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 80%, transparent);
@@ -483,6 +486,9 @@
   --portal-surface-elevated: var(--ui-bg-elevated);
   --portal-surface-floating: var(--ui-bg-elevated);
   --portal-sidebar-panel-background: var(--portal-sidebar-background);
+  /* The loading screen's subtitle stays the theme's own muted ink: the navy slate would tint a
+     custom theme blue (HADESK-464). */
+  --portal-loading-subtitle: var(--portal-text-secondary);
   --portal-surface-chrome: var(--portal-raw-ink-5);
   --portal-surface-chrome-hover: var(--portal-raw-ink-8);
   --portal-surface-chrome-pressed: var(--portal-raw-ink-10);

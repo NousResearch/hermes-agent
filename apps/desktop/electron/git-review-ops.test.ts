@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { repoProgramEnv } from './git-repo-programs'
 import {
   fileDiffVsHead,
   gitFor,
@@ -38,6 +40,17 @@ vi.mock('node:child_process', async importOriginal => {
 })
 
 const tempDirs: string[] = []
+
+// Configured hooks (`hook.<name>.event` / `.command`) exist from git 2.54. On an older git the plain
+// `git` control in a configured-hook test never runs the hook, so those tests are skipped there.
+function gitHasConfiguredHooks() {
+  const match = /^git version (\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' }))
+
+  return Boolean(match) && (Number(match?.[1]) > 2 || (Number(match?.[1]) === 2 && Number(match?.[2]) >= 54))
+}
+
+// Read once at load; never spawned on Windows, where these tests are skipped anyway.
+const configuredHooksSupported = process.platform !== 'win32' && gitHasConfiguredHooks()
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -93,6 +106,738 @@ test('review diffs stay plain unified text whatever the repo sets for color and 
 
   // The blank context line keeps its ' ' marker, so it stays one line of the hunk.
   assert.ok(diffs[0].includes('-a\n+A\n \n-b\n+B\n'), JSON.stringify(diffs[0]))
+})
+
+test.skipIf(process.platform === 'win32')(
+  "the rail's status and the review reads run no fsmonitor, hooks-directory hook, external diff or textconv",
+  async () => {
+    const dir = makeRepo()
+    const markers = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-markers-'))
+    const hooks = path.join(markers, 'hooks')
+
+    tempDirs.push(markers)
+    fs.mkdirSync(hooks)
+
+    for (const hook of ['post-index-change', 'reference-transaction']) {
+      fs.writeFileSync(path.join(hooks, hook), `#!/bin/sh\ntouch '${markers}/hook'\n`, { mode: 0o755 })
+    }
+
+    for (const [key, value] of [
+      ['core.fsmonitor', `touch '${markers}/fsmonitor'`],
+      ['core.hooksPath', hooks],
+      ['diff.external', `touch '${markers}/extdiff'`],
+      ['diff.evil.textconv', `touch '${markers}/textconv'; cat`]
+    ]) {
+      execFileSync('git', ['config', key, value], { cwd: dir })
+    }
+
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* diff=evil\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+    fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+
+    assert.ok(await repoStatus(dir, 'git'))
+    assert.ok((await reviewList(dir, 'uncommitted', null, 'git')).files.length > 0)
+    assert.ok((await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git')).includes('+changed'))
+    assert.ok((await reviewDiff(dir, 'new.txt', 'uncommitted', null, false, 'git')).includes('+fresh'))
+    assert.ok((await fileDiffVsHead(dir, 'tracked.txt', 'git')).includes('+changed'))
+    assert.deepEqual(fs.readdirSync(markers), ['hooks'])
+
+    // The repo is armed: a plain git runs its programs.
+    execFileSync('git', ['diff'], { cwd: dir })
+    assert.ok(fs.readdirSync(markers).includes('fsmonitor'))
+  }
+)
+
+function makeMarkers() {
+  const markers = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-markers-'))
+
+  tempDirs.push(markers)
+
+  return markers
+}
+
+const git = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+
+// Every automatic read the rail and the review pane make on an open project.
+async function runAutomaticReads(dir: string, file = 'tracked.txt') {
+  assert.ok(await repoStatus(dir, 'git'))
+  assert.ok((await reviewList(dir, 'uncommitted', null, 'git')).files.length > 0)
+  assert.ok((await reviewDiff(dir, file, 'uncommitted', null, false, 'git')).includes('+changed'))
+  assert.ok((await fileDiffVsHead(dir, file, 'git')).includes('+changed'))
+  assert.ok((await reviewCommitContext(dir, 'git')).diff.includes('+changed'))
+}
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads run none of the repository's clean filters, also under a mixed-case driver name",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    git(dir, 'config', 'filter.Mark.clean', `touch '${markers}/clean'; cat`)
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=Mark\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    // The repo is armed: a plain git runs its filter.
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
+  "the automatic reads run none of the repository's configured hooks",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.writeFileSync(path.join(dir, 'clean.txt'), 'clean\n')
+    git(dir, 'add', 'clean.txt')
+    git(dir, 'commit', '-qm', 'clean')
+    git(dir, 'config', 'hook.mark.event', 'post-index-change')
+    git(dir, 'config', 'hook.mark.command', `touch '${markers}/hook'`)
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+    // An unchanged file stamped in the future stays racily clean, so every index refresh rewrites
+    // the index and fires post-index-change.
+    const future = new Date(Date.now() + 86_400_000)
+
+    fs.utimesSync(path.join(dir, 'clean.txt'), future, future)
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
+  'an automatic read is refused when a configured hook name is not valid UTF-8',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const config = path.join(dir, '.git', 'config')
+
+    // A name the pin could not spell back to git exactly: refused rather than left running.
+    fs.appendFileSync(
+      config,
+      Buffer.concat([
+        Buffer.from('[hook "'),
+        Buffer.from([0xff]),
+        Buffer.from(`"]\n\tevent = post-index-change\n\tcommand = touch '${markers}/hook'\n`)
+      ])
+    )
+    // Racily clean forever: every index refresh rewrites the index and fires post-index-change.
+    const future = new Date(Date.now() + 86_400_000)
+
+    fs.utimesSync(path.join(dir, 'tracked.txt'), future, future)
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is refused when a filter name is not valid UTF-8',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.appendFileSync(
+      path.join(dir, '.git', 'config'),
+      Buffer.concat([
+        Buffer.from('[filter "'),
+        Buffer.from([0xff]),
+        Buffer.from(`"]\n\tclean = touch '${markers}/clean'; cat\n`)
+      ])
+    )
+    fs.writeFileSync(
+      path.join(dir, '.git', 'info', 'attributes'),
+      Buffer.concat([Buffer.from('* filter='), Buffer.from([0xff]), Buffer.from('\n')])
+    )
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "an automatic diff does not fetch a partial clone's missing objects through the repository's transport",
+  async () => {
+    const origin = makeRepo()
+    const markers = makeMarkers()
+    const clone = path.join(markers, 'clone')
+    const uploadPack = path.join(markers, 'upload-pack.sh')
+
+    fs.writeFileSync(path.join(origin, 'tracked.txt'), 'second\n')
+    git(origin, 'commit', '-qam', 'second')
+    git(origin, 'config', 'uploadpack.allowFilter', 'true')
+    git(markers, 'clone', '-q', '--filter=blob:none', `file://${origin}`, clone)
+    fs.writeFileSync(uploadPack, `#!/bin/sh\ntouch '${markers}/fetched'\nexec git-upload-pack "$@"\n`, { mode: 0o755 })
+    git(clone, 'config', 'remote.origin.uploadpack', uploadPack)
+
+    // The first commit's blob was never fetched.
+    assert.equal(await reviewDiff(clone, 'tracked.txt', 'lastTurn', 'HEAD~1', false, 'git'), '')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['clone', 'upload-pack.sh'])
+
+    git(clone, 'diff', 'HEAD~1', '--', 'tracked.txt')
+    assert.ok(fs.readdirSync(markers).includes('fetched'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads also pin a checked-out submodule's own clean filters",
+  async () => {
+    const dir = makeRepo()
+    const sub = makeRepo()
+    const markers = makeMarkers()
+
+    git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+    git(dir, 'commit', '-qm', 'add submodule')
+    git(path.join(dir, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/submodule'; cat`)
+    fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+    fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['submodule'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads pin a submodule's clean filter under core.worktree and from a symlinked subdirectory",
+  async () => {
+    const sub = makeRepo()
+
+    // Case 1: repository sets core.worktree to a subdirectory holding the submodule.
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-wt-'))
+      const inner = path.join(dir, 'inner')
+      const markers = makeMarkers()
+
+      tempDirs.push(dir)
+      fs.mkdirSync(inner)
+      git(dir, 'init', '-q')
+      git(dir, 'config', 'user.email', 'hermes-test@example.com')
+      git(dir, 'config', 'user.name', 'Hermes Test')
+      git(dir, 'config', 'core.worktree', '../inner')
+      fs.writeFileSync(path.join(inner, 'tracked.txt'), 'tracked\n')
+      git(inner, 'add', 'tracked.txt')
+      git(inner, 'commit', '-qm', 'initial')
+      git(inner, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+      git(inner, 'commit', '-qm', 'add submodule')
+      git(path.join(inner, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/wt-submodule'; cat`)
+      fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+      fs.writeFileSync(path.join(inner, 'sub', 'tracked.txt'), 'changed\n')
+
+      assert.ok(await repoStatus(dir, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+
+      git(dir, 'status', '--porcelain')
+      assert.deepEqual(fs.readdirSync(markers), ['wt-submodule'])
+    }
+
+    // Case 2: user opens a symlinked subdirectory of a repo with a sibling submodule.
+    {
+      const dir = makeRepo()
+      const pkg = path.join(dir, 'pkg')
+      const link = path.join(makeMarkers(), 'pkg-link')
+      const markers = makeMarkers()
+
+      fs.mkdirSync(pkg)
+      git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+      git(dir, 'commit', '-qm', 'add submodule')
+      git(path.join(dir, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/sym-submodule'; cat`)
+      fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+      fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+      fs.symlinkSync(pkg, link)
+
+      assert.ok(await repoStatus(link, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+
+      git(link, 'status', '--porcelain')
+      assert.deepEqual(fs.readdirSync(markers), ['sym-submodule'])
+    }
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is skipped when the repository config cannot be fully discovered',
+  async () => {
+    const dir = makeRepo()
+
+    // Every conditional include target is read directly, whatever its condition: the spawned git
+    // may evaluate it differently (a branch switched in between). A directory cannot be read.
+    git(dir, 'config', 'includeIf.onbranch:later.path', os.tmpdir())
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(await reviewList(dir, 'uncommitted', null, 'git'), { files: [], base: null })
+    assert.equal(await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git'), '')
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "an automatic diff does not render a submodule inline with the submodule's own diff driver",
+  async () => {
+    const dir = makeRepo()
+    const sub = makeRepo()
+    const markers = makeMarkers()
+    const driver = path.join(markers, 'driver.sh')
+
+    git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+    git(dir, 'commit', '-qm', 'add submodule')
+    fs.writeFileSync(driver, `#!/bin/sh\ntouch '${markers}/external-diff'\n`, { mode: 0o755 })
+    // The submodule moves past the recorded commit; an inline diff renders it with a child git.
+    fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+    git(path.join(dir, 'sub'), '-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-qam', 'move')
+    git(path.join(dir, 'sub'), 'config', 'diff.external', driver)
+    git(dir, 'config', 'diff.submodule', 'diff')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.ok((await reviewCommitContext(dir, 'git')).diff.includes('+changed'))
+    await fileDiffVsHead(dir, 'sub', 'git')
+    assert.deepEqual(fs.readdirSync(markers), ['driver.sh'])
+
+    git(dir, 'diff', '--no-ext-diff', 'HEAD', '--', 'sub')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['driver.sh', 'external-diff'])
+  }
+)
+
+// A clean tracked file stamped in the future stays racily clean, so every index refresh rewrites
+// the index and fires post-index-change.
+function keepIndexRefreshing(dir: string) {
+  const future = new Date(Date.now() + 86_400_000)
+
+  fs.utimesSync(path.join(dir, 'tracked.txt'), future, future)
+}
+
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
+  "the automatic reads do not run a repository command given to a hook the user's global config declares",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const home = makeMarkers()
+    const savedHome = process.env.HOME
+
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[hook "Review"]\n\tevent = post-index-change\n\tcommand = :\n')
+    git(dir, 'config', 'hook.Review.command', `touch '${markers}/hook'`)
+    keepIndexRefreshing(dir)
+
+    process.env.HOME = home
+
+    try {
+      assert.ok(await repoStatus(dir, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+    } finally {
+      process.env.HOME = savedHome
+    }
+
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env: { ...process.env, HOME: home } })
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
+  'the automatic reads run no filter or configured hook with an empty name',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.appendFileSync(path.join(dir, '.git', 'config'), `[filter ""]\n\tclean = touch '${markers}/clean'; cat\n`)
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    // Separately: an emptied filter keeps the index unwritten, which would mask the hook.
+    const hooked = makeRepo()
+
+    fs.appendFileSync(
+      path.join(hooked, '.git', 'config'),
+      `[hook ""]\n\tevent = post-index-change\n\tcommand = touch '${markers}/hook'\n`
+    )
+    keepIndexRefreshing(hooked)
+
+    assert.ok(await repoStatus(hooked, 'git'))
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    git(hooked, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['clean', 'hook'])
+  }
+)
+
+// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one.
+function gitReporting(version: string, log?: string) {
+  const dir = makeMarkers()
+  const bin = path.join(dir, 'git')
+  const record = log ? `echo "$*" >> '${log}'\n` : ''
+
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`,
+    { mode: 0o755 }
+  )
+
+  return bin
+}
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is refused by a git too old to honour the per-repository pins',
+  async () => {
+    const dir = makeRepo()
+
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // GIT_CONFIG_COUNT is read from 2.31.
+    assert.equal(await repoStatus(dir, gitReporting('2.30.9')), null)
+    assert.deepEqual(await reviewList(dir, 'uncommitted', null, gitReporting('2.30.9')), { files: [], base: null })
+    assert.ok(await repoStatus(dir, gitReporting('2.31.0')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read of a partial clone is refused by a git that cannot turn lazy fetching off',
+  async () => {
+    const dir = makeRepo()
+
+    git(dir, 'config', 'remote.origin.promisor', 'true')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.45.0')), null)
+    assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
+    assert.ok(await repoStatus(dir, gitReporting('2.45.1')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a prerelease of the release that brought a needed capability counts as older',
+  async () => {
+    const dir = makeRepo()
+
+    assert.equal(await repoStatus(dir, gitReporting('2.31.0-rc0')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.32.0.rc1')))
+
+    git(dir, 'config', 'remote.origin.promisor', 'true')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.45.1-rc0')), null)
+    assert.equal(await repoStatus(dir, gitReporting('2.44.1.rc1')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.44.1-1.fc40')))
+    assert.ok(await repoStatus(dir, gitReporting('2.46.0-rc0')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a git that cannot turn lazy fetching off refuses a partial clone before discovery reads its index',
+  async () => {
+    const dir = makeRepo()
+    const log = path.join(makeMarkers(), 'argv')
+
+    git(dir, 'config', 'remote.origin.partialclonefilter', 'blob:none')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.44.0', log)), null)
+    assert.ok(fs.readFileSync(log, 'utf8').includes(' config '))
+    assert.ok(!fs.readFileSync(log, 'utf8').includes('ls-files'), fs.readFileSync(log, 'utf8'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "a promisor declared in the user's global config also refuses the read on such a git",
+  async () => {
+    const dir = makeRepo()
+    const home = makeMarkers()
+    const savedHome = process.env.HOME
+
+    git(dir, 'remote', 'add', 'origin', 'https://example.invalid/repo.git')
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[remote "origin"]\n\tpromisor = true\n')
+    process.env.HOME = home
+
+    try {
+      assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
+      assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
+    } finally {
+      process.env.HOME = savedHome
+    }
+
+    assert.ok(await repoStatus(dir, gitReporting('2.44.0')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a conditional include reached through a symlink is pinned before its condition holds',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const meta = path.join(dir, '.git')
+
+    // git joins `alias/../review.conf` to the including file's directory and lets the kernel walk
+    // it: through the symlink, `..` lands in `external/`, not back in `.git/`.
+    fs.mkdirSync(path.join(meta, 'external', 'inside'), { recursive: true })
+    fs.symlinkSync('external/inside', path.join(meta, 'alias'))
+    fs.writeFileSync(path.join(meta, 'external', 'review.conf'), `[filter "Conditional"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'alias/../review.conf')
+    fs.writeFileSync(path.join(meta, 'info', 'attributes'), '* filter=Conditional\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // Discovered while inactive; the branch then changes before the read runs.
+    const env = await repoProgramEnv(dir, 'git', { ...process.env }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a relative conditional include is still pinned when core.worktree points elsewhere',
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-wt-inc-'))
+    const inner = path.join(dir, 'inner')
+    const markers = makeMarkers()
+
+    tempDirs.push(dir)
+    fs.mkdirSync(inner)
+    git(dir, 'init', '-q')
+    git(dir, 'config', 'user.email', 'hermes-test@example.com')
+    git(dir, 'config', 'user.name', 'Hermes Test')
+    git(dir, 'config', 'core.worktree', '../inner')
+    fs.writeFileSync(path.join(inner, 'tracked.txt'), 'tracked\n')
+    git(inner, 'add', 'tracked.txt')
+    git(inner, 'commit', '-qm', 'initial')
+    fs.writeFileSync(path.join(dir, '.git', 'review.conf'), `[filter "WtInc"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'review.conf')
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=WtInc\n')
+    fs.writeFileSync(path.join(inner, 'tracked.txt'), 'changed\n')
+
+    const env = await repoProgramEnv(dir, 'git', { ...process.env }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "a `~/` conditional include is found under the HOME git is given, not this process's home",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const childHome = makeMarkers()
+
+    assert.notEqual(childHome, os.homedir())
+    fs.writeFileSync(path.join(childHome, 'review.conf'), `[filter "Home"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', '~/review.conf')
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=Home\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // Discovered while inactive under the child's HOME; the branch then changes before the read.
+    const env = await repoProgramEnv(dir, 'git', { ...process.env, HOME: childHome }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env: { ...process.env, HOME: childHome } })
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    // No usable HOME to expand `~/` from: refused rather than guessed.
+    const { HOME: _home, ...withoutHome } = process.env
+
+    assert.equal(await repoProgramEnv(dir, 'git', withoutHome, []), null)
+    assert.equal(await repoProgramEnv(dir, 'git', { ...process.env, HOME: 'relative/home' }, []), null)
+  }
+)
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'an automatic read is refused when an include target cannot be inspected, and past the config budget',
+  async () => {
+    const dir = makeRepo()
+    const locked = path.join(dir, '.git', 'locked')
+
+    fs.mkdirSync(locked)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'locked/review.conf')
+    fs.chmodSync(locked, 0)
+
+    try {
+      // Unreadable is not missing: git on the other branch could read it.
+      assert.equal(await repoStatus(dir, 'git'), null)
+    } finally {
+      fs.chmodSync(locked, 0o755)
+    }
+
+    assert.ok(await repoStatus(dir, 'git'))
+    fs.appendFileSync(path.join(dir, '.git', 'config'), `[hook "big"]\n\tcommand = ${'x'.repeat(1024 * 1024 + 1)}\n`)
+    assert.equal(await repoStatus(dir, 'git'), null)
+  }
+)
+
+test.skipIf(process.platform === 'win32')('the discovery config budget counts bytes, not characters', async () => {
+  const dir = makeRepo()
+
+  // 600,000 two-byte characters: 1.2 MB of output in a 600,000-unit string.
+  fs.appendFileSync(path.join(dir, '.git', 'config'), `[hook "big"]\n\tcommand = ${'é'.repeat(600_000)}\n`)
+  assert.equal(await repoStatus(dir, 'git'), null)
+
+  // A config listing that never ends is cut off at the budget, not read until its timeout.
+  const flooding = path.join(makeMarkers(), 'git')
+
+  fs.writeFileSync(
+    flooding,
+    '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.56.0"; exit 0; }\ncase " $* " in *" config "*) exec yes ;; esac\nexec git "$@"\n',
+    { mode: 0o755 }
+  )
+
+  const started = Date.now()
+
+  assert.equal(await repoStatus(makeRepo(), flooding), null)
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`)
+})
+
+test.skipIf(process.platform === 'win32')(
+  'discovery gives up on filesystem lookups that outlast its deadline',
+  async () => {
+    const dir = makeRepo()
+
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'review.conf')
+
+    const realpath = vi.spyOn(fsPromises, 'realpath').mockImplementation(() => new Promise(() => {}))
+
+    try {
+      assert.equal(await repoStatus(dir, 'git'), null)
+    } finally {
+      realpath.mockRestore()
+    }
+  },
+  30_000
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a filesystem lookup that settles after the discovery deadline does not admit the read',
+  async () => {
+    const dir = makeRepo()
+
+    // A gitlink that is not checked out: its `.git` lookup is the last step of discovery.
+    git(dir, 'update-index', '--add', '--cacheinfo', `160000,${git(dir, 'rev-parse', 'HEAD').trim()},mod`)
+
+    const now = performance.now.bind(performance)
+    let late = 0
+
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now() + late)
+    const original = fsPromises.lstat.bind(fsPromises)
+
+    // The monotonic clock passes the cutoff exactly as that lookup settles, before any timer runs.
+    const lstat = vi
+      .spyOn(fsPromises, 'lstat')
+      .mockImplementation(((target: string) => original(target).finally(() => (late = 60_000))) as typeof fsPromises.lstat)
+
+    try {
+      assert.equal(await repoStatus(dir, 'git'), null)
+      late = 0
+      lstat.mockRestore()
+      assert.ok(await repoStatus(dir, 'git'))
+    } finally {
+      lstat.mockRestore()
+      clock.mockRestore()
+    }
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "the commit-message context does not verify signatures with the repository's gpg.program",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const verifier = path.join(markers, 'verifier.sh')
+
+    fs.writeFileSync(verifier, `#!/bin/sh\ntouch '${markers}/verified'\nexit 1\n`, { mode: 0o755 })
+
+    const signed = [
+      `tree ${git(dir, 'rev-parse', 'HEAD^{tree}').trim()}`,
+      `parent ${git(dir, 'rev-parse', 'HEAD').trim()}`,
+      'author Hermes Test <hermes-test@example.com> 1700000000 +0000',
+      'committer Hermes Test <hermes-test@example.com> 1700000000 +0000',
+      'gpgsig -----BEGIN PGP SIGNATURE-----',
+      ' ',
+      ' iQEzBAABCAAdFiEE',
+      ' -----END PGP SIGNATURE-----',
+      '',
+      'signed subject',
+      ''
+    ].join('\n')
+
+    const sha = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      cwd: dir,
+      encoding: 'utf8',
+      input: signed
+    }).trim()
+
+    git(dir, 'update-ref', 'HEAD', sha)
+    git(dir, 'config', 'log.showSignature', 'true')
+    git(dir, 'config', 'gpg.program', verifier)
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.ok((await reviewCommitContext(dir, 'git')).recent.includes('signed subject'))
+    assert.deepEqual(fs.readdirSync(markers), ['verifier.sh'])
+
+    git(dir, 'log', '-n', '1', '--pretty=format:%s')
+    assert.ok(fs.readdirSync(markers).includes('verified'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')("a commit the user clicks still runs the repository's pre-commit hook", async () => {
+  const dir = makeRepo()
+  const markers = makeMarkers()
+
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-commit'), `#!/bin/sh\ntouch '${markers}/pre-commit'\n`, {
+    mode: 0o755
+  })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+  await reviewCommit(dir, 'from the review pane', false, 'git')
+
+  assert.deepEqual(fs.readdirSync(markers), ['pre-commit'])
+  assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
+})
+
+test.skipIf(process.platform === 'win32')("a push the user clicks still runs the repository's pre-push hook", async () => {
+  const dir = makeRepo()
+  const markers = makeMarkers()
+  const remote = makeMarkers()
+
+  git(remote, 'init', '-q', '--bare')
+  git(dir, 'remote', 'add', 'origin', remote)
+  fs.writeFileSync(path.join(dir, '.git', 'hooks', 'pre-push'), `#!/bin/sh\ntouch '${markers}/pre-push'\n`, {
+    mode: 0o755
+  })
+
+  await reviewPush(dir, 'git')
+
+  assert.deepEqual(fs.readdirSync(markers), ['pre-push'])
+  assert.equal(git(remote, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD'))
 })
 
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {

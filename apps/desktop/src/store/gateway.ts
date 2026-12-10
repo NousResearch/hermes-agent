@@ -12,7 +12,7 @@ import {
 import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
-import { setConnectionAnswering } from '@/api/client'
+import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -62,6 +62,7 @@ import {
   parksUntilSignIn,
   routeOpened,
   type Secondary,
+  secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
@@ -173,10 +174,9 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
   return true
 }
 
-/** Fan a primary-socket server request into the registry handler with the active source tags. */
-export function dispatchPrimaryServerRequest(request: ServerRequest, profile: string): boolean {
-  return dispatchServerRequest(request, profile, g.config?.activeConnectionId?.() ?? null)
-}
+/** Hand a primary-socket server request to the registry, tagged with that socket's own connection. */
+export const dispatchPrimaryServerRequest = (request: ServerRequest, profile: string): boolean =>
+  dispatchServerRequest(request, profile, primaryConnectionId())
 
 /** Registry source currently served by the window primary socket, when known. */
 function primaryConnectionId(): null | string {
@@ -257,11 +257,9 @@ export function dialedGatewayModeFor(connectionId: null | string, profile: strin
   return mode === 'local' || mode === 'remote' ? mode : null
 }
 
-/** Publish the registry source owned by the window primary socket. */
-export function setPrimaryGatewayConnection(
-  connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
-  profile?: string
-): void {
+/** Publish the registry source owned by the window primary socket: the connection it now dials for. */
+export function setPrimaryGatewayConnection(connection: GatewayDialTarget | null, profile?: string): void {
+  g.primaryDialTarget = connection
   setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile)
 }
 
@@ -833,7 +831,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
-  const gateway = new HermesGateway({ dialTarget: () => entry.connection, workingSessionCount: () => secondaryWorkCount(entry) })
+  const gateway = new HermesGateway({ dialTarget: () => secondaryDialTarget(entry), workingSessionCount: () => secondaryWorkCount(entry) })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {

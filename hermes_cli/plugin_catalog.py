@@ -6,7 +6,7 @@ new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed n
 with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
 Live refresh: the docs build publishes the same data as ONE JSON document
-(``website/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
+(``apps/docs/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
 an installed Hermes sees new entries and removals without updating. The doc is built from the same merged
 directory on ``main``, so it is trusted only as served over HTTPS by the docs host or its GitHub Pages
 origin (redirects elsewhere are refused). A fetch failure reuses the last valid
@@ -670,24 +670,26 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
             for e in entries]
 
 
-def live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
     cache = _live_cache_path()
     try:
         st = cache.stat()
     except OSError:
         return None
-    if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+    if time.time() - st.st_mtime >= max_age:
         return None
     return f"{st.st_mtime_ns}:{st.st_size}"
 
 
-def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
-    """Merged catalog entries from the fresh on-disk live cache (within :data:`LIVE_CATALOG_TTL_SECONDS`),
-    with ZERO network I/O. Returns ``None`` when the cache is missing, expired, or unreadable."""
+def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
+    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
+    older, or unreadable."""
     cache = _live_cache_path()
     try:
-        if time.time() - cache.stat().st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+        if time.time() - cache.stat().st_mtime >= max_age:
             return None
         data = json.loads(cache.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):

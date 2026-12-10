@@ -10,8 +10,8 @@ import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
+import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
-import { zhErrorLayers } from './zh_error_layers'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
@@ -178,6 +178,8 @@ export const zhOverrides = {
 
   boot: {
     ready: 'Hermes 桌面版已就绪',
+    loadingDesktopHeadline: '正在加载桌面应用…',
+    loadingSubtitle: '代理就绪后即可在此打开。这可能需要一点时间。',
     desktopBootFailedWithMessage: message => `桌面启动失败：${message}`,
     steps: {
       connectingGateway: '正在连接桌面网关',
@@ -190,6 +192,7 @@ export const zhOverrides = {
     // Webapp 的启动文字：浏览器标签页不称作桌面应用（lib/boot-copy）。
     webapp: {
       ready: 'Hermes 已就绪',
+      loadingHeadline: '正在加载网页应用…',
       steps: {
         startingConnection: '正在启动连接',
         startingHermes: '正在启动 Hermes…'
@@ -3021,6 +3024,7 @@ export const zhOverrides = {
     failedDelete: '删除配置档案失败',
     failedCopy: '复制安装命令失败',
     failedLoadSoul: '加载 SOUL.md 失败',
+    unfinishedDelete: '删除未完成',
     failedSaveSoul: '保存 SOUL.md 失败',
     failedCreate: '创建配置档案失败',
     failedRename: '重命名配置档案失败'
@@ -3239,6 +3243,9 @@ export const zhOverrides = {
       profile: '配置档案',
       project: '项目',
       archived: '已归档',
+      source: '来源',
+      hideMessagingChats: '隐藏消息应用对话',
+      messagingChatsHidden: '已隐藏消息应用对话',
       resetToDefaults: '重置为默认',
       expandAll: '全部展开',
       collapseAll: '全部折叠',
@@ -3638,6 +3645,7 @@ export const zhOverrides = {
     todos: (done, total) => `任务 ${done}/${total}`,
     previousTodos: (done, total) => `以往任务 ${done}/${total}`,
     running: '运行中',
+    tasksRunning: count => `${count} 个任务运行中`,
     stop: '停止',
     dismiss: '关闭',
     exit: code => `退出码 ${code}`,
@@ -4549,6 +4557,8 @@ export const zhOverrides = {
       thought: '已思考',
       thoughtBriefly: '思考了片刻',
       thoughtFor: duration => `思考了 ${duration}`,
+      worked: '已工作',
+      workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本轮耗时 ${duration}`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
@@ -4559,7 +4569,7 @@ export const zhOverrides = {
       react: '回应',
       dismissError: '关闭错误',
       errorGenericProvider: 'AI 服务',
-      ...zhErrorLayers,
+      ...zhErrorCard,
       errorCodes: {
         ...zhErrorCodes,
         provider_policy_blocked: {

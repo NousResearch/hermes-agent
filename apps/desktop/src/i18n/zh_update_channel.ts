@@ -17,5 +17,14 @@ export const zhUpdateChannel = {
   heldBody: (v: string) =>
     `此版本比稳定版 ${v} 更新，且你的会话已在使用 ${v} 无法打开的网关运行时。在更新的稳定版发布前，Hermes 将保持当前版本。`,
   rollbackAction: (v: string) => `回退到 ${v}`,
-  allChanges: '查看全部更改'
+  allChanges: '查看全部更改',
+  packagedStableDescription:
+    '此安装包跟踪稳定版发布。如需在不替换当前应用的情况下体验每夜预览版构建，请并排安装预览版。',
+  packagedStoreDescription:
+    '此稳定版构建的更新由 Microsoft Store 管理。预览版是独立的并排安装包，用于体验每夜预览版构建。',
+  packagedCanaryDescription: '此安装包跟踪每夜预览版构建。如需同时使用已发布的版本，请并排安装稳定版。',
+  packagedChannelDescription: (c: string) => `此安装包面向 ${c} 渠道构建。如需同时使用已发布的版本，请并排安装稳定版。`,
+  aboutCanary: '关于预览版',
+  downloadCanary: '下载预览版',
+  downloadStable: '下载稳定版'
 }

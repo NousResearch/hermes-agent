@@ -5,8 +5,8 @@ import { afterEach, beforeAll, expect, it } from 'vitest'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
-import { PORTAL_CHAT_BAR_HEIGHT } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -15,7 +15,14 @@ import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
+import {
+  $sidebarOpen,
+  $sidebarWidth,
+  CHAT_SIDEBAR_PANE_ID,
+  setSidebarOpen,
+  setSidebarWidth,
+  SIDEBAR_DEFAULT_WIDTH
+} from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail, newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
@@ -80,7 +87,7 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
   try {
     const { container } = renderZone()
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
@@ -123,22 +130,25 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
   }
 })
 
-it('Simple mode at wide widths: only the right-sidebar toggle, no nav toggle', () => {
+it('Simple mode at wide widths keeps its own Hide chats toggle beside the right-sidebar toggle', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('simple')
+  act(() => setSidebarOpen(true))
 
   try {
     const { container } = renderZone()
 
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-nav-toggle"]')).toBeNull()
+    const chats = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(chats.getAttribute('data-slot')).toBe('portal-simple-chats-toggle')
+    expect(chats.getAttribute('aria-expanded')).toBe('true')
   } finally {
     dispose()
   }
 })
 
-it('Simple mode below wide: the nav toggle opens the left sheet (HADESK-318)', () => {
+it('Simple mode below wide: the chats toggle opens the left sheet (HADESK-318, HADESK-602)', () => {
   const dispose = panes()
   $shellChoice.set(true)
   $widthClass.set('medium')
@@ -149,16 +159,95 @@ it('Simple mode below wide: the nav toggle opens the left sheet (HADESK-318)', (
 
   try {
     const { container } = renderZone()
-    const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-nav-toggle"]')
+    const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')
 
     expect(nav).not.toBeNull()
     expect(nav?.className).toContain('portal-simple-panel-toggle-left')
+    expect(nav?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
 
     fireEvent.click(nav!)
     expect(reveals).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }])
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
+    dispose()
+  }
+})
+
+it('Simple mode at compact keeps the menu glyph for the combined nav + chats drawer', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  $widthClass.set('compact')
+  $narrowViewport.set(true)
+  setInterfaceMode('simple')
+  act(() => $narrowOverlayPaneIds.set(new Set()))
+
+  try {
+    const { container } = renderZone()
+    const chats = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')!
+
+    expect(chats).not.toBeNull()
+    expect(chats.querySelector('.codicon-menu')).not.toBeNull()
+    expect(chats.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(chats.getAttribute('aria-expanded')).toBe('false')
+  } finally {
+    act(() => $narrowOverlayPaneIds.set(new Set()))
+    dispose()
+  }
+})
+
+it('Advanced mode keeps the chats toggle in the conversation header and restores the docked width', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+  act(() => {
+    setSidebarOpen(true)
+    setSidebarWidth(300)
+  })
+
+  try {
+    renderZone()
+    const hide = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(hide.getAttribute('aria-expanded')).toBe('true')
+    expect(hide.getAttribute('data-slot')).toBe('portal-chats-toggle')
+
+    fireEvent.click(hide)
+    expect($sidebarOpen.get()).toBe(false)
+    const show = screen.getByRole('button', { name: en.simplifiedAgents.showChats })
+    expect(show.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(show)
+    expect($sidebarOpen.get()).toBe(true)
+    expect($sidebarWidth.get()).toBe(300)
+    expect(screen.queryAllByRole('button', { name: en.simplifiedAgents.hideChats })).toHaveLength(1)
+  } finally {
+    act(() => {
+      setSidebarOpen(true)
+      setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+    })
+    dispose()
+  }
+})
+
+it('below wide the chat bar reuses its one chats sheet control, never two', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  $widthClass.set('medium')
+  setInterfaceMode('advanced')
+  act(() => $narrowOverlayPaneIds.set(new Set()))
+
+  try {
+    const { container } = renderZone()
+    expect(container.querySelectorAll('[data-slot="portal-chats-toggle"]')).toHaveLength(1)
+    const show = screen.getByRole('button', { name: en.simplifiedAgents.showChats })
+    expect(show.getAttribute('aria-expanded')).toBe('false')
+
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    const hide = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(hide.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelectorAll('[data-slot="portal-chats-toggle"]')).toHaveLength(1)
+  } finally {
+    act(() => $narrowOverlayPaneIds.set(new Set()))
     dispose()
   }
 })
@@ -172,7 +261,7 @@ it('a second side-panel tab opens its own tab row in Simple mode', () => {
     // A tool zone (not a chat column): its strip is the side panel's own tab row.
     const { container } = renderZone(group(['test-tool', 'workspace'], { id: 'tools', active: 'test-tool' }))
 
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     expect(screen.getByRole('tab', { name: /Tool/ })).toBeTruthy()
   } finally {
     dispose()
@@ -221,7 +310,7 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
         <TreeGroup node={group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
-    expect(header(container)?.style.height).toBe(`${PORTAL_CHAT_BAR_HEIGHT}px`)
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
   } finally {
     disposeGroup()
@@ -248,24 +337,33 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
 
     expect(leading).not.toBeNull()
     expect(leading?.querySelector('.codicon-menu')).not.toBeNull()
+    expect(leading?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(leading?.getAttribute('aria-expanded')).toBe('false')
     expect(strip).not.toBeNull()
     expect(tools).not.toBeNull()
-    // Leading Menu comes before the tab strip; trailing cluster has no duplicate sidebar toggle.
+    // Leading Menu takes the sheet footer: compact keeps no trailing chats toggle.
     expect(leading!.compareDocumentPosition(strip!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(tools?.querySelector('[data-slot="portal-sidebar-toggle"]')).toBeNull()
+    expect(tools?.querySelector('[data-slot="portal-chats-toggle"]')).toBeNull()
 
     fireEvent.click(leading!)
     expect(reveals).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }])
+
+    // The open chats sheet names the same control Hide chats, with a real expanded state on the
+    // native window too (no browser-host-only `expanded` to fall back to).
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    expect(leading?.getAttribute('aria-label')).toBe(en.simplifiedAgents.hideChats)
+    expect(leading?.getAttribute('aria-expanded')).toBe('true')
+    act(() => $narrowOverlayPaneIds.set(new Set()))
 
     // Compact View menu hides desktop-only Layout editor.
     const viewTrigger = screen.getByRole('button', { name: en.keybinds.categories.view })
     fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
     expect(screen.queryByRole('menuitem', { name: en.titlebar.layoutEditor })).toBeNull()
 
-    // Crossing back to medium restores trailing sidebar button and removes leading compact Menu.
+    // Crossing back to medium restores the trailing chats toggle and removes leading compact Menu.
     act(() => $widthClass.set('medium'))
     expect(bar.querySelector('[data-slot="portal-compact-nav-toggle"]')).toBeNull()
-    expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).not.toBeNull()
+    expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).not.toBeNull()
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
     dispose()

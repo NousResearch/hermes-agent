@@ -67,6 +67,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
@@ -210,6 +211,19 @@ function isOwnerSessionPinned(
   }
 
   return owner.connectionId === 'local' && pinnedKeys.has(sessionRowKey({ connection_id: undefined, id, profile }))
+}
+
+/** Per-row project filter predicate (undefined when neither status nor hide-messaging narrows rows). */
+function projectSessionFilter(
+  statusFilter: ReturnType<typeof useAgentSidebar>['statusFilter'],
+  dotStates: ReturnType<typeof useAgentSidebar>['dotStates'],
+  hideMessaging: boolean
+): ((row: SessionInfo) => boolean) | undefined {
+  if (statusFilter.length === 0 && !hideMessaging) {
+    return undefined
+  }
+
+  return row => filterPortalSessions([row], statusFilter, dotStates, hideMessaging).length > 0
 }
 
 function resolveAgentProjectSessions(
@@ -461,11 +475,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     ordering,
     statusFilter,
     showArchived,
+    hideMessaging,
     dotStates,
     filtering,
+    statusOrArchivedFiltering,
     pinned,
     agentHasMore
   } = useAgentSidebar(props)
+  useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
@@ -692,16 +709,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               }
             />
           ) : (
-            !searching && !filtering && <PortalPinnedShelf />
+            !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
             agents={agents}
             allSessions={all}
             expanded={expanded}
-            filtering={filtering}
+            filtering={statusOrArchivedFiltering}
             hasMore={agentHasMore}
             headerAction={noGroupChats ? <PortalNewGroupChatAction variant="chat-plus" /> : undefined}
+            hideMessaging={hideMessaging}
             onNewSessionSplit={props.onNewSessionSplit}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -760,10 +778,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectLoading = new Map<string, boolean>()
               const projectLoadingMore = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
-              const filterProjectRow =
-                statusFilter.length > 0
-                  ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
-                  : undefined
+              const filterProjectRow = projectSessionFilter(statusFilter, dotStates, hideMessaging)
 
               if (!showArchived) {
                 for (const project of agentProjects.projects) {
@@ -779,7 +794,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     ),
                     backendOwnerMap,
                     backendSupportsProjectId,
-                    filtering,
+                    filtering: statusOrArchivedFiltering,
                     filterSession: filterProjectRow,
                     isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
                     loadedProjectSessions: loadedByProject.get(project.id) ?? [],
@@ -830,7 +845,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                           sessions={projectChats}
                         />
                       )}
-                      searching={searching || filtering}
+                      searching={searching || statusOrArchivedFiltering}
                       sessionsByProject={sessionsByProject}
                     />
                   )}

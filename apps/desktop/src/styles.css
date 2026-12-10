@@ -288,6 +288,9 @@
     --z-over-modal-content: 210;
     --z-switcher-backdrop: 219;
     --z-switcher: 220;
+    /* Windows/Linux self-drawn caption buttons (- □ ×): ALWAYS reachable, over sheets, dialogs,
+       boot/connecting, onboarding, setup, update-hold and crash surfaces alike. */
+    --z-window-controls: 1600;
     /* Boot and blocking states, in the order they can stack. */
     --z-connecting: 1200;
     --z-onboarding: 1300;
@@ -1451,6 +1454,16 @@
   -webkit-app-region: no-drag;
 }
 
+/* The self-drawn caption cluster (- □ ×) is a real interactive surface, never chrome. On
+   Windows/Linux the OS hit-tests window-drag regions BEFORE the page, so every layer of the
+   cluster is its own no-drag rect: a surrounding band's `drag` can then never swallow a hover
+   or press. `data-window-controls` is `position: fixed` at --z-window-controls and mounts after
+   the wired shell (wiring.tsx), so its rect is also painted last. */
+[data-window-controls],
+[data-window-controls] button {
+  -webkit-app-region: no-drag;
+}
+
 /* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
    it closes; Radix's scroll lock marks the body for exactly that span. The OS
    hit-tests window-drag regions before the page sees the click, so a press on
@@ -2471,6 +2484,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   background: transparent !important;
 }
 
+/* A bubble whose every part folded into its turn's "Worked for" line (turn-work-fold.tsx). */
+[data-slot='aui_assistant-message-root']:has(> [data-slot='aui_work-folded-message']) {
+  display: none;
+}
+
 /* Fade scaffolding so the prose reading column stays primary. Each surface
    opts in with `data-conversation-scaffold` — thinking header, tool row, run
    summary, live status line — instead of being named by its own selector here.
@@ -2484,6 +2502,7 @@ body.guest-pointer-lock :is(webview, iframe) {
    own — no two marked elements nest, so the fade never compounds. */
 [data-slot='aui_assistant-message-content'] [data-conversation-scaffold],
 [data-slot='aui_background-result'] [data-conversation-scaffold],
+[data-slot='aui_turn-work-summary'][data-conversation-scaffold],
 [data-slot='aui_background-resume'] {
   opacity: 0.67;
   transition: opacity 120ms ease-out;
@@ -2494,6 +2513,7 @@ body.guest-pointer-lock :is(webview, iframe) {
    after you clicked to collapse it; `:has(:focus-visible)` excludes that. */
 [data-slot='aui_assistant-message-content'] [data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
 [data-slot='aui_background-result'] [data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
+[data-slot='aui_turn-work-summary'][data-conversation-scaffold]:is(:hover, :has(:focus-visible)),
 [data-slot='aui_background-resume']:is(:hover, :has(:focus-visible)) {
   opacity: 1;
 }
@@ -2678,22 +2698,23 @@ button[data-slot='aui_msg-reactions'][data-reacted] {
 }
 
 /* The EMPTY slot is an affordance and follows its action-bar neighbors
-   exactly: hidden until the message is hovered, then the same 0.5 dim, full
-   strength under the pointer. Stylesheet-owned because the base rule above
+   exactly: hidden until the response is hovered (the footer's
+   data-response-hover, see thread/response-hover.ts), then the same 0.5 dim,
+   full strength under the pointer. Stylesheet-owned because the base rule above
    outweighs Tailwind's opacity utilities (0,1,1 vs 0,1,0). */
 button[data-slot='aui_msg-reactions']:not([data-reacted]) {
   opacity: 0;
   pointer-events: none;
 }
 
-.group:hover button[data-slot='aui_msg-reactions']:not([data-reacted]),
+[data-slot='aui_msg-footer'][data-response-hover] button[data-slot='aui_msg-reactions']:not([data-reacted]),
 button[data-slot='aui_msg-reactions']:not([data-reacted]):focus-visible,
 button[data-slot='aui_msg-reactions']:not([data-reacted])[data-state='open'] {
   opacity: 0.5;
   pointer-events: auto;
 }
 
-.group:hover button[data-slot='aui_msg-reactions']:not([data-reacted]):hover,
+[data-slot='aui_msg-footer'][data-response-hover] button[data-slot='aui_msg-reactions']:not([data-reacted]):hover,
 button[data-slot='aui_msg-reactions']:not([data-reacted])[data-state='open'] {
   opacity: 1;
 }
@@ -2789,6 +2810,18 @@ button[data-slot='aui_msg-reactions'] svg {
   [data-chat-surface] {
     --thread-last-message-clearance: calc(var(--composer-measured-height) + 0.5rem);
   }
+}
+
+/* The composer republishes its height on the surface each time a draft wraps to a new line, and
+   every element under the surface inherits these vars: Blink restyled the whole transcript per
+   write, 260-360 ms under a long live turn. No transcript row reads them (the clearance spacer,
+   the viewport and the jump button sit outside the rows), so each row pins them and the restyle
+   stops at the row. A row that needs one must read it from outside this rule. */
+[data-slot='aui_message-group'] {
+  --composer-measured-height: initial;
+  --composer-surface-measured-height: initial;
+  --thread-last-message-clearance: initial;
+  --thread-viewport-height: initial;
 }
 
 /* A live tool run, shown as one line. `ToolRunTicker` stacks the run's rows

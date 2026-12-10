@@ -765,7 +765,8 @@ describe('assistant-ui streaming renderer', () => {
 
     expect(disclosures[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosures[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).not.toContain('Complete first thought.')
+    // Closed, the earlier block keeps only its one-line snippet, never its body.
+    expect(disclosures[0].querySelector('[data-slot="aui_thinking-body"]')).toBeNull()
     expect(container.textContent).toContain('Interim answer.')
   })
 

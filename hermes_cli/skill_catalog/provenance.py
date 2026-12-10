@@ -33,7 +33,11 @@ def managed(directory):
             raise ValueError('Invalid marker identity')
         if data.get('local_edits', 'allow') not in ('allow', 'refuse'):
             raise ValueError('Invalid local edit policy')
-        return data if data['plugin_id'] in installed_plugins() else None
+        # Only a plugin whose manifest declares the capability can own a skill. Installed is enough
+        # (disabled or offline providers keep their skills managed as unavailable); any other installed
+        # plugin named by a marker, bundled ones included, leaves the folder an ordinary local skill.
+        owner = installed_plugins().get(data['plugin_id'])
+        return data if owner is not None and 'skills.catalog' in owner.capabilities else None
     except (OSError, ValueError, UnicodeError):
         return dict(message='Unreadable catalog marker. Repair this skill before editing.')
 
@@ -52,8 +56,11 @@ def refuse(*paths, name=None):
                        for target in targets)
         clash = bool(name and directory.name == Path(name).name)
         if (overlaps or clash) and (record := managed(directory)):
-            if clash or record.get('message') or record.get('local_edits', 'allow') == 'refuse':
-                raise CatalogError('ownership_conflict', record.get('message') or
+            if record.get('message'):  # unreadable: it cannot name an owner, so it guards only its own folder
+                if overlaps:
+                    raise CatalogError('ownership_conflict', record['message'])
+            elif clash or record.get('local_edits', 'allow') == 'refuse':
+                raise CatalogError('ownership_conflict',
                     'This skill refuses local writes under its provider policy. Use its catalog action.')
 
 

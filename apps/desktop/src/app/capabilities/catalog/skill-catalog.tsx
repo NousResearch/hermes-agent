@@ -33,6 +33,7 @@ interface SkillCatalogProps {
   drilldownActive?: boolean
   onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
+  headerActions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
   renderDetailPane?: (skill: SkillInfo) => ReactNode
@@ -131,6 +132,7 @@ function ScopedSkillCatalog({
   drilldownActive,
   onDrilldownChange,
   actions,
+  headerActions,
   installedPending,
   notice,
   renderDetailPane,
@@ -264,6 +266,7 @@ function ScopedSkillCatalog({
       agentLayout={agentLayout}
       detailSuppressed={!!providerAction.state}
       drilldownActive={drilldownActive}
+      headerActions={headerActions}
       installedEntries={supplementalEntries(catalog, ...providers.entries)}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}

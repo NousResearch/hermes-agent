@@ -521,7 +521,7 @@
   [data-page-surface]
   [data-tour='overlay-nav']
   .page-sidebar-head
-  .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
+  .portal-chrome-button:is(:hover, [data-state='open'], [aria-expanded='true']):not(:disabled) {
   background-color: var(--portal-surface-control-hover);
 }
 

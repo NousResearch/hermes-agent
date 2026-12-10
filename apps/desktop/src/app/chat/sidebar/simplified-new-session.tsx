@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
@@ -35,20 +36,6 @@ import {
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
-
-/** Figma's three-letter agent chip ("DEF", "OPS"): identity without a saturated avatar. */
-function AgentTag({ label }: { label: string }) {
-  const tag = label
-    .replace(/[^\p{L}\p{N}]/gu, '')
-    .slice(0, 3)
-    .toLocaleUpperCase()
-
-  return (
-    <span aria-hidden className="new-session-tag">
-      {tag || '·'}
-    </span>
-  )
-}
 
 /** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
  *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
@@ -278,7 +265,7 @@ export function SimplifiedNewSession({
                 className="portal-new-session-picker"
                 variant="ghost"
               >
-                {selected && <AgentTag label={selected.label} />}
+                {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
                 <ChevronDown aria-hidden className="portal-section-chevron" />
               </Button>
             </SelectPrimitive.Trigger>
@@ -295,7 +282,7 @@ export function SimplifiedNewSession({
                   textValue={agent.label}
                   value={agent.id}
                 >
-                  <AgentTag label={agent.label} />
+                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
                   <span className="new-session-option-meta">{agent.gateway}</span>
                 </SelectItem>

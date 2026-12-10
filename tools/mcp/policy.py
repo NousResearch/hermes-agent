@@ -20,7 +20,7 @@ from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
-from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
+from tools.mcp.models import _AdmissionLapsed, _caller_policy_key, _key_scope, _resolve_server_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -55,7 +55,7 @@ def _raw_tool_read_only_hint(server_name: str, tool_name: str) -> bool:
 
 
 def _untrusted(server_name: str) -> bool:
-    key = _server_key(server_name)
+    key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     return (trust if trust is not None else _configured_trust(server_name, key)) == _models._TRUST_UNTRUSTED
 
@@ -240,7 +240,7 @@ def _ask_for_call(
 
 def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] = None, args: Optional[dict] = None) -> Optional[str]:
 
-    key = _server_key(server_name)
+    key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     if trust is None:
         trust = _configured_trust(server_name, key)

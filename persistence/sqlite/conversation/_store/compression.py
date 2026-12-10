@@ -79,7 +79,7 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    "cron_inbox", "cron_inbox_continued",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
-                                   "_worktrees")
+                                   "_worktrees", "_vision_payload_evictions_v1")
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -318,8 +318,11 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     from persistence.sqlite.conversation._store.sessions import _own_profile_name, _parse_model_config
     # Pin/archive and the conversation keys are compression-lineage state; canonical branch/reset
     # verbs also publish through here, and their child is its own conversation.
-    continuation = not any(k in (model_config or {}) for k in ("_branched_from", "_reset_from"))
-    carried = {key: value for key, value in _parse_model_config(parent["model_config"]).items()
+    prior_config = _parse_model_config(parent["model_config"])
+    requested_config = model_config or {}
+    continuation = not any(marker in requested_config and requested_config[marker] != prior_config.get(marker)
+                           for marker in ("_branched_from", "_reset_from"))
+    carried = {key: value for key, value in prior_config.items()
                if continuation and key in _CONVERSATION_MODEL_CONFIG_KEYS}
     model_config = {**carried, **(model_config or {})}
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)

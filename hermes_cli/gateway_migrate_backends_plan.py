@@ -733,7 +733,8 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     headless = backend_mode(_argv_of(item, host)) == "serve" if item else False
     if kind == "windows":
         from hermes_cli.gateway_migrate_backends_windows import manual_steps as windows_steps
-        return item, why, windows_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url)
+        return item, why, windows_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url,
+                                        headless=headless)
     return item, why, manual_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url,
                                    headless=headless)
 

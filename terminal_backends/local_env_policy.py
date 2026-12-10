@@ -11,6 +11,8 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -99,14 +101,27 @@ def _secret_source_bootstrap_env(secrets_cfg: dict | None = None) -> frozenset[s
     return bootstrap_token_names(secrets_cfg or {})
 
 
+_BOOTSTRAP_TOKEN_ENV_KNOWN: dict[str, frozenset[str]] = {}
+
+
 def _bootstrap_token_env_now() -> frozenset[str]:
     """:func:`_secret_source_bootstrap_env` at call time with the bound profile's ``secrets:`` config,
     upper-folded. Built-in sources register while this module imports, so the frozen sets
     (``_ALWAYS_STRIP_KEYS``, ``_HERMES_PROVIDER_ENV_BLOCKLIST``) carry their default names; a plugin source registers during plugin discovery, after those sets
-    froze, and its token kept reaching spawned children (#161034)."""
-    raw = _raw_config_behind_effective()
+    froze, and its token kept reaching spawned children (#161034). While config.yaml cannot be
+    read, the names this home already withheld stay withheld (per home, as
+    :func:`_home_declared_key_env` keeps its names) instead of turning ordinary."""
+    raw = read_raw_config_readonly()
+    failed = isinstance(raw, FailedConfigRead)
+    if failed:
+        raw = _raw_config_behind_effective()
     secrets_cfg = raw.get("secrets") if isinstance(raw, dict) else None
-    return frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
+    names = frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
+    key = hermes_home_key()
+    if failed:
+        names |= _BOOTSTRAP_TOKEN_ENV_KNOWN.get(key, frozenset())
+    _BOOTSTRAP_TOKEN_ENV_KNOWN[key] = names
+    return names
 
 
 def _per_call_secret_env() -> frozenset[str]:

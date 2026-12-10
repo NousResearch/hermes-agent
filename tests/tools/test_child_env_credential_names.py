@@ -143,6 +143,41 @@ def test_dashboard_gateway_action_keeps_1password_access_for_its_own_profile_onl
     assert observe_child(env, names) == {**vault, **_ordinary(LOOKALIKES)}
 
 
+def test_vault_token_under_its_configured_name_stays_withheld_while_config_cannot_be_read(
+        sentinels, monkeypatch):
+    """A profile's renamed vault token stays withheld from every child builder while its
+    config.yaml cannot be parsed (no backup to fall back to); once the file reads again its
+    current name is the one withheld; another profile never inherits that profile's names."""
+    from tools.code_execution_env import _scrub_child_env
+
+    names = ("VAULT_SESSION", "NEXT_VAULT_SESSION", "VAULT_SESSIONX")
+    for name in names:
+        monkeypatch.setenv(name, _sentinel(name))
+
+    def configure(home, text):
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(text, encoding="utf-8")
+
+    def passed():
+        children = (local._make_run_env({}), local.hermes_subprocess_env(inherit_credentials=True),
+                    _scrub_child_env(dict(os.environ), toolchain=frozenset(names)))
+        return [sorted(k for k in names if k in child) for child in children]
+
+    def vault(name):
+        return f"secrets:\n  onepassword:\n    service_account_token_env: {name}\n"
+
+    work, other = sentinels / "hermes", sentinels / "hermes" / "profiles" / "other"
+    configure(work, vault("VAULT_SESSION"))
+    assert passed() == [["NEXT_VAULT_SESSION", "VAULT_SESSIONX"]] * 3
+    configure(work, vault("VAULT_SESSION") + "  broken: [\n")
+    assert passed() == [["NEXT_VAULT_SESSION", "VAULT_SESSIONX"]] * 3
+    configure(work, vault("NEXT_VAULT_SESSION"))
+    assert passed() == [["VAULT_SESSION", "VAULT_SESSIONX"]] * 3
+    configure(other, "secrets: [\n")
+    monkeypatch.setenv("HERMES_HOME", str(other))
+    assert passed() == [sorted(names)] * 3
+
+
 def test_execute_code_client_toolchain_never_carries_hermes_credentials(
         sentinels, project_python):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """A local shell session's opted-in toolchain names reach the interpreter probe and the kernel

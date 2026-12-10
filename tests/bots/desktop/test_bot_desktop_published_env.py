@@ -81,9 +81,10 @@ def backend(monkeypatch):
 def sandbox_screen(home, backend, monkeypatch):
     """A sandbox-hosted screen: the host-side marker exists and the terminal environment is registered."""
     env = _FakeSandbox()
+    # The marker names the sandbox that hosts the screen; published_env() routes to the sandbox probe only
+    # when the registered terminal environment still has that identity.
     sandbox_host._marker().write_text(json.dumps({"display": ":20", "dir": "/sbx/hermes-bot-desktop/default",
-                                                  "profile": "default", "backend": "DockerEnvironment",
-                                                  "container": env._container_id, "docker": "docker"}))
+                                                  "profile": "default", **sandbox_host._owner_identity(env)}))
     monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: env)
     monkeypatch.setattr(placement, "_setting", lambda: "terminal")
     monkeypatch.setattr(placement, "_terminal_backend", lambda: "docker")

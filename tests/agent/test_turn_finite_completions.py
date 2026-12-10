@@ -2,7 +2,6 @@
 ends and resumes with their completion, instead of ending blind or spin-polling."""
 
 import json
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +9,7 @@ import pytest
 import terminal_backends.process_registry as pr
 from agent.turn_finite_completions import finite_completion_note
 from gateway.session_finite import finite_turn_scope
+from tests.waiting import wait_until
 
 
 @pytest.fixture
@@ -53,19 +53,22 @@ def test_finite_turn_resumes_with_the_completion(home):
     assert agent.statuses
 
 
-def test_non_finite_turn_is_untouched(home):
+def _never_wait(monkeypatch, why):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError(why)
+    monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions", refuse)
+
+
+def test_non_finite_turn_is_untouched(home, monkeypatch):
     _spawn(home, "sleep 30", "owner-live")
-    start = time.monotonic()
+    _never_wait(monkeypatch, "an interactive turn never blocks on its background jobs")
     assert finite_completion_note(_agent(), "owner-live") is None
-    assert time.monotonic() - start < 2, "an interactive turn never blocks on its background jobs"
 
 
 def test_silent_processes_and_other_owners_are_left_alone(home):
     _spawn(home, "sleep 30", "owner-quiet", notify=False)
     other = _spawn(home, "echo OTHER", "owner-other")
-    deadline = time.monotonic() + 10
-    while not _queued_for(other) and time.monotonic() < deadline:
-        time.sleep(0.05)
+    wait_until(lambda: _queued_for(other), timeout=10, what="the other owner's completion queued")
     with finite_turn_scope(True):
         assert finite_completion_note(_agent(), "owner-quiet") is None
     assert _queued_for(other), "another owner's completion stays queued for it"
@@ -78,9 +81,12 @@ def test_a_process_that_outlives_the_wait_is_reported_once(home, monkeypatch):
     with finite_turn_scope(True):
         note = finite_completion_note(agent, "owner-slow")
         assert note and session.id in note and 'action="wait"' in note
-        start = time.monotonic()
+        waits = []
+        real = pr.process_registry.wait_for_pending_completions
+        monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions",
+                            lambda owner, timeout: waits.append(timeout) or real(owner, timeout=timeout))
         assert finite_completion_note(agent, "owner-slow") is None, "a second timeout ends the turn"
-    assert time.monotonic() - start < 0.5, "the allowance is one deadline per turn, not one per round"
+    assert waits == [0.0], "the allowance is one deadline per turn, not one per round"
 
 
 def test_the_wait_runs_under_the_activity_heartbeat(home, monkeypatch):
@@ -97,18 +103,17 @@ def test_the_wait_runs_under_the_activity_heartbeat(home, monkeypatch):
     assert beats == ["background completion"]
 
 
-def test_off_notifications_never_hold_a_finite_turn(home):
+def test_off_notifications_never_hold_a_finite_turn(home, monkeypatch):
     from tools.terminal_tool import terminal_tool
 
     (home.path / ".hermes" / "config.yaml").write_text(
         "display:\n  background_process_notifications: \"off\"\n", encoding="utf-8")
     _spawn(home, "sleep 30", "owner-off")
-    start = time.monotonic()
+    _never_wait(monkeypatch, "off notifications never hold a finite turn")
     with finite_turn_scope(True):
         assert finite_completion_note(_agent(), "owner-off") is None
         result = json.loads(terminal_tool(command="sleep 30", background=True, notify_on_complete=True))
     home.spawned.append(pr.process_registry.get(result["session_id"]))
-    assert time.monotonic() - start < 2
     assert "completion_delivery" not in result
 
 

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { isMachineDisplayName } from '@/lib/machine-label'
+import { connectionMachineName, isMachineDisplayName, qualifiedAgentLabel } from '@/lib/machine-label'
 
 import { displayName } from './labels'
+import { indexAliasRoutes } from './routing'
 import type { RosterRow } from './types'
 
 const row = (patch: Partial<RosterRow>): Partial<RosterRow> => ({ name: 'default', ...patch })
@@ -49,5 +50,47 @@ describe('displayName inherits a real machine name for the default bot', () => {
 
   it('leaves a named profile alone', () => {
     expect(displayName(row({ connectionLabel: 'Spark', name: 'research' }), null)).toBe('Research')
+  })
+
+  it('lets a remote viewer’s connection label and alias identity override machine-synthesized display_name', () => {
+    expect(
+      displayName(
+        row({
+          connectionLabel: 'Prod',
+          display_name: 'Spark',
+          display_name_from_machine: true,
+          remoteSource: true
+        }),
+        null
+      )
+    ).toBe('Prod')
+    indexAliasRoutes([{ connectionId: 'c-spark', profile: 'moxie', targetProfile: 'default' }])
+    try {
+      expect(
+        displayName(
+          row({
+            connectionId: 'c-spark',
+            connectionLabel: 'Spark',
+            display_name: 'Spark',
+            display_name_from_machine: true
+          }),
+          null
+        )
+      ).toBe('Moxie')
+    } finally {
+      indexAliasRoutes([])
+    }
+  })
+
+  it('matches host addresses and qualified labels case-insensitively', () => {
+    expect(
+      connectionMachineName({
+        connectionId: 'c1',
+        connections: [{ id: 'c1', host: 'mybox', label: 'MYBOX' }],
+        isActiveConnection: false
+      })
+    ).toBeUndefined()
+    expect(qualifiedAgentLabel('spark', 'Spark')).toBe('spark')
+    expect(qualifiedAgentLabel('Coder', 'Spark')).toBe('Coder · Spark')
   })
 })

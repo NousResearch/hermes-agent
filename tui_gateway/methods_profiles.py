@@ -290,6 +290,7 @@ def _(rid, params: dict) -> dict:
         bot_title = str(getattr(p, "bot_title", "") or "").strip()
         if machine_name and row["name"] == "default" and not row["display_name"].strip() and not bot_title:
             row["display_name"] = machine_name
+            row["display_name_from_machine"] = True
         out.append(row)
     # session, so clients must not append it to SOUL.md. install_id (same value as /api/status)
     # lets a multi-connection client prove WHICH machine answered a routed list.

@@ -189,14 +189,15 @@ def test_api_default_profile_reads_the_cloud_machine_name_without_writing_profil
     rows = _get_api_profiles(profile_env, monkeypatch)
     default = next(row for row in rows if row["name"] == "default")
     assert default["display_name"] == "Spark"
+    assert default["display_name_from_machine"] is True
     assert not (profile_env / "profile.yaml").exists()
 
-    # An explicit user display name always wins.
+    # An explicit user display name always wins and is not machine-derived.
     write_profile_meta(profile_env, display_name="Home")
     rows = _get_api_profiles(profile_env, monkeypatch)
     default = next(row for row in rows if row["name"] == "default")
     assert default["display_name"] == "Home"
-
+    assert not default.get("display_name_from_machine")
     # URL, dotted-hostname, and user@host local labels never leak as a machine display name.
     (profile_env / "profile.yaml").unlink()
     for bad_label in ("https://spark.example.test", "box.example.com", "spark.tailnet-1234.ts.net", "teknium@vps"):

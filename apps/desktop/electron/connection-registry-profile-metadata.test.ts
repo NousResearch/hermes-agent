@@ -23,3 +23,18 @@ test('remote API profile descriptions are retained for the roster, including an 
     }
   )
 })
+
+test('machine-synthesized remote display names are omitted so the viewer’s connection label wins', () => {
+  assert.deepEqual(
+    profileMetadataFromApiProfiles([
+      { name: 'default', display_name: 'Spark', display_name_from_machine: true },
+      { name: 'named', display_name: 'Atlas', display_name_from_machine: false },
+      { name: 'explicit', display_name: 'Concierge' }
+    ]),
+    {
+      default: {},
+      named: { display_name: 'Atlas' },
+      explicit: { display_name: 'Concierge' }
+    }
+  )
+})

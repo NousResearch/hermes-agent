@@ -5,7 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionKind } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { connectionMachineName } from '@/lib/machine-label'
+import { connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -102,13 +102,13 @@ export function sessionAgentLabeler(agents: readonly SimplifiedAgent[], owner: s
   const machines = new Set(agents.map(agent => agent.gateway)).size
 
   return (row: SessionInfo): null | string => {
-    const agent = machines > 1 ? byKey.get(sessionAgentKey(row, owner)) : undefined
+    const agent = byKey.get(sessionAgentKey(row, owner))
 
     if (!agent) {
       return null
     }
 
-    return agent.label === agent.gateway ? agent.label : `${agent.label} · ${agent.gateway}`
+    return machines > 1 ? qualifiedAgentLabel(agent.label, agent.gateway) : agent.label
   }
 }
 

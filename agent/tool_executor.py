@@ -726,27 +726,30 @@ def _dispatch_authorized_once(
             block_error_type = _PRUNED_TOOL_ARGUMENTS_ERROR
 
     guardrail_decision = None
-    if block_body is None:
-        guardrail_decision = agent._tool_guardrails.before_call(ref.name, ref.args)
-        if guardrail_decision.allows_execution:
-            guardrail_decision = None
 
+    def _guard_and_begin() -> None:
+        nonlocal guardrail_decision
+        decision = agent._tool_guardrails.before_call(ref.name, ref.args)
+        if not decision.allows_execution:
+            guardrail_decision = decision
+            return
+        if ref.name == "memory":
+            agent._turns_since_memory = 0
+        elif ref.name == "skill_manage":
+            agent._iters_since_skill = 0
+        from agent.terminal_approval_batch import prepare_current_terminal
+        prepare_current_terminal(ref)
+        _begin_tool_execution(agent, ref, display_index)
+
+    # Guardrail before_call runs inside the start-order gate so concurrent tool batches
+    # observe calls strictly in issue order and mutually excluded across worker threads.
+    _advance_start_order(_guard_and_begin if block_body is None else None)
     if block_body is not None or guardrail_decision is not None:
-        _advance_start_order()
         state.blocked = True
         return _blocked_tool_result(
             agent, ref,
             block_body=block_body, block_error_type=block_error_type, guardrail_decision=guardrail_decision,
         )
-
-    if ref.name == "memory":
-        agent._turns_since_memory = 0
-    elif ref.name == "skill_manage":
-        agent._iters_since_skill = 0
-
-    from agent.terminal_approval_batch import prepare_current_terminal
-    prepare_current_terminal(ref)
-    _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
     from tools.context import bound_tool_progress

@@ -80,18 +80,20 @@ function bumpCredentialEpoch(owner: OwnerScope): void {
   $voiceLiveCredentialEpochs.set({ ...epochs, [key]: (epochs[key] ?? 0) + 1 })
 }
 
-// The single-flight slot is shared only within one (connection, profile, write)
-// scope; a switch or a write strands the older fetch instead of joining it.
-function voiceLiveScopeKey(): string {
-  const key = voiceLiveOwnerKey({})
+// The single-flight slot is shared only within one (owner, write) scope; a
+// switch or a write strands the older fetch instead of joining it. The active
+// owner is the effective REST owner (what an ambient GET targets), which is not
+// the socket's launch owner when a chat on another profile is displayed.
+function voiceLiveScopeKey(owner: OwnerScope): string {
+  const key = voiceLiveOwnerKey(owner)
 
   return `${key}::${writeEpochs.get(key) ?? 0}`
 }
 
 // `fresh` is for a read that follows a write: the HTTP layer would otherwise
 // hand it an identical GET still in flight from before the write.
-export async function refreshVoiceLiveStatus({ fresh = false } = {}): Promise<null | VoiceLiveStatus> {
-  const key = voiceLiveScopeKey()
+function readActiveStatus(owner: OwnerScope, fresh: boolean): Promise<null | VoiceLiveStatus> {
+  const key = voiceLiveScopeKey(owner)
 
   if (inflight?.key === key) {
     return inflight.promise
@@ -99,11 +101,11 @@ export async function refreshVoiceLiveStatus({ fresh = false } = {}): Promise<nu
 
   const flight = {
     key,
-    promise: fetchVoiceLiveStatus(undefined, { fresh })
+    promise: fetchVoiceLiveStatus(owner, { fresh })
       .then(status => {
         // A late answer for a previous scope still resolves for its caller but
         // must not overwrite the status the current profile/connection reads.
-        if (voiceLiveScopeKey() === key) {
+        if (voiceLiveScopeKey(resolveVoiceLiveOwner()) === key) {
           $voiceLiveStatus.set(status)
         }
 
@@ -119,6 +121,10 @@ export async function refreshVoiceLiveStatus({ fresh = false } = {}): Promise<nu
   inflight = flight
 
   return flight.promise
+}
+
+export function refreshVoiceLiveStatus({ fresh = false } = {}): Promise<null | VoiceLiveStatus> {
+  return readActiveStatus(resolveVoiceLiveOwner(), fresh)
 }
 
 /**
@@ -180,9 +186,12 @@ export async function setVoiceChatMode(mode: VoiceChatMode, owner?: null | Owner
 export function refreshVoiceLiveOwner(owner: OwnerScope): Promise<null | VoiceLiveStatus> {
   bumpWriteEpoch(owner)
 
-  const read = voiceLiveOwnerKey(owner) === voiceLiveOwnerKey({})
-    ? refreshVoiceLiveStatus({ fresh: true })
-    : fetchVoiceLiveStatus(owner, { fresh: true })
+  // Always the exact written owner: an ambient GET would target the displayed
+  // owner, which differs from the written one on a shared socket.
+  const read =
+    voiceLiveOwnerKey(owner) === voiceLiveOwnerKey(resolveVoiceLiveOwner())
+      ? readActiveStatus(owner, true)
+      : fetchVoiceLiveStatus(owner, { fresh: true })
 
   bumpCredentialEpoch(owner)
 

@@ -259,7 +259,7 @@ describe('KeysSettings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })
 
-      expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', 'profile-b')
+      expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', { connectionId: null, profile: 'profile-b' })
 
       // Stored now: masked, revealable for the same profile, and removable.
       await act(async () => {
@@ -315,7 +315,7 @@ describe('KeysSettings', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     })
-    expect(deleteEnvVar).toHaveBeenCalledWith('EMPTY_TOKEN', 'default')
+    expect(deleteEnvVar).toHaveBeenCalledWith('EMPTY_TOKEN', { connectionId: null, profile: 'default' })
     await waitFor(() => expect(screen.queryByText('EMPTY_TOKEN')).toBeNull())
   })
 
@@ -388,7 +388,7 @@ describe('KeysSettings', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })
-      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'new-secret', 'profile-b')
+      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'new-secret', { connectionId: null, profile: 'profile-b' })
       await act(async () => {
         answerReveal({ key: 'SHARED_TOKEN', value: 'old-secret' })
       })

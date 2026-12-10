@@ -308,7 +308,7 @@ describe('VoiceEngineRows owner scope', () => {
     renderBotRows()
 
     expect(await screen.findByRole('menuitemradio', { name: /^Gemini Live/ })).toBeTruthy()
-    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith({ connectionId: 'beta', profile: 'ops' })
+    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith({ connectionId: 'beta', profile: 'ops' }, { fresh: false })
   })
 
   it('opens the Bot owner keys page from a missing Gemini key row', async () => {

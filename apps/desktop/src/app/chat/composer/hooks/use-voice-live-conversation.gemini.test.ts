@@ -45,6 +45,8 @@ interface CreatedTransport {
 }
 
 const live = vi.hoisted(() => ({
+  /** What the transport's transcript holds when a delegation snapshots it. */
+  transcript: [] as LiveTranscriptFragment[],
   created: [] as CreatedTransport[],
   interruptible: true,
   streams: false
@@ -56,6 +58,7 @@ function buildFake(order: string[]): FakeTransport {
       order.push(`accept:${id}:${accepted}`)
     }),
     activeDelegationId: null,
+    beginDelegation: vi.fn<NonNullable<LiveVoiceTransport['beginDelegation']>>(() => live.transcript),
     close: vi.fn<LiveVoiceTransport['close']>(),
     deliverResult: vi.fn<LiveVoiceTransport['deliverResult']>(id => {
       order.push(`deliver:${id}`)
@@ -101,7 +104,7 @@ interface TurnResponse {
 
 interface MountOptions {
   onInterrupt?: Mock<() => Promise<void> | void>
-  onSubmit?: Mock<(text: string, voiceContext: string) => Promise<boolean> | boolean>
+  onSubmit?: Mock<(text: string, voiceContext: string, onAccepted?: unknown) => Promise<boolean> | boolean>
   streams?: boolean
   takePrimedAudio?: () => null | PrimedLiveAudio
 }
@@ -202,7 +205,7 @@ async function delegate(mounted: Mounted, id: string, text = WEATHER, request?: 
 function deferredSubmit() {
   let resolve!: (accepted: boolean) => void
 
-  const onSubmit = vi.fn<(text: string, voiceContext: string) => Promise<boolean> | boolean>(
+  const onSubmit = vi.fn<(text: string, voiceContext: string, onAccepted?: unknown) => Promise<boolean> | boolean>(
     () =>
       new Promise<boolean>(done => {
         resolve = done
@@ -215,6 +218,7 @@ function deferredSubmit() {
 beforeEach(() => {
   vi.useFakeTimers()
   live.created.length = 0
+  live.transcript = []
 })
 
 afterEach(() => {
@@ -249,7 +253,7 @@ describe('Gemini Live conversation: delegation', () => {
 
     await delegate(mounted, 'd1')
 
-    expect(mounted.onSubmit).toHaveBeenCalledWith(WEATHER, `User: ${WEATHER}`)
+    expect(mounted.onSubmit).toHaveBeenCalledWith(WEATHER, `User: ${WEATHER}`, expect.any(Function))
     expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledTimes(1)
     expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d1', true)
     expect(mounted.hook.result.current.status).toBe('thinking')
@@ -263,14 +267,14 @@ describe('Gemini Live conversation: delegation', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
 
-    expect(empty.onSubmit).toHaveBeenCalledWith('Check the weather', '')
+    expect(empty.onSubmit).toHaveBeenCalledWith('Check the weather', '', expect.any(Function))
     cleanup()
 
     const spoken = await mountStarted()
 
     await delegate(spoken, 'd2', WEATHER, 'something the model paraphrased')
 
-    expect(spoken.onSubmit).toHaveBeenCalledWith(WEATHER, `User: ${WEATHER}`)
+    expect(spoken.onSubmit).toHaveBeenCalledWith(WEATHER, `User: ${WEATHER}`, expect.any(Function))
   })
 
   it('acks failed and clears the delegation when no turn was started', async () => {
@@ -317,7 +321,7 @@ describe('Gemini Live conversation: delegation', () => {
     expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
     expect(deliverResult).toHaveBeenCalledTimes(1)
     expect(deliverResult).toHaveBeenCalledWith('d1', SUPERSEDED_TEXT)
-    expect(mounted.onSubmit).toHaveBeenLastCalledWith('Actually, check the build status', expect.any(String))
+    expect(mounted.onSubmit).toHaveBeenLastCalledWith('Actually, check the build status', expect.any(String), expect.any(Function))
     expect(mounted.session.order).toEqual(['accept:d1:true', 'deliver:d1', 'accept:d2:true'])
 
     // The old call stays answered once, however long the new turn runs.
@@ -369,6 +373,29 @@ describe('Gemini Live conversation: delegation', () => {
     await advance(100)
 
     expect(mounted.onSubmit).toHaveBeenCalledTimes(2)
+  })
+
+  it('snapshots the transcript only after the Stop settles, so words spoken meanwhile ride the submit', async () => {
+    const mounted = await mountStarted()
+
+    await delegate(mounted, 'd1')
+    mounted.setBusy(true)
+    live.transcript = fragments('Actually, check the build status')
+    await delegate(mounted, 'd2', 'Actually, check the build status')
+
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(1)
+    expect(mounted.session.transport.beginDelegation).not.toHaveBeenCalledWith('d2')
+
+    // Spoken while the Stop is still pending.
+    live.transcript = [...fragments('Actually, check the build status'), ...fragments(' and the lint run')]
+    mounted.setBusy(false)
+    await advance(100)
+
+    expect(mounted.onSubmit).toHaveBeenLastCalledWith(
+      'Actually, check the build status and the lint run',
+      expect.stringContaining('lint run'),
+      expect.any(Function)
+    )
   })
 
   it('does not hand the cancelled turn reply to the new delegation', async () => {
@@ -905,7 +932,8 @@ describe('Gemini Live conversation: fresh chat switched mid-submit', () => {
           enabled: true,
           engine: 'gemini-live',
           onInterrupt: guard.interruptFromVoice,
-          onSubmit: (text, voiceContext) => guard.submitFromVoice(text, { surface: 'voice-live', voiceContext }),
+          onSubmit: (text, voiceContext, onAccepted) =>
+            guard.submitFromVoice(text, { onAccepted, surface: 'voice-live', voiceContext }),
           pendingResponse: () => turn.response,
           seedHistory: () => [],
           sessionId: props.sessionId
@@ -946,6 +974,72 @@ describe('Gemini Live conversation: fresh chat switched mid-submit', () => {
     })
 
     expect(session.transport.deliverResult).not.toHaveBeenCalledWith(expect.anything(), 'Reply from chat B.')
+    expect(haltRun).not.toHaveBeenCalled()
+  })
+
+  it("never answers the call with existing chat B's reply when A's receipt lands before B renders", async () => {
+    live.streams = false
+    live.interruptible = true
+    const haltRun = vi.fn()
+    let admit: (accepted: boolean) => void = () => {}
+    let admittedOptions: SubmitTextOptions | undefined
+    const turn = { response: null as null | TurnResponse }
+
+    const rawSubmit = vi.fn(
+      (_text: string, options?: SubmitTextOptions) =>
+        new Promise<boolean>(done => {
+          admittedOptions = options
+          admit = done
+        })
+    )
+
+    const hook = renderHook(
+      (props: { busy: boolean; sessionId: null | string }) => {
+        const sessionIdRef = useRef<null | string>(props.sessionId)
+        sessionIdRef.current = props.sessionId
+        const guard = useVoiceLiveChatGuard({ haltRun, onSubmit: rawSubmit, sessionIdRef })
+
+        return useVoiceLiveConversation({
+          busy: props.busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          engine: 'gemini-live',
+          onInterrupt: guard.interruptFromVoice,
+          onSubmit: (text, voiceContext, onAccepted) =>
+            guard.submitFromVoice(text, { onAccepted, surface: 'voice-live', voiceContext }),
+          pendingResponse: () => turn.response,
+          seedHistory: () => [],
+          sessionId: props.sessionId
+        })
+      },
+      { initialProps: { busy: false, sessionId: null as null | string } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const session = live.created.at(-1) as CreatedTransport
+
+    await act(async () => {
+      session.handlers.onDelegation('d1', fragments(WEATHER))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // A's receipt resolves while the composer still shows no id.
+    await act(async () => {
+      admittedOptions?.onAccepted?.({ runtimeSessionId: 'chat-new', storedSessionId: null })
+      admit(true)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Only then does the composer commit existing chat B, which answers on its own.
+    turn.response = { id: 'b1', pending: false, text: 'Reply from existing-b' }
+    hook.rerender({ busy: true, sessionId: 'existing-b' })
+    hook.rerender({ busy: false, sessionId: 'existing-b' })
+    await advance(6_000)
+
+    expect(session.transport.deliverResult).not.toHaveBeenCalledWith('d1', expect.stringContaining('existing-b'))
     expect(haltRun).not.toHaveBeenCalled()
   })
 })

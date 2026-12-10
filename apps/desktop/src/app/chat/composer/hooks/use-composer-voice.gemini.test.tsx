@@ -7,6 +7,7 @@ import type { PrimedLiveAudio } from '@/lib/live-audio/unlock'
 import { syncTtsLease } from '@/lib/tts-lease'
 import type { VoiceChatMode, VoiceLiveEngineStatus, VoiceLiveStatus } from '@/lib/voice-live'
 import { notify, notifyError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $voiceLiveStatus } from '@/store/voice-live'
 
 import { useComposerVoice } from './use-composer-voice'
@@ -14,6 +15,8 @@ import { useComposerVoice } from './use-composer-voice'
 interface EngineOptions {
   enabled: boolean
   engine?: string
+  owner?: { connectionId: null | string; profile: null | string }
+  seedHistory?: () => unknown
   takePrimedAudio?: () => null | PrimedLiveAudio
 }
 
@@ -23,7 +26,13 @@ const mocks = vi.hoisted(() => ({
   calls: [] as string[],
   chainedOptions: [] as Array<{ enabled: boolean }>,
   enabledSeenAtPrime: [] as Array<boolean | undefined>,
-  liveOptions: [] as Array<{ enabled: boolean; engine?: string; takePrimedAudio?: () => unknown }>,
+  liveOptions: [] as Array<{
+    enabled: boolean
+    engine?: string
+    owner?: { connectionId: null | string; profile: null | string }
+    seedHistory?: () => unknown
+    takePrimedAudio?: () => unknown
+  }>,
   liveResult: {
     end: vi.fn(async () => undefined),
     interrupt: vi.fn(),
@@ -306,6 +315,7 @@ beforeEach(() => {
     return Promise.resolve({ paused: true })
   })
   $voiceLiveStatus.set(null)
+  $activeGatewayProfile.set('venture')
 })
 
 afterEach(() => {
@@ -704,5 +714,33 @@ describe('useComposerVoice with the other engines', () => {
       expect(voice.conversation.needsResume).toBe(false)
       expect(mocks.liveOptions.at(-1)?.enabled).toBe(true)
     })
+  })
+
+  it('builds the call from the owner and history Start captured, and cancels it when the owner changes during startup', async () => {
+    const { toLiveHistory } = await import('@/lib/voice-live')
+
+    vi.mocked(toLiveHistory).mockReturnValueOnce([{ content: [{ text: 'venture plans', type: 'input_text' as const }], role: 'user' as const, type: 'message' as const }])
+    setStatus('gemini-live', { 'gemini-live': engine(true) })
+
+    const handle = primedHandle()
+    const { rerender } = render(<Harness />)
+
+    click()
+
+    const started = mocks.liveOptions.at(-1)
+
+    expect(started?.owner).toEqual({ connectionId: 'conn-a', profile: 'venture' })
+    expect(voice.voiceConversationActive).toBe(true)
+
+    // The microphone prompt is still open when the user moves the composer to another agent.
+    $activeGatewayProfile.set('research')
+    rerender(<Harness />)
+
+    expect(voice.voiceConversationActive).toBe(false)
+    expect(handle.cancel).toHaveBeenCalled()
+    expect(mocks.liveResult.end).toHaveBeenCalled()
+    // Nothing built after the switch carries the new owner with the old chat.
+    expect(mocks.liveOptions.every(options => !options.enabled || options.owner?.profile === 'venture')).toBe(true)
+    expect(started?.seedHistory?.()).toEqual([{ content: [{ text: 'venture plans', type: 'input_text' as const }], role: 'user' as const, type: 'message' as const }])
   })
 })

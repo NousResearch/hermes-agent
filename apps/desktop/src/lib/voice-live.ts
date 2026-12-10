@@ -415,6 +415,9 @@ export class VoiceLiveSession implements LiveVoiceTransport {
       throw new DOMException('Microphone capture is unavailable here', 'NotSupportedError')
     }
 
+    // Resolved before the first await: a gateway/profile switch while the microphone prompt is
+    // open must not move this session's POST (and the history in it) to another backend.
+    const scope = ownerScoped(this.owner ?? undefined)
     const connection = new RTCPeerConnection()
     this.peer = connection
 
@@ -433,6 +436,7 @@ export class VoiceLiveSession implements LiveVoiceTransport {
     this.microphone = await navigator.mediaDevices.getUserMedia({
       audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
     })
+    this.assertOpen()
 
     for (const track of this.microphone.getAudioTracks()) {
       connection.addTrack(track, this.microphone)
@@ -452,6 +456,8 @@ export class VoiceLiveSession implements LiveVoiceTransport {
     await connection.setLocalDescription(offer)
     await waitForIceGathering(connection)
 
+    this.assertOpen()
+
     const sdp = connection.localDescription?.sdp
 
     if (!sdp) {
@@ -463,7 +469,7 @@ export class VoiceLiveSession implements LiveVoiceTransport {
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
-      ...ownerScoped(this.owner ?? undefined),
+      ...scope,
       body: { history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
@@ -476,6 +482,14 @@ export class VoiceLiveSession implements LiveVoiceTransport {
 
     this.sessionId = response.session?.id ?? null
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+  }
+
+  /** A close that lands while start() is awaiting must stop it before it opens anything else or POSTs history. */
+  private assertOpen(): void {
+    if (this.finalized) {
+      this.microphone?.getTracks().forEach(track => track.stop())
+      throw new Error('GPT-Live session closed before it started')
+    }
   }
 
   private armSpeakingProbe(stream: MediaStream): void {

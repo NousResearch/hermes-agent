@@ -2,6 +2,8 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { type Translations, useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -14,7 +16,7 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { liveEngineStatus, type LiveVoiceEngine, toLiveHistory } from '@/lib/voice-live'
+import { liveEngineStatus, type LiveHistoryMessage, type LiveVoiceEngine, toLiveHistory } from '@/lib/voice-live'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -62,6 +64,14 @@ const requireWakePaused = (paused: Promise<boolean>) =>
     }
   })
 
+/** What one Start committed to: the single owner it decided readiness for, and that owner's chat as of the click. */
+interface LiveStart {
+  history: LiveHistoryMessage[]
+  owner: OwnerScope
+}
+
+const sameOwner = (a: OwnerScope, b: OwnerScope) => a.connectionId === b.connectionId && a.profile === b.profile
+
 interface UseComposerVoiceArgs {
   busy: boolean
   clearDraft: () => void
@@ -106,7 +116,7 @@ export function useComposerVoice({
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
   // The owner-keyed status the engine rows read, so Start decides by the same agent the radio shows.
-  const { status: voiceLiveStatus } = useOwnerVoiceStatus()
+  const { owner, status: voiceLiveStatus } = useOwnerVoiceStatus()
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -129,6 +139,9 @@ export function useComposerVoice({
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call). null = chained.
   const [liveEngine, setLiveEngine] = useState<LiveVoiceEngine | null>(null)
+  // The owner and history a live Start captured. The call is built from these, never from whatever
+  // owner or transcript the composer shows by the time the microphone prompt resolves.
+  const [liveStart, setLiveStart] = useState<LiveStart | null>(null)
   // The microphone + AudioContext unlock a live engine needs from the click
   // itself (iOS WebKit ignores both after an await). Held here from the click
   // until the live hook claims it at start; whoever still holds it when the
@@ -230,23 +243,30 @@ export function useComposerVoice({
 
   /** A live-engine delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
-  const submitLiveDelegation = async (text: string, voiceContext: string) => {
+  const submitLiveDelegation = async (
+    text: string,
+    voiceContext: string,
+    onAccepted?: SubmitTextOptions['onAccepted']
+  ) => {
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
 
     // The verdict rides back to the live model: a refused submit must read as a failed call, not a running one.
-    return onSubmit(text, { surface: 'voice-live', voiceContext })
+    return onSubmit(text, { onAccepted, surface: 'voice-live', voiceContext })
   }
 
   /** Recent text turns of this chat, as live-engine startup history. */
-  const seedLiveHistory = () =>
-    toLiveHistory(
-      $messages
-        .get()
-        .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
-        .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))
-    )
+  const seedLiveHistory = useCallback(
+    () =>
+      toLiveHistory(
+        $messages
+          .get()
+          .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
+          .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))
+      ),
+    [$messages]
+  )
 
   /** The tool Hermes is running right now, for quiet progress in the voice. */
   const activeToolLabel = () => {
@@ -350,7 +370,8 @@ export function useComposerVoice({
     onStopWord: () => setVoiceConversationActive(false),
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
-    seedHistory: seedLiveHistory,
+    owner: liveStart?.owner ?? owner,
+    seedHistory: () => liveStart?.history ?? [],
     sessionId,
     takePrimedAudio
   })
@@ -457,11 +478,12 @@ export function useComposerVoice({
       }
 
       setAwaitingTap(tapToStart)
+      setLiveStart(engine ? { history: seedLiveHistory(), owner } : null)
       setLiveEngine(engine)
       setVoiceConversationActive(true)
       recordFeatureUse('voice_conversation')
     },
-    [cancelPrimedAudio, primeGeminiAudio, t, voiceLiveStatus]
+    [cancelPrimedAudio, owner, primeGeminiAudio, seedLiveHistory, t, voiceLiveStatus]
   )
 
   const startFromTap = useCallback(() => {
@@ -469,8 +491,13 @@ export function useComposerVoice({
 
     if (!primeGeminiAudio()) {
       setVoiceConversationActive(false)
+
+      return
     }
-  }, [primeGeminiAudio])
+
+    // The call opens now, so it speaks the chat as of this tap, still for the owner Start chose.
+    setLiveStart(start => start && { ...start, history: seedLiveHistory() })
+  }, [primeGeminiAudio, seedLiveHistory])
 
   // One shape for the controls: only a live engine can need a tap to resume or
   // be interrupted mid-reply.
@@ -489,8 +516,21 @@ export function useComposerVoice({
     if (!voiceConversationActive) {
       cancelPrimedAudio()
       setAwaitingTap(false)
+      setLiveStart(null)
     }
   }, [cancelPrimedAudio, voiceConversationActive])
+
+  // A call belongs to the owner Start captured. If the composer moves to another agent while the
+  // microphone prompt or startup is pending, end the attempt rather than finish it for either owner.
+  useEffect(() => {
+    if (voiceConversationActive && liveStart && !sameOwner(liveStart.owner, owner)) {
+      startAttemptRef.current += 1
+      cancelPrimedAudio()
+      setAwaitingTap(false)
+      setVoiceConversationActive(false)
+      void endActiveConversation()
+    }
+  }, [cancelPrimedAudio, endActiveConversation, liveStart, owner, voiceConversationActive])
 
   useEffect(() => cancelPrimedAudio, [cancelPrimedAudio])
 

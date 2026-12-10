@@ -243,14 +243,14 @@ describe('noteVoiceLiveKeyWritten', () => {
     route.profile = 'other'
     void noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', ACTIVE)
 
-    expect(fetches.map(f => f.owner)).toEqual([undefined, ACTIVE])
+    expect(fetches.map(f => f.owner)).toEqual([ACTIVE, ACTIVE])
   })
 
   it('treats an owner with missing halves as the active route', () => {
     void noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', { profile: 'work' })
 
     expect(fetches).toHaveLength(1)
-    expect(fetches[0].owner).toBeUndefined()
+    expect(fetches[0].owner).toEqual(ACTIVE)
   })
 
   it('ignores keys that do not decide live-engine availability', async () => {
@@ -325,5 +325,47 @@ describe('resolveVoiceLiveOwner', () => {
 
   it('falls back to the active route only when no request scope is set', () => {
     expect(resolveVoiceLiveOwner()).toEqual(ACTIVE)
+  })
+
+})
+
+describe('writes while another profile is displayed', () => {
+  afterEach(() => {
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+  })
+
+  it('keys the active slot by the displayed REST owner, so writing the launch profile neither refreshes nor strands it', async () => {
+    setApiRequestConnection('conn-a')
+    setApiRequestProfile('venture')
+
+    const displayed = refreshVoiceLiveStatus()
+    const written = noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', { connectionId: 'conn-a', profile: 'work' })
+
+    expect(fetches.map(f => f.owner)).toEqual([
+      { connectionId: 'conn-a', profile: 'venture' },
+      { connectionId: 'conn-a', profile: 'work' }
+    ])
+
+    fetches[1].resolve(status('gpt-live'))
+    await written
+    expect($voiceLiveStatus.get()).toBeNull()
+
+    fetches[0].resolve(status('chained'))
+    await displayed
+
+    expect($voiceLiveStatus.get()?.mode).toBe('chained')
+  })
+
+  it('publishes a write to the displayed owner, read with that exact owner', async () => {
+    setApiRequestProfile('venture')
+
+    const written = noteVoiceLiveKeyWritten('GEMINI_LIVE_API_KEY', { connectionId: 'conn-a', profile: 'venture' })
+
+    expect(fetches.map(f => [f.owner, f.fresh])).toEqual([[{ connectionId: 'conn-a', profile: 'venture' }, true]])
+    fetches[0].resolve(status('gpt-live'))
+    await written
+
+    expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
   })
 })

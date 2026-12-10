@@ -1164,9 +1164,14 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                 )
               )
 
-              if (!started?.started) {
+              // Fenced by a voice handoff: the mic belongs to voice, so there is nothing to report.
+              if (!started) {
+                return
+              }
+
+              if (!started.started) {
                 renderSlashOutput(
-                  `Failed to start wake word: ${started?.hint?.trim() || started?.reason?.trim() || 'unknown error'}`
+                  `Failed to start wake word: ${started.hint?.trim() || started.reason?.trim() || 'unknown error'}`
                 )
 
                 return

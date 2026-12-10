@@ -161,7 +161,7 @@ describe('VoiceLiveKeyStatus', () => {
     renderStatus({ scope: { connectionId: 'beta', profile: 'ops' } })
     await screen.findByText(/Gemini key found/)
 
-    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith({ connectionId: 'beta', profile: 'ops' })
+    expect(fetchVoiceLiveStatus).toHaveBeenCalledWith({ connectionId: 'beta', profile: 'ops' }, { fresh: false })
   })
 
   it('re-reads after a key is saved or cleared elsewhere', async () => {

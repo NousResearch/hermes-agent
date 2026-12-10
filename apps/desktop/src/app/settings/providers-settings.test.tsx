@@ -155,7 +155,7 @@ describe('ProvidersSettings', () => {
       fireEvent.focus(input)
       fireEvent.change(input, { target: { value: 'fixture-key' } })
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'fixture-key', 'profile-b'))
+      await waitFor(() => expect(setEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'fixture-key', { connectionId: null, profile: 'profile-b' }))
       fireEvent.click(screen.getByRole('button', { name: 'profile-a' }))
       // Back onto the app's active profile: no override is stored, but the
       // request must still name it (#118432).
@@ -237,7 +237,7 @@ describe('ProvidersSettings', () => {
 
       fireEvent.click(await screen.findByRole('button', { name: 'Remove Widget' }))
       fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
-      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'beta'))
+      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', { connectionId: null, profile: 'beta' }))
     } finally {
       $settingsScopeOverride.set(null)
     }
@@ -563,7 +563,7 @@ describe('ProvidersSettings', () => {
       await Promise.resolve(state.current!.rowProps.onSave(varKey, editKey))
     })
 
-    expect(setEnvVar).toHaveBeenCalledWith(varKey, 'new-secret', undefined)
+    expect(setEnvVar).toHaveBeenCalledWith(varKey, 'new-secret', { connectionId: null, profile: 'default' })
     expect(state.current!.rowProps.edits[editKey]).toBeUndefined()
     expect(state.current!.rowProps.revealed[varKey]).toBeUndefined()
   })

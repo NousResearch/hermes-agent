@@ -286,16 +286,17 @@ export function applyWakeStartResult(
  * The one way to arm the listener: the handoff generation is captured BEFORE the RPC is
  * dispatched (or taken from the caller when it started earlier), so a reply that lands after
  * a voice engine reserved the microphone is dropped before it touches state or opens capture.
+ * Resolves `null` when the reply was fenced that way, so callers skip their own follow-ups.
  */
 export async function startWakeWord(
   dispatch: () => Promise<WakeStartResponse>,
   generation: number = handoffGeneration
-): Promise<WakeStartResponse> {
+): Promise<WakeStartResponse | null> {
   const result = await dispatch()
 
   applyWakeStartResult(result, generation)
 
-  return result
+  return generation === handoffGeneration ? result : null
 }
 
 /** Sync the atom from a `wake.stop` response. `{stopped:false, reason:'not_owner'}`

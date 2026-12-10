@@ -86,11 +86,18 @@ describe('voice handoff fence', () => {
 
     reserveVoiceHandoff()
     reply(startReply)
-    await starting
+
+    // null tells the caller the reply was fenced, so it must not report or query a start.
+    await expect(starting).resolves.toBeNull()
     await flush()
 
     expect(startClientWakeCapture).not.toHaveBeenCalled()
     expect($wakeWord.get().listening).toBe(false)
+  })
+
+  it('a start whose reply lands in the same generation resolves with the reply', async () => {
+    await expect(startWakeWord(() => Promise.resolve(startReply))).resolves.toEqual(startReply)
+    expect($wakeWord.get().listening).toBe(true)
   })
 
   it('a start issued after the reservation opens its capture normally', async () => {

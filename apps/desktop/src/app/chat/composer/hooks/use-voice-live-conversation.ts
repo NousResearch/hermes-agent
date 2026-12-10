@@ -1,6 +1,7 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { useI18n } from '@/i18n'
 import type { VoiceLiveCopy } from '@/i18n/types_voice_live'
 import { LiveAudioUnsupportedError, type LiveAudioUnsupportedReason, type PrimedLiveAudio } from '@/lib/live-audio'
@@ -62,6 +63,9 @@ interface VoiceLiveConversationOptions {
    *  owns; never for a turn it cannot identify (closed session, other chat). */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** The (connection, profile) latched when Start was pressed; the transport, history and
+   *  chat ownership stay on it. Defaults to the composer's scope. */
+  owner?: OwnerScope
   /** The chat the composer is on. Voice-owned turns belong to one
    *  (connection, profile, chat): leaving it ends their ownership, so another
    *  chat's reply is never spoken into this call and Stop never reaches it. */
@@ -69,7 +73,14 @@ interface VoiceLiveConversationOptions {
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model.
    *  Resolves `false` when no turn was started. */
-  onSubmit: (text: string, voiceContext: string) => Promise<boolean> | boolean
+  onSubmit: (
+    text: string,
+    voiceContext: string,
+    /** Reports the session identity the gateway admitted the turn into. Callers
+     *  forward it to `SubmitTextOptions.onAccepted`; without it a fresh chat's
+     *  first rendered id is trusted as the same chat. */
+    onAccepted?: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
+  ) => Promise<boolean> | boolean
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
@@ -164,6 +175,7 @@ export function useVoiceLiveConversation({
   onInterrupt,
   onStopWord,
   onSubmit,
+  owner,
   pendingResponse,
   consumePendingResponse,
   seedHistory,
@@ -195,7 +207,9 @@ export function useVoiceLiveConversation({
   // The scope's session owner (a Bot's own connection + profile) picks the
   // GPT-Live backend and voice; a ref keeps the long-lived start closures
   // reading the current value.
-  const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
+  const composerScope = useComposerScope()
+  const ownerConnectionId = owner ? owner.connectionId : composerScope.connectionId
+  const ownerProfile = owner ? owner.profile : composerScope.profile
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
   // Bumped by every start/end so an in-flight start() that lost the race
@@ -206,6 +220,8 @@ export function useVoiceLiveConversation({
   // and is withdrawn (never cancelled, never replied into) once it moved on.
   const chatEpochRef = useRef(0)
   const chatRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile, sessionId })
+  // The session ids the gateway admitted the in-flight voice turn into; null until its receipt.
+  const admittedRef = useRef<Set<string> | null>(null)
   const startingRef = useRef(false)
   // Set at delegation submit; a turn is only "settled" once it has been seen
   // running (busy) or produced a reply — the gateway ack lags the submit.
@@ -378,9 +394,14 @@ export function useVoiceLiveConversation({
       const epoch = startEpochRef.current
       let accepted = false
       submittingRef.current = delegationId
+      admittedRef.current = null
 
       try {
-        accepted = await latest.current.onSubmit(prompt, voiceContext)
+        accepted = await latest.current.onSubmit(prompt, voiceContext, identity => {
+          admittedRef.current = new Set(
+            [identity.runtimeSessionId, identity.storedSessionId].filter((id): id is string => Boolean(id))
+          )
+        })
       } catch (error) {
         notifyError(error, voiceCopy.liveDelegationFailed)
       }
@@ -492,10 +513,18 @@ export function useVoiceLiveConversation({
         return
       }
 
+      // Snapshot the transcript only now that the submit is certain and any Stop has settled: words
+      // spoken while it waited in the queue or for the cancel belong to it, and a refused
+      // predecessor's slice is back.
+      const fresh = delegationPrompt(session.beginDelegation?.(delegationId) ?? [])
+
       turnObservedRef.current = false
       submittedAtRef.current = Date.now()
       latest.current.consumePendingResponse()
-      await submitDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
+
+      await (fresh.context
+        ? submitDelegation(session, delegationId, fresh.prompt || prompt, fresh.context, chatEpoch)
+        : submitDelegation(session, delegationId, prompt, voiceContext, chatEpoch))
     },
     [refreshStatus, setDelegation, submitDelegation, voiceCopy, waitUntilIdle]
   )
@@ -613,15 +642,7 @@ export function useVoiceLiveConversation({
           // Every link settles: a transport that throws must not wedge the
           // queue and silence all later delegations.
           submitQueueRef.current = submitQueueRef.current
-            .then(() => {
-              // Re-read the transcript now that this submit really starts: words spoken while it
-              // waited in the queue belong to it, and a refused predecessor's slice is back.
-              const fresh = delegationPrompt(session.beginDelegation?.(delegationId) ?? [])
-
-              return fresh.context
-                ? runDelegation(session, delegationId, fresh.prompt || prompt, fresh.context, chatEpoch)
-                : runDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
-            })
+            .then(() => runDelegation(session, delegationId, prompt, voiceContext, chatEpoch))
             .catch(error => void notifyError(error, voiceCopy.liveDelegationFailed))
         },
         onError: (message, fatal) => {
@@ -825,6 +846,18 @@ export function useVoiceLiveConversation({
   // chat guard reports a turn admitted elsewhere as not accepted).
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for chat-change edge, not an atom mirror
   useEffect(() => {
+    // A fresh chat getting its first id is the same chat only when that id is
+    // the one the gateway admitted the turn into (or its receipt is pending).
+    const adoptsFreshChat = (previousId: null | string | undefined, nextId: null | string | undefined) => {
+      if (previousId != null || (submittingRef.current === null && ownedTurnRef.current === null)) {
+        return false
+      }
+
+      const admitted = admittedRef.current
+
+      return !admitted || (nextId != null && admitted.has(nextId))
+    }
+
     const previous = chatRef.current
     const next = { connectionId: ownerConnectionId, profile: ownerProfile, sessionId }
     chatRef.current = next
@@ -832,8 +865,7 @@ export function useVoiceLiveConversation({
     const sameChat =
       previous.connectionId === next.connectionId &&
       previous.profile === next.profile &&
-      (previous.sessionId === next.sessionId ||
-        (previous.sessionId == null && (submittingRef.current !== null || ownedTurnRef.current !== null)))
+      (previous.sessionId === next.sessionId || adoptsFreshChat(previous.sessionId, next.sessionId))
 
     if (sameChat) {
       return

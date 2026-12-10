@@ -267,6 +267,7 @@ async def test_watcher_keeps_draining_when_the_ledger_lock_is_taken_between_swee
         await async_wait_until(lambda: any('watch pattern "LATER"' in t for t in texts()), timeout=5,
                                what="a notice queued while the durable claim is blocked")
         assert not any("deleg_between_sweeps" in t for t in texts())
+        assert runner._scale_to_zero_has_live_background_work()  # the blocked batch keeps the gateway awake
 
         release.set()
         await async_wait_until(lambda: any("deleg_between_sweeps" in t for t in texts()),
@@ -339,6 +340,38 @@ async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_cla
     await async_wait_until(lambda: settled, what="late claim deferred")
     await asyncio.sleep(0.1)  # health: allow HX013 -- the absence of a second defer is the behaviour under test
     assert settled == [("defer", "deleg_twice", "claim-2")]  # deferred exactly once
+
+
+
+def test_a_late_claim_is_deferred_even_after_its_event_loop_closes(monkeypatch):
+    """Shutdown can close the loop while a claim is still stuck behind the lock; the claim that lands
+    afterwards is still deferred, by the worker that made it."""
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
+    started, unblock, deferred, settled = Event(), Event(), Event(), []
+
+    def blocked_claim():
+        started.set()
+        unblock.wait(10)
+        return True
+
+    def settle(*op):
+        settled.append(op)
+        deferred.set()
+
+    async def cancelled_delivery():
+        task = asyncio.create_task(ledger.claim(settle, blocked_claim, "deleg_closed", "claim-4"))
+        while not started.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancelled_delivery())  # the loop is closed from here on
+    unblock.set()
+    assert deferred.wait(5)
+    assert settled == [("defer", "deleg_closed", "claim-4")]
 
 
 @pytest.mark.asyncio

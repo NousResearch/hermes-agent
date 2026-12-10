@@ -33,6 +33,11 @@ logger = logging.getLogger(__name__)
 WEBHOOK_REPLAY_WINDOW_SECONDS = 300
 
 
+def bearer_token(authorization: str) -> str:
+    """Token of an ``Authorization: Bearer <token>`` field; ``""`` for any other scheme or none."""
+    return authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+
+
 def secrets_match(provided: Any, expected: Any) -> bool:
     """Timing-safe equality of a remote-supplied secret or signature against the configured one.
 

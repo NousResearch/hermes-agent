@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from hermes_constants import get_hermes_home
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from gateway.platforms.api_server_runs import _RunStream
 from tests.gateway.test_api_server_runs import (
@@ -862,3 +862,16 @@ class TestRunSessionKeyOutsideRooms:
                 plain = await cli.post("/v1/runs", json={"input": "hi"})
                 assert plain.status == 202
             assert adapter._run_statuses.keys() == {(await plain.json())["run_id"]}
+
+    @pytest.mark.parametrize("authorization,authenticated", [
+        ("Bearer sk-secret", True), ("Bearer  sk-secret ", True), ("sk-secret", False),
+        ("bearer sk-secret", False), ("Basic sk-secret", False), ("Bearer\tsk-secret", False),
+        ("HermesRoom sk-secret", False), ("", False)])
+    def test_session_key_accepts_exactly_the_credentials_auth_accepts(
+            self, auth_adapter, authorization, authenticated):
+        request = make_mocked_request("POST", "/v1/runs", headers={
+            "Authorization": authorization, "X-Hermes-Session-Key": "webui:chan-1"})
+        assert (auth_adapter._check_auth(request) is None) is authenticated
+        key, error = auth_adapter._parse_session_key_header(request)
+        assert (key == "webui:chan-1") is authenticated
+        assert (error is not None and error.status == 403) is not authenticated

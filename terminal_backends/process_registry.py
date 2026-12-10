@@ -1288,10 +1288,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if not pending or timeout <= 0:
             return result
         result["waited"] = [s.id for s in pending]
-        logger.info(
-            "One-shot exit lingering (bounded %ss) for %d notify_on_complete "
-            "background process(es): %s",
-            timeout, len(pending), ", ".join(s.id for s in pending))
+        logger.info("One-shot exit lingering (bounded %ss) for %d notify_on_complete background process(es): %s",
+                    timeout, len(pending), ", ".join(s.id for s in pending))
         deadline = time.monotonic() + max(float(timeout), 0.0)
         interval = max(float(poll_interval), 0.05)
         try:
@@ -1324,14 +1322,16 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     group[0]._completion_event.wait(min(remaining, step))
             except KeyboardInterrupt:
                 interrupted = True
-        for session in pending:
-            result["completed" if session._completion_event.is_set() else "timed_out"].append(session.id)
+        result["completed"] = [s.id for s in pending if s._completion_event.is_set()]
+        remaining_ids = [s.id for s in pending if not s._completion_event.is_set()]
+        if return_when == "first" and result["completed"]:
+            if remaining_ids:
+                result["still_running"] = remaining_ids
+        else:
+            result["timed_out"] = remaining_ids
         if result["timed_out"]:
-            logger.warning(
-                "One-shot exit linger timed out after %ss with %d background "
-                "process(es) still running: %s — they may be killed when this "
-                "process exits.",
-                timeout, len(result["timed_out"]), ", ".join(result["timed_out"]))
+            logger.warning("One-shot exit linger timed out after %ss with %d background process(es) still running: %s — they may be killed when this process exits.",
+                           timeout, len(result["timed_out"]), ", ".join(result["timed_out"]))
         return result
 
     @staticmethod

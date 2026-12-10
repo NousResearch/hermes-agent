@@ -692,10 +692,10 @@ def _dispatch_authorized_once(
     ``begin_execution`` (concurrent start-order gate) is advanced exactly once on every
     path so later-ordered workers keep moving; blocked calls advance it without a callback.
     """
-    def _advance_start_order(callback=None) -> None:
+    def _advance_start_order(callback=None, *, guard=None) -> None:
         if begin_execution is not None:
-            begin_execution(callback)
-        elif callback is not None:
+            begin_execution(callback, guard=guard)
+        elif (guard is None or guard()) and callback is not None:
             callback()
 
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every
@@ -727,12 +727,15 @@ def _dispatch_authorized_once(
 
     guardrail_decision = None
 
-    def _guard_and_begin() -> None:
+    def _guard() -> bool:
         nonlocal guardrail_decision
         decision = agent._tool_guardrails.before_call(ref.name, ref.args)
         if not decision.allows_execution:
             guardrail_decision = decision
-            return
+            return False
+        return True
+
+    def _begin() -> None:
         if ref.name == "memory":
             agent._turns_since_memory = 0
         elif ref.name == "skill_manage":
@@ -741,15 +744,11 @@ def _dispatch_authorized_once(
         prepare_current_terminal(ref)
         _begin_tool_execution(agent, ref, display_index)
 
-    # Guardrail before_call runs inside the start-order gate so concurrent tool batches
-    # observe calls strictly in issue order and mutually excluded across worker threads.
-    _advance_start_order(_guard_and_begin if block_body is None else None)
+    # Run before_call inside the start-order gate so concurrent batches stay issue-ordered & serialized.
+    _advance_start_order(_begin if block_body is None else None, guard=_guard if block_body is None else None)
     if block_body is not None or guardrail_decision is not None:
         state.blocked = True
-        return _blocked_tool_result(
-            agent, ref,
-            block_body=block_body, block_error_type=block_error_type, guardrail_decision=guardrail_decision,
-        )
+        return _blocked_tool_result(agent, ref, block_body=block_body, block_error_type=block_error_type, guardrail_decision=guardrail_decision)
     if emit_tool_start and ref.name != "tool_call":
         emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
     from tools.context import bound_tool_progress
@@ -1305,29 +1304,30 @@ class _StartOrderGate:
         with self._condition:
             self._condition.notify_all()
 
-    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "") -> bool:
-        """Wait for ``order``, run ``callback``, advance. Returns False if abandoned."""
+    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "", guard=None) -> bool:
+        """Wait for ``order``, run ``guard`` then ``callback``, advance. Returns False if abandoned."""
         with self._condition:
-            # Bounded wait so one wedged dispatch can't starve later-ordered workers; on
-            # expiry proceed out of order (interleaved prompts beat starvation). ``>=`` (not
-            # ``==``) releases every skipped worker at once; abandoned short-circuits.
             in_order = self._condition.wait_for(
                 lambda: self._next_order >= order or self.abandoned.is_set(), timeout=self._timeout,
             )
             if self.abandoned.is_set():
-                return False  # the turn already synthesized this result; don't advance
+                return False
             if not in_order:
-                logger.warning(
-                    "start-order gate timed out for %s (order=%d next=%d); proceeding out of order",
-                    tool_name or "tool", order, self._next_order,
-                )
-            try:
-                if callback is not None:
-                    callback()
-            finally:
+                logger.warning("start-order gate timed out for %s (order=%d next=%d); proceeding out of order",
+                               tool_name or "tool", order, self._next_order)
+        # Run outside _condition so a wedged guard/callback never blocks wait_for timeouts or abandon().
+        try:
+            if guard is not None and not guard():
+                return not self.abandoned.is_set()
+            if self.abandoned.is_set():
+                return False
+            if callback is not None:
+                callback()
+        finally:
+            with self._condition:
                 self._next_order = max(self._next_order, order + 1)
                 self._condition.notify_all()
-        return True
+        return not self.abandoned.is_set()
 
 
 class _WorkerStartOnce:
@@ -1337,11 +1337,11 @@ class _WorkerStartOnce:
     def __init__(self, gate: _StartOrderGate, order: int, tool_name: str) -> None:
         self._gate, self._order, self._tool_name, self._advanced = gate, order, tool_name, False
 
-    def advance(self, callback=None) -> None:
+    def advance(self, callback=None, *, guard=None) -> None:
         if self._advanced:
             return
         self._advanced = True
-        if not self._gate.begin_in_order(self._order, callback, tool_name=self._tool_name):
+        if not self._gate.begin_in_order(self._order, callback, tool_name=self._tool_name, guard=guard):
             raise _BatchAbandoned(self._tool_name)
 
 

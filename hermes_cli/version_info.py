@@ -240,7 +240,7 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
     # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
     # and one log call supplies commit + short commit + commit timestamp instead of three spawns.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        f_head = pool.submit(_run_git, repo_dir, "log", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
+        f_head = pool.submit(_run_git, repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
         f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
         f_dirty = pool.submit(_dirty_probe)
         f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
@@ -307,11 +307,9 @@ def _stamp_or_none() -> VersionInfo | None:
         return None
 
 
-def get_version_info(*, refresh: bool = False) -> VersionInfo:
-    """Return cached provenance from install stamp, git, or unknown. Resolved once per process: a caller
-    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer.
-    ``refresh=True`` clears the cache under ``_RESOLVE_LOCK`` so a concurrent prefetch that started
-    before the checkout moved can never satisfy the refresh with stale provenance."""
+def _resolve_version_info(*, refresh: bool = False) -> VersionInfo:
+    """Resolve provenance under ``_RESOLVE_LOCK``. ``refresh=True`` clears the cache inside the lock so
+    a concurrent prefetch that started before the checkout moved can never satisfy the refresh."""
     global _cached_version_info
     if not refresh and (info := _cached_version_info) is not None:
         return info
@@ -336,6 +334,12 @@ def get_version_info(*, refresh: bool = False) -> VersionInfo:
 
         _cached_version_info = info
         return info
+
+
+def get_version_info() -> VersionInfo:
+    """Return cached provenance from install stamp, git, or unknown. Resolved once per process: a caller
+    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer."""
+    return _resolve_version_info(refresh=False)
 
 
 def prefetch_version_info() -> None:
@@ -377,7 +381,7 @@ def get_code_identity(refresh: bool = False) -> dict:
     it to re-read identity after swapping the checkout out from under the
     running process.
     """
-    info = get_version_info(refresh=refresh)
+    info = _resolve_version_info(refresh=True) if refresh else get_version_info()
     return {
         "sha": info.commit,
         "short_sha": info.commit[:8] if info.commit else None,

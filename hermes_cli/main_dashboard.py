@@ -295,8 +295,9 @@ def _extract_scope_from_cgroup(cgroup_entry: str) -> str | None:
 
 
 def _get_pid_cgroup_path(pid: int) -> str | None:
-    """The systemd cgroup path from ``/proc/<pid>/cgroup`` (unified, else v1 ``name=systemd``), or None."""
-    return next(_pid_systemd_cgroup_entries(pid), None)
+    """The systemd cgroup path from ``/proc/<pid>/cgroup`` (unified, else v1 ``name=systemd``), or None. A root
+    ``/`` is skipped: a hybrid host's unused unified line, while ``name=systemd`` names the unit."""
+    return next((path for path in _pid_systemd_cgroup_entries(pid) if path.strip("/")), None)
 
 
 def _systemd_owner_for_pid(pid: int) -> tuple[str, str | None] | None:

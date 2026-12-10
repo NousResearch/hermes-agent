@@ -56,12 +56,14 @@ function realLocalPath(value: string): null | string {
   }
 }
 
-// Folders that hold unrelated files side by side: a page opened straight from one of them
-// may load only itself, or it could read its neighbours (every chat's cached attachments,
-// the whole home folder, other tasks' scratch files).
-function sharedFolders(): string[] {
+// Folders that hold unrelated files side by side: a page opened from one of them may load
+// only itself, or it could read its neighbours (the whole home folder, other tasks' temp files).
+// Anywhere inside a Hermes or profile home counts: chat attachments, uploads, gateway media
+// caches and tool output share flat folders across chats, and nothing there needs a sibling.
+function isSharedFolder(root: string): boolean {
   // no-tmp: ok — the system temp folder stays shared even when TMPDIR points at Hermes scratch.
   const folders = [os.homedir(), os.tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])]
+  const homes: string[] = []
 
   for (const home of sensitiveHermesHomes()) {
     let profiles: string[] = []
@@ -72,12 +74,12 @@ function sharedFolders(): string[] {
       // No profiles directory.
     }
 
-    for (const base of [home, ...profiles]) {
-      folders.push(path.join(base, 'cache', 'documents'), path.join(base, 'document_cache'), path.join(base, 'cache', 'scratch'))
-    }
+    homes.push(home, ...profiles)
   }
 
-  return folders.map(folder => realLocalPath(folder)).filter((folder): folder is string => Boolean(folder))
+  const real = (list: string[]) => list.map(folder => realLocalPath(folder)).filter((folder): folder is string => Boolean(folder))
+
+  return real(folders).includes(root) || real(homes).some(home => pathIsWithin(root, home, process.platform))
 }
 
 /** The pin for a committed main-frame URL; null for non-file pages and files that no longer resolve. */
@@ -90,7 +92,7 @@ export function previewFilePinFor(url: string): null | PreviewFilePin {
 
   const file = fs.statSync(real, { throwIfNoEntry: false })?.isDirectory() ? null : real
   const root = file ? path.dirname(real) : real
-  const shared = path.parse(root).root === root || sharedFolders().includes(root)
+  const shared = path.parse(root).root === root || isSharedFolder(root)
 
   return { file, fileOnly: shared, root }
 }

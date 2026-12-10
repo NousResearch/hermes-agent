@@ -229,9 +229,23 @@ describe('pages opened from a shared folder load only themselves', () => {
       'home/.hermes/profiles/work/cache/documents/mail.html',
       'home/.hermes/profiles/work/cache/documents/other.txt',
       'home/.hermes/cache/scratch/page.html',
-      'home/.hermes/cache/scratch/other.txt'
+      'home/.hermes/cache/scratch/other.txt',
+      'home/.hermes/attachments/uploaded.html',
+      'home/.hermes/attachments/other-chat.pdf',
+      'home/.hermes/profiles/work/attachments/uploaded.html',
+      'home/.hermes/profiles/work/attachments/other-chat.txt',
+      'home/.hermes/uploads/web-page.html',
+      'home/.hermes/uploads/web-other.txt',
+      'home/.hermes/cache/images/page.html',
+      'home/.hermes/cache/images/other.png',
+      'elsewhere/work/attachments/uploaded.html',
+      'elsewhere/work/attachments/other-chat.txt'
     ]) {
       write(rel)
+    }
+
+    if (linked) {
+      fs.symlinkSync(at('elsewhere', 'work'), at('home', '.hermes', 'profiles', 'linked'))
     }
   })
 
@@ -244,7 +258,11 @@ describe('pages opened from a shared folder load only themselves', () => {
     ['home folder', 'home', 'report.html', 'notes.txt'],
     ['attachment cache', 'home/.hermes/cache/documents', 'mail.html', 'other-chat.pdf'],
     ['profile attachment cache', 'home/.hermes/profiles/work/cache/documents', 'mail.html', 'other.txt'],
-    ['scratch folder', 'home/.hermes/cache/scratch', 'page.html', 'other.txt']
+    ['scratch folder', 'home/.hermes/cache/scratch', 'page.html', 'other.txt'],
+    ['chat attachments', 'home/.hermes/attachments', 'uploaded.html', 'other-chat.pdf'],
+    ['profile chat attachments', 'home/.hermes/profiles/work/attachments', 'uploaded.html', 'other-chat.txt'],
+    ['browser uploads', 'home/.hermes/uploads', 'web-page.html', 'web-other.txt'],
+    ['gateway image cache', 'home/.hermes/cache/images', 'page.html', 'other.png']
   ])('%s', async (_label, dir, page, neighbour) => {
     stubHome(home)
     setSensitiveHermesHome(hermesHome)
@@ -252,6 +270,17 @@ describe('pages opened from a shared folder load only themselves', () => {
 
     expect(await load(path.join(fixture, dir, page), 'subFrame', guest)).toBe(true)
     expect(await load(path.join(fixture, dir, neighbour), 'xhr', guest)).toBe(false)
+  })
+
+  it('a profile home linked from outside the Hermes home', async context => {
+    if (!linked) {
+      context.skip('Windows symlinks require Developer Mode or elevation')
+    }
+
+    setSensitiveHermesHome(hermesHome)
+    const { guest, load } = await openedAt(at('home', '.hermes', 'profiles', 'linked', 'attachments', 'uploaded.html'))
+
+    expect(await load(at('elsewhere', 'work', 'attachments', 'other-chat.txt'), 'xhr', guest)).toBe(false)
   })
 
   it('home subfolders and the temp folder', async () => {

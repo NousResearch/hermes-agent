@@ -454,8 +454,6 @@ export function useComposerVoice({
   cancelDictationRef.current = cancelDictation
   const conversationEndRef = useRef(conversation.end)
   conversationEndRef.current = conversation.end
-  const voiceStatusRef = useRef(voiceStatus)
-  voiceStatusRef.current = voiceStatus
   const voiceActiveRef = useRef(voiceConversationActive)
   voiceActiveRef.current = voiceConversationActive
 
@@ -472,9 +470,7 @@ export function useComposerVoice({
       return
     }
 
-    if (voiceStatusRef.current !== 'idle') {
-      cancelDictationRef.current()
-    }
+    cancelDictationRef.current()
 
     if (voiceActiveRef.current) {
       setVoiceConversationActive(false)

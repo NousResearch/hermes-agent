@@ -1394,7 +1394,7 @@ def test_write_ahead_pending_reregister_persists_before_removal_and_aborts_on_wr
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import hermes_cli.bundle_migration.service_handoff as handoff_mod
-    from hermes_cli.bundle_migration.services import pending_reregister_path
+    from hermes_cli.bundle_migration.pending_state import pending_reregister_path
 
     fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     bundle_root = _fake_bundle_root(tmp_path)
@@ -1531,7 +1531,7 @@ def test_non_root_systemd_system_refusal_rolls_back_fresh_wal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import hermes_cli.bundle_migration.service_handoff as handoff_mod
-    from hermes_cli.bundle_migration.services import pending_reregister_path
+    from hermes_cli.bundle_migration.pending_state import pending_reregister_path
 
     _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     sys_unit = tmp_path / "hermes-gateway-system.service"
@@ -1617,7 +1617,7 @@ def test_launchd_dashboard_does_not_suppress_pending_gateway_and_sh_c_forwards_p
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import plistlib
-    from hermes_cli.bundle_migration.services import save_pending_reregister_services
+    from hermes_cli.bundle_migration.pending_state import save_pending_reregister_services
 
     fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     bundle_root = _fake_bundle_root(tmp_path)
@@ -1681,11 +1681,11 @@ def test_astra_r2_partial_removal_retains_wal_query_access_denied_preserves_laun
     import subprocess
     import hermes_cli.bundle_migration.service_handoff as handoff_mod
     from hermes_cli.bundle_migration.models import SourceServiceRef
-    from hermes_cli.bundle_migration.services import (
-        _extract_launchd_command,
+    from hermes_cli.bundle_migration.pending_state import (
         load_pending_reregister_services,
         save_pending_reregister_services,
     )
+    from hermes_cli.bundle_migration.services import _extract_launchd_command
 
     fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
     bundle_root = _fake_bundle_root(tmp_path)

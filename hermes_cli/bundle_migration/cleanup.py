@@ -20,6 +20,7 @@ from hermes_cli.bundle_migration._paths import _norm_path_key
 from hermes_cli.bundle_migration.inspect import inspect_source_install
 from hermes_cli.bundle_migration.launchers import is_valid_source_checkout
 from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
 from hermes_cli.bundle_migration.service_handoff import (
     _collect_handoff_failures,
     _remove_source_services,
@@ -495,6 +496,56 @@ def migrate_from_source(
     reregister_service_fn: Callable[[str, bool, Path], bool] | None = None,
 ) -> MigrationResult:
     """Execute a scoped, bundle-safe migration off a source install (keeping all user data)."""
+    from hermes_constants import get_hermes_home
+
+    lock_home = Path(hermes_home).expanduser() if hermes_home is not None else get_hermes_home()
+    try:
+        with bundle_migration_lock(lock_home):
+            return _migrate_from_source_locked(
+                source_root=source_root,
+                hermes_home=lock_home,
+                delete_checkout=delete_checkout,
+                force_stop=force_stop,
+                re_register_service=re_register_service,
+                running_bundle_root=running_bundle_root,
+                running_app_path=running_app_path,
+                bundle_version=bundle_version,
+                bundle_commit=bundle_commit,
+                bundle_commit_date=bundle_commit_date,
+                platform=platform,
+                git_cmd=git_cmd,
+                stop_pids_fn=stop_pids_fn,
+                remove_service_fn=remove_service_fn,
+                reregister_service_fn=reregister_service_fn,
+            )
+    except TimeoutError:
+        return MigrationResult(
+            ok=False,
+            status="failed",
+            source_root=str(source_root) if source_root is not None else None,
+            deleted_checkout=False,
+            error=f"Another bundle migration is already in progress for {lock_home}.",
+        )
+
+
+def _migrate_from_source_locked(
+    *,
+    source_root: Path | None,
+    hermes_home: Path,
+    delete_checkout: bool,
+    force_stop: bool,
+    re_register_service: bool,
+    running_bundle_root: Path | None,
+    running_app_path: Path | None,
+    bundle_version: str | None,
+    bundle_commit: str | None,
+    bundle_commit_date: int | None,
+    platform: str | None,
+    git_cmd: str | None,
+    stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None,
+    remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
+    reregister_service_fn: Callable[[str, bool, Path], bool] | None,
+) -> MigrationResult:
     plat = platform or sys.platform
     inspection = inspect_source_install(
         hermes_home,

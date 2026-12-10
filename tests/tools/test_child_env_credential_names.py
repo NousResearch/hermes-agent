@@ -94,8 +94,8 @@ def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentin
     assert observe_child(local._make_run_env({}), login) == withheld
 
 
-def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
-        sentinels, project_python, monkeypatch):
+def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(
+        sentinels, project_python, monkeypatch):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """The project venv's own startup code (``sitecustomize``) runs in Hermes' interpreter probe
     and in the kernel; neither run gets a credential, and the probe still sees ordinary names."""
     _python, prefix = project_python

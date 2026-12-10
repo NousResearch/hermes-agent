@@ -1,0 +1,37 @@
+name: talvan-linked-seat
+repo: https://github.com/Talvan-App/talvan-connect-hermes
+sha: f9c16ba8777a883ef81f4904eeac4e9cc2fe35db
+version: "0.3.0"
+title: "Talvan Connect"
+description: >-
+  Run a Talvan agent seat on this machine: up to four concurrent runs, each with
+  its own outbound long-poll to Talvan, a 25 s lease heartbeat, and a real Hermes
+  turn per wake whose answer is posted back as the next step. Talvan still runs every tool call itself, as the person who asked,
+  at their levels. Disclosure — talks only to the configured Talvan API
+  (default https://api.talvan.app) with a tvr_ runtime token that resolves to one
+  agent runtime and reaches only /v1/ai-agent-runtime/*; the token is read from the
+  process environment, the profile .env, the macOS Keychain or a 0600 file in the
+  plugin data dir, and is never placed in the LaunchAgent or argv. Each wake runs
+  `hermes chat` with this profile's tools, files, memory and model, so the plugin's
+  power is the agent's own. With personal_agent on, a wake whose asker id is not
+  the configured owner runs no turn at all: the ask is queued locally for the owner
+  and the session gets one honest sentence; with no owner configured it fails
+  closed. Optional release_mode=draft runs a non-owner ask and holds the reply
+  unless every page it declares it drew on is inside the asker's scope. Optional
+  macOS LaunchAgent (install-boot) carries no secret. No telemetry, no self-updater,
+  no other network calls.
+maintainer: Talvan-App
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Talvan-App/talvan-connect-hermes#readme
+platforms: [linux, macos]
+known_issues:
+  - The boot agent (`hermes talvan install-boot`) writes a macOS launchd job; on Linux run `hermes talvan run` under systemd or another supervisor.
+  - The `hermes talvan` command needs `plugins.isolation: in_process`; under plugin-host isolation the slash command and `talvan_status` tool still work, but the CLI subcommand and boot agent do not.
+capabilities:
+  provides_tools:
+  - talvan_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

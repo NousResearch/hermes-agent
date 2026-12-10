@@ -515,16 +515,16 @@ class S6ServiceManager:
             "set -e",
             "export HOME=/opt/data",
             "cd /opt/data",
-            # with-contenv restores the image PATH (root-owned dirs only); the gateway also gets the
-            # hermes user's ~/.local/bin, right after the venv bin as the image PATH used to list it.
+            # with-contenv restores the image PATH (root-owned dirs only). The gateway also gets the
+            # hermes user's ~/.local/bin, right after the venv bin as the image PATH used to list it,
+            # but only once the user check and the drop below have run on the image PATH.
             'hermes_path=":$PATH:"',
             'case "$hermes_path" in *:/opt/data/.local/bin:*) ;;'
             ' *:/opt/hermes/.venv/bin:*) hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}'
             ':/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;'
             ' *) hermes_path=":/opt/data/.local/bin$hermes_path" ;; esac',
             'hermes_path="${hermes_path#:}"',
-            'PATH="${hermes_path%:}"',
-            "export PATH",
+            'hermes_path="${hermes_path%:}"',
         ]
         for k, v in sorted(extra_env.items()):
             lines.append(f"export {k}={shlex.quote(v)}")
@@ -548,8 +548,8 @@ class S6ServiceManager:
         else:
             gateway_cmd = f"hermes -p {shlex.quote(profile)} gateway run --replace"
         # Skip the drop when already non-root (setgroups() lacks CAP_SETGID → s6 boot-loop).
-        lines.append(f'[ "$(id -u)" = 0 ] || exec {gateway_cmd}')
-        lines.append(f"exec s6-setuidgid hermes {gateway_cmd}")
+        lines.append(f'[ "$(/usr/bin/id -u)" = 0 ] || {{ PATH="$hermes_path"; exec {gateway_cmd}; }}')
+        lines.append(f'exec /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" {gateway_cmd}')
         return "\n".join(lines) + "\n"
 
     @staticmethod

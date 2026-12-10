@@ -323,27 +323,44 @@ def test_login_profile_puts_the_hermes_local_bin_after_the_venv_bin_for_hermes(t
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("uid", ["0", "10000"])
 @pytest.mark.parametrize("image_dirs", ["/opt/hermes/bin:/opt/hermes/.venv/bin:", ""])
-def test_supervised_gateway_gets_the_hermes_local_bin_after_the_venv_bin(tmp_path: Path, image_dirs: str) -> None:
-    """with-contenv restores the image PATH (no data-volume dir); the gateway, which runs as
-    hermes, finds ~/.local/bin tools ahead of the system dirs, as before."""
+def test_supervised_gateway_gets_the_hermes_local_bin_after_the_venv_bin(
+        tmp_path: Path, image_dirs: str, uid: str) -> None:
+    """with-contenv restores the image PATH (no data-volume dir); the run script decides and drops
+    with absolute tools, and the gateway, which runs as hermes, finds ~/.local/bin tools ahead of
+    the system dirs, as before."""
     from hermes_cli.service_manager import S6ServiceManager
 
+    h = _Harness(tmp_path)
+    # Stands in for the hermes user's ~/.local/bin: its id / s6-setuidgid must never run.
+    local_bin = write_recorders(tmp_path / "local-bin", h.planted_log, {"id": "0", "s6-setuidgid": ""})
     image_bin = tmp_path / "image-bin"
     image_bin.mkdir()
-    home = tmp_path / "home"
-    home.mkdir()
-    lines = S6ServiceManager._render_run_script("default", {}).splitlines()
-    setup = [line for line in lines[: next(i for i, line in enumerate(lines) if "gateway run" in line)]
-             if line != "cd /opt/data"]
+    gateway_log = tmp_path / "gateway.log"
+    gateway = image_bin / "hermes"
+    gateway.write_text(f'#!/bin/sh\nprintf "%s\\n" "$PATH" "$*" > "{gateway_log}"\n', encoding="utf-8")
+    gateway.chmod(0o755)
+    text = S6ServiceManager._render_run_script("default", {})
+    assert text.count("\ncd /opt/data\n") == 1
+    text = redirect_root_tools(text.replace("\ncd /opt/data\n", "\n"), h.fake).replace(HERMES_LOCAL_BIN, str(local_bin))
+    script = tmp_path / "gateway-run"
+    script.write_text(text, encoding="utf-8")
     image_path = f"{image_dirs}{image_bin}:{SYSTEM_PATH}"
+    expected_path = _hermes_path(image_path).replace(HERMES_LOCAL_BIN, str(local_bin))
 
-    proc = subprocess.run([_sh(), "-c", "\n".join([*setup, 'printf "%s" "$PATH"'])], capture_output=True,
-                          text=True, timeout=30, check=False, cwd=home,
-                          env={"PATH": image_path, "FAKE_UID": "10000", "HOME": str(home)})
+    proc = subprocess.run([_sh(), str(script)], capture_output=True, text=True, timeout=30, check=False,
+                          cwd=h.home, env={"PATH": image_path, "FAKE_UID": uid, "HOME": str(h.home)})
 
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == _hermes_path(image_path), proc.stdout
+    assert h.planted_runs() == [], h.planted_runs()
+    if uid == "0":
+        (child_path, child), = h.drops()
+        assert child == ["hermes", "gateway", "run", "--replace"], child
+        assert child_path == expected_path, child_path
+    else:
+        assert h.drops() == []
+        assert gateway_log.read_text(encoding="utf-8") == f"{expected_path}\ngateway run --replace\n"
 
 
 @pytest.mark.platforms("posix")

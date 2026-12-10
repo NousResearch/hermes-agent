@@ -1,7 +1,7 @@
 name: hermes-lookout
 title: "Hermes Lookout"
 repo: https://github.com/Cesarus85/hermes-lookout
-sha: 16cb55f88f2297c441cb08a3b9a9a66cd41a296d
+sha: b2fb6d5bccc406247f8030e2ba5743e8bc26c4f7
 description: >-
   Zero-residue, 0-token proactivity guard, anti-noise cron delivery gate,
   one-tap Telegram inline action buttons, native Hermes Web Dashboard & Desktop
@@ -35,8 +35,8 @@ tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Cesarus85/hermes-lookout#readme
-version: "1.2.0"
-image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout/16cb55f88f2297c441cb08a3b9a9a66cd41a296d/docs/banner.png
+version: "1.2.1"
+image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout/b2fb6d5bccc406247f8030e2ba5743e8bc26c4f7/docs/banner.png
 readme: true
 platforms: []
 capabilities:
@@ -52,3 +52,4 @@ capabilities:
     - on_session_end
   provides_middleware: []
   requires_env: []
+

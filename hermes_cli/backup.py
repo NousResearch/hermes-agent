@@ -36,6 +36,7 @@ from hermes_cli.home_data_layout import (
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
+    ExternalRestoreRoots,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -52,6 +53,7 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
+    external_restore_roots,
 )
 
 logger = logging.getLogger(__name__)
@@ -844,19 +846,19 @@ def _import_members(
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str], hermes_root: Path
+    zf: zipfile.ZipFile, member: str, external: ExternalRestoreRoots, new_file_mode: int, errors: list[str], hermes_root: Path
 ) -> bool:
-    """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored), or (with ``errors`` appended) a traversal or unwritable."""
-    target = home_dir / member[len(_EXTERNAL_PREFIX):]
-    # Security: the resolved target must stay under the home dir.
+    """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored,
+    whoever declares it), or (with ``errors`` appended) a traversal, outside every installed provider's paths, or unwritable."""
+    rel = member[len(_EXTERNAL_PREFIX):]
     try:
-        target.resolve().relative_to(home_dir)
-    except ValueError:
-        errors.append(f"  {member}: path traversal blocked")
+        if external_lands_on_proxy_token(rel, hermes_root):
+            return False
+        target = external.target(rel)
+    except (OSError, ValueError) as exc:
+        errors.append(f"  {member}: {exc}")
         return False
     try:
-        if external_lands_on_proxy_token(member[len(_EXTERNAL_PREFIX):], hermes_root):
-            return False
         target.parent.mkdir(parents=True, exist_ok=True)
         _extract_member_atomically(zf, member, target, new_file_mode)
         # External provider configs commonly hold credentials.
@@ -886,7 +888,7 @@ def _import_members_exclusive(
     skipped_runtime: list[str] = []
     db_shrunk: _ShrunkDbs = []
     kanban_shrunk: _ShrunkDbs = []
-    home_dir = Path.home().resolve()
+    external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members))  # before any member lands
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
@@ -897,7 +899,7 @@ def _import_members_exclusive(
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
                 continue
-            if _import_external_member(zf, member, home_dir, new_file_mode, errors, hermes_root):
+            if _import_external_member(zf, member, external, new_file_mode, errors, hermes_root):
                 restored += 1
                 restored_external += 1
             if restored % 500 == 0:

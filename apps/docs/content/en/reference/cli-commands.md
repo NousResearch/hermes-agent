@@ -1230,6 +1230,8 @@ hermes import <zipfile> [options]
 
 Restore a previously created Hermes backup into your Hermes home directory. All files in the archive overwrite existing files in your Hermes home; `--force` only skips the confirmation prompt that fires when the target already has a Hermes installation.
 
+A memory provider's files the backup carries from outside the Hermes home (the paths its `backup_paths()` names, such as `~/.honcho`) are restored only under paths that a memory provider installed on this machine declares. Any other such file is left alone, listed under the import's warnings, and the import ends incomplete. On a new machine the first import brings back the provider plugins the backup holds, so run the same import again to restore their files.
+
 | Option | Description |
 |--------|-------------|
 | `-f`, `--force` | Skip the existing-installation confirmation prompt. |

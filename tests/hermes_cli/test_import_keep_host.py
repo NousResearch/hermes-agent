@@ -352,9 +352,11 @@ def test_undo_removes_the_profile_the_transfer_brought_only_after_releasing_its_
     assert seen == [("writer", False, True)] and not (dst / "profiles/writer").exists()
 
 
-def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch):
+def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch, install_memory_provider):
     """A source's external memory file must not irreversibly replace the cloud copy."""
     src, dst, tmp = homes
+    for home in (src, dst):
+        install_memory_provider(home, "memory-provider")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     member = "_external/memory-provider/store.json"
     with zipfile.ZipFile(archive, "a") as zf:

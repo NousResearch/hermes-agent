@@ -1130,7 +1130,7 @@ class TestImportAtomicWrites:
         # And the aborted write must not litter the directory it staged in.
         assert list(hermes_home.glob(".config.yaml.*")) == []
 
-    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch):
+    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch, install_memory_provider):
         """Same invariant on the `_external/` branch, which writes outside HERMES_HOME."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
@@ -1138,6 +1138,7 @@ class TestImportAtomicWrites:
         hermes_home.mkdir()
         honcho = dst_home / ".honcho"
         honcho.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         original = '{"peer":"original"}'
         (honcho / "config.json").write_text(original)
 
@@ -1187,12 +1188,13 @@ class TestImportAtomicWrites:
         assert real.read_text() == "model: restored\n"
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
-    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch):
+    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch, install_memory_provider):
         """Same guard on the `_external/` branch — the realistic dotfiles case."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         dotfiles = dst_home / "dotfiles"
         dotfiles.mkdir()
         real = dotfiles / "honcho.json"

@@ -16,8 +16,9 @@ import stat
 import sys
 import tempfile
 import zipfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -28,6 +29,7 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 
 drop_stale_root_modules()
 
+from hermes_cli.archive_safe import normalize_archive_parts
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
@@ -463,6 +465,60 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class ExternalRestoreRoots:
+    """Where ``_external/`` members may restore: the paths, relative to the user's home, that the
+    memory providers installed on this machine declare in ``backup_paths()``. Built before the
+    restore writes anything, so plugins arriving in the archive cannot widen it."""
+
+    home: Path
+    roots: frozenset[tuple[str, ...]]
+
+    def target(self, rel: str) -> Path:
+        """The home path ``_external/<rel>`` restores to; ``ValueError`` naming why it may not."""
+        try:
+            parts = tuple(normalize_archive_parts(rel))
+            target = self.home.joinpath(*parts)
+            if not target.resolve().is_relative_to(self.home):
+                raise ValueError(rel)
+        except (OSError, RuntimeError, ValueError):
+            raise ValueError("path traversal blocked") from None
+        if not any(parts[:len(root)] == root for root in self.roots):
+            raise ValueError("no installed memory provider declares this path; "
+                             "install the provider, then re-run the import")
+        return target
+
+
+def _home_relative_parts(raw: Any, homes: tuple[Path, ...]) -> set[tuple[str, ...]]:
+    """A declared absolute path as home-relative parts, both as written and resolved."""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        return set()
+    out = set()
+    for candidate in (path, path.resolve()):
+        for home in homes:
+            with suppress(ValueError):
+                out.add(candidate.relative_to(home).parts)
+    return out
+
+
+def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
+    """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
+    a restore brings back the archive's provider choice, which may differ from this machine's).
+    Providers are loaded only when the archive carries ``_external/`` members."""
+    from plugins.memory import list_memory_provider_names, load_memory_provider
+    home = Path.home().resolve()
+    roots: set[tuple[str, ...]] = set()
+    for name in list_memory_provider_names() if has_external else ():
+        try:
+            provider = load_memory_provider(name, register_skills=False)
+            for raw in (provider.backup_paths() if provider else None) or []:
+                roots |= _home_relative_parts(raw, (Path.home(), home))
+        except Exception as exc:  # one broken plugin must not block the rest of the restore
+            logger.warning("backup_paths() failed for memory provider %r: %s", name, exc, exc_info=True)
+    return ExternalRestoreRoots(home, frozenset(roots))
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -590,7 +646,7 @@ def _restored_file_metadata(
     # take over an existing setuid/setgid file, so ``hermes import`` would
     # hand whoever produced the zip the identity that file runs as.  Nothing
     # constrains that to Hermes' own state either: the ``_external/`` branch
-    # of ``run_import`` publishes members anywhere under ``$HOME``.  The
+    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
     # sticky bit is kept — it is inert on a regular file.
     return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
 

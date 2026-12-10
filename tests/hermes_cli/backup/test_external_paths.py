@@ -62,13 +62,14 @@ class TestMemoryProviderExternalPaths:
         (outside / "leak.json").unlink()
         outside.rmdir()
 
-    def test_import_restores_external_to_home_relative_location(self, tmp_path, monkeypatch):
+    def test_import_restores_external_to_home_relative_location(self, tmp_path, monkeypatch, install_memory_provider):
         """_external/ members restore to ~/<relpath>, not under HERMES_HOME,
         and credential-shaped files get 0600."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
 
         zip_path = tmp_path / "backup.zip"
         with zipfile.ZipFile(zip_path, "w") as zf:
@@ -90,3 +91,76 @@ class TestMemoryProviderExternalPaths:
         assert (restored.stat().st_mode & 0o777) == 0o600
         # External state did NOT leak into HERMES_HOME.
         assert not (hermes_home / "_external").exists()
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+    def test_import_restores_external_members_only_under_declared_paths(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider):
+        """An `_external/` member outside every installed provider's backup_paths() is not written
+        and is reported; the declared ones and the rest of the backup still restore."""
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        install_memory_provider(hermes_home, ".memstore")
+        notes = dst_home / "notes.txt"
+        notes.write_text("mine\n")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (dst_home / ".memstore").mkdir()
+        (dst_home / ".memstore" / "linked").symlink_to(outside)
+
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("config.yaml", "model: restored\n")
+            zf.writestr("_external/.memstore/peer.json", '{"peer":"bob"}')
+            zf.writestr("_external/notes.txt", "from the archive\n")
+            zf.writestr("_external/.memstore-other/x.json", "{}")  # a sibling name, not a child
+            zf.writestr("_external/.memstore/../notes.txt", "from the archive\n")
+            zf.writestr("_external/.memstore/linked/x.json", "{}")  # resolves outside the home
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        from hermes_cli.backup import run_import
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        assert notes.read_text() == "mine\n"
+        assert not (dst_home / ".memstore-other").exists() and list(outside.iterdir()) == []
+        assert (dst_home / ".memstore" / "peer.json").read_text() == '{"peer":"bob"}'
+        assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
+        out = capsys.readouterr().out
+        assert "_external/notes.txt: no installed memory provider declares this path" in out
+        assert "_external/.memstore-other/x.json: no installed memory provider declares" in out
+        assert "_external/.memstore/../notes.txt: path traversal blocked" in out
+        assert "_external/.memstore/linked/x.json: path traversal blocked" in out
+
+    def test_fresh_machine_restores_provider_files_when_the_import_is_re_run(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider):
+        """On a machine without the backup's memory provider, the first import installs the provider
+        from the backup and reports its outside files; re-running the import restores them."""
+        src_home, dst_home = tmp_path / "src", tmp_path / "dst"
+        src_hermes, dst_hermes = src_home / ".hermes", dst_home / ".hermes"
+        self._make_min_tree(src_hermes)
+        (src_hermes / "config.yaml").write_text("memory:\n  provider: declaring\n")
+        store = src_home / ".memstore"
+        store.mkdir()
+        (store / "peer.json").write_text('{"peer":"bob"}')
+        monkeypatch.setattr(Path, "home", lambda: src_home)
+        install_memory_provider(src_hermes, ".memstore")
+        monkeypatch.setenv("HERMES_HOME", str(src_hermes))
+        zip_path = tmp_path / "backup.zip"
+
+        import hermes_cli.backup as backup_mod
+        backup_mod.run_backup(Namespace(output=str(zip_path)))
+        with zipfile.ZipFile(zip_path) as zf:
+            assert "_external/.memstore/peer.json" in zf.namelist()
+
+        dst_hermes.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+        monkeypatch.setenv("HERMES_HOME", str(dst_hermes))
+        restored = dst_home / ".memstore" / "peer.json"
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+        assert not restored.exists()
+        assert "install the provider, then re-run the import" in capsys.readouterr().out
+
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
+        assert restored.read_text() == '{"peer":"bob"}'

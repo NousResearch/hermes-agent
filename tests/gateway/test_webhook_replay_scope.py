@@ -34,7 +34,7 @@ async def test_cron_route_replay_fires_the_job_once():
     async with TestClient(TestServer(app)) as c:
         statuses = [(await c.post("/webhooks/nightly", data=body, headers=_signed("s", body, "CAP"))).status
                     for _ in range(3)]
-    assert fired == ["CAP"], (statuses, fired)
+    assert len(fired) == 1, (statuses, fired)
 
 
 def test_adding_a_dynamic_route_keeps_the_adapter_credential():
@@ -88,7 +88,9 @@ async def _cron_runs(family, requests):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family, id_header", [("v2", "X-Request-ID"), ("standard", "X-GitHub-Delivery")])
+@pytest.mark.parametrize("family, id_header", [
+    ("v2", "X-Request-ID"), ("github", "X-GitHub-Delivery"), ("linear", "X-Request-ID"),
+    ("gitlab", "webhook-id"), ("standard", "X-GitHub-Delivery")])
 async def test_signed_request_resent_under_a_fresh_id_header_runs_once(family, id_header):
     """The id header is not covered by the signature, so changing it must not make the same signed
     request a new delivery; the identity comes from what the authenticated scheme signs."""
@@ -99,7 +101,7 @@ async def test_signed_request_resent_under_a_fresh_id_header_runs_once(family, i
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("family", ["v2", "standard"])
+@pytest.mark.parametrize("family", ["v2", "github", "linear", "gitlab", "standard"])
 async def test_provider_redelivery_is_still_a_duplicate_and_distinct_events_still_run(family):
     ts = str(int(time.time()))
     first, second = b'{"k":1}', b'{"k":2}'

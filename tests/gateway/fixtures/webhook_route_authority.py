@@ -1,6 +1,19 @@
 """Real durable admission for route tests; only execution is held at scheduling."""
 import asyncio
+import base64
+import hashlib
+import hmac
+import time
 from contextlib import suppress
+
+
+def standard_webhook_headers(secret: str, delivery_id: str, body: bytes) -> dict:
+    """Standard Webhooks headers signing *body* under the raw *secret*. Its message id is signed, so it
+    is the delivery identity a route test can name; GitHub-style deliveries are identified by their body."""
+    timestamp = str(int(time.time()))
+    signed = delivery_id.encode() + b"." + timestamp.encode() + b"." + body
+    signature = base64.b64encode(hmac.new(secret.encode(), signed, hashlib.sha256).digest()).decode()
+    return {"webhook-id": delivery_id, "webhook-timestamp": timestamp, "webhook-signature": "v1," + signature}
 
 
 def mount_authority(app, adapter):

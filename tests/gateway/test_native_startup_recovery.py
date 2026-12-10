@@ -2,8 +2,6 @@
 import asyncio
 from contextlib import closing
 from http.server import ThreadingHTTPServer
-import hashlib
-import hmac
 import json
 from pathlib import Path
 import socket
@@ -14,6 +12,7 @@ import time
 import aiohttp
 
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 from tests.waiting import async_wait_until
 
 
@@ -45,8 +44,7 @@ def test_native_queue_recovers_only_after_current_adapter_publication(tmp_path):
             return dict(db.execute('SELECT request_id,status FROM session_admissions'))
     async def submit():
         body = json.dumps({'text': 'SAFE_QUEUE'}).encode()
-        headers = {'X-GitHub-Delivery': 'safe', 'X-GitHub-Event': 'push',
-                   'X-Hub-Signature-256': 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+        headers = {'X-GitHub-Event': 'push', **standard_webhook_headers('owned-secret', 'safe', body)}
         async with aiohttp.ClientSession() as client:
             async with client.post(f'http://127.0.0.1:{port}/webhooks/fixture', data=body, headers=headers) as response:
                 assert response.status == 202, await response.text()

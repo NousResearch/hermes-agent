@@ -306,6 +306,11 @@ def _reset_plugins_and_persistence() -> None:
     hc = sys.modules.get("hermes_constants")
     if hc is not None and hasattr(hc, "_scratch_pruned_roots"):
         hc._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
+    pc = sys.modules.get("hermes_cli.plugin_catalog")
+    if pc is not None and hasattr(pc, "_live_fetch_failed_until"):
+        # The test network fence fails every real live-catalog fetch, and the failure is remembered
+        # for 60 s: the next file would read "catalog unreachable" from a fetch it never made.
+        pc._live_fetch_failed_until = 0.0
 
 
 def _reset_relay_and_pools() -> None:

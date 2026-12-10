@@ -172,3 +172,19 @@ def test_cross_file_teardown_drops_a_previous_files_file_ops_and_its_cwd(tmp_pat
     finally:
         terminal_tool.clear_session_cwd("next-file-task")
         cleanup_vm(terminal_tool._resolve_container_task_id("next-file-task"))
+
+
+def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monkeypatch):
+    """A live-catalog fetch the network fence failed in one file must not make the next file's
+    catalog read as unreachable for the rest of the 60 s failure window."""
+    import time
+
+    from hermes_cli import plugin_catalog
+
+    # An hour out, so only the reset (not the window running out on a stalled runner) can clear it.
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", time.time() + 3600)
+    assert plugin_catalog.live_fetch_recently_failed()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    assert not plugin_catalog.live_fetch_recently_failed()

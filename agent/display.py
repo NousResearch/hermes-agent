@@ -750,9 +750,11 @@ def _diff_from_snapshot(snapshot: LocalEditSnapshot | None) -> str | None:
         return None
     chunks: list[str] = []
     for path in snapshot.paths:
+        if str(path) in snapshot.skipped:
+            continue  # unread before-state (too big, not text): no honest diff, so the file is not reopened
         before, after = snapshot.before.get(str(path)), _snapshot_text(path)
-        if before == after or str(path) in snapshot.skipped or (after is None and path.exists()):
-            continue  # unreadable on one side (too big, not text): no honest diff, not a create/delete
+        if before == after or (after is None and path.exists()):
+            continue  # unreadable after-state: not a deletion
         display_path = _display_diff_path(path)
         diff = "".join(unified_diff(
             (before or "").splitlines(keepends=True), (after or "").splitlines(keepends=True),

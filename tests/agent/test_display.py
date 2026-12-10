@@ -497,3 +497,15 @@ class TestEditSnapshotNeedsAKnownLocalBackend:
         terminal_tool._active_environments[terminal_tool._resolve_container_task_id("turn")] = SandboxEnv()
 
         assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="turn") is None
+
+    def test_completion_does_not_reopen_a_file_whose_before_state_was_skipped(self, tmp_path, monkeypatch):
+        target = tmp_path / "big.txt"
+        target.write_text("x\n" * (1024 * 1024), encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)}, task_id="default")
+        target.write_text("small\n", encoding="utf-8")
+        reads = []
+        real = display_module._snapshot_text
+        monkeypatch.setattr(display_module, "_snapshot_text", lambda path: reads.append(path) or real(path))
+
+        assert extract_edit_diff("write_file", '{"bytes_written": 6}', snapshot=snapshot) is None
+        assert reads == []

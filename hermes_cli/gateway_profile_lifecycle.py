@@ -66,13 +66,18 @@ def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
 
 
 def _planned_stop_note() -> str:
-    """What to do instead of root writing the planned-stop marker into another account's home; the
-    reinstall command keeps this unit's home selected after ``sudo`` (``repair_command``)."""
+    """What to do instead of root writing the planned-stop marker into another account's home. The
+    reinstall command keeps this unit's home selected after ``sudo`` (``repair_command``) and names the
+    account the service runs as, so it does not fall back to ``SUDO_USER``; ``--run-as-user`` takes a
+    name, so an account known only by uid (or not known) is left for the operator to supply."""
     from hermes_cli import gateway as gw
     from hermes_cli.gateway_systemd_unit_text import repair_command
 
-    command = repair_command(gw.get_systemd_unit_path(system=True), "install", "--system", "--force")
-    hook = f"`{command}` adds it" if command else "reinstalling it with --system --force from its home adds it"
+    account = gateway_service_owner.write_account_here()
+    command = None if not account or account == gateway_service_owner.UNKNOWN_ACCOUNT or account.isdigit() else (
+        repair_command(gw.get_systemd_unit_path(system=True), "install", "--system", "--force", "--run-as-user", account))
+    hook = (f"`{command}` adds it" if command
+            else "reinstalling it with `--system --force --run-as-user <account>` from its home adds it")
     return ("No step needed: the unit's ExecStop= writes it as {account}. A unit without that hook has no safe "
             "manual equivalent; " + hook.replace("{", "{{").replace("}", "}}") + ".")
 

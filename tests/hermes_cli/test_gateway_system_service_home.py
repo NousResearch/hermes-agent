@@ -1813,7 +1813,8 @@ def test_live_stop_names_a_reinstall_that_keeps_a_custom_home_unit_selected(serv
     _live_stop(service_account, monkeypatch)
 
     home = str(service_account.target_home.resolve())
-    expected = shlex.join(("sudo", "env", f"HERMES_HOME={home}", "hermes", "gateway", "install", "--system", "--force"))
+    expected = shlex.join(("sudo", "env", f"HERMES_HOME={home}", "hermes", "gateway", "install", "--system", "--force",
+                           "--run-as-user", SERVICE_USER))
     assert f"`{expected}` adds it" in capsys.readouterr().out
 
 
@@ -1917,3 +1918,27 @@ def test_restart_of_a_unit_it_will_not_rewrite_still_targets_that_units_gateway(
 
     assert signalled == [5151]
     assert "could not be read" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("installed", [SERVICE_USER, "1001"], ids=["name", "numeric-uid"])
+def test_the_planned_stop_repair_keeps_the_installed_account(service_account, monkeypatch, capsys,
+                                                             installed):
+    """The reinstall the planned-stop note prints names the unit's account (``--run-as-user``), so run
+    from an administrator's sudo it does not pick SUDO_USER. ``--run-as-user`` takes a name: a unit
+    whose User= is a uid gets no command, only what to supply."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", f"User={installed}\n"))
+    service_account.manager.user = installed
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: 4242)
+
+    _cli("stop", "--system")
+
+    out = capsys.readouterr().out
+    assert "A unit without that hook" in out
+    if installed == SERVICE_USER:
+        command = shlex.split(out.split("manual equivalent; `")[1].split("`")[0])
+        assert command[-2:] == ["--run-as-user", SERVICE_USER] and "--force" in command
+    else:
+        assert "manual equivalent; `" not in out and "--run-as-user <account>" in out

@@ -65,11 +65,21 @@ def unserve_profile(host_home, name, *, settle: float = SETTLE_SECONDS):
                            settle=settle)
 
 
+def _planned_stop_note() -> str:
+    """What to do instead of root writing the planned-stop marker into another account's home; the
+    reinstall command keeps this unit's home selected after ``sudo`` (``repair_command``)."""
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_systemd_unit_text import repair_command
+
+    command = repair_command(gw.get_systemd_unit_path(system=True), "install", "--system", "--force")
+    hook = f"`{command}` adds it" if command else "reinstalling it with --system --force from its home adds it"
+    return ("No step needed: the unit's ExecStop= writes it as {account}. A unit without that hook has no safe "
+            "manual equivalent; " + hook.replace("{", "{{").replace("}", "}}") + ".")
+
+
 def mark_planned_stop(pid: int | None = None) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
-    if gateway_service_owner.skips_write("the planned-stop marker", "No step needed: the unit's ExecStop= writes "
-                                         "it as {account}. A unit without that hook has no safe manual equivalent; "
-                                         "`hermes gateway install --system --force` adds it."):
+    if gateway_service_owner.skips_write("the planned-stop marker", _planned_stop_note()):
         return
     try:
         from gateway.status import get_running_pid, write_planned_stop_marker

@@ -1784,3 +1784,21 @@ def test_refresh_as_root_leaves_a_private_users_unit_alone(service_account, monk
     assert gw.refresh_systemd_unit_if_needed(system=True) is False
     assert unit.read_text() == before
     assert "--force --run-as-user <account>" in capsys.readouterr().out
+
+
+
+def test_live_stop_names_a_reinstall_that_keeps_a_custom_home_unit_selected(service_account, monkeypatch, capsys):
+    """For a unit with a hashed (non-default) name, the planned-stop note's reinstall command sets the
+    unit's home after ``sudo``, which clears ``HERMES_HOME``; the default name keeps plain ``sudo``."""
+    _install(False)
+    default = gw.get_systemd_unit_path(system=True)
+    hashed = default.with_name("hermes-gateway-0123abcd.service")
+    default.rename(hashed)
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: hashed)
+    service_account.manager.user = SERVICE_USER
+
+    _live_stop(service_account, monkeypatch)
+
+    home = str(service_account.target_home.resolve())
+    expected = shlex.join(("sudo", "env", f"HERMES_HOME={home}", "hermes", "gateway", "install", "--system", "--force"))
+    assert f"`{expected}` adds it" in capsys.readouterr().out

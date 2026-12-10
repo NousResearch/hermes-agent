@@ -195,8 +195,8 @@ account's config either.
 
 The command also skips these writes into that account's tree, with a note for each:
 `stop` writes no planned-stop marker: the `ExecStop=` hook of units installed by current Hermes
-writes it as the service's account (`hermes gateway install --system --force` adds the hook to an
-older unit). `restart --all` writes no restart marker, so that gateway comes back without its online
+writes it as the service's account (`hermes gateway install --system --force`, run with that unit's
+`HERMES_HOME` as the note prints it, adds the hook to an older unit). `restart --all` writes no restart marker, so that gateway comes back without its online
 notice to home channels; there is no manual equivalent. A stale `gateway.pid` there is left for the
 gateway to replace when it starts; when systemd names the account, the note shows the
 `sudo -u <user> -- rm -- <file>` command to remove it sooner. A `--system` install does not

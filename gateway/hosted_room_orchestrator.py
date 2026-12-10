@@ -13,7 +13,8 @@ _FIELDS = {
     "host_member_id",
     "member_ids",
 }
-_ADDRESS_JOIN = re.compile(r"(?:[\s,;:]+(?:and\s+)?)(?=@)", re.IGNORECASE)
+_LIST_ITEM = re.compile(r"^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_ADDRESS_JOIN = re.compile(r"[\s,;:]+(?:and\s+)?(?=(?:\*\*)?@)", re.IGNORECASE)
 
 
 def _resolve_handle(token, roster):
@@ -49,32 +50,52 @@ def human_recipients(room, source, context):
 
 
 def assignment_targets(room, issuer, text):
-    """Read only the direct address at the start. Handles quoted later are part of the instructions."""
+    """Read the opening block of directly addressed instructions, in one line or several paragraphs."""
     from gateway.hosted_room_discussion import _MENTION_RE
 
     roster = {m.handle.casefold(): m.member_id for m in room.members}
-    text = text.lstrip()
-    cursor, targets, everyone = 0, set(), False
-    while match := _MENTION_RE.match(text, cursor):
-        handle = _resolve_handle(match.group(1), roster)
-        if handle in {"everyone", "all"}:
-            everyone = True
-        elif handle in roster:
-            targets.add(roster[handle])
-        else:
-            return ()
-        cursor = match.end()
-        link = _ADDRESS_JOIN.match(text, cursor)
-        if link is None:
+    targets = set()
+    has_work = False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        # Stop at prose, a quote, a fence or indented code. Never search the rest of the
+        # message for handles: shared instructions and examples can mention other members.
+        if line.expandtabs(4).startswith("    "):
             break
-        cursor = link.end()
-    if not cursor or not text[cursor:].strip(" \t\r\n,:;."):
+        line = _LIST_ITEM.sub("", line.lstrip(" "))
+        if not line.startswith(("@", "**@")):
+            # Preserve a standalone address header followed by shared instructions.
+            has_work = has_work or bool(line.strip(" \t,:;."))
+            break
+        cursor, addressed = 0, set()
+        while True:
+            bold = line.startswith("**@", cursor)
+            match = _MENTION_RE.match(line, cursor + 2 if bold else cursor)
+            if not match or (bold and not line.startswith("**", match.end())):
+                break
+            handle = _resolve_handle(match.group(1), roster)
+            if handle in {"everyone", "all"}:
+                addressed.update(roster.values())
+            elif handle in roster:
+                addressed.add(roster[handle])
+            else:
+                return ()
+            cursor = match.end() + (2 if bold else 0)
+            link = _ADDRESS_JOIN.match(line, cursor)
+            if link is None:
+                break
+            cursor = link.end()
+        if not addressed:
+            break
+        instruction = line[cursor:].strip(" \t,:;.")
+        if has_work and not instruction:
+            break
+        targets.update(addressed)
+        has_work = has_work or bool(instruction)
+    if not has_work:
         return ()
-    return tuple(
-        m.member_id
-        for m in room.members
-        if m.member_id != issuer and (everyone or m.member_id in targets)
-    )
+    return tuple(m.member_id for m in room.members if m.member_id != issuer and m.member_id in targets)
 
 
 def intent(room, task, source, post, context):
@@ -144,9 +165,10 @@ def participation_rule(member, context):
     if context and context.get("routing") == "orchestrator":
         if context["lead_member_id"] == member.member_id:
             return (
-                "- You are the host. To assign work, start your public answer with @everyone or a list of "
-                "member handles followed by their instructions. Those peers start together. You will get one "
-                "turn with their final results. Start an ordinary summary with words when no new work is needed."
+                "- You are the host. Start your public answer with @everyone or a list of handles for a shared "
+                "task. For different tasks, start each opening line with the member's @handle and instructions. "
+                "Those peers start together. You get one turn with their final results. Start a summary with "
+                "ordinary prose when no new work is needed."
             )
         return (
             "- Address @everyone to reach the room host. A direct @handle reaches that member. "

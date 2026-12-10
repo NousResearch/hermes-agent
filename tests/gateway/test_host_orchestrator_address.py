@@ -4,13 +4,10 @@ import pytest
 
 from gateway import hosted_room_discussion as policy
 from gateway.hosted_room_orchestrator import KIND
-from tests.gateway.test_hosted_room_discussion import (
-    LOCAL_PROFILES,
-    _append_user,
-    _events,
-    room_db,
-    store_fixture,
-)
+from tests.gateway import test_hosted_room_discussion as rooms
+
+room_db = rooms.room_db
+store_fixture = rooms.store_fixture
 
 
 @pytest.mark.parametrize(
@@ -28,19 +25,48 @@ from tests.gateway.test_hosted_room_discussion import (
             "The previous answer mentioned @build and @review.",
             (),
         ),
+        (
+            "coordinate this",
+            "research",
+            "@build Check this.\n\n@review Examine the logs.",
+            ("member-build", "member-review"),
+        ),
+        ("coordinate this", "research", "@build Check this.\n\n> @review is quoted.", ("member-build",)),
+        ("coordinate this", "research", "@build Check this.\n```text\n@review is code.\n```", ("member-build",)),
+        ("coordinate this", "research", "@build Check this.\n    @review is indented code.", ("member-build",)),
+        (
+            "coordinate this",
+            "research",
+            "@build Check this.\n\nResults follow.\n@review is a reference.",
+            ("member-build",),
+        ),
+        ("coordinate this", "research", "Results follow.\n\n@build and @review completed checks.", ()),
+        ("coordinate this", "research", "@review, @build\nRun both checks.", ("member-build", "member-review")),
+        ("coordinate this", "research", "@build\n@review", ()),
+        ("coordinate this", "research", "@build Check this.\n\n@review", ("member-build",)),
+        ("coordinate this", "research", "@build Check what @review reported.", ("member-build",)),
+        (
+            "coordinate this",
+            "research",
+            "- @review Examine the logs.\n2. **@build** Check the build.\n- @review Check again.",
+            ("member-build", "member-review"),
+        ),
+        ("coordinate this", "research", "**@review** Inspect the test.", ("member-review",)),
+        ("coordinate this", "research", "- @build Test.\n- CC: @review\n- @review did this.", ("member-build",)),
+        ("coordinate this", "research", "CC: @build\n2. @review Inspect the test.", ()),
+        ("coordinate this", "research", "> - @build Test.\n- @review Inspect the test.", ()),
+        ("coordinate this", "research", "```md\n- **@build** Test.\n```", ()),
         ("@build please let everyone know", "build", "@everyone investigate this", ()),
         ("@research hello", "research", "@research alone", ()),
     ],
 )
-def test_only_an_addressed_task_from_the_designated_host_dispatches(
-    room_db, incoming, speaker, answer, targets
-):
+def test_only_an_addressed_task_from_the_designated_host_dispatches(room_db, incoming, speaker, answer, targets):
     store, room = room_db
-    _append_user(store, event_id="start", text=incoming)
+    rooms._append_user(store, event_id="start", text=incoming)
     context = {"routing": "orchestrator", "lead_member_id": "member-research"}
-    events = _events(store)
+    events = rooms._events(store)
     turn = policy.plan_next_task(
-        room, events, local_profiles=LOCAL_PROFILES, room_context=context
+        room, events, local_profiles=rooms.LOCAL_PROFILES, room_context=context
     ).task
     assert turn.member.handle == speaker
     effects = policy.plan_publication(
@@ -49,7 +75,7 @@ def test_only_an_addressed_task_from_the_designated_host_dispatches(
         turn,
         status="settled",
         result={"text": answer},
-        local_profiles=LOCAL_PROFILES,
+        local_profiles=rooms.LOCAL_PROFILES,
         room_context=context,
     ).events
     assignments = [e for e in effects if e.kind == KIND]

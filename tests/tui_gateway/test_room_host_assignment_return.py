@@ -11,32 +11,42 @@ from persistence_assembly import open_persistence, profile_scope
 from tui_gateway.hosted_room_service import HostedRoomService
 
 
-@pytest.mark.parametrize("scenario", ["repeat", "child_reports", "stop", "superseded", "mixed_recipients", "continue"])
+def _connect(store, scenario):
+    server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
+    service = HostedRoomService(server, store=store, placement="profile")
+    if scenario == "repeat":
+        service.discussion_limits = DiscussionLimits(max_rounds=8, max_messages=20)
+    elif scenario == "continue":
+        service.discussion_limits = DiscussionLimits(max_rounds=2)
+    return service
+
+
+@pytest.mark.parametrize(
+    "scenario", ["repeat", "child_reports", "stop", "superseded", "mixed_recipients", "continue", "paragraphs"]
+)
 def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_path, monkeypatch, scenario):
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    for name in ("west", "east"):
+    peers = ("west", "east", "north") if scenario == "paragraphs" else ("west", "east")
+    for name in peers:
         profile = home / "profiles" / name
         profile.mkdir(parents=True)
         (profile / "config.yaml").write_text("{}\n")
     with open_persistence(profile_scope(home=home)) as store:
-
-        def connect():
-            server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
-            service = HostedRoomService(server, store=store, placement="profile")
-            if scenario == "repeat":
-                service.discussion_limits = DiscussionLimits(max_rounds=8, max_messages=20)
-            elif scenario == "continue":
-                service.discussion_limits = DiscussionLimits(max_rounds=2)
-            return service
-
-        service = connect()
+        service = _connect(store, scenario)
         service.create_room(
             room_id="r",
             name="Work",
             members=[
-                {"member_id": name, "handle": name, "profile": profile}
-                for name, profile in (("lead", "default"), ("west", "west"), ("east", "east"))
+                {"member_id": "lead", "handle": "lead", "profile": "default"},
+                *(
+                    {
+                        "member_id": name,
+                        "handle": "member-" + name if scenario == "paragraphs" else name,
+                        "profile": name,
+                    }
+                    for name in peers
+                ),
             ],
         )
         set_room_context(
@@ -89,6 +99,31 @@ def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_
             return {t["payload"]["target_member_id"]: start(t) for t in batch}
 
         (host,) = queued()
+        if scenario == "paragraphs":
+            # Each paragraph is a separate assignment; only the opening block addresses workers.
+            assignment = (
+                "@member-west — **Search:** Compare the two `search` cases.\n\n"
+                "@member-east — **Preview:** Inspect the `preview` results.\n\n"
+                "@member-north — **Export:** Review the `export` timings.\n\n"
+                "Work independently on the same inputs.\n\nReport the outcome once."
+            )
+            finish(start(host), "settled", {"text": assignment})
+            service = _connect(store, scenario)
+            service.prepare_room(binding)
+            controls = [e for e in service._events("r") if e["kind"] == "room.host_assignment"]
+            assert [c["payload"]["member_ids"] for c in controls] == [list(peers)]
+            batch = queued()
+            assert sorted(t["payload"]["target_member_id"] for t in batch) == sorted(peers)
+            assert all(t["payload"]["host_assignment"] == {"seq": controls[0]["seq"], "phase": "member"} for t in batch)
+            attempts = [(t["payload"]["target_member_id"], start(t)) for t in batch]
+            for seat, attempt in reversed(attempts):
+                finish(attempt, "settled", {"text": seat + " finished @everyone"})
+            (aggregate,) = queued()
+            assert aggregate["payload"]["target_member_id"] == "lead"
+            assert all(seat + " finished" in aggregate["payload"]["prompt"] for seat in peers)
+            finish(start(aggregate), "settled", {"text": "Results received.\n\n@member-west finished first."})
+            assert not queued()
+            return
         if scenario == "mixed_recipients":
             finish(start(host), "settled", {"text": "@east check the hosting environment."})
             (east,) = queued()
@@ -146,7 +181,7 @@ def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_
             finish(start(worker), "settled", {"text": "West evidence @everyone"})
         else:
             finish(first["west"], "failed", {"error": "West fixture unavailable"})
-        service = connect()
+        service = _connect(store, scenario)
         binding = service.bindings()[0]
         for _ in range(3):
             service.prepare_room(binding)

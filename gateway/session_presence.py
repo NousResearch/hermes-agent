@@ -116,6 +116,10 @@ class ClientPresence:
         self._client_report: _Record | None = None
         self._last_reported_at: float | None = None
         self._last_away_at: float | None = None
+        # Input time of the newest report of any shape. The records above serve notifications, so a
+        # withdrawal or ``away`` clears them and a report that arrives late is dropped; this one only
+        # moves forward, for a reader asking when the user last touched this client at all.
+        self._last_reported: float | None = None
 
     def seen(self, profile_id, session_id, at):
         """Owner-seen input for *session_id* of the profile *profile_id* at *at*."""
@@ -142,6 +146,7 @@ class ClientPresence:
             return
         listed = set(session_ids)
         with self._lock:
+            self._last_reported = at if self._last_reported is None else max(at, self._last_reported)
             if (reported_at is not None and self._last_reported_at is not None
                     and reported_at < self._last_reported_at):
                 _log.debug('client.activity stale report ignored reported_at=%.3f last=%.3f',
@@ -230,12 +235,17 @@ class ClientPresence:
             report = self._records.get((_REPORTED, session_id)) if reported else None
             return _read_pair(seen, report, now)
 
-    def read_client(self, now, *, seen=True):
-        """``(idle_seconds, basis, can_alert)`` for this connection as a whole, or None when nothing
-        was seen: the newer of its connection-level owner-seen input (when *seen*) and its last
-        connection-level report."""
+    def last_reported(self):
+        """``time.monotonic()`` of the newest input this client reported, or None before any report."""
         with self._lock:
-            return _read_pair(self._client_seen if seen else None, self._client_report, now)
+            return self._last_reported
+
+    def read_client(self, now):
+        """``(idle_seconds, basis, can_alert)`` for this connection as a whole, or None when nothing
+        was seen: the newer of its connection-level owner-seen input and its last connection-level
+        report."""
+        with self._lock:
+            return _read_pair(self._client_seen, self._client_report, now)
 
 
 def _read_pair(seen: _Record | None, report: _Record | None, now: float):
@@ -420,15 +430,24 @@ def viewers(authority, session_id) -> list[dict]:
     return entries
 
 
-def active_clients(authority, *, reported_only=False) -> list[dict]:
+def newest_reported_input(runner) -> float | None:
+    """``time.monotonic()`` of the newest input any live connection of this gateway process REPORTED
+    (``client.activity``), whatever its sessions or ``can_alert``; None when none did. Input the
+    gateway only saw (``touch``) is left out: a script's ``prompt.submit`` is no person."""
+    from gateway.session_authorities import all_authorities
+    times = [presence.last_reported() for auth in all_authorities(runner)
+             for transport in list((getattr(auth, 'events', None) or {}).values())
+             if (presence := getattr(transport, 'client_presence', None)) is not None]
+    return max((at for at in times if at is not None), default=None)
+
+
+def active_clients(authority) -> list[dict]:
     """One entry per live client connection across this gateway process right now:
     ``{name, kind, idle_seconds, basis, can_alert, connection_id}`` (``name``/``kind`` None without
     a hello, ``idle_seconds``/``basis`` None when nothing was seen on this connection, ``can_alert``
     None while no connection-level report is active). Enumerates live transports across all
     non-retired authorities of the same runner (or *authority* alone), deduplicated by transport
-    identity and skipping closed transports.
-    *reported_only* reads only the clients' own reports, never input the gateway saw (a scripted
-    ``prompt.submit`` is no evidence that a person is there)."""
+    identity and skipping closed transports."""
     from gateway.session_authorities import all_authorities
     authorities = all_authorities(getattr(authority, 'runner', None)) or (authority,)
     now = time.monotonic()
@@ -445,6 +464,6 @@ def active_clients(authority, *, reported_only=False) -> list[dict]:
                 continue
             seen_transports.add(tid)
             presence = getattr(transport, 'client_presence', None)
-            seen_here = None if presence is None else presence.read_client(now, seen=not reported_only)
+            seen_here = None if presence is None else presence.read_client(now)
             entries.append(_client_entry(transport, seen_here, transport_id=transport_id))
     return entries

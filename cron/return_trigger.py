@@ -2,18 +2,20 @@
 
 A ``return`` schedule never comes due on the clock: ``compute_next_run`` answers None for it, so the
 due scan never picks it. Instead the gateway's housekeeping thread samples presence once a tick
-(``observe``) and, when the newest input follows a gap of at least a job's ``away_minutes``, fires
-that job through ``trigger_job`` with the absence as one-fire context (``fire_return_jobs``).
+(``observe``) and, when the newest input follows a gap of at least a job's ``away_minutes``, queues
+that job for the next tick with the absence as one-fire context (``fire_return_jobs``).
 
 Presence is the Desktop and Webapp windows' own ``client.activity`` reports
-(``gateway.session_presence``): the OS idle clock on macOS/Windows, input inside the Hermes window
-elsewhere. Input the gateway merely saw (a ``prompt.submit``) does not count, because a script
-driving ``hermes chat -q`` at 3am submits prompts too and would read as the user coming back.
+(``gateway.session_presence.newest_reported_input``): the OS idle clock on macOS/Windows, input
+inside the Hermes window elsewhere. Input the gateway merely saw (a ``prompt.submit``) does not
+count, because a script driving ``hermes chat -q`` at 3am submits prompts too.
 
 The newest input time is kept in ``<launch home>/cron/presence.json``, so a gateway restarted while
-the user was away (an update overnight) still sees the gap; with no record, the first sample is only
-a baseline, never a fire. The gap is measured between two samples, so it can read up to one tick
-(60s) longer than the real absence.
+the user was away still sees the gap; with no record, the first sample is only a baseline, never a
+fire. A return moves that record only after every profile's fire pass finished, and each queued job
+is stamped with the absence it answered (``RETURN_STAMP``), so a pass that failed half-way retries
+on the next tick without firing the finished half twice. The gap is measured between two samples,
+so it can read up to one tick (60s) longer than the real absence.
 """
 from __future__ import annotations
 
@@ -22,13 +24,14 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
 KIND = "return"
 DEFAULT_AWAY_MINUTES = 30
 MIN_AWAY_MINUTES = 5
+RETURN_STAMP = "return_answered_since"  # the absence start (wall time) a job last fired for
 _PHRASE = re.compile(
     r"^(?:on return|when i (?:return|come back|get back|am back)|when i'm back)"
     r"(?:\s+after\s+(?P<away>.+?))?(?:\s+away)?$")
@@ -51,18 +54,6 @@ def parse_return_schedule(text: str) -> Optional[dict[str, Any]]:
     return {"kind": KIND, "away_minutes": minutes, "display": f"on return after {away}"}
 
 
-def _newest_report(runner, now: float) -> Optional[float]:
-    """Wall time of the newest reported input on any live client connection, or None."""
-    from gateway.session_authorities import all_authorities
-    from gateway.session_presence import active_clients
-    authorities = all_authorities(runner)
-    if not authorities:
-        return None
-    idles = [client["idle_seconds"] for client in active_clients(authorities[0], reported_only=True)
-             if client.get("idle_seconds") is not None]
-    return now - min(idles) if idles else None
-
-
 def _read_last(path: Path) -> Optional[float]:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig")).get("last_input")
@@ -71,22 +62,28 @@ def _read_last(path: Path) -> Optional[float]:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def _write_last(path: Path, value: float) -> None:
+    from utils import atomic_write_text
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps({"last_input": value}))
+
+
 def observe(runner, path: Path, now: Optional[float] = None) -> Optional[tuple[float, float]]:
-    """Sample presence; ``(away_seconds, last_active_wall)`` when this sample shows the user came
-    back after at least ``MIN_AWAY_MINUTES``, else None. Records the newest input in *path*."""
-    now = time.time() if now is None else now
-    newest = _newest_report(runner, now)
-    if newest is None:
+    """Sample presence; ``(newest_input, last_active)`` wall times when this sample shows the user
+    came back after at least ``MIN_AWAY_MINUTES``, else None. Any other new input moves the record
+    in *path* at once; a return leaves it for ``commit`` once the fire pass is done."""
+    from gateway.session_presence import newest_reported_input
+    reported = newest_reported_input(runner)
+    if reported is None:
         return None
+    newest = (time.time() if now is None else now) - (time.monotonic() - reported)
     last = _read_last(path)
     if last is not None and newest <= last + 1:
         return None
-    from utils import atomic_write_text
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps({"last_input": newest}))
-    if last is None or newest - last < MIN_AWAY_MINUTES * 60:
-        return None
-    return newest - last, last
+    if last is not None and newest - last >= MIN_AWAY_MINUTES * 60:
+        return newest, last
+    _write_last(path, newest)
+    return None
 
 
 def _context(away_seconds: float, last_active: float) -> str:
@@ -98,28 +95,41 @@ def _context(away_seconds: float, last_active: float) -> str:
             f"{round(away_seconds / 60)} minutes away (last active at {since}).")
 
 
-def fire_return_jobs(away_seconds: float, last_active: float) -> list[str]:
-    """Fire every runnable return job of the bound profile whose ``away_minutes`` the absence
-    reached; the ids fired."""
-    from cron.jobs import is_job_runnable, is_terminal_job, load_jobs, trigger_job
-    fired = []
-    for job in load_jobs():
+def _queue(job_id: str, away_seconds: float, last_active: float) -> bool:
+    """Queue one return job for the next tick, all checks and the write under the store lock, so a
+    Pause or edit that lands first wins. Unlike ``trigger_job`` it never enables or un-pauses."""
+    from cron import extra_fire
+    from cron.jobs import _hermes_now, _with_job, is_job_runnable, is_terminal_job, save_jobs
+
+    def apply(jobs, _i, job):
         schedule = job.get("schedule") or {}
-        if schedule.get("kind") != KIND or not is_job_runnable(job) or is_terminal_job(job):
-            continue
-        if away_seconds < float(schedule.get("away_minutes") or DEFAULT_AWAY_MINUTES) * 60:
-            continue
-        try:
-            trigger_job(job["id"], extra_prompt=_context(away_seconds, last_active))
-            fired.append(job["id"])
-        except ValueError as exc:
-            logger.warning("Return routine %s not fired: %s", job.get("name") or job["id"], exc)
-    return fired
+        if (schedule.get("kind") != KIND or not is_job_runnable(job) or is_terminal_job(job)
+                or job.get(RETURN_STAMP) == last_active
+                or away_seconds < float(schedule.get("away_minutes") or DEFAULT_AWAY_MINUTES) * 60):
+            return False
+        stamp = _hermes_now().isoformat()
+        job.update({"next_run_at": stamp, "manual_run_at": stamp,
+                    extra_fire.RESTORE_KEY: extra_fire.restore_target(job),
+                    "manual_run_prompt": _context(away_seconds, last_active), RETURN_STAMP: last_active})
+        save_jobs(jobs)
+        return True
+
+    return bool(_with_job(job_id, apply, missing=False))
 
 
-def housekeeping_chore(runner, for_each_profile: Callable[[Callable[[str], Any]], None]) -> Callable[[], None]:
-    """The gateway housekeeping chore: one presence sample per tick, then a fire pass per served
-    profile when it shows a return."""
+def fire_return_jobs(newest: float, last_active: float) -> list[str]:
+    """Queue every runnable return job of the bound cron store whose ``away_minutes`` the absence
+    reached and that has not answered this absence yet; the ids queued."""
+    from cron.jobs import load_jobs
+    away = newest - last_active
+    return [job["id"] for job in load_jobs()
+            if (job.get("schedule") or {}).get("kind") == KIND and _queue(job["id"], away, last_active)]
+
+
+def housekeeping_chore(runner, homes: Callable[[], Iterable[Path]]) -> Callable[[], None]:
+    """The gateway housekeeping chore: one presence sample per tick, then a fire pass in each home
+    the cron ticker serves (*homes*); the record moves only when every pass finished."""
+    from cron.scheduler_provider import _profile_cron_scope
     from hermes_constants import get_hermes_home
     path = get_hermes_home() / "cron" / "presence.json"
 
@@ -127,7 +137,16 @@ def housekeeping_chore(runner, for_each_profile: Callable[[Callable[[str], Any]]
         returned = observe(runner, path)
         if returned is None:
             return
-        logger.info("User back after %.0f min away; checking return routines", returned[0] / 60)
-        for_each_profile(lambda _label: fire_return_jobs(*returned))
+        logger.info("User back after %.0f min away; checking return routines", (returned[0] - returned[1]) / 60)
+        failed = False
+        for home in homes():
+            try:
+                with _profile_cron_scope(home):
+                    fire_return_jobs(*returned)
+            except Exception:
+                failed = True
+                logger.warning("Return routines in %s not checked; retrying next tick", home, exc_info=True)
+        if not failed:
+            _write_last(path, returned[0])
 
     return chore

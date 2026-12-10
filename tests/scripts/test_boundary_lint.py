@@ -214,6 +214,97 @@ def test_a_new_signature_probe_or_dead_probe_fails_the_ratchet(tmp_path):
     ]
 
 
+_HELPER_CALLERS = """\
+import agent.helpers as helper_mod
+from agent.helpers import accepts as can_take
+from agent.reexport import accepts as reexported
+
+
+class Other:
+    def accepts(self, fn, name):
+        return True
+
+
+def run(agent, other: Other):
+    can_take(agent.run_conversation, "prelude")
+    helper_mod.accepts(agent.chat, "x")
+    reexported(agent.stream, "x")
+    other.accepts(agent.unrelated_method, "x")
+    Other().accepts(agent.unrelated_ctor, "x")
+"""
+_SAME_NAME = """\
+import inspect
+
+
+def accepts(fn, name):
+    return True
+
+
+class Adapter:
+    def _accepts(self, fn, name):
+        return name in inspect.signature(fn).parameters
+
+    def send(self, callback):
+        return self._accepts(callback, "x"), accepts(callback, "x")
+
+
+class Unrelated:
+    def _accepts(self, fn, name):
+        return True
+
+    def send(self, callback):
+        return self._accepts(callback, "y")
+"""
+
+
+def test_signature_helper_calls_resolve_through_imports_not_by_name(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    _write(tmp_path / "agent" / "reexport.py", "from agent.helpers import accepts\n")
+    _write(tmp_path / "gateway" / "callers.py", _HELPER_CALLERS)
+    _write(tmp_path / "gateway" / "same_name.py", _SAME_NAME)
+    probes = [site for site in lint.blindfold(tmp_path)["BW001_signature_probe"] if site.startswith("gateway/")]
+    # An aliased import, a module alias and a re-export reach agent.helpers.accepts; Other.accepts and
+    # same_name.accepts share only the name. self._accepts counts in the class whose method probes.
+    assert probes == ["gateway/callers.py:12 agent.run_conversation", "gateway/callers.py:13 agent.chat",
+                      "gateway/callers.py:14 agent.stream", "gateway/same_name.py:10 fn",
+                      "gateway/same_name.py:13 callback"]
+
+
+_NESTED = """\
+class Box:
+    filled = True
+
+
+def typed_twice(box: Box):
+    def inner(box: Box):
+        return getattr(box, "filled", None)
+    return inner
+
+
+def untyped_shadow(box: Box):
+    def inner(box):
+        return getattr(box, "filled", None)
+    return inner, (lambda box: hasattr(box, "filled"))
+
+
+def captured(box: Box):
+    def inner():
+        return getattr(box, "filled", None)
+    return inner
+"""
+
+
+def test_typed_receiver_probes_follow_lexical_scope(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    _write(tmp_path / "gateway" / "nested.py", _NESTED)
+    sites = [site for site in lint.blindfold(tmp_path)["BW004_typed_receiver_probe"] if site.startswith("gateway/")]
+    # One site for the probe both scopes annotate; none where an untyped def/lambda parameter shadows
+    # the typed one; one where a nested def reads the enclosing typed parameter.
+    assert sites == ["gateway/nested.py:7 Box.filled", "gateway/nested.py:19 Box.filled"]
+
+
 def test_blindfold_fails_closed_without_the_provider_catalog(tmp_path, capsys):
     lint = _load()
     _blindfold_tree(tmp_path)

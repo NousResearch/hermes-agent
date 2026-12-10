@@ -154,9 +154,9 @@ def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
     (paths pre-move); names and signature helpers are indexed over every shipped file, modules included."""
     modules = module_dirs(root)
     core = ((path, Path(original_path(rel.as_posix()))) for path, rel in _core_files(root, modules))
-    shipped = (path for path, _rel in _core_files(root, []))
+    shipped = _core_files(root, [])
     catalog = root / tree_moves(root).current(blindfold_lint.PROVIDER_CATALOG)
-    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog)
+    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog, original_module)
 
 
 def collect(root: Path = ROOT) -> dict[str, list[str]]:

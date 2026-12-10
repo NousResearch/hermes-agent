@@ -792,7 +792,8 @@ export const deRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'Pro Agent',
-      perProfileDescription: 'Genehmigungsmodi werden pro Agent festgelegt. Öffne einen Agenten, um seinen Modus zu ändern.'
+      perProfileDescription:
+        'Genehmigungsmodi werden pro Agent festgelegt. Öffne einen Agenten, um seinen Modus zu ändern.'
     },
     statusbar: {
       gateway: 'Rechner',

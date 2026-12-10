@@ -125,8 +125,12 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     }
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
-    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
-    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
+    const paused =
+      !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
+    const lines =
+      !running && side === 'local' && options.backupPaused
+        ? ['working', `Routines paused: ${options.backupPaused}`]
+        : ['working']
 
     return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
   }
@@ -295,7 +299,12 @@ describe('transferAgent', () => {
       transferAgent(fakeBackends(new Uint8Array([1]), { flaky: 10 }).request, SOURCE, TARGET, () => undefined, {
         timing: instant
       })
-    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/cloud/pre-transfer.zip' })
+    ).resolves.toEqual({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/cloud/pre-transfer.zip'
+    })
 
     const { calls, request } = fakeBackends(new Uint8Array([1]), { flaky: 11 })
 

@@ -781,6 +781,12 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         from gateway.run_startup import recover_left_core_at_gateway_start
         await asyncio.to_thread(recover_left_core_at_gateway_start)  # before the runner loads platform config
 
+        # A previous instance's turn scopes survive a restart (BindsTo= follows stop, not restart).
+        # ExecStopPost=cgroup_cleanup reaps them too, but not every unit file has it. No turn exists yet.
+        from gateway.cgroup_cleanup import own_user_unit, reap_turn_scopes
+        if _unit := own_user_unit():
+            await asyncio.to_thread(reap_turn_scopes, _unit[0])
+
         from gateway.run_runtime import initialize_gateway_runtime, pin_launch_store, unpin_launch_store
         _launch_store_pin = await asyncio.to_thread(pin_launch_store)
         try:

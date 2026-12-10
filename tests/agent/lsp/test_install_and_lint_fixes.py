@@ -117,5 +117,55 @@ def test_lsp_package_manager_config_selects_installer_argv_and_never_falls_back_
     assert len(runs) == 2
 
 
+
+# Recipes that predate the exact-pin rule on this fork and still float.  New recipes must pin
+# exactly; drop an entry here when its recipe is pinned.
+_UNPINNED_LEGACY_SPECS = frozenset({
+    "pyright", "typescript-language-server", "typescript@6", "@vue/language-server@2",
+    "svelte-language-server", "@astrojs/language-server", "yaml-language-server",
+    "bash-language-server", "intelephense", "dockerfile-language-server-nodejs",
+    "golang.org/x/tools/gopls@latest",
+})
+
+
+def test_every_auto_install_spec_is_an_exact_version():
+    """Auto-install must never resolve a bare, ``@latest`` or ranged spec from the registry (#25017)."""
+    import re
+
+    from agent.lsp.install import INSTALL_RECIPES
+
+    exact = {"npm": r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", "go": r"v\d+\.\d+\.\d+", "pip": r"\d+\.\d+\.\d+"}
+    floating = []
+    for key, recipe in INSTALL_RECIPES.items():
+        if recipe["strategy"] == "manual":
+            continue
+        for spec in [recipe["pkg"], *recipe.get("extra_pkgs", [])]:
+            if spec in _UNPINNED_LEGACY_SPECS:
+                continue
+            name, _, version = spec.partition("==") if recipe["strategy"] == "pip" else spec[1:].rpartition("@")
+            if not name or not re.fullmatch(exact[recipe["strategy"]], version):
+                floating.append(f"{key}: {spec}")
+    assert not floating, floating
+    assert INSTALL_RECIPES["ty"] == {"strategy": "pip", "pkg": "ty==0.0.112", "bin": "ty"}
+
+
+def test_tsrs_beta_is_never_auto_installed(monkeypatch):
+    """tsrs is used only when its binary is already present; auto strategy must not install it."""
+    from agent.lsp import install
+
+    monkeypatch.setattr(install, "_install_results", {})
+    monkeypatch.setattr(install, "_existing_binary", lambda _name, **_kw: None)
+    called = []
+    monkeypatch.setattr(install, "_INSTALLERS", {k: (lambda r, b, k=k: called.append(k)) for k in install._INSTALLERS})
+    assert install.INSTALL_RECIPES["tsrs"]["strategy"] == "manual"
+    assert install.try_install("tsrs", "auto") is None
+    assert called == []
+    assert install.detect_status("tsrs") == "manual-only"
+
+    monkeypatch.setattr(install, "_install_results", {})
+    monkeypatch.setattr(install, "_existing_binary", lambda name, **_kw: f"/opt/bin/{name}")
+    assert install.try_install("tsrs", "auto") == "/opt/bin/tsrs"
+
+
 if __name__ == "__main__":  # pragma: no cover
     pytest.main([__file__, "-v"])

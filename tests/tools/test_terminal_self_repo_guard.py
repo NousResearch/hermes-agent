@@ -132,3 +132,40 @@ class TestSelfRepoGuardWiring:
         import os
 
         assert self_repo_guard.guard_active() == (os.name == "nt")
+
+class TestRuntimeHomeGuardWiring:
+    """The runtime home is protected on every platform, unlike the source checkout."""
+
+    @pytest.fixture
+    def runtime_home(self, tmp_path, monkeypatch):
+        root = tmp_path / ".hermes"
+        root.mkdir()
+        (root / ".git").mkdir()
+        (root / "config.yaml").write_text("model:\n  default: deepseek\n")
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        return root.resolve()
+
+    def test_blocks_reset_on_posix(self, runtime_home, monkeypatch):
+        config = _make_env_config(cwd=str(runtime_home))
+        result, env = _run(
+            "git reset --hard origin/main", config, monkeypatch, None, guard_on=False)
+        assert result["status"] == "blocked"
+        assert "live runtime home" in result["error"]
+        env.execute.assert_not_called()
+
+    def test_blocks_from_kanban_workspace(self, runtime_home, monkeypatch):
+        workspace = runtime_home / "kanban" / "workspaces" / "t_1"
+        workspace.mkdir(parents=True)
+        config = _make_env_config(cwd=str(workspace))
+        result, env = _run("git reset --hard origin/main", config, monkeypatch, None, guard_on=False)
+        assert result["status"] == "blocked"
+        env.execute.assert_not_called()
+
+    def test_scratch_clone_inside_home_passes(self, runtime_home, monkeypatch):
+        clone = runtime_home / "scratch" / "t_1"
+        (clone / ".git").mkdir(parents=True)
+        config = _make_env_config(cwd=str(clone))
+        result, env = _run(
+            "git reset --hard origin/main", config, monkeypatch, None, guard_on=False)
+        assert result.get("status") != "blocked"
+        env.execute.assert_called_once()

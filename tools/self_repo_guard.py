@@ -48,6 +48,7 @@ _WRAPPER_OPTIONS_WITH_ARG: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}), "nice": frozenset({"-n", "--adjustment"}),
     "time": frozenset({"-f", "--format", "-o", "--output"})}
 _MAX_RECURSION = 4
+_MAX_REPO_ROOT_DEPTH = 32
 # git global options that consume the next argument (-C/--work-tree/-c are acted on).
 _GIT_GLOBAL_OPTIONS_WITH_ARG = frozenset(
     {"-C", "-c", "--work-tree", "--git-dir", "--namespace", "--exec-path"})
@@ -88,6 +89,45 @@ def _is_within(path: Path, root: Path) -> bool:
     with contextlib.suppress(OSError, RuntimeError, ValueError):
         return path == root or path.is_relative_to(root)
     return False
+
+
+def _repository_root(target: Path) -> Path | None:
+    """Nearest ancestor of ``target`` that is a git worktree root, else None.
+
+    ``target`` is the directory a command runs in (or the path it names). A
+    ``git`` invocation anywhere below a repo root operates on that root, so this
+    is the only reliable way to know which repository a command would rewrite —
+    containment alone would also cover nested clones that are safe to reset.
+    """
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        current = target if target.is_dir() else target.parent
+        for _ in range(_MAX_REPO_ROOT_DEPTH):
+            if (current / ".git").exists():
+                return current
+            if current.parent == current:
+                return None
+            current = current.parent
+    return None
+
+
+def runtime_home_root(hermes_home: Path | str | None = None) -> Path | None:
+    """The Hermes runtime home when it is itself a git checkout, else None.
+
+    ``~/.hermes`` is the LIVE runtime home (config.yaml, skills/, memories/,
+    sessions) and is simultaneously a git worktree that tracks them, so
+    ``git reset --hard`` / ``git checkout`` there rewrites production config
+    with no deploy, no restart and no error — indistinguishable from a config
+    edit until something reads the tree. That is the 2026-12-08 incident: a
+    harness ran ``git reset --hard origin/main`` 32 times against this tree.
+    """
+    raw = hermes_home if hermes_home is not None else os.environ.get("HERMES_HOME", "")
+    root = Path(raw).expanduser() if str(raw or "").strip() else Path.home() / ".hermes"
+    root = _resolve(str(root), Path("/"))
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        if (root / ".git").exists():
+            return root
+    return None
+
 
 
 def _executable_name(value: str) -> str:
@@ -452,15 +492,20 @@ def _read_git_alias(executable: str, target: Path, alias: str) -> str | None:
 
 
 def _inspect_git(
-    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path, depth: int
+    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path | None,
+    depth: int, runtime_root: Path | None = None,
 ) -> str | None:
     target, subcommand, sub_args, inline_aliases = _git_target_and_subcommand(
         args, current_dir, env)
     if subcommand is None:
         return None
     if subcommand == "worktree":  # names its victim as an argument: the cwd check does not apply
-        return _inspect_git_worktree(sub_args, target, root)
-    if not _is_within(target, root):
+        return _inspect_git_worktree(sub_args, target, root) if root is not None else None
+    inside_source = root is not None and _is_within(target, root)
+    inside_runtime = (
+        not inside_source and runtime_root is not None
+        and _repository_root(target) == runtime_root)
+    if not (inside_source or inside_runtime):
         return None
     if _mutates_worktree(subcommand, sub_args):
         return f"git {subcommand}"
@@ -471,18 +516,20 @@ def _inspect_git(
     if not alias:
         return None
     if alias.startswith("!"):  # shell alias: scan it as a command
-        return _find_mutation(alias[1:], target, root, depth + 1)
+        return _find_mutation(alias[1:], target, root, depth + 1, runtime_root)
     try:
         alias_args = shlex.split(alias, posix=True)
     except ValueError:
         return None
-    return _inspect_git(executable, [*alias_args, *sub_args], target, {}, root, depth + 1)
+    return _inspect_git(
+        executable, [*alias_args, *sub_args], target, {}, root, depth + 1, runtime_root)
 
 
 def _inspect_github_cli(
-    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path, depth: int
+    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path | None,
+    depth: int, runtime_root: Path | None = None,
 ) -> str | None:
-    if not _is_within(current_dir, root):
+    if root is None or not _is_within(current_dir, root):
         return None
     index = _consume_options(args, 0, frozenset({"-R", "--repo", "--hostname"}))
     is_checkout = args[index : index + 2] == ["pr", "checkout"]
@@ -490,20 +537,25 @@ def _inspect_github_cli(
 
 
 def _inspect_shell(
-    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path, depth: int
+    executable: str, args: list[str], current_dir: Path, env: dict[str, str], root: Path | None,
+    depth: int, runtime_root: Path | None = None,
 ) -> str | None:
     script = _shell_script_arg(args)
-    return _find_mutation(script, current_dir, root, depth + 1) if script else None
+    return _find_mutation(script, current_dir, root, depth + 1, runtime_root) if script else None
 
 
-# executable name -> inspector(executable, args, current_dir, env, root, depth)
+# executable name -> inspector(executable, args, current_dir, env, root, depth, runtime_root)
 _INSPECTORS: dict[str, Callable[..., str | None]] = {
     "git": _inspect_git, "gh": _inspect_github_cli, "hub": _inspect_github_cli,
     **{shell: _inspect_shell for shell in _SHELL_EXECUTABLES}}
 
 
-def _find_mutation(command: str, cwd: Path, root: Path, depth: int = 0) -> str | None:
-    """Name of the first command in ``command`` that would rewrite ``root``, else None."""
+def _find_mutation(
+    command: str, cwd: Path, root: Path | None, depth: int = 0,
+    runtime_root: Path | None = None,
+) -> str | None:
+    """Name of the first command in ``command`` that would rewrite ``root`` (containment)
+    or the ``runtime_root`` repository itself, else None."""
     if depth > _MAX_RECURSION:
         return None
     masked_command, heredocs = _mask_heredocs(command)
@@ -512,7 +564,8 @@ def _find_mutation(command: str, cwd: Path, root: Path, depth: int = 0) -> str |
     # Bodies a bare shell reads (`bash <<EOF`, `cat <<EOF | bash`) are scripts: scan them.
     for heredoc in heredocs:
         if _shell_consumes_heredoc(masked_command, starts, scopes, heredoc.opener) and (
-                operation := _find_mutation("".join(heredoc.body), cwd, root, depth + 1)):
+                operation := _find_mutation(
+                    "".join(heredoc.body), cwd, root, depth + 1, runtime_root)):
             return operation
     # cwd per subshell scope; `cd` applies to the NEXT command only via `&&`, `;`, newline.
     cwd_by_scope: dict[tuple[int, ...], Path] = {(): cwd}
@@ -530,7 +583,8 @@ def _find_mutation(command: str, cwd: Path, root: Path, depth: int = 0) -> str |
         if (cd_target := _cd_target(executable, args, current_dir)) is not None:
             pending_cd[scope] = cd_target
         elif (inspect := _INSPECTORS.get(_executable_name(executable))) and (
-                operation := inspect(executable, args, current_dir, env, root, depth)):
+                operation := inspect(
+                    executable, args, current_dir, env, root, depth, runtime_root)):
             return operation
     return None
 
@@ -551,6 +605,32 @@ def detect_self_repo_git_mutation(
     root = _resolve(str(root), Path("/"))
     operation = _find_mutation(command, _resolve(cwd or "/", Path("/")), root)
     return (True, _block_message(operation, root)) if operation is not None else (False, None)
+
+
+def detect_runtime_home_git_mutation(
+    command: str, cwd: str | None, hermes_home: Path | str | None = None) -> tuple[bool, str | None]:
+    """-> (blocked, message): whether a command would rewrite the live runtime home checkout.
+
+    Applies on every platform, unlike :func:`detect_self_repo_git_mutation`: the hazard is not
+    mixed modules in this process but the runtime tree itself — config.yaml, skills/, memories/,
+    sessions and kanban state are rewritten in place with no deploy and no restart, and only this
+    repo (never a nested clone under it) is protected.
+    """
+    root = runtime_home_root(hermes_home)
+    if root is None or not command:
+        return False, None
+    operation = _find_mutation(command, _resolve(cwd or "/", Path("/")), None, 0, root)
+    return (True, _runtime_block_message(operation, root)) if operation is not None else (False, None)
+
+
+def _runtime_block_message(operation: str, root: Path) -> str:
+    return (
+        f"Blocked: `{operation}` would rewrite Hermes's live runtime home ({root}) — the tree "
+        f"holding config.yaml, skills/, memories/ and sessions. A reset/checkout there silently "
+        f"reverts production config with no deploy and no restart. If this is a test or script, "
+        f"point it at a throwaway clone and set GIT_DIR/GIT_WORK_TREE, HERMES_HOME and the cwd to "
+        f"that clone. To change the runtime tree on purpose, stop Hermes, run the command "
+        f"externally, then restart.")
 
 
 def _block_message(operation: str, root: Path) -> str:

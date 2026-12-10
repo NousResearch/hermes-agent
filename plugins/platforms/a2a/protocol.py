@@ -499,14 +499,16 @@ def context_owner(context_id: str) -> Optional[str]:
     context, outbound-only log, or one written before stamping).
     Raises OSError / ValueError when an existing log cannot be read, or when its owner line names
     another context (a file system that folds case or Unicode maps both ids to one file), so callers
-    can refuse. Stops at the first owner line (a new context's first line) and parses only lines
-    that can hold one."""
+    can refuse. Lines are decoded one at a time and the scan stops at the first owner line (a new
+    context's first line): bytes after it that do not decode do not matter, bytes before it that
+    do not decode leave the owner unknown and raise."""
     try:
-        fh = _conv_path(context_id).open(encoding="utf-8-sig")
+        fh = _conv_path(context_id).open("rb")
     except FileNotFoundError:
         return None
     with fh:
-        for line in fh:
+        for raw in fh:
+            line = raw.decode("utf-8-sig")
             if '"owner"' not in line:
                 continue
             try:

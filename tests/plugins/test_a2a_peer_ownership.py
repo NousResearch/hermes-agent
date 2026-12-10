@@ -7,6 +7,8 @@ import asyncio
 import json
 import threading
 
+import pytest
+
 from hermes_constants import get_hermes_home
 from plugins.platforms.a2a import protocol
 from tests.plugins.test_a2a_plugin import _make_live_adapter, _post_json, _send_body
@@ -280,6 +282,50 @@ def test_owner_is_read_from_the_head_of_the_log(monkeypatch):
                 for headers in (_BOB, _ALICE)]
 
     assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED]
+
+
+def test_owner_survives_an_undecodable_line_in_a_short_log(monkeypatch):
+    """Only the owner line has to be readable: bytes that do not decode on a later line of a short
+    log neither lock the owner out nor open the context to others."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "short-ctx.jsonl").write_bytes(
+        (json.dumps({"ts": 0, "owner": "alice", "context_id": "short-ctx"}) + "\n").encode() + b"\xff\n")
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx="short-ctx")["params"])["result"]["task"]["status"]["state"]
+                for headers in (_BOB, _ALICE)]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED]
+
+
+_ALICE_LINE = b'{"ts": 0, "owner": "alice", "context_id": "bad-ctx"}\n'
+_UNREADABLE_OWNER_LOGS = {
+    "undecodable owner value": b'{"ts": 0, "owner": "al\xffice", "context_id": "bad-ctx"}\n',
+    "only undecodable bytes": b"\xff\n",
+    "undecodable bytes before an owner line": b"\xff\n" + _ALICE_LINE,
+}
+
+
+@pytest.mark.parametrize("log", _UNREADABLE_OWNER_LOGS.values(), ids=_UNREADABLE_OWNER_LOGS.keys())
+def test_a_log_whose_owner_cannot_be_read_is_refused(monkeypatch, log):
+    """When the log cannot show who owns the context (bytes that do not decode before any owner
+    line, or an owner line that does not decode) the owner is unknown: every send is refused."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "bad-ctx.jsonl").write_bytes(log)
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx="bad-ctx")["params"])["result"]["task"]["status"]["state"]
+                for headers in (_BOB, _ALICE)]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_REJECTED]
+    assert dispatched == []
 
 
 def test_context_with_an_unreadable_log_is_refused(monkeypatch):

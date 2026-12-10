@@ -224,6 +224,37 @@ class TestMemoryProviderExternalPaths:
         assert restored.read_text() == '{"peer":"bob"}'
         assert revived == [dst_hermes]
 
+    def test_a_file_archived_twice_is_one_file_the_second_run_restores(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider):
+        """A provider declaring a folder and a file in it gets that file archived twice by a real
+        backup. On a new machine it is one left-out file, so the import closes with the plain re-run
+        line (no other failure invented) and the second run restores it."""
+        src_home, dst_home = tmp_path / "src", tmp_path / "dst"
+        src_hermes, dst_hermes = src_home / ".hermes", dst_home / ".hermes"
+        self._make_min_tree(src_hermes)
+        (src_hermes / "config.yaml").write_text("memory:\n  provider: declaring\n")
+        (src_home / ".memstore").mkdir()
+        (src_home / ".memstore" / "peer.json").write_text('{"peer":"bob"}')
+        monkeypatch.setattr(Path, "home", lambda: src_home)
+        install_memory_provider(src_hermes, ".memstore", ".memstore/peer.json")
+        monkeypatch.setenv("HERMES_HOME", str(src_hermes))
+        zip_path = tmp_path / "backup.zip"
+
+        import hermes_cli.backup as backup_mod
+        backup_mod.run_backup(Namespace(output=str(zip_path)))
+        dst_hermes.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+        monkeypatch.setenv("HERMES_HOME", str(dst_hermes))
+        monkeypatch.setattr(backup_mod, "_revive_gateway_after_import", lambda _home: None)
+        capsys.readouterr()
+
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+        out = capsys.readouterr().out
+        assert "Import incomplete: 1 file(s) were not restored" in out
+        assert out.splitlines()[-1] == "Run the same import again; it may restore them."
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
+        assert (dst_home / ".memstore" / "peer.json").read_text() == '{"peer":"bob"}'
+
     def test_a_skipped_file_names_the_memory_provider_plugins_this_import_installed(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
         """Files no provider installed at the start declares name the memory provider plugin folders

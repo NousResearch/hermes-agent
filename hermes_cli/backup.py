@@ -707,7 +707,9 @@ def run_import(args) -> Optional[int]:
                 return
 
         external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
-        listed, members = members, external.restorable(members)  # judged before any member lands; the writer reports the rest
+        # A name archived twice (a provider declaring a folder and a file in it) restores once, from its last copy.
+        listed = list(dict.fromkeys(reversed(members)))[::-1]
+        members = external.restorable(listed)  # judged before any member lands; the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)

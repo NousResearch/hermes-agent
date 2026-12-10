@@ -214,3 +214,21 @@ def test_unsupported_levels_list_is_not_read_as_accepted():
     from agent.reasoning_effort import rejection_listed_efforts
     assert rejection_listed_efforts("reasoning_effort 'high' rejected, unsupported levels: medium, low") == ()
     assert rejection_listed_efforts("unsupported levels: medium; supported levels: low, high") == ("low", "high")
+
+
+# #165192: vLLM names the accepted levels in a structured ``supported`` list instead of prose.
+_VLLM_TEMPLATE_400 = (
+    "Error code: 400 - {'error': {'message': \"reasoning_effort: 'max' is not a level this model's chat "
+    "template takes. It takes 'low', 'high' and 'xhigh'; 'none' and 'minimal' turn thinking off\", "
+    "'type': 'invalid_request_error', 'param': 'reasoning_effort', 'code': 'unsupported_value', "
+    "'supported': ['none', 'minimal', 'low', 'high', 'xhigh']}}"
+)
+
+
+def test_structured_supported_list_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that 400ed
+    _recover(agent, _VLLM_TEMPLATE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
+    agent.reasoning_config = {"enabled": True, "effort": "medium"}  # a later pick the server lacks
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}

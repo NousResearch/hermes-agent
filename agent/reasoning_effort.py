@@ -376,11 +376,14 @@ def route_effort(
 # not supported by the chat template, supported levels: low, high, xhigh', #164122): the levels the
 # template renders distinctly. Closed-set enum wordings ("must be one of") keep the route default.
 _REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,]+)")  # never "unsupported levels:"
+# vLLM's structured form: the error body carries ``"supported": ["none", "low", ...]`` (#165192).
+_REJECTION_SUPPORTED_FIELD_RE = re.compile(r"\bsupported\W{0,3}:\s*\[([^\]]*)\]")
 
 
 def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
     """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
-    match = _REJECTION_LEVEL_LIST_RE.search((error_msg or "").lower())
+    text = (error_msg or "").lower()
+    match = _REJECTION_LEVEL_LIST_RE.search(text) or _REJECTION_SUPPORTED_FIELD_RE.search(text)
     words = re.findall(r"[a-z]+", match.group(1)) if match else ()
     return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
 

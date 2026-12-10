@@ -341,6 +341,16 @@ def _default_reregister_service(profile: str, *, system: bool, hermes_home: Path
         return False
 
 
+def _service_still_present_after_failed_remove(svc: SourceServiceRef, platform: str) -> bool:
+    """True when a failed removal confirmed the original service definition is still intact."""
+    if svc.kind == "windows_task" and platform == "win32":
+        return _windows_task_exists(svc.identifier) is True
+    if svc.path:
+        p = Path(svc.path)
+        return p.exists() or p.is_symlink()
+    return False
+
+
 def _remove_source_services(
     services: tuple[SourceServiceRef, ...],
     *,
@@ -361,11 +371,26 @@ def _remove_source_services(
             continue
         is_gateway = svc.kind in GATEWAY_SERVICE_KINDS
         entry = (svc.profile, svc.kind == "systemd_system")
+        if (
+            remove_service_fn is None
+            and svc.kind == "windows_task"
+            and platform == "win32"
+            and svc.hermes_home
+        ):
+            conflict = check_windows_task_ownership(svc.identifier, Path(svc.hermes_home))
+            if conflict is not None:
+                _, foreign_home = conflict
+                warnings.append(
+                    f"Refusing to remove Scheduled Task {svc.identifier}: live task belongs to another "
+                    f"Hermes home ({foreign_home})."
+                )
+                continue
+        already_present = False
         if is_gateway and re_register_service:
             # Write-ahead: persist re-registration obligation BEFORE deleting the old unit so a mid-run
             # timeout, crash, or partial removal (e.g. task deleted but launcher unlink failed) never
             # loses the obligation needed on retry.
-            persisted, _ = record_pending_reregister_service(home, entry)
+            persisted, already_present = record_pending_reregister_service(home, entry)
             if not persisted:
                 warnings.append(
                     f"Could not persist pending gateway re-registration for profile '{svc.profile}'; "
@@ -378,6 +403,17 @@ def _remove_source_services(
             else _stop_and_remove_service(svc, platform=platform, warnings=warnings)
         )
         if not removed_ok:
+            if (
+                is_gateway
+                and re_register_service
+                and not already_present
+                and _service_still_present_after_failed_remove(svc, platform)
+            ):
+                if not clear_pending_reregister_service(home, entry):
+                    warnings.append(
+                        f"Could not roll back pending gateway marker for profile '{svc.profile}' "
+                        f"after failed removal of {svc.identifier}."
+                    )
             continue
         removed_services.append(f"{svc.kind}:{svc.identifier}")
         if is_gateway and entry not in services_to_reregister:

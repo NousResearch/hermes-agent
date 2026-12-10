@@ -8,6 +8,7 @@ OpenRouter/bare-custom, Bedrock and external-process builders in
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import logging
 import re
@@ -35,7 +36,7 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 from providers import list_providers
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
 from hermes_cli.route_identity import provider_owns_route
@@ -450,14 +451,19 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
     return host in hosts or provider_owns_route(provider, base_url, {}) is False
 
 
+@functools.lru_cache(maxsize=64)
+def _warn_ignored_codex_base_url(hermes_home: str, host: str) -> None:
+    """Once per profile and host: the leftover URL is re-read on every credential resolution."""
+    logger.warning("Ignoring model.base_url on %s for provider 'openai-codex': it is another provider's endpoint "
+                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", host)
+
+
 def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
     """``model.base_url`` as the openai-codex proxy override, or "" when it names another provider's
     inference host: the Codex OAuth bearer then stays on its own endpoint instead of that vendor."""
     cfg_url = _config_base_url_for_provider(model_cfg, "openai-codex")
     if cfg_url and _is_other_provider_inference_host("openai-codex", cfg_url):
-        logger.warning("Ignoring model.base_url=%s for provider 'openai-codex': it is another provider's endpoint "
-                       "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.",
-                       cfg_url)
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(cfg_url) or "").lower())
         return ""
     return cfg_url
 

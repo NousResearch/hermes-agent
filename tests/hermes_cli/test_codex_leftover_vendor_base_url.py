@@ -113,3 +113,10 @@ def test_resumed_codex_session_drops_another_providers_saved_endpoint(monkeypatc
 def test_resumed_codex_session_keeps_its_saved_proxy(monkeypatch, proxy):
     assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
 
+
+def test_ignored_leftover_url_is_logged_by_host_once(monkeypatch, caplog):
+    with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
+        _routes(monkeypatch, "https://openrouter.ai/api/v1?k=sentinel-query")
+        _routes(monkeypatch, "https://openrouter.ai/api/v1?k=sentinel-query")
+    warnings = [r.getMessage() for r in caplog.records if "Ignoring model.base_url" in r.getMessage()]
+    assert len(warnings) == 1 and "openrouter.ai" in warnings[0] and "sentinel-query" not in warnings[0]

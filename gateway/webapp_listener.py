@@ -34,7 +34,6 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9120
-LISTEN_ENV_VAR = "HERMES_GATEWAY_LISTEN"
 TOKEN_PATH = Path("webapp") / "session-token"
 # secrets.token_urlsafe(32); the launch page refuses any other shape.
 _TOKEN_FORMAT = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -44,7 +43,7 @@ _LISTEN_OVERRIDE: ContextVar[tuple[str, int] | None] = ContextVar("_listen_overr
 
 
 class ListenAddressError(ValueError):
-    """``--listen`` / ``HERMES_GATEWAY_LISTEN`` is malformed or uses an unsupported host or port."""
+    """``--listen`` is malformed or uses an unsupported host or port."""
 
 
 @dataclass(frozen=True)
@@ -287,13 +286,10 @@ def parse_listen_address(raw: str) -> tuple[str, int]:
 
 
 def resolve_listen_override(listen: str | None = None) -> tuple[str, int] | None:
-    """Resolve runtime ``--listen`` / ``HERMES_GATEWAY_LISTEN`` override, or None when unset."""
+    """Resolve runtime ``--listen`` override, or None when unset."""
     if listen is not None:
         return parse_listen_address(listen)
-    if (scoped := _LISTEN_OVERRIDE.get()) is not None:
-        return scoped
-    env_raw = os.environ.get(LISTEN_ENV_VAR, "").strip()  # health: allow HX002 -- runtime listener bind override parallel to --listen for containers/supervisors without mutating config.yaml
-    return parse_listen_address(env_raw) if env_raw else None
+    return _LISTEN_OVERRIDE.get()
 
 
 @contextlib.contextmanager

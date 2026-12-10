@@ -1,5 +1,5 @@
-"""Runtime listener override (``--listen`` / ``HERMES_GATEWAY_LISTEN``), ``dashboard.public_url``
-fallback, and loopback ``HERMES_DASHBOARD_SESSION_TOKEN`` parity on the gateway's HTTP/WS listener.
+"""Runtime listener override (``--listen``), ``dashboard.public_url`` fallback, and loopback
+``HERMES_DASHBOARD_SESSION_TOKEN`` parity on the gateway's HTTP/WS listener.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
-from gateway import run_api, run_runtime_listener, webapp_listener as webapp
+from gateway import run_api, webapp_listener as webapp
 
 
 def _home(tmp_path: Path, config: str | None = None) -> Path:
@@ -70,17 +70,17 @@ def test_parse_listen_address_rejects_malformed_or_disallowed_values(bad):
         webapp.parse_listen_address(bad)
 
 
-def test_env_and_cli_listen_override_precedence_without_mutating_config(tmp_path, monkeypatch):
+def test_cli_listen_override_without_mutating_config_and_ignores_env(tmp_path, monkeypatch):
     cfg_text = "webapp:\n  enabled: false\n  host: 127.0.0.1\n  port: 9120\n"
     home = _home(tmp_path, cfg_text)
     monkeypatch.setenv("HERMES_HOME", str(home))
+    # HERMES_GATEWAY_LISTEN is not supported; config.yaml / --listen govern instead.
     monkeypatch.setenv("HERMES_GATEWAY_LISTEN", "127.0.0.1:9119")
 
-    host, port, mount, reason = webapp.listener_plan(home)
-    assert (host, port, reason) == ("127.0.0.1", 9119, None)
-    assert mount is not None and mount.public_url is None
+    host0, port0, mount0, reason0 = webapp.listener_plan(home)
+    assert (host0, port0, mount0, reason0) == ("127.0.0.1", 0, None, None)
 
-    # CLI --listen (or scoped_listen_override) wins over HERMES_GATEWAY_LISTEN and config.yaml.
+    # CLI --listen (via scoped_listen_override) overrides config.yaml without mutating it.
     with webapp.scoped_listen_override("[::1]:9222"):
         host2, port2, mount2, reason2 = webapp.listener_plan(home)
     assert (host2, port2, reason2) == ("::1", 9222, None)
@@ -129,17 +129,6 @@ def test_cli_gateway_run_parses_listen_and_rejects_malformed_value(monkeypatch, 
         gw._cmd_run(bad_args)
     assert exc_info.value.code == 2
     assert "port" in capsys.readouterr().err.lower()
-
-
-def test_invalid_env_listen_exits_fatal_config(monkeypatch, tmp_path):
-    from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
-
-    home = _home(tmp_path, "")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("HERMES_GATEWAY_LISTEN", "not-a-valid-listen")
-    with pytest.raises(SystemExit) as exc_info:
-        run_runtime_listener.exit_on_invalid_api_port()
-    assert exc_info.value.code == GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 
 @pytest.mark.parametrize("token_form", ["literal", "file"])
@@ -233,7 +222,7 @@ def test_loopback_listen_accepts_provisioned_session_token_and_blocks_unauthenti
 
 
 def test_live_listen_override_falls_back_to_dashboard_public_url(tmp_path, monkeypatch):
-    """When ``--listen`` / ``HERMES_GATEWAY_LISTEN`` is used with ``webapp.public_url`` unset,
+    """When ``--listen`` is used with ``webapp.public_url`` unset,
     ``dashboard.public_url`` engages the sign-in gate and is trusted as the public Host."""
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority

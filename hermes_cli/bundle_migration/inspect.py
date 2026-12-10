@@ -17,9 +17,10 @@ from hermes_cli.bundle_migration.launchers import (
     find_source_cli_shims,
     find_source_gui_leftovers,
     find_stale_install_keys,
+    find_surviving_dangling_gateway_pids,
     is_valid_source_checkout,
 )
-from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection
+from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
 from hermes_cli.bundle_migration.services import (
     discover_dangling_source_services,
     discover_source_services_with_foreign,
@@ -110,6 +111,7 @@ def inspect_source_install(
     )
 
     if source_root is None:
+        raw_dangling: list[SourceServiceRef] = []
         if explicit_source_root is None:
             raw_dangling = discover_dangling_source_services(home, platform=plat)
             covered_dangling = {
@@ -127,6 +129,13 @@ def inspect_source_install(
             )
         else:
             dangling_services = ()
+        has_dangling_gateway = any(s.kind in GATEWAY_SERVICE_KINDS for s in raw_dangling)
+        dangling_pids = (
+            tuple(find_surviving_dangling_gateway_pids(home, running_bundle_root=bundle_root, platform=plat))
+            if has_dangling_gateway
+            else ()
+        )
+        dangling_live_units = tuple(collect_live_work_units(home)) if (has_dangling_gateway or dangling_pids) else ()
         risk = assess_downgrade_risk(
             None,
             home,
@@ -143,8 +152,8 @@ def inspect_source_install(
             hermes_home=str(home),
             git=None,
             downgrade_risk=risk,
-            running_gateway_pids=(),
-            live_work_units=(),
+            running_gateway_pids=dangling_pids,
+            live_work_units=dangling_live_units,
             services=dangling_services,
             cli_shims=(),
             dangling_shims=tuple(str(p) for p in dangling_shims),

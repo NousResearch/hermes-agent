@@ -379,7 +379,9 @@ def _cleanup_dangling_artifacts_only(
     *,
     home: Path,
     platform: str,
+    force_stop: bool = False,
     re_register_service: bool,
+    stop_pids_fn: Callable[[tuple[int, ...], Path, list[str]], list[int]] | None = None,
     remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
@@ -392,6 +394,16 @@ def _cleanup_dangling_artifacts_only(
             deleted_checkout=False,
             warnings=tuple(warnings),
         )
+    if inspection.live_work_units and not force_stop:
+        return MigrationResult(
+            ok=False,
+            status="live_work_blocked",
+            source_root=None,
+            deleted_checkout=False,
+            live_work_units=inspection.live_work_units,
+            error="Active gateway work is in progress; confirm force-stop before cleaning up leftover source services.",
+            warnings=tuple(warnings),
+        )
     removed_services, services_to_reregister = _remove_source_services(
         inspection.services,
         home=home,
@@ -399,6 +411,13 @@ def _cleanup_dangling_artifacts_only(
         re_register_service=re_register_service,
         remove_service_fn=remove_service_fn,
         warnings=warnings,
+    )
+    stopped_pids = (
+        stop_pids_fn(inspection.running_gateway_pids, home, warnings)
+        if stop_pids_fn is not None
+        else _stop_source_gateway_pids(
+            inspection.running_gateway_pids, home, warnings, source_root=None, platform=platform
+        )
     )
     reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
@@ -423,7 +442,7 @@ def _cleanup_dangling_artifacts_only(
     handoff_failures = _collect_handoff_failures(
         inspection=inspection,
         removed_services=removed_services,
-        stopped_pids=[],
+        stopped_pids=stopped_pids,
         services_to_reregister=services_to_reregister,
         reregistered=reregistered,
         re_register_service=re_register_service,
@@ -435,6 +454,7 @@ def _cleanup_dangling_artifacts_only(
             status="failed",
             source_root=None,
             deleted_checkout=False,
+            stopped_pids=tuple(stopped_pids),
             removed_services=tuple(removed_services),
             reregistered_services=tuple(reregistered),
             removed_shims=tuple(removed_shims),
@@ -447,6 +467,7 @@ def _cleanup_dangling_artifacts_only(
         status="cleaned_dangling_shims",
         source_root=None,
         deleted_checkout=False,
+        stopped_pids=tuple(stopped_pids),
         removed_services=tuple(removed_services),
         reregistered_services=tuple(reregistered),
         removed_shims=tuple(removed_shims),
@@ -503,7 +524,9 @@ def migrate_from_source(
             inspection,
             home=home,
             platform=plat,
+            force_stop=force_stop,
             re_register_service=re_register_service,
+            stop_pids_fn=stop_pids_fn,
             remove_service_fn=remove_service_fn,
             reregister_service_fn=reregister_service_fn,
             warnings=warnings,

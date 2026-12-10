@@ -398,3 +398,80 @@ def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_ho
     )
     assert has_foreign is True
     assert any(svc.kind == "windows_startup" and svc.identifier == "Hermes_Gateway" for svc in owned)
+
+
+def test_dangling_source_service_blocks_on_live_work_until_force_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.bundle_migration import inspect_source_install
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    missing_checkout = hermes_home / "hermes-agent"  # Deleted on disk while gateway still runs.
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    stale_unit = unit_dir / "hermes-gateway.service"
+    stale_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "hermes_cli.gateway_runtime_discovery.query_identify",
+        lambda _h, timeout=1.5: {"pid": 77123},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_argv",
+        lambda _pid, _plat: [str(missing_checkout / "venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+    )
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.inspect.collect_live_work_units",
+        lambda _h: ["telegram: active turn"],
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp.found is False
+    assert insp.running_gateway_pids == (77123,)
+    assert insp.live_work_units == ("telegram: active turn",)
+
+    removed_called = False
+
+    def _remove_unit(svc, _plat, _w) -> bool:
+        nonlocal removed_called
+        removed_called = True
+        if svc.path:
+            Path(svc.path).unlink(missing_ok=True)
+        return True
+
+    # Without force_stop, active live work MUST block before removing the leftover service.
+    blocked = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        force_stop=False,
+        platform="linux",
+        remove_service_fn=_remove_unit,
+        reregister_service_fn=lambda _p, _s, _h: True,
+    )
+    assert blocked.ok is False
+    assert blocked.status == "live_work_blocked"
+    assert blocked.live_work_units == ("telegram: active turn",)
+    assert removed_called is False
+    assert stale_unit.exists()
+
+    # With force_stop=True, leftover service is removed and surviving gateway PID is stopped.
+    stopped_seen: list[tuple[int, ...]] = []
+    forced = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        force_stop=True,
+        platform="linux",
+        stop_pids_fn=lambda pids, _h, _w: (stopped_seen.append(pids) or list(pids)),
+        remove_service_fn=_remove_unit,
+        reregister_service_fn=lambda _p, _s, _h: True,
+    )
+    assert forced.ok is True
+    assert forced.status == "cleaned_dangling_shims"
+    assert stopped_seen == [(77123,)]
+    assert forced.stopped_pids == (77123,)
+    assert not stale_unit.exists()

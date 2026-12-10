@@ -19,7 +19,7 @@ import pytest
 
 def _install(monkeypatch, bot):
     """The plugin's standalone sender over a fake bot; the opt-in rich path is not eligible; mode ``all``."""
-    import plugins.platforms.telegram.standalone as standalone
+    from plugins.platforms.telegram import standalone
     import plugins.platforms.telegram.telegram_outbound as outbound
     monkeypatch.setattr(standalone, "_telegram_bot", lambda token, extra=None: bot)
     monkeypatch.setattr(outbound, "send_rich_standalone", AsyncMock(return_value=None))
@@ -112,7 +112,7 @@ def test_edit_parse_failure_falls_back_to_plain(monkeypatch):
     (None, {}, False), (None, {"disable_link_previews": True}, True),
     (False, {}, True), (True, {"disable_link_previews": True}, False)])
 def test_per_message_preview_choice_beats_the_setting(monkeypatch, link_preview, extra, expected):
-    import plugins.platforms.telegram.standalone as standalone
+    from plugins.platforms.telegram import standalone
     seen = {}
 
     async def fake_send_telegram(*a, **kw):

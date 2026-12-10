@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import plugins.platforms.telegram.standalone as standalone
+from plugins.platforms.telegram import standalone
 import plugins.platforms.telegram.telegram_outbound as outbound
 
 

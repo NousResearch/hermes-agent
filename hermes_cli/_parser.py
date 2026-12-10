@@ -403,9 +403,9 @@ def build_top_level_parser():
     return parser, subparsers, _build_chat_parser(subparsers)
 
 
-def attach_from(module: str, builder: str, subparsers):
-    """Run ``module.builder(subparsers)``, importing *module* only when its group is built."""
-    return getattr(importlib.import_module(module), builder)(subparsers)
+def attach_from(module: str, builder: str, subparsers, **handlers):
+    """Run ``module.builder(subparsers, **handlers)``, importing *module* only when its group is built."""
+    return getattr(importlib.import_module(module), builder)(subparsers, **handlers)
 
 
 def lone_group_command(argv: list[str], lone_commands: frozenset[str]) -> str | None:

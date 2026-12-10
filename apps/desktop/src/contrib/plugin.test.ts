@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { dispatchPluginNativeNotification } from '@/store/native-notifications'
 
@@ -122,5 +122,99 @@ describe('createPluginContext.os', () => {
     } finally {
       delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     }
+  })
+})
+
+describe('createPluginContext.setInterval', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+  })
+
+  it('pauses when the window is hidden or minimized and resumes when visible again', () => {
+    vi.useFakeTimers()
+
+    let onWindowState: ((payload: { isMinimized?: boolean; isVisible?: boolean }) => void) | undefined
+    const offWindowState = vi.fn()
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+      onWindowStateChanged: (cb: (payload: { isMinimized?: boolean; isVisible?: boolean }) => void) => {
+        onWindowState = cb
+        return offWindowState
+      }
+    }
+
+    const disposers: Array<() => void> = []
+    const ctx = createPluginContext('demo', dispose => disposers.push(dispose))
+    const ticks = vi.fn()
+
+    ctx.setInterval(ticks, 1000)
+
+    vi.advanceTimersByTime(2500)
+    expect(ticks).toHaveBeenCalledTimes(2)
+
+    // Hide via Page Visibility API: ticks stop.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(5000)
+    expect(ticks).toHaveBeenCalledTimes(2)
+
+    // Visible again: ticks resume.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(2000)
+    expect(ticks).toHaveBeenCalledTimes(4)
+
+    // Minimized via Electron window state: ticks pause again.
+    onWindowState?.({ isMinimized: true, isVisible: true })
+    vi.advanceTimersByTime(4000)
+    expect(ticks).toHaveBeenCalledTimes(4)
+
+    // Restored: ticks resume.
+    onWindowState?.({ isMinimized: false, isVisible: true })
+    vi.advanceTimersByTime(1000)
+    expect(ticks).toHaveBeenCalledTimes(5)
+
+    // Plugin unload cleans up both timer and window-state subscription.
+    disposers.forEach(dispose => dispose())
+    vi.advanceTimersByTime(5000)
+    expect(ticks).toHaveBeenCalledTimes(5)
+    expect(offWindowState).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not schedule while created in an already-hidden window until shown', () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+
+    const ctx = createPluginContext('demo')
+    const ticks = vi.fn()
+    const stop = ctx.setInterval(ticks, 1000)
+
+    vi.advanceTimersByTime(4000)
+    expect(ticks).toHaveBeenCalledTimes(0)
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(2000)
+    expect(ticks).toHaveBeenCalledTimes(2)
+
+    stop()
+    vi.advanceTimersByTime(3000)
+    expect(ticks).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps firing when runInBackground is explicitly enabled', () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+
+    const ctx = createPluginContext('demo')
+    const ticks = vi.fn()
+    const stop = ctx.setInterval(ticks, 1000, { runInBackground: true })
+
+    vi.advanceTimersByTime(3000)
+    expect(ticks).toHaveBeenCalledTimes(3)
+
+    stop()
   })
 })

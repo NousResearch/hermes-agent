@@ -7,6 +7,7 @@ import { QueryClient, type QueryKey, replaceEqualDeep } from '@tanstack/react-qu
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      refetchIntervalInBackground: false,
       refetchOnWindowFocus: false,
       staleTime: 60_000
     }

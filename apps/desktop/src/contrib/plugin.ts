@@ -23,6 +23,7 @@ import {
   type PluginRunActionResult,
   runPluginAppAction
 } from '@/lib/keybinds/plugin-actions'
+import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { readKey, writeKey } from '@/lib/storage'
 import { dispatchPluginNativeNotification, type PluginNativeNotificationInput } from '@/store/native-notifications'
 import { $petActive } from '@/store/pet'
@@ -37,6 +38,13 @@ import { type PluginSettingsPage, settingsPageContribution } from './settings-pa
 
 export type { PluginFileEntry, PluginFiles, PluginFilesResult, PluginFolder } from './plugin-files'
 export type { PluginPreview } from './plugin-preview'
+
+export interface PluginIntervalOptions {
+  /** Keep firing while the Desktop window is hidden or minimized. Defaults to
+   *  `false`, pausing automatically with the renderer loop pause controller so
+   *  hidden plugin pollers do not wake the renderer or gateway. */
+  runInBackground?: boolean
+}
 import type { Contribution } from './types'
 
 export type { PluginSettingsPage, PluginSettingsSubpage } from './settings-pages'
@@ -135,10 +143,12 @@ export interface PluginContext {
   onEvent: (type: string, listener: GatewayEventListener) => () => void
   /** Scoped timers: cleared when the plugin unloads/reloads/disables, so a
    *  poller cannot outlive the plugin the way a bare `setInterval` does (the
-   *  host never sees a bare global — it is the author's leak). Each returns
-   *  a disposer that cancels early. */
+   *  host never sees a bare global — it is the author's leak). `setInterval`
+   *  also pauses while the Desktop window is hidden/minimized unless
+   *  `{ runInBackground: true }` is passed. Each returns a disposer that
+   *  cancels early. */
   setTimeout: (fn: () => void, ms: number) => () => void
-  setInterval: (fn: () => void, ms: number) => () => void
+  setInterval: (fn: () => void, ms: number, options?: PluginIntervalOptions) => () => void
   /** Scoped `addEventListener` on any target (window, document, a node):
    *  removed on unload/reload/disable. Returns a disposer. */
   addEventListener: (
@@ -343,10 +353,46 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
 
       return scoped(clear)
     },
-    setInterval: (fn: () => void, ms: number) => {
-      const id = globalThis.setInterval(fn, ms)
+    setInterval: (fn: () => void, ms: number, options?: PluginIntervalOptions) => {
+      if (options?.runInBackground === true || typeof document === 'undefined' || typeof window === 'undefined') {
+        const id = globalThis.setInterval(fn, ms)
 
-      return scoped(() => globalThis.clearInterval(id))
+        return scoped(() => globalThis.clearInterval(id))
+      }
+
+      let id: ReturnType<typeof globalThis.setInterval> | null = null
+      let disposed = false
+      let controller: ReturnType<typeof createRendererLoopPauseController> | undefined
+
+      const sync = () => {
+        if (disposed || !controller) {
+          return
+        }
+
+        if (controller.isPaused()) {
+          if (id !== null) {
+            globalThis.clearInterval(id)
+            id = null
+          }
+          return
+        }
+
+        if (id === null) {
+          id = globalThis.setInterval(fn, ms)
+        }
+      }
+
+      controller = createRendererLoopPauseController(sync)
+      sync()
+
+      return scoped(() => {
+        disposed = true
+        controller?.dispose()
+        if (id !== null) {
+          globalThis.clearInterval(id)
+          id = null
+        }
+      })
     },
     addEventListener: (
       target: EventTarget,

@@ -725,6 +725,8 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `DELETE` | `/api/sessions/{id}` | Delete a session |
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
+| `GET` | `/api/sessions/{id}/subagents` | Live `delegate_task` children this session's conversation owns, with the Desktop roster's fields (`subagent_id`, `parent_id`, `depth`, `goal`, `model`, `status`, `tool_count`, `last_tool`, `child_session_id`, …). `api_server` sessions only; requires `API_SERVER_KEY` |
+| `POST` | `/api/sessions/{id}/subagents/{subagent_id}/stop` | Ask one owned child to stop at its next safe point: `202 {"status": "stopping"}` (a repeated request is also `202` and does not interrupt it again); `409 subagent_not_active` once it has finished; `404` for an unknown child or one another session owns. The parent turn and sibling children keep running, and the child's partial result still reaches the parent as its normal completion. Requires `API_SERVER_KEY` |
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
 | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 
@@ -735,6 +737,12 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 curl -X POST http://localhost:8642/api/sessions/$ID/fork \
   -H "Authorization: Bearer $API_SERVER_KEY" \
   -d '{"title": "explore alt path"}'
+
+# list the session's running helpers, then stop one
+curl http://localhost:8642/api/sessions/$ID/subagents \
+  -H "Authorization: Bearer $API_SERVER_KEY"
+curl -X POST http://localhost:8642/api/sessions/$ID/subagents/$SUBAGENT_ID/stop \
+  -H "Authorization: Bearer $API_SERVER_KEY"
 
 # stream a turn over SSE
 curl -N -X POST http://localhost:8642/api/sessions/$ID/chat/stream \

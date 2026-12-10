@@ -253,6 +253,14 @@ export function QueuePanel({
       ? undefined
       : singleLine(entryPreview(first, c))
 
+  // One keyed list: when the edited row is retired and its editor moves to the end, React moves
+  // the same editor instead of mounting a new one (which would refocus it and reset its caret).
+  const rows = entries.map(renderRow)
+
+  if (detachedEdit && editingId !== null) {
+    rows.push(renderEditor(editingId, null))
+  }
+
   return (
     <StatusSection
       accessory={
@@ -279,8 +287,7 @@ export function QueuePanel({
       label={paused ? c.queuedPaused(entries.length) : c.queued(entries.length)}
       preview={lostEntries.length > 0 ? lostEntries.map(renderRow) : undefined}
     >
-      {entries.map(renderRow)}
-      {detachedEdit && editingId !== null && renderEditor(editingId, null)}
+      {rows}
     </StatusSection>
   )
 }

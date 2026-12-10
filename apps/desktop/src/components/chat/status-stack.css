@@ -134,6 +134,14 @@
   opacity: 1;
 }
 
+/* No hover to reveal them on a touch screen: the action groups are simply shown. */
+@media (hover: none), (pointer: coarse) {
+  .status-section-collapsed-actions,
+  [data-slot='composer-status-stack'] .queue-row-actions {
+    opacity: 1;
+  }
+}
+
 [data-slot='composer-status-stack'] .status-section-body > .queue-row:last-child,
 [data-slot='composer-status-stack'] .status-section-body > .queue-edit-card:last-child {
   margin-bottom: 0.25rem;

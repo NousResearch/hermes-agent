@@ -6,21 +6,28 @@ import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
-import { useSessionSlice } from '@/lib/use-session-slice'
+import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
   $parkedQueueSessions,
+  $queuedPromptEditHolds,
   $queuedPromptsBySession,
+  acquireQueuedPromptEditHold,
+  clearQueuedEntrySubmitting,
   clearQueuedPromptDrainFailures,
+  drainableQueueHead,
   enqueueQueuedPrompt,
   getQueuedPrompts,
   isSteerableEntry,
+  markQueuedEntrySubmitting,
   MAX_AUTO_DRAIN_ATTEMPTS,
   migrateQueuedPrompts,
   promoteQueuedPrompt,
+  queuedPromptEditHeld,
   type QueuedPromptEntry,
   queuedSubmissionId,
+  releaseQueuedPromptEditHold,
   removeQueuedPrompt,
   removeSentQueuedPrompt,
   resolveQueuedPromptTransport,
@@ -164,16 +171,62 @@ export function useComposerQueue({
   const sessionsLoading = useStore($sessionsLoading)
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
 
+  // Whether this queue's FIFO head is held for an edit, by any composer or window
+  // (store/composer-queue-edit-holds.ts). One boolean about one row, so the auto-drain wakes when
+  // that hold is released and is left alone by holds on other rows and other chats.
+  const firstLocalEntryId = queuedPrompts.find(entry => !entry.serverStatus)?.id ?? null
+
+  const headEditHeld = useStoreSelector(
+    $queuedPromptEditHolds,
+    holds => firstLocalEntryId !== null && holds[firstLocalEntryId] !== undefined
+  )
+
   const [queueEdit, setQueueEdit] = useState<QueueEditState | null>(null)
   queueEditRef.current = queueEdit
 
+  // This composer's identity as an editor, and the local row it holds for its open edit. The hold
+  // is shared: the other composers on this chat, the background drain and other windows all honor
+  // it, so none of them sends the row out from under the editor.
+  const editOwnerIdRef = useRef('')
+  editOwnerIdRef.current ||= randomUuid()
+  // The entry id it holds. The hold follows the row, so a re-key of the queue does not disturb it.
+  const editHoldRef = useRef<null | string>(null)
+
+  const releaseEditHold = useCallback(() => {
+    const held = editHoldRef.current
+
+    if (held !== null) {
+      editHoldRef.current = null
+      releaseQueuedPromptEditHold(held, editOwnerIdRef.current)
+    }
+  }, [])
+
+  // Another window took the same row in the same instant and its write landed last: the row is
+  // its to edit, and this composer's editor closes (see the cleanup effect below).
+  const editHoldLost = useStoreSelector($queuedPromptEditHolds, holds => {
+    const held = editHoldRef.current
+
+    return held !== null && holds[held] !== editOwnerIdRef.current
+  })
+
+  // Every way an edit ends (save, cancel, its row removed, the chat switched) goes through here,
+  // so the hold is released exactly when the editor closes.
   const setQueueEditSnapshot = useCallback(
     (next: QueueEditState | null) => {
+      const held = editHoldRef.current
+
+      if (held !== null && held !== next?.entryId) {
+        releaseEditHold()
+      }
+
       queueEditRef.current = next
       setQueueEdit(next)
     },
-    [queueEditRef]
+    [queueEditRef, releaseEditHold]
   )
+
+  // A composer that goes away takes its editor with it.
+  useEffect(() => releaseEditHold, [releaseEditHold])
 
   const editingQueuedPrompt = queueEdit ? (queuedPrompts.find(entry => entry.id === queueEdit.entryId) ?? null) : null
   // What the inline editor holds right now. The row's textarea owns the text and reports every
@@ -238,6 +291,23 @@ export function useComposerQueue({
     // A server row is editable only when its owner serves `replace` for it.
     if (!activeQueueSessionKey || queueEdit || (entry.serverStatus && !entry.serverControls?.includes('replace'))) {
       return
+    }
+
+    // The row may have been sent (or removed) since the panel that offered it was drawn.
+    if (!getQueuedPrompts(activeQueueSessionKey).some(queued => queued.id === entry.id)) {
+      return
+    }
+
+    // A local row is held for this edit before the editor opens, so no drain can send it in
+    // between. Another editor (a second composer, another window) already on the row keeps it,
+    // and a row a drain is sending right now is not opened: its editor would close on acceptance.
+    // A server row is not held here: its owner runs its own FIFO.
+    if (!entry.serverStatus) {
+      if (!acquireQueuedPromptEditHold(entry.id, editOwnerIdRef.current)) {
+        return
+      }
+
+      editHoldRef.current = entry.id
     }
 
     serverEditRef.current = entry.serverStatus ? entry.id : null
@@ -515,32 +585,44 @@ export function useComposerQueue({
             return false
           }
 
-          const accepted = await Promise.resolve(
-            onSubmit(resolved.transportText, {
-              attachments: entry.attachments,
-              ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
-              ...(entry.displayKind ? { displayKind: entry.displayKind } : {}),
-              fromQueue: true,
-              submission_id: queuedSubmissionId(entry),
-              ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
-            })
-          )
-
-          if (accepted !== true) {
-            return false
+          // From here until the send settles the row is being sent: no editor may open on it (it
+          // would close, and lose its text, the moment the send is accepted). A row an editor took
+          // first is not sent: that is nothing to send, not a failed send.
+          if (!markQueuedEntrySubmitting(entry.id)) {
+            return null
           }
 
-          drainFailuresRef.current.delete(entry.id)
-          // Submit now owns the blob: previews (optimistic bubble); do not revoke.
-          removeSentQueuedPrompt(drainQueueSessionKey, entry.id, { retainPreviewUrls: true })
-          resetBrowseState(drainRuntimeSessionId)
-          // A successful drain means the queue is flowing again — lift any park
-          // so the remaining entries follow. Manual drains (Enter on an empty
-          // composer, the per-row send arrow) are exactly the resume gestures a
-          // parked queue waits for; the auto path only reaches here unparked.
-          unparkQueuedPrompts(drainQueueSessionKey)
+          try {
+            const accepted = await Promise.resolve(
+              onSubmit(resolved.transportText, {
+                attachments: entry.attachments,
+                ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
+                ...(entry.displayKind ? { displayKind: entry.displayKind } : {}),
+                fromQueue: true,
+                submission_id: queuedSubmissionId(entry),
+                ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
+              })
+            )
 
-          return true
+            if (accepted !== true) {
+              return false
+            }
+
+            drainFailuresRef.current.delete(entry.id)
+            // Submit now owns the blob: previews (optimistic bubble); do not revoke.
+            removeSentQueuedPrompt(drainQueueSessionKey, entry.id, { retainPreviewUrls: true })
+            resetBrowseState(drainRuntimeSessionId)
+            // A successful drain means the queue is flowing again — lift any park
+            // so the remaining entries follow. Manual drains (Enter on an empty
+            // composer, the per-row send arrow) are exactly the resume gestures a
+            // parked queue waits for; the auto path only reaches here unparked.
+            unparkQueuedPrompts(drainQueueSessionKey)
+
+            return true
+          } finally {
+            // After an accepted entry has left the queue, so there is no gap to open an editor in.
+            clearQueuedEntrySubmitting(entry.id)
+          }
         })
       } finally {
         drainingQueueRef.current = false
@@ -552,12 +634,20 @@ export function useComposerQueue({
   const pickDrainHead = useCallback(
     (entries: QueuedPromptEntry[]) => {
       // FIFO order is the contract: a head open for inline editing holds the whole queue. It is
-      // never sent half-typed, and nothing behind it is sent ahead of it.
-      const head = entries.find(e => !e.serverStatus)
+      // never sent half-typed, and nothing behind it is sent ahead of it. The editor may be this
+      // composer's, a second composer's on the same chat, or another window's: the shared hold is
+      // read fresh here, inside the drain claim.
+      const head = drainableQueueHead(entries)
 
       return head && head.id !== queueEditRef.current?.entryId ? head : undefined
     },
     [queueEditRef] // reads the edit id off a ref so the lock-holder always sees the latest
+  )
+
+  // A row open in someone's editor (this composer's or any other) is not sent or steered by hand.
+  const heldForEdit = useCallback(
+    (id: string) => id === queueEditRef.current?.entryId || queuedPromptEditHeld(id),
+    [queueEditRef]
   )
 
   // A message held for a paused reply's continuation goes once that has completed (the auto-drain below),
@@ -570,7 +660,7 @@ export function useComposerQueue({
   const sendQueuedNow = useCallback(
     (id: string) => {
       // Held like the rest of the queue while the profile's backend is in a planned transition (runDrain).
-      if (backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
+      if (backendSwitching || !activeQueueSessionKey || heldForEdit(id)) {
         return false
       }
 
@@ -595,9 +685,9 @@ export function useComposerQueue({
       // entry (#98015) — a user gesture is fresh intent, not a replay.
       clearQueuedPromptDrainFailures(activeQueueSessionKey, id)
 
-      return runDrain(entries => entries.find(e => e.id === id))
+      return runDrain(entries => entries.find(e => e.id === id && !heldForEdit(e.id)))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain]
+    [activeQueueSessionKey, backendSwitching, busy, heldForEdit, onCancel, runDrain]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
@@ -609,7 +699,7 @@ export function useComposerQueue({
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
-      if (backendSwitching || !onSteer || !busy || !activeQueueSessionKey || id === queueEditRef.current?.entryId) {
+      if (backendSwitching || !onSteer || !busy || !activeQueueSessionKey || heldForEdit(id)) {
         return false
       }
 
@@ -631,26 +721,34 @@ export function useComposerQueue({
         return false
       }
 
-      triggerHaptic('submit')
-
-      const accepted = await Promise.resolve(onSteer(resolved.transportText))
-
-      // Rejected (turn already settling, gateway said no): leave the entry
-      // queued exactly where it was — the settle drain picks it up, so the
-      // words are never lost. Only a delivered redirect consumes the entry.
-      if (!accepted) {
+      if (!markQueuedEntrySubmitting(entry.id)) {
         return false
       }
 
-      drainFailuresRef.current.delete(id)
-      removeQueuedPrompt(activeQueueSessionKey, id)
-      // A steer is the same "keep it moving" intent as a manual send — a park
-      // from an earlier Stop must not hold back what's left of the queue.
-      unparkQueuedPrompts(activeQueueSessionKey)
+      try {
+        triggerHaptic('submit')
 
-      return true
+        const accepted = await Promise.resolve(onSteer(resolved.transportText))
+
+        // Rejected (turn already settling, gateway said no): leave the entry
+        // queued exactly where it was — the settle drain picks it up, so the
+        // words are never lost. Only a delivered redirect consumes the entry.
+        if (!accepted) {
+          return false
+        }
+
+        drainFailuresRef.current.delete(id)
+        removeQueuedPrompt(activeQueueSessionKey, id)
+        // A steer is the same "keep it moving" intent as a manual send — a park
+        // from an earlier Stop must not hold back what's left of the queue.
+        unparkQueuedPrompts(activeQueueSessionKey)
+
+        return true
+      } finally {
+        clearQueuedEntrySubmitting(entry.id)
+      }
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, heldForEdit, onSteer, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -785,8 +883,23 @@ export function useComposerQueue({
       return
     }
 
+    // An editor open on a row of this queue moves with it. It is the same conversation under a new
+    // runtime id, not a chat switch: the editor stays open (its hold is on the row, so it never
+    // lapsed) and saves under the new key.
+    const edit = queueEditRef.current
+
+    if (edit?.sessionKey === prev) {
+      const moved = { ...edit, sessionKey: activeQueueSessionKey }
+
+      if (serverSaveRef.current?.edit === edit) {
+        serverSaveRef.current.edit = moved
+      }
+
+      setQueueEditSnapshot(moved)
+    }
+
     migrateQueuedPrompts(prev, activeQueueSessionKey)
-  }, [activeQueueSessionKey, runtimeKeyed])
+  }, [activeQueueSessionKey, queueEditRef, runtimeKeyed, setQueueEditSnapshot])
 
   // Queued turns flow whenever the session is idle — on the busy→false settle
   // edge, on mount/reconnect, and after a re-key — so a swallowed edge can't
@@ -804,28 +917,37 @@ export function useComposerQueue({
     if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, queueLength: queuedPrompts.length })) {
       return autoDrainNext()
     }
-    // `queueEdit?.entryId`: closing an edit that held the head resumes the FIFO at once.
-  }, [autoDrainNext, busy, drainRetryTick, queueEdit?.entryId, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
+    // `headEditHeld`: closing an edit that held this queue's head (here, in a sibling composer,
+    // or in another window) resumes the FIFO at once. Only this queue's head: opening or closing
+    // an edit on row #2 or another chat must not re-run this effect, whose cleanup cancels the
+    // retry of a send still in flight.
+  }, [autoDrainNext, busy, drainRetryTick, headEditHeld, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
 
   // Queue-edit cleanup: the edited row left the queue, or the chat changed. The composer draft is
   // left alone, except to receive a server row's edit that can no longer be saved.
   useEffect(() => {
-    if (!queueEdit) {
+    // Read live, not from this render: the re-key effect above may have just moved both the edit
+    // and its row to the new key, and this render's values still describe the old one.
+    const edit = queueEditRef.current
+
+    if (!edit) {
       return
     }
 
-    if (queueEdit.sessionKey === activeQueueSessionKey) {
+    if (edit.sessionKey === activeQueueSessionKey && !editHoldLost) {
+      const row = getQueuedPrompts(edit.sessionKey).find(entry => entry.id === edit.entryId)
+
       // A server row the owner started (or retired) is no longer editable.
-      if (editingQueuedPrompt && (!editingQueuedPrompt.serverStatus || editingQueuedPrompt.serverStatus === 'queued')) {
+      if (row && (!row.serverStatus || row.serverStatus === 'queued')) {
         return
       }
 
       // Our own replacement may have retired it: the owner's answer (or a retried save) settles it.
-      if (serverSaveRef.current?.edit === queueEdit || unconfirmedRef.current?.admissionId === queueEdit.entryId) {
+      if (serverSaveRef.current?.edit === edit || unconfirmedRef.current?.admissionId === edit.entryId) {
         return
       }
 
-      if (serverEditRef.current === queueEdit.entryId) {
+      if (serverEditRef.current === edit.entryId) {
         keepServerEditAsDraft(queueEditTextRef.current)
 
         return
@@ -833,7 +955,7 @@ export function useComposerQueue({
     }
 
     closeQueueEdit()
-  }, [activeQueueSessionKey, editingQueuedPrompt, queueEdit, setQueueEditSnapshot]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeQueueSessionKey, editHoldLost, editingQueuedPrompt, queueEdit, setQueueEditSnapshot]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The run finished while the FIFO head is open for editing: the queue waits on that edit, and
   // saving it sends it. Not while something else already holds the queue (a park, a paused reply,

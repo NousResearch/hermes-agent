@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -449,5 +452,88 @@ describe('QueuePanel inline edit', () => {
     const { view } = renderWith({ editingId: 'gone', entries: [], getEditText: () => 'new words' })
 
     expect(inputOf(view.container).value).toBe('new words')
+  })
+})
+
+// HADESK-651 review: an unconfirmed save can outlive its server row. The editor then moves below
+// the remaining rows, and that move must not remount it: a remount re-runs its focus-on-open and
+// pulls focus (and the caret) back from wherever the user has gone since.
+describe('QueuePanel detached editor', () => {
+  it('keeps the same textarea mounted and leaves focus alone when its server row is retired', async () => {
+    const server: QueuedPromptEntry = { ...entry('adm', 'old words'), serverControls: ['replace'], serverStatus: 'queued' }
+    const { props, view } = renderWith({ editingId: 'adm', entries: [server, entry('b', 'second')], getEditText: () => 'new words' })
+    await header()
+
+    const input = inputOf(view.container)
+    fireEvent.change(input, { target: { value: 'new words, still typing' } })
+    input.setSelectionRange(4, 4)
+
+    // The user has moved on to another control (the main composer, say).
+    const elsewhere = input.ownerDocument.createElement('input')
+    input.ownerDocument.body.append(elsewhere)
+    elsewhere.focus()
+    expect(input.ownerDocument.activeElement).toBe(elsewhere)
+
+    try {
+      // The owner's snapshot retires the row; the edit stays open for its retry.
+      view.rerender(
+        <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+          <div data-slot="composer-status-stack">
+            <QueuePanel {...props} entries={[entry('b', 'second')]} />
+          </div>
+        </I18nProvider>
+      )
+
+      expect(inputOf(view.container)).toBe(input)
+      expect(input.value).toBe('new words, still typing')
+      expect(input.selectionStart).toBe(4)
+      expect(input.ownerDocument.activeElement).toBe(elsewhere)
+      // It now sits below the remaining row, with no FIFO numeral of its own.
+      expect(rowsOf(view.container)).toHaveLength(1)
+      expect(editorOf(view.container)?.querySelector('[data-slot="queue-row-index"]')?.textContent).toBe('')
+    } finally {
+      elsewhere.remove()
+    }
+  })
+})
+
+// HADESK-651 review: Remove moved into the hover-revealed group, so on a touch screen (no hover)
+// the group must simply be visible, or a queued turn could not be acted on at all.
+describe('queue actions on touch devices', () => {
+  const css = readFileSync(resolve(process.cwd(), 'src/components/chat/status-stack.css'), 'utf8')
+
+  /** The bodies of every `@media` block with this exact query. */
+  const mediaBlocks = (query: string) => {
+    const blocks: string[] = []
+    const opener = `@media ${query} {`
+
+    for (let at = css.indexOf(opener); at !== -1; at = css.indexOf(opener, at + 1)) {
+      let depth = 1
+      let end = at + opener.length
+
+      while (depth > 0 && end < css.length) {
+        depth += css[end] === '{' ? 1 : css[end] === '}' ? -1 : 0
+        end += 1
+      }
+
+      blocks.push(css.slice(at + opener.length, end - 1))
+    }
+
+    return blocks
+  }
+
+  it('shows the collapsed-header and row action groups without hover', () => {
+    const touch = mediaBlocks('(hover: none), (pointer: coarse)').join('\n')
+    const rule = /([^{}]+)\{([^{}]*)\}/g
+    const visible = [...touch.matchAll(rule)].filter(([, , body]) => /opacity:\s*1\s*;/.test(body)).map(([, selector]) => selector)
+    const selectors = visible.join(',')
+
+    expect(selectors).toContain('.status-section-collapsed-actions')
+    expect(selectors).toContain(".queue-row-actions")
+    // Same specificity as the resting `opacity: 0` rule it overrides, and declared after it.
+    expect(selectors).toContain("[data-slot='composer-status-stack'] .queue-row-actions")
+    expect(css.indexOf('@media (hover: none), (pointer: coarse)')).toBeGreaterThan(
+      css.indexOf("[data-slot='composer-status-stack'] .queue-row-actions {")
+    )
   })
 })

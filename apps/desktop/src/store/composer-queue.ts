@@ -182,6 +182,23 @@ export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 
   return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
 }
 
+// Edit holds on local rows live beside the queue every drainer shares (see the module).
+export {
+  $queuedPromptEditHolds,
+  acquireQueuedPromptEditHold,
+  clearQueuedEntrySubmitting,
+  drainableQueueHead,
+  isQueuedEntrySubmitting,
+  markQueuedEntrySubmitting,
+  QUEUE_EDIT_HOLD_HEARTBEAT_MS,
+  QUEUE_EDIT_HOLD_KEY_PREFIX,
+  QUEUE_EDIT_HOLD_TTL_MS,
+  queuedPromptEditHeld,
+  queuedPromptEditHoldStorageKey,
+  releaseQueuedPromptEditHold,
+  resetQueuedPromptEditHoldsForTests
+} from './composer-queue-edit-holds'
+
 type QueueState = Record<string, QueuedPromptEntry[]>
 
 const STORAGE_KEY = 'hermes.desktop.composerQueue.v1'

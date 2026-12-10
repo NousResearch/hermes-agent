@@ -37,6 +37,13 @@ def _marker_file(directory):
     marker = directory / MARKER
     if not (directory / 'SKILL.md').is_file():
         return None
+    # A skill root is a folder with a SKILL.md that is neither the skills root nor inside another skill: a
+    # folder holding a SKILL.md below a skill (a plugin tree with its own root SKILL.md kept under
+    # ``templates/``, a managed skill copied in) is that skill's content, never a claim on it.
+    root = get_hermes_home() / 'skills'
+    if directory == root or any((parent / 'SKILL.md').is_file() for parent in directory.parents
+                                if parent != root and parent.is_relative_to(root)):
+        return None
     return marker if marker.is_file() or marker.is_symlink() else None
 
 

@@ -260,3 +260,67 @@ def test_v4a_header_without_space_after_stars_still_asks(tmp_path):
         body = f"*** Update File: {ok}\n@@\n-a\n+b\n***Add File: {target}\n+x\n"
         proposal = build_edit_proposal("patch", {"mode": "patch", "patch": body})
         assert not should_auto_approve_edit(proposal, policy, str(tmp_path)), (target, policy)
+
+
+class TestProposalFollowsTheCallsBackend:
+    """The approval is still asked for a non-local edit, but its diff carries no host file content."""
+
+    @pytest.fixture
+    def host_file(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        target = tmp_path / "notes.txt"
+        target.write_text("host copy\n", encoding="utf-8")
+        return target
+
+    def _asked(self, tool, args):
+        proposals = []
+        set_edit_approval_requester(lambda proposal: proposals.append(proposal) or False)
+        result = json.loads(handle_function_call(tool, args, task_id="edit-task"))
+        assert "Edit approval denied" in result["error"]
+        assert len(proposals) == 1
+        return proposals[0]
+
+    def test_non_local_write_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+        assert proposal.new_text == "new\n"
+        assert host_file.read_text(encoding="utf-8") == "host copy\n"
+
+    def test_non_local_replace_shows_only_the_requested_strings(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+
+        proposal = self._asked("patch", {"mode": "replace", "path": str(host_file),
+                                         "old_string": "remote old", "new_string": "remote new"})
+
+        assert (proposal.old_text, proposal.new_text) == ("remote old", "remote new")
+
+    def test_the_calls_own_task_backend_decides_not_the_process_default(self, host_file, monkeypatch):
+        from tools.terminal_tool import register_task_env_overrides
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("edit-task", {"env_type": "docker"})
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text is None
+
+    def test_edit_routed_to_the_users_device_omits_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = build_edit_proposal("write_file", {"path": str(host_file), "content": "x", "device": "user"})
+
+        assert proposal is not None and proposal.old_text is None
+
+    def test_local_write_still_shows_the_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+
+        proposal = self._asked("write_file", {"path": str(host_file), "content": "new\n"})
+
+        assert proposal.old_text == "host copy\n"

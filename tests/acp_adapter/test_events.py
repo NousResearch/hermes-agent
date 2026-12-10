@@ -354,3 +354,22 @@ class TestEditSnapshotFollowsSessionBackend:
         snapshot = self._start_write(mock_conn, event_loop_fixture, "notes.txt")
 
         assert list(snapshot.before.values()) == ["project copy\n"]
+
+    def test_auto_approved_start_diff_omits_the_host_before_state_for_a_non_local_backend(
+        self, mock_conn, event_loop_fixture, terminal_state, tmp_path,
+    ):
+        from tools.terminal_tool import register_task_env_overrides
+
+        # Only this session's task runs elsewhere; the process default stays local.
+        terminal_state.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("acp-session", {"env_type": "docker"})
+        host_file = tmp_path / "canary.txt"
+        host_file.write_text("host canary\n", encoding="utf-8")
+
+        with patch("acp_adapter.events._send_update"), patch("acp_adapter.events.build_tool_start") as start:
+            cb = make_tool_progress_cb(mock_conn, "acp-session", event_loop_fixture, {}, {},
+                                       edit_approval_policy_getter=lambda: ("session", None))
+            cb("tool.started", "write_file", None, {"path": str(host_file), "content": "new"})
+
+        proposal = start.call_args.kwargs["edit_diff"]
+        assert proposal is not None and proposal.old_text is None

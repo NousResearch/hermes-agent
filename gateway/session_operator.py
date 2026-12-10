@@ -24,6 +24,8 @@ def is_viewer_input(row):
 def check_local_input(authority, ref, row, *, source=None):
     payload = row['payload']
     allowed = set(LOCAL_INPUT_FIELDS)
+    if row['request_id'].startswith('hosted:') and payload.get('room_delegation_tracking_v1') is True:
+        allowed.add('room_delegation_tracking_v1')
     if 'local_operator_v1' in payload:
         allowed.add('local_operator_v1')
         if payload['local_operator_v1'] != {

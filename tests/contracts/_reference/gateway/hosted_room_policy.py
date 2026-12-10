@@ -25,10 +25,10 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # Retry receipts (``turn.deferred``) are bounded apart from the discussion's other events.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5
+_TRANSCRIPT_SCHEMA_VERSION = 6
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
-_REOPENED_KINDS = frozenset({*_TERMINAL_KINDS, "message.member", "room.assignment", "room.routed", "room.continued"})
+_REOPENED_KINDS = frozenset({*_TERMINAL_KINDS, "message.member", "room.host_assignment", "room.assignment", "room.routed", "room.continued", "room.peer_handoff", "room.peer_seen"})
 # The room log's page limit.
 MAX_LOG_LIMIT = 500
 _MESSAGE_KINDS = frozenset({"message.user", "message.member"})
@@ -140,8 +140,24 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(tables, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
-            seen_through_seq = max(seen_through_seq, int(committed["seq"]))
+            unseen = (event_from_row(raw) for raw in room_events(tables,room_id)
+                      if seen_through_seq < raw["seq"] < committed["seq"])
+            if not any(e["payload"].get("thread_id")==thread_id and (e["kind"]=="message.user" or
+                       e["kind"]=="message.member" and e["payload"].get("member_id")!=member_id) for e in unseen):
+                seen_through_seq = max(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(tables, event=committed, thread_id=thread_id, settled_seq=seq)
+            marker = (find_event(tables,room_id,"dpeer:"+task_id.removeprefix("dtask:")) or
+                      find_event(tables,room_id,"dhost:"+task_id.removeprefix("dtask:")))
+            if marker and thread_id not in tables["hosted_room_policy_threads"].get(room_id,{}):
+                m=event_from_row(marker)
+                if (m["kind"] in ("room.peer_handoff","room.host_assignment") and committed["seq"]<m["seq"]<seq and
+                        m["payload"].get("message_event_id")==committed["event_id"] and m["payload"].get("discussion_event_id")==discussion_event_id):
+                    controls=[event_from_row(raw) for raw in room_events(tables,room_id)
+                              if raw["seq"]<seq and raw["kind"] in ("room.activity","room.continued")
+                              and event_from_row(raw)["payload"].get("discussion_event_id")==discussion_event_id]
+                    if controls and controls[-1]["seq"]<committed["seq"] and controls[-1]["payload"].get("status")=="settled":
+                        _apply_continued(tables,event,payload)
+
     else:
         _store_transcript_event(tables, event=event, thread_id=thread_id)
     if member_id and seen_through_seq > 0:
@@ -176,6 +192,11 @@ def _apply_continued(tables: HostedTables, event: Mapping[str, Any], payload: Ma
         return
     tables.rows("hosted_room_policy_threads", room_id)[thread_id] = {
         "room_id": room_id, "thread_id": thread_id, "discussion_event_id": discussion_event_id, "latest_user_seq": int(source_event["seq"]), "completed": 0}
+    closed = [event_from_row(raw) for raw in room_events(tables,room_id) if raw["seq"]<event["seq"] and raw["kind"]=="room.activity"
+              and event_from_row(raw)["payload"].get("discussion_event_id")==discussion_event_id
+              and event_from_row(raw)["payload"].get("status")=="settled"]
+    if closed:
+        _store_active_event(tables,event=closed[-1],thread_id=thread_id,discussion_event_id=discussion_event_id)
     _store_active_event(tables, event=source_event, thread_id=thread_id, discussion_event_id=discussion_event_id)
     for row in room_events(tables, room_id):
         restored = event_from_row(row)
@@ -195,7 +216,7 @@ def _apply_stop_requested(tables: HostedTables, event: Mapping[str, Any], payloa
 _APPLY_BY_KIND = {
     "message.user": _apply_user_message, "message.member": _apply_discussion_event,
     **dict.fromkeys(_TERMINAL_KINDS, _apply_discussion_event), "room.activity": _apply_room_activity,
-    "room.assignment": _apply_discussion_event,
+    "room.peer_seen": _apply_discussion_event, "room.peer_handoff": _apply_discussion_event, "room.host_assignment": _apply_discussion_event, "room.assignment": _apply_discussion_event,
     "room.routed": _apply_discussion_event, "room.continued": _apply_continued,
     "room.stop_requested": _apply_stop_requested}
 
@@ -284,7 +305,8 @@ class InMemoryHostedRoomPolicyRepository:
                 current.update(through_seq=next_cursor, updated_at=float(rows[-1].get("created_at") or 0))
             cursor = next_cursor
 
-    def snapshot(self, *, placement: HostedPlacement, room_id: str, latest_seq: int, max_active_events: int = MAX_ACTIVE_POLICY_EVENTS) -> PolicySnapshot:
+    def snapshot(self, *, placement: HostedPlacement, room_id: str, latest_seq: int, max_active_events: int = MAX_ACTIVE_POLICY_EVENTS,
+                 defer_sources: frozenset[int] = frozenset()) -> PolicySnapshot:
         capacity = self._capacity(placement, max_active_events)
         self._sync(placement, room_id, latest_seq)
         tables = read_tables(self._store, placement)
@@ -296,7 +318,7 @@ class InMemoryHostedRoomPolicyRepository:
                    if row["completed"] == 0 and row["latest_user_seq"] > stopped_through_seq]
         if not pending:
             return PolicySnapshot(through_seq=through_seq, stopped_through_seq=stopped_through_seq, events=(), watermarks={})
-        thread = min(pending, key=lambda row: (row["latest_user_seq"], row["thread_id"]))
+        thread = min(pending, key=lambda row: (row["latest_user_seq"] in defer_sources,row["latest_user_seq"], row["thread_id"]))
         thread_id = str(thread["thread_id"])
         events = _discussion_events(
             tables, room_id=room_id, thread_id=thread_id, discussion_event_id=str(thread["discussion_event_id"]),

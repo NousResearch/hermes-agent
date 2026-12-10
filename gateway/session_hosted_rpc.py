@@ -23,7 +23,8 @@ _RESULTS_BUDGET_BYTES = 384 * 1024
 
 
 class HostedRoomAuthorityRPC:
-    accepts_attachments = True  # submit resolves event-bound bytes per member
+    accepts_attachments = True
+    track_room_delegations = True  # submit resolves event-bound bytes per member
 
     def __init__(self, authority, loop, *, room_id, member_id, profile, principal,
                  authorize, hosted_guard=None, timeout=30):
@@ -151,10 +152,42 @@ class HostedRoomAuthorityRPC:
             receipt['tools'] = tools  # display-only: the room shows them under the reply, never to a model
             if omitted:
                 receipt['tools_omitted'] = omitted
+        if status == 'settled' and row['payload'].get('room_delegation_tracking_v1') is True:
+            from gateway.room_delegations import describe
+            descriptor = describe(authority_persistence(self.authority), session_id=self.ref.session_id,
+                                  admission_id=row['admission_id'])
+            if descriptor is not None:
+                receipt['room_followup'] = descriptor
         callback = self.callbacks.pop(row['admission_id'], None)
         if callback is not None and notify:
             callback(receipt)
         return receipt
+
+    async def _room_children(self, params):
+        from gateway.room_delegations import child_activity
+        generation = params.get('execution_generation')
+        if type(generation) is not int or generation < 1:
+            raise AuthorityRefusal('invalid_params')
+        from persistence.gateway.hosted_rooms import HostedTaskIdentity
+        task = HostedTaskIdentity(self.room_id, params.get('task_id'), params.get('thread_id'), params.get('turn_id'))
+        self.authority.authorize(self.principal, self.ref, 'session:read')
+        request_id = 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+        def read():
+            store = authority_persistence(self.authority)
+            row = store.admissions.find(principal_id=self.principal.subject, session_id=self.ref.session_id, request_id=request_id)
+            return None if row is None else child_activity(store, session_id=self.ref.session_id, admission_id=row.admission_id)
+        return await asyncio.to_thread(read)
+
+    async def _room_followup_status(self, params):
+        from gateway.room_delegations import describe
+        from gateway.session_hosted_delegations import origin_admission
+        store = authority_persistence(self.authority)
+        origin = origin_admission(store, self.ref.session_id, self.principal.subject, self.room_id,
+                                  params['task_id'], params['execution_generation'])
+        descriptor = describe(store, session_id=self.ref.session_id, admission_id=origin)
+        if descriptor is None or descriptor['delegation_ids'] != params['delegation_ids']:
+            raise AuthorityRefusal('permission_denied')
+        return True if descriptor['ready'] else None
 
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
@@ -168,12 +201,21 @@ class HostedRoomAuthorityRPC:
         # One lease from capture through the admission commit: documents ride in the prompt text,
         # so submit's own lease does not hold them, and an older row's release could unlink a
         # shared content-addressed capture in between.
+        from gateway.session_hosted_delegations import followup_prompt
+        reference = params.get('room_followup')
+        prompt = await asyncio.to_thread(prepare_before_submit, partial(
+            followup_prompt, authority_persistence(self.authority), self.ref.session_id, self.principal.subject,
+            task, params['prompt'], reference)) if reference is not None else params['prompt']
+        previous = next((row for row, identity, gen in rows if task == identity and gen == generation), None)
+        tracking = self.track_room_delegations
+        if previous is not None:
+            tracking = previous['payload'].get('room_delegation_tracking_v1') is True
         with capture_lease():
             payload = await asyncio.to_thread(prepare_before_submit, partial(
-                submission_payload, self, params['prompt'], params.get('attachments')))
+                submission_payload, self, prompt, params.get('attachments')))
             hosted = self.hosted_guard(task, generation) if self.hosted_guard is not None else None
             receipt = await self.authority.submit(self.principal, Submission(
-                request_id, self.ref, payload, 'queue'), hosted=hosted)
+                request_id, self.ref, payload, 'queue'), hosted=hosted, _room_delegation_tracking=tracking)
         self.callbacks[receipt.admission_id] = params['on_terminal']
         if receipt.status in {'queued', 'started'}:
             waiter = self.authority.waiters.get(receipt.admission_id)
@@ -325,13 +367,20 @@ class HostedRoomAuthorityRPC:
         return self._call('resume', profile=profile, session_id=session_id, source=source)
 
     def submit(self, *, profile, session_id, prompt, source, task, execution_generation, on_terminal,
-               member_id=None, attachments=None):
+               member_id=None, attachments=None, room_followup=None):
         # One producer per member binding: a task for another member reached the wrong producer.
         if member_id is not None and member_id != self.member_id:
             raise AuthorityRefusal('permission_denied')
         return self._call('submit', profile=profile, session_id=session_id, source=source,
                           prompt=prompt, task=task, execution_generation=execution_generation, on_terminal=on_terminal,
-                          attachments=attachments)
+                          attachments=attachments, **({'room_followup': room_followup} if room_followup is not None else {}))
+
+    def room_children(self, *, task_id, execution_generation, thread_id, turn_id):
+        return self._call('room_children', task_id=task_id, execution_generation=execution_generation, thread_id=thread_id, turn_id=turn_id)
+
+    def room_followup_status(self, *, task_id, execution_generation, delegation_ids):
+        return self._call('room_followup_status', task_id=task_id, execution_generation=execution_generation,
+                          delegation_ids=delegation_ids)
 
     def history(self, *, profile, session_id, source):
         return self._call('history', profile=profile, session_id=session_id, source=source)

@@ -55,7 +55,7 @@ _EVENT_KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _EVENT_KINDS_BY_ACTOR = {
     "user": frozenset({"message.user"}), "member": frozenset({"message.member"}),
     "gateway": frozenset({
-        "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
+        "room.host_assignment", "member.unavailable", "room.activity", "room.peer_handoff", "room.peer_seen", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
         "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({

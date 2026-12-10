@@ -24,7 +24,7 @@ from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
 _OPERATIONS = frozenset({'resolve_exact', 'create', 'resume', 'submit', 'history', 'results',
-                         'info', 'interrupt', 'discard', 'approve'})
+                         'info', 'interrupt', 'discard', 'approve', 'room_followup_status', 'room_children'})
 # One chunk per private-socket exchange. The response is a single JSON line capped at
 # gateway.control_socket._MAX_RESPONSE_BYTES (512 KiB) on both the POSIX socket and the
 # Windows pipe: 360 KiB raw -> 480 KiB base64, leaving 32 KiB for the envelope (owner
@@ -240,12 +240,15 @@ def install_hosted_transport(server, authority, loop, *, attest):
         # be added to _OPERATIONS (and therefore attested) before it can reach _call.
         rpc = HostedRoomAuthorityRPC(authority, loop, **selector, principal=principal,
                                     authorize=lambda *args: True)
-        authority_persistence(authority).hosted_rooms.bind_transport(
-            epoch=authority.epoch, session_id=rpc.ref.session_id, binding=json.dumps(binding, sort_keys=True))
+        if operation != 'room_children':
+            authority_persistence(authority).hosted_rooms.bind_transport(
+                epoch=authority.epoch, session_id=rpc.ref.session_id, binding=json.dumps(binding, sort_keys=True))
         if operation == 'submit':
             rpc.hosted_attachment_data = _attachment_data(binding, attested, params)
             # Only the source's durable, attested text may become the admitted input.
             params.pop('prompt_sha256', None)
+            rpc.track_room_delegations = attested.get('room_delegation_tracking_v1') is True
+            params['room_followup'] = attested.get('room_followup')
             params['prompt'] = attested['prompt']
             params['attachments'] = attested['attachments'] or None
             params['task'] = HostedTaskIdentity(**params['task'])
@@ -286,8 +289,12 @@ def _check_remote_hosted_admission(authority, ref, row):
         # Bytes are not re-transferred here: the durable row is compared against the
         # payload the attested prompt, manifest and source-verified digests commit to.
         from gateway.session_hosted_attachments import attested_submission_payload, verify_attested_documents
-        if row['payload'] != attested_submission_payload(
-                attested['prompt'], attested['attachments'], attested.get('attachment_digests')):
+        from gateway.session_hosted_delegations import followup_prompt, matches_hosted_payload
+        reference = attested.get('room_followup')
+        prompt = followup_prompt(authority_persistence(authority), ref.session_id, row['principal_id'],
+                                 HostedTaskIdentity(**identity), attested['prompt'], reference)
+        if not matches_hosted_payload(row['payload'],
+                attested_submission_payload(prompt, attested['attachments'], attested.get('attachment_digests'))):
             raise ValueError('input changed')
     except (ValueError, KeyError, TypeError) as exc:
         raise AuthorityRefusal('permission_denied') from exc

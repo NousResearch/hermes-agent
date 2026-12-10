@@ -201,12 +201,13 @@ def transient_log_signature(log: str, *, steps: Sequence[Mapping[str, object]] |
     raw_lines = re.split(r"\r?\n", log)
     windows = _failed_step_windows(steps)
     parsed = [_strip_line(line) for line in raw_lines]
-    if windows:
-        scoped = [
+    if windows and any(epoch is not None for epoch, _body in parsed):
+        # A failing step that logged nothing leaves no lines to judge: another step's
+        # lines are no evidence about it.
+        candidate_lines = [
             body for epoch, body in parsed
             if epoch is not None and any(start <= epoch and (end is None or epoch < end) for start, end in windows)
         ]
-        candidate_lines = scoped if scoped else [body for _, body in parsed]
     else:
         candidate_lines = [body for _, body in parsed]
     judged = _drop_passing_groups(candidate_lines)[-_JUDGED_LINES:]

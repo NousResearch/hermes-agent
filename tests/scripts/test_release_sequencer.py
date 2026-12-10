@@ -1673,6 +1673,26 @@ def test_infra_and_transient_faults_make_deterministic_jobs_retryable(capsys):
     assert "::warning::could not read log for job 79" in capsys.readouterr().err
 
 
+def test_failed_step_that_logged_nothing_gets_no_transient_evidence_from_other_steps():
+    from scripts.releases import retry_policy
+
+    js_name = "Full CI pipeline / JS & TS checks / JS & TS checks (2/2)"
+    # A 502 the setup step recovered from; the failing step (10:01-10:05) printed nothing.
+    setup_502 = "2026-10-21T10:00:03.0000000Z Warning: 502 Bad Gateway while restoring cache\n"
+    decision = retry_policy.classify_attempt(
+        [_failed_job(js_name, job_id=80), *_summary_gates_failed()], read_log=lambda _id: setup_502,
+    )
+    assert not decision.retryable
+    assert decision.non_retryable[0].kind is retry_policy.FailureKind.DETERMINISTIC
+
+    # A log without timestamps cannot be scoped to a step, so the whole of it is still judged.
+    unscoped = retry_policy.classify_attempt(
+        [_failed_job(js_name, job_id=81), *_summary_gates_failed()],
+        read_log=lambda _id: "Warning: 502 Bad Gateway while restoring cache\n",
+    )
+    assert unscoped.retryable and unscoped.failures[0].kind is retry_policy.FailureKind.TRANSIENT_LOG
+
+
 def test_mixed_flaky_and_deterministic_failures_burn_immediately_while_advisory_jobs_do_not():
     from scripts.releases import retry_policy
 

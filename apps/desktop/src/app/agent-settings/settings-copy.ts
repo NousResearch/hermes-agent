@@ -548,8 +548,7 @@ const general = {
     editKeys: 'تعديل المفاتيح',
     defaultAgent: 'الوكيل الافتراضي',
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
-    isDefaultAgentDescription:
-      'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
+    isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 

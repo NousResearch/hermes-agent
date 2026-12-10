@@ -168,7 +168,14 @@ describe('TreeGroup', () => {
 
       try {
         act(() => setTabStripDefault('auto'))
-        render(<TreeGroup leftEdge node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }} rightEdge topEdge />)
+        render(
+          <TreeGroup
+            leftEdge
+            node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }}
+            rightEdge
+            topEdge
+          />
+        )
         expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
 
         act(() => setTabStripDefault('never'))
@@ -228,7 +235,6 @@ describe('TreeGroup', () => {
       expect(body.querySelector('[data-window-drag-handle]')).toBeNull()
     })
   })
-
 
   it('hides a keep-alive pane through hide/restore while a plain pane still parks', () => {
     const disposeBrowser = registry.register({
@@ -594,7 +600,11 @@ describe('TreeGroup', () => {
     const disposers = ['tool-a', 'tool-b'].map(id =>
       registry.register({
         area: 'panes',
-        data: { placement: 'main', tabLead: () => <svg data-icon={id} />, tabMenuPrefix: () => <div role="menuitem">Pin {id}</div> },
+        data: {
+          placement: 'main',
+          tabLead: () => <svg data-icon={id} />,
+          tabMenuPrefix: () => <div role="menuitem">Pin {id}</div>
+        },
         id,
         render: () => <div>{id}</div>,
         title: id
@@ -603,7 +613,13 @@ describe('TreeGroup', () => {
 
     disposePane = () => disposers.forEach(dispose => dispose())
 
-    const node: GroupNode = { active: 'tool-b', id: 'gap-zone', panes: ['tool-a', 'tool-b'], tabStrip: 'always', type: 'group' }
+    const node: GroupNode = {
+      active: 'tool-b',
+      id: 'gap-zone',
+      panes: ['tool-a', 'tool-b'],
+      tabStrip: 'always',
+      type: 'group'
+    }
 
     $layoutTree.set(node)
     render(<TreeGroup node={node} parentAxis="column" />)
@@ -617,7 +633,9 @@ describe('TreeGroup', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
     // A tab still answers with its own menu, from its icon (an SVG) too.
-    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"] svg[data-icon="tool-b"]')!, { button: 2 })
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"] svg[data-icon="tool-b"]')!, {
+      button: 2
+    })
     expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload', 'Close', 'Close others']))
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
@@ -663,7 +681,13 @@ describe('TreeGroup', () => {
     $shellChoice.set(false)
 
     const disposers = ['chats', 'bots'].map(id =>
-      registry.register({ area: 'panes', data: { hideOnly: true, placement: 'left' }, id, render: () => <div>{id}</div>, title: id })
+      registry.register({
+        area: 'panes',
+        data: { hideOnly: true, placement: 'left' },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
     )
 
     disposePane = () => {
@@ -672,7 +696,13 @@ describe('TreeGroup', () => {
       $hiddenTreePanes.set(new Set())
     }
 
-    const node: GroupNode = { active: 'chats', id: 'side-zone', panes: ['chats', 'bots'], tabStrip: 'always', type: 'group' }
+    const node: GroupNode = {
+      active: 'chats',
+      id: 'side-zone',
+      panes: ['chats', 'bots'],
+      tabStrip: 'always',
+      type: 'group'
+    }
 
     $layoutTree.set(node)
     expect(setStripTabHidden('bots', true)).toBe(true)

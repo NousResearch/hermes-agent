@@ -137,7 +137,13 @@ import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
 
-import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
+import {
+  navigateToWorkspacePage,
+  NEW_CHAT_ROUTE,
+  routeSessionOwnerFromHash,
+  sessionRoute,
+  SETTINGS_ROUTE
+} from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
 import {
   pinStoredSessionForOwner,
@@ -155,7 +161,11 @@ import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion
 import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
-import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
+import {
+  type FreshSessionDraftOptions,
+  normalizeNewChatWorkspaceTarget,
+  revealWorkspaceOnFreshDraft
+} from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -990,7 +1000,12 @@ export function useSessionActions({
         // `last_session`, which never reports a hidden row.
         // A project's New chat still lands in that project when it opens as its own tab.
         const { params, pendingProject } = await buildNewSessionTileCreate(
-          cwd, capturedRoute, requestedProfile, options, defaultTarget, workspaceScope.workspaceMode
+          cwd,
+          capturedRoute,
+          requestedProfile,
+          options,
+          defaultTarget,
+          workspaceScope.workspaceMode
         )
 
         // Same lease chain as createBackendSessionForSend: owner socket held
@@ -1099,7 +1114,13 @@ export function useSessionActions({
 
   const closeSettings = useCallback(() => {
     void navigate(
-      closeSettingsRoute(selectedStoredSessionId, activeSessionIdRef.current, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current, rememberedOwnerForResume)
+      closeSettingsRoute(
+        selectedStoredSessionId,
+        activeSessionIdRef.current,
+        runtimeIdByStoredSessionIdRef.current,
+        sessionStateByRuntimeIdRef.current,
+        rememberedOwnerForResume
+      )
     )
   }, [activeSessionIdRef, navigate, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, sessionStateByRuntimeIdRef])
 
@@ -1123,8 +1144,12 @@ export function useSessionActions({
       const routeToken = getRouteToken()
       resumeRequestRef.current = requestId
       const resumedSameSelectedSession = isSameSelectedSession(
-        selectedStoredSessionIdRef.current, storedSessionId, activeSessionIdRef.current,
-        runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
+        selectedStoredSessionIdRef.current,
+        storedSessionId,
+        activeSessionIdRef.current,
+        runtimeIdByStoredSessionIdRef.current.get(storedSessionId),
+        sessionStateByRuntimeIdRef.current,
+        capturedOwner
       )
 
       // A route change is drift only when it leads AWAY from this session. A
@@ -1185,7 +1210,12 @@ export function useSessionActions({
       // A warm cache entry is only trustworthy when it still BELONGS to the
       // session and owner being resumed (#89696 / twin stored ids across owners).
       const takeWarmCache = () =>
-        takeWarmSessionCache(storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current, capturedOwner)
+        takeWarmSessionCache(
+          storedSessionId,
+          runtimeIdByStoredSessionIdRef.current,
+          sessionStateByRuntimeIdRef.current,
+          capturedOwner
+        )
 
       // The selection moved above, but a warm runtime is only (re)bound after
       // the awaits below. Until then the foreground may stay on a runtime only
@@ -1233,9 +1263,15 @@ export function useSessionActions({
       )
 
       const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
-      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
-        authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
-      })
+      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(
+        storedSessionId,
+        transcriptRestScope(ownerRoute, listedStored, ambientConnectionId),
+        {
+          authoritativeSnapshot: options?.authoritativeSnapshot,
+          warmAtEntry: warmAtEntry !== null,
+          watchWindow: isWatchWindow()
+        }
+      )
       if (ownerRoute || listedStored?.profile) {
         provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
       }
@@ -1911,7 +1947,10 @@ export function useSessionActions({
         // max(prefetch, resume) instead of their sum. The prefetch paints the
         // transcript as soon as it lands; the RPC binds the runtime id.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
-        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
+        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, {
+          authoritativeSnapshot: options?.authoritativeSnapshot,
+          watchWindow
+        })
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
@@ -1980,7 +2019,12 @@ export function useSessionActions({
             : viewMessagesForReconcile()
 
           // Tail page + previously backfilled prefix (same-session re-resume).
-          prefetchedPage = await graftTranscriptPage(prefetchedResult, previousMessages, storedSessionId, sessionRestScope)
+          prefetchedPage = await graftTranscriptPage(
+            prefetchedResult,
+            previousMessages,
+            storedSessionId,
+            sessionRestScope
+          )
           prefetchedTranscriptMessages = prefetchedPage.transcript
           localSnapshot = prefetchedPage.snapshot
           prefetchApplied = true
@@ -2299,10 +2343,12 @@ export function useSessionActions({
             : viewMessagesForReconcile()
 
           const fallbackRecovery = await recoverFallbackInFlightTurn(
-            storedSessionId, sessionRestScope,
+            storedSessionId,
+            sessionRestScope,
             fallback,
             reconcileAuthoritativeMessages(fallback.messages, previousMessages),
-            isCurrentResume, () => $messages.get()
+            isCurrentResume,
+            () => $messages.get()
           )
           if (!paintFallbackRecovery(isCurrentResume, fallbackRecovery, () => $messages.get(), setMessages)) {
             return
@@ -2646,7 +2692,8 @@ export function useSessionActions({
           preview,
           parentStoredId,
           parent ? parent.last_active || parent.started_at : undefined,
-          ownerRoute ?? null, effectiveBranchMessages.filter(({ source }) => !source.hidden).length
+          ownerRoute ?? null,
+          effectiveBranchMessages.filter(({ source }) => !source.hidden).length
         )
         ensureSessionState(branched.session_id, routedSessionId)
         const branchOwner = runtimeOwner(ownerRoute, profile)

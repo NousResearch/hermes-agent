@@ -133,12 +133,7 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
  *  then the profile pick, then the ambient gateway (matching
  *  `resolveNewChatOwnerRoute`). Null when main is not showing a fresh draft. */
 export function mainDraftOwner(): DraftOwner | null {
-  if (
-    !$freshDraftReady.get() ||
-    $selectedStoredSessionId.get() ||
-    $activeSessionId.get() ||
-    $workspaceIsPage.get()
-  ) {
+  if (!$freshDraftReady.get() || $selectedStoredSessionId.get() || $activeSessionId.get() || $workspaceIsPage.get()) {
     return null
   }
 
@@ -151,9 +146,7 @@ export function mainDraftOwner(): DraftOwner | null {
 export function collectCurrentProvisionalChats(untitledLabel: string): SessionInfo[] {
   return collectProvisionalChats({
     mainDraft: mainDraftOwner(),
-    realIds: new Set(
-      [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].map(row => row.id)
-    ),
+    realIds: new Set([...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()].map(row => row.id)),
     removed: $removedSessionIds.get(),
     stubs: $unlistedSessionOwnerRows.get(),
     tiles: $sessionTiles.get(),

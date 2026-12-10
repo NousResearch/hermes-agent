@@ -1397,6 +1397,11 @@ export async function saveOnboardingApiKey(
   }
 }
 
+// default_model skips audio/embedding ids; older backends only send the list.
+function probeModel(probe: { default_model?: string; models?: string[] }) {
+  return (probe.default_model ?? probe.models?.[0] ?? '').trim()
+}
+
 // Configure a local / self-hosted OpenAI-compatible endpoint (vLLM, llama.cpp,
 // Ollama, …). Unlike API-key providers, a local endpoint is defined by its URL
 // and usually needs NO key. The runtime resolver reads model.base_url from
@@ -1466,8 +1471,7 @@ export async function saveOnboardingLocalEndpoint(
       return { ok: false, message: probe.message || `Could not reach ${url}.` }
     }
 
-    // default_model skips audio/embedding ids; older backends only send the list.
-    model = (probe.default_model ?? probe.models?.[0] ?? '').trim()
+    model = probeModel(probe)
     resolvedUrl = probe.resolved_base_url?.trim() || url
   } catch {
     return { ok: false, message: `Could not reach ${url}.` }

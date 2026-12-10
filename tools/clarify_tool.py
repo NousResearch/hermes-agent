@@ -64,16 +64,25 @@ def _normalize_questions(questions) -> tuple:
             return None, f"questions[{index}].question must be non-empty text."
         choices = item.get("choices")
         if choices is not None:
-            if not isinstance(choices, list) or not all(isinstance(c, str) for c in choices):
-                return None, f"questions[{index}].choices must be a list of strings."
+            if not isinstance(choices, list):
+                return None, f"questions[{index}].choices must be a list of strings or objects with a label field."
+            extracted = []
             for pos, choice in enumerate(choices):
+                if isinstance(choice, str):
+                    extracted.append(choice)
+                elif isinstance(choice, dict) and isinstance(choice.get("label"), str):
+                    extracted.append(choice["label"])
+                else:
+                    return None, (f"questions[{index}].choices[{pos}] must be a string or an object "
+                                  "with a string label field.")
+            for pos, choice in enumerate(extracted):
                 if len(choice.strip()) > MAX_CHOICE_CHARS:
                     return None, (f"questions[{index}].choices[{pos}] is {len(choice.strip())} characters; the limit is "
                                   f"{MAX_CHOICE_CHARS}. Move detail into the question text and resend.")
-            cleaned = [c.strip() for c in choices if c.strip()][:MAX_CHOICES]
-            if choices and not cleaned:
+            cleaned = [c.strip() for c in extracted if c.strip()][:MAX_CHOICES]
+            if extracted and not cleaned:
                 # A card with no options strands the turn: say so instead of silently asking open-ended.
-                return None, (f"questions[{index}].choices has {len(choices)} entries but all are blank. "
+                return None, (f"questions[{index}].choices has {len(extracted)} entries but all are blank. "
                               "Send real labels, or omit choices to ask open-ended.")
             choices = cleaned or None
         normalized.append({
@@ -198,7 +207,18 @@ CLARIFY_SCHEMA = {
                         "question": {"type": "string"},
                         "choices": {
                             "type": "array",
-                            "items": {"type": "string"},  # no maxLength: llama.cpp's grammar converter rejects >=2000 (#131278); the limit is enforced above
+                            "items": {
+                                "oneOf": [
+                                    {"type": "string"},
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "label": {"type": "string"}
+                                        },
+                                        "required": ["label"]
+                                    }
+                                ]
+                            },
                             "maxItems": MAX_CHOICES,
                         },
                         "multi_select": {"type": "boolean"},

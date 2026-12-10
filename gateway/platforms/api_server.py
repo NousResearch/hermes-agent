@@ -116,6 +116,7 @@ from gateway.platforms import (
 from gateway.platforms import api_server_drain as _api_drain
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
+from gateway.platforms.api_server_agent.tools import prepare_agent_tools
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
 from gateway.platforms.base import (
     MEDIA_TAG_CLEANUP_RE, BasePlatformAdapter, SendResult, _terminal_sentinel_start, is_network_accessible,
@@ -2177,7 +2178,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from gateway.run import (
             _checkpoint_agent_kwargs, _current_max_iterations, _resolve_runtime_agent_kwargs,
             _resolve_gateway_model, _load_gateway_config, GatewayRunner)
-        from tools.toolsets import _get_platform_tools
         # Choose the credential source before resolving auth: an unrelated default may be unavailable.
         session_override = (None if confirmed_runtime_lock else
                             self._session_model_override_for(gateway_session_key or session_id))
@@ -2208,17 +2208,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             gateway_session_key=gateway_session_key, session_id=session_id,
             require_selected_provider=bool(selected_provider))
         user_config = _load_gateway_config()
-        enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
+        enabled_toolsets, max_iterations = prepare_agent_tools(
+            user_config, _current_max_iterations(), room_dispatch=room_dispatch,
+            room_execution_policy=room_execution_policy)
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
         # off means no callback is installed, so mid-turn commentary never leaves the agent.
         if not resolve_display_setting(user_config, "api_server", "interim_assistant_messages", True):
             interim_assistant_callback = None
-        max_iterations = _current_max_iterations()
-        if room_dispatch is not None:
-            from gateway.hosted_room_execution_policy import RoomExecutionPolicy
-            policy = RoomExecutionPolicy.from_mapping(room_execution_policy or {})
-            enabled_toolsets = list(policy.enabled_toolsets)
-            max_iterations = policy.max_iterations
         # Reasoning resolves against the model that actually runs (per-model overrides), so only
         # after the precedence chain settles; an explicit request wins.
         if request_reasoning_config is None:

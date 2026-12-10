@@ -422,6 +422,7 @@ class TestGeneralizedSupervisorMarkers:
         unit = generate_systemd_unit()
         assert 'Environment="HERMES_SUPERVISED_CHILD=1"' in unit
 
+    @pytest.mark.platforms("posix")
     def test_generated_launchd_plist_exports_supervised_marker(
         self, tmp_path, monkeypatch
     ):

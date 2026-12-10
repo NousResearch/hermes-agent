@@ -22,6 +22,7 @@ import {
   chatMessageText,
   finalizeInterruptedMessages,
   hasUnresolvedToolCall,
+  rebindRow,
   textPart
 } from '@/lib/chat-messages'
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
@@ -117,10 +118,10 @@ export function rebindSurvivorRowIds(messages: ChatMessage[], survivorRowIds: Su
       const next = survivorRowIds.get(message.rowId)
 
       return next === null || next === undefined
-        ? { ...message, rowId: undefined }
+        ? rebindRow(message, undefined)
         : message.rowId === next
           ? message
-          : { ...message, rowId: next }
+          : rebindRow(message, next)
     })
   }
 
@@ -138,10 +139,10 @@ export function rebindSurvivorRowIds(messages: ChatMessage[], survivorRowIds: Su
     ordinal += 1
 
     if (typeof next === 'number') {
-      return message.rowId === next ? message : { ...message, rowId: next }
+      return message.rowId === next ? message : rebindRow(message, next)
     }
 
-    return message.rowId === undefined ? message : { ...message, rowId: undefined }
+    return message.rowId === undefined ? message : rebindRow(message, undefined)
   })
 }
 
@@ -893,9 +894,8 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
 
   if (plan.submissionId) {
     messages[plan.userIndex] = {
-      ...messages[plan.userIndex],
+      ...rebindRow(messages[plan.userIndex], undefined),
       id: `user-${plan.submissionId}`,
-      rowId: undefined,
       submissionId: plan.submissionId
     }
   } else {

@@ -15,6 +15,7 @@
 
 import { atom } from 'nanostores'
 
+import { transcriptOrder } from '@/lib/chat-messages/transcript-order'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 export interface TranscriptTailState {
@@ -24,8 +25,8 @@ export interface TranscriptTailState {
   nextCursor?: string
   /** Offset (back from the newest row) where the next older page starts. */
   nextOffset: number
-  /** Smallest durable row id covered by the recorded page (used to verify grafts keep the prefix). */
-  oldestRowId?: number
+  /** Earliest transcript place (`display_position`, else row id) covered by the recorded page (used to verify grafts keep the prefix). */
+  oldestPosition?: number
   /** The last hydration page was exactly the page limit, so older rows
    *  likely exist beyond what the in-memory store holds. */
   possiblyTruncated: boolean
@@ -47,6 +48,7 @@ export interface TranscriptTailCaptureSink {
 
 export interface TranscriptTailMessageRef {
   rowId?: number
+  rowPosition?: number
   serverRowSpan?: number
 }
 
@@ -165,26 +167,33 @@ export function pageHonorsLatestOrder(page: TailPage): boolean {
   return page.pagination?.order === 'latest'
 }
 
-function pageOldestRowId(page: TailPage): number | undefined {
+// How far back a page reaches: its earliest stored row's place in the
+// transcript. A compaction re-saves earlier messages under newer ids, so the
+// smallest id is not the earliest row; `display_position` is (transcript-order.ts).
+function pageOldestPosition(page: TailPage): number | undefined {
   let oldest: number | undefined
 
   for (const row of page.messages) {
     const id = row.row_id ?? (typeof row.id === 'number' ? row.id : undefined)
+    const position =
+      id === undefined ? undefined : Number.isSafeInteger(row.display_position) ? row.display_position : id
 
-    if (id !== undefined && (oldest === undefined || id < oldest)) {
-      oldest = id
+    if (position !== undefined && (oldest === undefined || position < oldest)) {
+      oldest = position
     }
   }
 
   return oldest
 }
 
-function messagesOldestRowId(messages: readonly TranscriptTailMessageRef[]): number | undefined {
+function messagesOldestPosition(messages: readonly TranscriptTailMessageRef[]): number | undefined {
   let oldest: number | undefined
 
   for (const message of messages) {
-    if (message.rowId !== undefined && (oldest === undefined || message.rowId < oldest)) {
-      oldest = message.rowId
+    const position = transcriptOrder(message)
+
+    if (position !== undefined && (oldest === undefined || position < oldest)) {
+      oldest = position
     }
   }
 
@@ -236,14 +245,14 @@ export function tailStateFromPage(
       typeof pagination.next_cursor === 'string' && pagination.next_cursor.length > 0
         ? pagination.next_cursor
         : undefined
-    const oldestRowId = pageOldestRowId(page)
+    const oldestPosition = pageOldestPosition(page)
     const possiblyTruncated = pagination.has_more === true && nextCursor !== undefined
 
     return {
       cursorBacked: true,
       ...(nextCursor ? { nextCursor } : {}),
       nextOffset,
-      ...(oldestRowId !== undefined ? { oldestRowId } : {}),
+      ...(oldestPosition !== undefined ? { oldestPosition } : {}),
       possiblyTruncated,
       profile
     }
@@ -261,7 +270,7 @@ function sameTailState(a: TranscriptTailState, b: TranscriptTailState): boolean 
     a.cursorBacked === b.cursorBacked &&
     a.nextCursor === b.nextCursor &&
     a.nextOffset === b.nextOffset &&
-    a.oldestRowId === b.oldestRowId &&
+    a.oldestPosition === b.oldestPosition &&
     a.possiblyTruncated === b.possiblyTruncated &&
     JSON.stringify(a.profile ?? null) === JSON.stringify(b.profile ?? null)
   )
@@ -404,20 +413,20 @@ function commitCapturedTailRefresh(
   const keepTruncated = page.messages.length === 0 && live?.possiblyTruncated
   const candidate = keepTruncated ? live : tailStateFromPage(page, route)
 
-  if (!live?.cursorBacked || live.oldestRowId === undefined) {
+  if (!live?.cursorBacked || live.oldestPosition === undefined) {
     setTranscriptTailEntry(key, candidate)
 
     return
   }
 
-  if (candidate.oldestRowId !== undefined && candidate.oldestRowId <= live.oldestRowId) {
+  if (candidate.oldestPosition !== undefined && candidate.oldestPosition <= live.oldestPosition) {
     setTranscriptTailEntry(key, candidate)
 
     return
   }
 
-  const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
-  const nextMin = graftedMessages ? messagesOldestRowId(graftedMessages) : undefined
+  const prevMin = previousMessages ? messagesOldestPosition(previousMessages) : undefined
+  const nextMin = graftedMessages ? messagesOldestPosition(graftedMessages) : undefined
 
   if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
     setTranscriptTailEntry(key, candidate)

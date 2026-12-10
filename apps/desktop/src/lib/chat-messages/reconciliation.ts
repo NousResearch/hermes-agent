@@ -1,5 +1,6 @@
 import { attachmentTolerantUserText, sameAttachmentTurn } from './attachment-turn'
 import { chatMessageText } from './parts'
+import { transcriptOrder } from './transcript-order'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 const validTimelineBoundary = (value: unknown): value is number =>
@@ -436,34 +437,40 @@ function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages
 const normalizedMessageText = (message: ChatMessage): string => chatMessageText(message).replace(/\s+/g, ' ').trim()
 
 /**
- * Older-rowId preserved runs (#120978): a kept run whose rows ALL carry
- * rowIds older than every hydrated rowId belongs EARLIER in the transcript —
+ * Older preserved runs (#120978): a kept run whose stored rows ALL come before
+ * every hydrated row in the transcript belongs EARLIER in the transcript —
  * the windowed page simply starts past them. Appending at the tail paints
  * them below the newest turn; splice them in front of the first hydrated row
- * newer than the whole run instead. Runs that do not qualify (rowId-less
- * optimistic rows, rowIds interleaved with the hydrated page) keep the
- * trailing behavior (#118002).
+ * after the whole run instead. Runs that do not qualify (rowId-less
+ * optimistic rows, rows interleaved with the hydrated page) keep the
+ * trailing behavior (#118002). Order is `transcriptOrder`, not the row id: a
+ * compaction re-saves earlier messages under newer ids.
  */
 export function spliceOlderPreservedRows(merged: ChatMessage[], preserved: ChatMessage[]): ChatMessage[] {
   if (!preserved.length) {
     return merged
   }
 
-  const keptRowIds = preserved.map(row => row.rowId)
+  const keptOrders = preserved.map(transcriptOrder)
 
-  if (keptRowIds.some(id => id === undefined)) {
+  if (keptOrders.some(order => order === undefined)) {
     return [...merged, ...preserved]
   }
 
-  const maxKept = Math.max(...(keptRowIds as number[]))
-  const hydratedRowIds = merged.flatMap(row => (row.rowId !== undefined ? [row.rowId] : []))
+  const maxKept = Math.max(...(keptOrders as number[]))
 
-  if (!hydratedRowIds.length || hydratedRowIds.some(id => id <= maxKept)) {
+  const hydratedOrders = merged.flatMap(row => {
+    const order = transcriptOrder(row)
+
+    return order !== undefined ? [order] : []
+  })
+
+  if (!hydratedOrders.length || hydratedOrders.some(order => order <= maxKept)) {
     return [...merged, ...preserved]
   }
 
   const out = [...merged]
-  const at = out.findIndex(row => (row.rowId ?? -Infinity) > maxKept)
+  const at = out.findIndex(row => (transcriptOrder(row) ?? -Infinity) > maxKept)
 
   out.splice(at === -1 ? out.length : at, 0, ...preserved)
 

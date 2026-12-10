@@ -180,8 +180,8 @@ def _pruned_original(change: PrunedRowChange) -> dict[str, Any]:
     return {**before, **_held_dict(change.original)}
 
 
-def _transcript_row(row: Mapping[str, Any]) -> TranscriptRow:
-    """A stored row dict (``_row_to_message_dict``) as its record."""
+def _transcript_row(row: Mapping[str, Any], display_position: Optional[int] = None) -> TranscriptRow:
+    """A stored row dict (``_row_to_message_dict``) as its record, at *display_position* when a paged read placed it."""
     return TranscriptRow(
         id=MessageId(int(row["id"])),
         session_id=SessionId(row["session_id"]),
@@ -213,6 +213,7 @@ def _transcript_row(row: Mapping[str, Any]) -> TranscriptRow:
         content_truncated=bool(row.get("content_truncated")),
         content_bytes=row.get("content_bytes"),
         content_chars=row.get("content_chars"),
+        display_position=display_position,
     )
 
 
@@ -527,6 +528,7 @@ class SQLiteMessageRepository:
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         holder = self._store.holder()
+        positions: dict[int, int] = {}
         with _refusals(holder, session_id):
             rows, has_more, next_cursor = get_messages_page(
                 holder,
@@ -540,9 +542,10 @@ class SQLiteMessageRepository:
                 include_ancestors=request.include_lineage,
                 tool_preview_chars=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
+                positions=positions,
             )
         return TranscriptPage(
-            rows=tuple(_transcript_row(row) for row in rows),
+            rows=tuple(_transcript_row(row, positions.get(int(row["id"]))) for row in rows),
             has_more=has_more,
             next_cursor=next_cursor,
         )

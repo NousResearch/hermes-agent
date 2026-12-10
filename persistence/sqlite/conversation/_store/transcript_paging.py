@@ -78,6 +78,7 @@ def _read_lineage_page(
     with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
+    positions: Optional[dict[int, int]] = None,
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
     tail_page = read_lineage_tail_page(
         holder, session_ids, display=display, active_clause=active_clause,
@@ -97,6 +98,8 @@ def _read_lineage_page(
             deduped, first_ids, sort_positions,
             limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
         )
+    if positions is not None:
+        positions.update((int(row["id"]), int(sort_positions.get(int(row["id"]), int(row["id"])))) for row in selected)
     next_cursor: Optional[TranscriptCursor] = None
     if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
@@ -126,6 +129,7 @@ def _read_indexed_display_page(
     with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
+    positions: Optional[dict[int, int]] = None,
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
     want_more = with_pagination and limit is not None and limit >= 0 and offset >= 0
     probe_limit = (limit + 1) if (want_more and limit is not None) else limit
@@ -141,6 +145,8 @@ def _read_indexed_display_page(
         )
         has_more = want_more and limit is not None and len(raw) > limit
         selected = (raw[-limit:] if latest else raw[:limit]) if (has_more and limit is not None) else raw
+        if positions is not None:
+            positions.update((int(row["id"]), int(row["display_order"])) for row in selected)
         next_cursor: Optional[TranscriptCursor] = None
         if with_pagination and latest and has_more and selected:
             oldest = selected[0]
@@ -170,6 +176,7 @@ def _read_plain_page(
     with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
+    positions: Optional[dict[int, int]] = None,
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
     before_id = None if before_cursor is None else int(before_cursor.durable_id)
     want_more = with_pagination and limit is not None and limit >= 0 and offset >= 0
@@ -196,6 +203,8 @@ def _read_plain_page(
         raw.reverse()
     has_more = want_more and limit is not None and len(raw) > limit
     selected = (raw[-limit:] if latest else raw[:limit]) if (has_more and limit is not None) else raw
+    if positions is not None:
+        positions.update((int(row["id"]), int(row["id"])) for row in selected)
     next_cursor: Optional[TranscriptCursor] = None
     if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
@@ -224,8 +233,13 @@ def get_messages_page(
     tool_preview_chars: Optional[int] = None,
     extra_whole_tool_names: frozenset[str] = frozenset(),
     with_pagination: bool = True,
+    positions: Optional[dict[int, int]] = None,
 ) -> tuple[list[dict[str, Any]], bool, Optional[TranscriptCursor]]:
-    """Read one page of messages with optional ``has_more`` and backward ``next_cursor``."""
+    """Read one page of messages with optional ``has_more`` and backward ``next_cursor``.
+
+    *positions* gets each returned row's id -> the position the page is ordered by (the one a
+    ``before_cursor`` naming that row carries): a compaction copy or carrier keeps the position of the
+    message it stands for, so a reader can order rows from separate pages without trusting their ids."""
     if view is not None:
         include_inactive = view is TranscriptView.ALL
         include_compacted = view is TranscriptView.DISPLAY
@@ -252,19 +266,21 @@ def get_messages_page(
             active_clause=active_clause, limit=limit, offset=offset, latest=latest,
             before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
+            positions=positions,
         )
     elif include_compacted and not include_inactive and _ensure_display_order(holder, session_id):
         rows, has_more, next_cursor = _read_indexed_display_page(
             holder, session_id, limit=limit, offset=offset, latest=latest,
             before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
+            positions=positions,
         )
     elif include_compacted:
         legacy_key = None if before_cursor is None else (before_cursor.position, int(before_cursor.durable_id))
         rows, has_more, cursor_key = legacy_display_page_with_cursor(
             holder, session_id, active_clause=active_clause, limit=limit, offset=offset,
             latest=latest, before_cursor=legacy_key, tool_preview_chars=tool_preview_chars,
-            extra_whole_tool_names=extra_whole_tool_names,
+            extra_whole_tool_names=extra_whole_tool_names, positions=positions,
         )
         if not with_pagination:
             has_more, next_cursor = False, None
@@ -281,6 +297,7 @@ def get_messages_page(
             limit=limit, offset=offset, latest=latest, after_id=after_id,
             before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
+            positions=positions,
         )
     return (
         [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],

@@ -19,8 +19,10 @@ def legacy_display_page_with_cursor(
     before_cursor: Optional[tuple[int, int]] = None,
     tool_preview_chars: Optional[int] = None,
     extra_whole_tool_names: frozenset[str] = frozenset(),
+    positions: Optional[dict[int, int]] = None,
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
-    """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
+    """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``. *positions*
+    gets each returned row's id -> its message's first row id, the position the page is ordered by."""
     from persistence.sqlite.conversation._store.messages import (
         _display_dedupe_key, _display_identity, _is_model_only_row,
     )
@@ -88,6 +90,8 @@ def legacy_display_page_with_cursor(
                     f"AND id IN ({_placeholders(chunk)})",
                     [*preview_params, session_id, *chunk])})
             result_rows = [selected[row_id] for row_id in selected_ids if row_id in selected]
+            if positions is not None:
+                positions.update((int(rep_id), int(fid)) for fid, rep_id in page_entries if rep_id in selected)
             cursor_key = (page_entries[0][0], page_entries[0][0]) if (latest and has_more and page_entries) else None
             return result_rows, has_more, cursor_key
         finally:

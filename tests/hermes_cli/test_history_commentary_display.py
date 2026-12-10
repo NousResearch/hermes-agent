@@ -127,10 +127,12 @@ def test_owner_profile_settings_apply_to_rest_and_rpc(monkeypatch, tmp_path, dis
 
 
 class _WireRow:
-    """Transcript row stand-in: ``as_wire_row`` answers the stored dict, as ``TranscriptRow`` does."""
+    """Transcript row stand-in: ``as_wire_row`` answers the stored dict, as ``TranscriptRow`` does, and a
+    transcript page's row carries its ``display_position``."""
 
-    def __init__(self, row):
+    def __init__(self, row, display_position=None):
         self._row = row
+        self.display_position = display_position
 
     def as_wire_row(self):
         return dict(self._row)
@@ -146,7 +148,7 @@ class _FakeStore:
 
         page = PromptPage(messages=(_WireRow(row),), row_id=1, limit=120, returned=1, offset=0, total=1,
                           has_older=False, has_newer=False)
-        transcript_page = TranscriptPage(rows=(_WireRow(row),), has_more=False, next_cursor=None)
+        transcript_page = TranscriptPage(rows=(_WireRow(row, 1),), has_more=False, next_cursor=None)
         self.sessions = SimpleNamespace(resolve_id=lambda sid: sid, get=lambda sid: SimpleNamespace(profile_name=None))
         self.bindings = SimpleNamespace(binding_marks=lambda sid: SimpleNamespace(policy=False))
         self.lineage = SimpleNamespace(resolve_resume_target=lambda sid: sid)

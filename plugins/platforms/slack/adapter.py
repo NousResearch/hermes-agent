@@ -2251,8 +2251,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         metadata: Optional[dict[str, Any]]) -> SendResult:
         """Ephemeral slash reply: response_url while its POSTs last, then chat.postEphemeral,
         NEVER a public post (a private reply must not leak because a path failed). A failure after
-        part of the reply landed is ``partial_overflow``, so the retry wrapper never re-sends what
-        the user already sees. Ephemerals don't auto-clear the Assistant status, so clear it here."""
+        part of the reply landed in a channel is ``partial_overflow``, so the retry wrapper never
+        re-sends what the user already sees there. Ephemerals don't auto-clear the Assistant
+        status, so clear it here."""
         # Slack's response_url has the same ~40k char limit as chat_postMessage.
         chunks = self._format_chunks(content)
         budget = max(self._SLASH_URL_POSTS - slash_ctx["posts"], 0)
@@ -2282,9 +2283,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         logger.error(
             "[Slack] Ephemeral slash reply failed on both response_url and chat.postEphemeral "
             "(%s); dropping rather than posting publicly", error)
-        return SendResult(
-            success=False, error=error,
-            raw_response={"partial_overflow": True} if delivered else None)
+        # A DM is private anyway: its retry re-sends the whole reply into the DM history.
+        return SendResult(success=False, error=error, raw_response=(
+            {"partial_overflow": True} if delivered and not chat_id.startswith("D") else None))
 
     async def send_private_notice(
         self, chat_id: str, user_id: str, content: str, reply_to: Optional[str] = None,

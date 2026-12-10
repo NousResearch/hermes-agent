@@ -168,33 +168,35 @@ class TestSlashInvocationPrivateReply:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("row", [
         "ack-then-final", "retry", "plain-fallback", "chunk-2-fails", "chunk-3-fails",
-        "partial-then-retry", "dm-control"])
+        "partial-then-retry", "dm-control", "dm-partial-then-retry"])
     async def test_every_reply_of_a_slash_invocation_stays_private(self, adapter, monkeypatch, row):
         """Every reply of one native slash invocation in a channel stays private, through the
         real delivery path: an acknowledgement before the final, a retry or plain-text fallback
         after a failed private send, and a response_url that fails mid-reply (no chunk twice).
         In a DM (already private) only the first reply replaces the ack and the rest stays in
-        the conversation history."""
+        the conversation history, also the retry of a reply the private lane delivered in part."""
         import gateway.platforms.base as _base
 
         wire = _SlashWire(
             adapter, monkeypatch,
             url_fails={"retry": "all", "plain-fallback": "all", "chunk-2-fails": {2},
-                       "chunk-3-fails": {3}, "partial-then-retry": {2}}.get(row, ()),
+                       "chunk-3-fails": {3}, "partial-then-retry": {2}, "dm-partial-then-retry": {2}}.get(row, ()),
             ephemeral_errors={"retry": [ConnectionError("network unreachable")],
                               "partial-then-retry": [ConnectionError("network unreachable")],
+                              "dm-partial-then-retry": [ConnectionError("network unreachable")],
                               "plain-fallback": ["channel_not_found"] * 9}.get(row, ()))
         monkeypatch.setattr(adapter, "_send_with_retry", functools.partial(
             SlackAdapter._send_with_retry, adapter, base_delay=0))
         monkeypatch.setattr(_base.random, "uniform", lambda lo, _hi: lo)
-        if row.startswith(("chunk", "partial")):
+        split = row.startswith(("chunk", "partial", "dm-partial"))
+        if split:
             monkeypatch.setattr(adapter, "_format_chunks", lambda content: content.split("|"))
-        channel = "D1" if row == "dm-control" else "C1"
+        channel = "D1" if row.startswith("dm-") else "C1"
 
         async def runner(event):
             if row in ("ack-then-final", "dm-control"):
                 await adapter.send(channel, "ack", metadata={"slack_team_id": "T1"})
-            return "A|B|C" if row.startswith(("chunk", "partial")) else "final"
+            return "A|B|C" if split else "final"
 
         adapter._message_handler = runner
         await wire.slash("/cmd", channel=channel)
@@ -209,6 +211,7 @@ class TestSlashInvocationPrivateReply:
             "chunk-3-fails": url[:2] + [("ephemeral", "U1", "C")],
             "partial-then-retry": url[:1],  # the retry must not resend what the user has seen
             "dm-control": [("url", "cmd", "ack"), ("public", "final")],
+            "dm-partial-then-retry": url[:1] + [("public", "A|B|C")],  # the retry lands in history
         }[row]
         assert wire.replaced[:1] == ([True] if wire.replaced else [])
         assert not any(wire.replaced[1:])

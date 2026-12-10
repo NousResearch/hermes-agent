@@ -32,6 +32,7 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Optional
 
@@ -755,7 +756,7 @@ def _session_of(pid: int) -> Optional[int]:
     import ctypes
     from ctypes import wintypes
     session = wintypes.DWORD()
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # ty: ignore[missing-attribute]
     ok = kernel32.ProcessIdToSessionId(wintypes.DWORD(pid), ctypes.byref(session))
     return int(session.value) if ok else None
 
@@ -778,9 +779,11 @@ def task_state(name: str) -> Optional[str]:
     code, out, _err = _schtasks(["/Query", "/TN", name, "/XML"])
     if code != 0:
         return None
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
     try:
-        root = ElementTree.fromstring(_XML_DECL.sub("", out, count=1).strip())
-    except ElementTree.ParseError:
+        root = SafeET.fromstring(_XML_DECL.sub("", out, count=1).strip())
+    except (SafeET.ParseError, DefusedXmlException):
         return None
     enabled = (root.findtext(f"{_TASK_NS}Settings/{_TASK_NS}Enabled") or "true").strip().lower() != "false"
     return "enabled" if enabled else "disabled"
@@ -1022,7 +1025,8 @@ def foreign_startup_entry(home) -> Optional[str]:
     return None
 
 
-def _foreign_definition(definition: str, home, commands=(), homes=()) -> Optional[str]:
+def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
+                        homes: Iterable[str] = ()) -> Optional[str]:
     """Why *definition* (a task's XML, a Startup-folder entry) does not run *home*, else None: the launchers it
     starts (and *commands*) are read for their HERMES_HOME, besides the *homes* it sets itself."""
     from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition

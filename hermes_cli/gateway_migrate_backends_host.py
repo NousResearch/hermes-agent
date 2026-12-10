@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from hermes_cli import gateway_migrate_backends_timeouts as _timeouts
 from hermes_cli.profile_env import load_env_file
@@ -689,7 +689,7 @@ class SystemHost:
             drop_other_access(staged)
             return _publish(staged, path, expect)
 
-    def set_env(self, values: dict[str, str], *, expect: object = False) -> Optional[bytes]:
+    def set_env(self, values: dict[str, str], *, expect: Optional[str] | Literal[False] = False) -> Optional[bytes]:
         """Write sign-in keys into ``.env``, which is private (0600) before the first secret byte lands;
         returns the exact bytes published. With *expect* it works on a private copy checked against the
         backup first, as :meth:`set_config` does."""

@@ -128,7 +128,7 @@ export function GatewayProfileGroups({
               <GatewayProfileGroups
                 groups={oneGroupPerProfile(gatewayProfiles.get(group.id)!).map(profile => ({
                   ...profile,
-                  label: defaultAgentDisplayName(profile.profile!, group.label)
+                  label: defaultAgentDisplayName(profile.profile!)
                 }))}
                 nested
                 onNewSessionSplit={onNewSessionSplit}

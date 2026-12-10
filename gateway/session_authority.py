@@ -1783,6 +1783,8 @@ class SessionAuthority:
                 if isinstance(exc, ManagedExecutionUnknown):
                     return
                 raise
+            finally:
+                self.admission_raw.pop(admission_id, None)  # also a claim that failed before execute_admission
             from gateway.session_runtime_workers import track_mutation
             from gateway.session_settlement_recovery import settle_and_deliver
             delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome))

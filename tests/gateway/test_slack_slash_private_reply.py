@@ -614,6 +614,55 @@ class TestSlashOwnerScope:
         assert authority.admission_raw == {}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["fails-before-run", "cancelled-before-run", "turn-fails", "retired"])
+    async def test_no_row_data_is_kept_once_the_row_leaves_this_owner(self, adapter, monkeypatch, path):
+        """A queued command's invocation data is dropped on every way its row ends here: a claim that
+        fails or is cancelled before the turn starts, a failing turn, and the profile retiring with
+        the row still queued for the next owner (which never had it). Running and cancelling a
+        queued row are covered by ``test_each_row_the_session_drain_runs_uses_its_own_lane``."""
+        import gateway.session_finite as finite
+        from gateway.run_runtime import _retire_profile_authority
+        authority, wire, find, gates, failing = await _shared_session_drain(adapter, monkeypatch)
+        execute = finite.execute_finite_admission
+
+        async def before_run(authority_, ref, row):
+            if row["payload"]["text"] == "B":
+                if path == "fails-before-run":
+                    raise RuntimeError("claim follow-up failed")
+                if path == "cancelled-before-run":
+                    raise asyncio.CancelledError
+                gates["B"].set()
+            return await execute(authority_, ref, row)
+        monkeypatch.setattr(finite, "execute_finite_admission", before_run)
+        if path == "turn-fails":
+            failing.add("B")
+
+        try:
+            await wire.slash("/queue A", user="U1")
+            await _wait_status(find, "A", "started")
+            queued = asyncio.create_task(wire.slash("/queue B", user="U2"))
+            await _wait_status(find, "B", "queued")
+            assert list(authority.admission_raw) == [find("B").admission_id]
+            if path == "retired":
+                retire = asyncio.create_task(_retire_profile_authority(authority, timeout=10))
+                await _wait(lambda: authority.retiring, "retiring")
+                gates["A"].set()
+                assert await retire
+                queued.cancel()
+                assert find("B").status == "queued"  # kept for the successor
+            else:
+                gates["A"].set()
+                if path == "cancelled-before-run":  # the drain ended with B unsettled: its waiter stays parked
+                    await _wait(lambda: authority.admission_raw == {}, "the row's data dropped")
+                    queued.cancel()
+                else:
+                    await queued
+            await _wait(lambda: authority.admission_raw == {}, "the row's data dropped")
+        finally:
+            _close(authority, gates)
+        assert authority.admission_raw == {}
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["folded", "opener", "other_sender"])
     async def test_turn_reusing_the_openers_source_is_not_its_reply(self, adapter, monkeypatch, row):
         """A turn the runner builds on the opener's source is not a turn of the slash invocation:

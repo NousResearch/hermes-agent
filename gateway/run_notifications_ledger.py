@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any, Callable, Iterable, Optional
 
 from agent.daemon_pool import DaemonThreadPoolExecutor
@@ -80,42 +81,58 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     """Run one ledger claim off the loop and return its result. Truthy means claimed; the claim id is
     ``claim_id``, else the result itself. A cancel while it runs defers a row it claimed (refunding the
     attempt: nothing was delivered), then re-raises."""
-    future = _submit(fn)
+    late = _LateClaim(settle, delegation_id, claim_id)
+    future = _submit(lambda: late.landed(fn()))
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        # The callback is registered before any further await, so a second cancel during the wait below
-        # cannot skip it. It defers a claim only once this caller has stopped waiting; a claim that lands
-        # while the caller still waits is settled here instead.
-        state = {"gave_up": False, "deferred": False}
-
-        def defer_once(_f=None):
-            if state["gave_up"] and future.done() and not state["deferred"]:
-                state["deferred"] = True
-                _defer_late_claim(settle, future, delegation_id, claim_id)
-
-        future.add_done_callback(defer_once)
         try:
             result = await _landed(future)
         except asyncio.CancelledError:
             result = _NOT_LANDED
         if result is _NOT_LANDED:
-            state["gave_up"] = True
-            defer_once()  # covers a claim that landed after the wait ended but before the flag was set
+            # Stop waiting: the worker defers the claim itself when it lands, on its own thread and in
+            # this caller's profile scope, so the defer needs no surviving event loop.
+            late.give_up()
         elif result:
             await settle_claims(settle, [("defer", delegation_id, claim_id or str(result))])
         raise
 
 
-def _defer_late_claim(settle: Settle, future: asyncio.Future, delegation_id: str, claim_id: str) -> None:
-    """Defer a claim that landed after its cancelled caller stopped waiting, off the loop and in the
-    caller's context (a done callback runs in the context it was added from), so the defer reaches
-    the same profile's ledger as the claim."""
-    if future.cancelled() or future.exception() is not None or not (result := future.result()):
-        return
-    from agent.memory_provider import spawn_context_thread  # health: allow PLC0415 -- keep memory_provider off the gateway import path
-    spawn_context_thread(settle, args=("defer", delegation_id, claim_id or str(result)),
-                         name="ledger-late-defer").start()
+class _LateClaim:
+    """Hands a claim that lands after its cancelled caller stopped waiting to the worker that made
+    it: whichever of ``landed`` and ``give_up`` runs second defers the row, exactly once."""
+
+    def __init__(self, settle: Settle, delegation_id: str, claim_id: str):
+        self._settle, self._delegation_id, self._claim_id = settle, delegation_id, claim_id
+        self._lock = threading.Lock()
+        self._result: Any = None
+        self._landed = self._gave_up = self._deferred = False
+
+    def landed(self, result: Any) -> Any:
+        """Called on the worker thread with the claim's result; defers it if the caller gave up."""
+        with self._lock:
+            self._result, self._landed = result, True
+            defer = self._take()
+        if defer:
+            self._settle("defer", self._delegation_id, self._claim_id or str(result))
+        return result
+
+    def give_up(self) -> None:
+        """Called on the loop when the cancelled caller stops waiting; defers a claim already landed."""
+        with self._lock:
+            self._gave_up = True
+            defer = self._take()
+        if defer:
+            from agent.memory_provider import spawn_context_thread  # health: allow PLC0415 -- keep memory_provider off the gateway import path
+            spawn_context_thread(self._settle, args=("defer", self._delegation_id, self._claim_id or str(self._result)),
+                                 name="ledger-late-defer").start()
+
+    def _take(self) -> bool:
+        if self._landed and self._gave_up and self._result and not self._deferred:
+            self._deferred = True
+            return True
+        return False
 
 
 # Watcher-side delivery, moved here with the off-loop ledger calls they drive.

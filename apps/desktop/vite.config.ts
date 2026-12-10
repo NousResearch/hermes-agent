@@ -158,11 +158,11 @@ export default defineConfig(({ command }) => ({
     // The renderer intentionally ships FEW chunks (not one, not thousands):
     //   · `codeSplitting: false` (the old setup) inlines every `lazy()` /
     //     dynamic import into the entry, so heavyweight lazy-only deps
-    //     (mermaid, shiki grammars, katex) are parsed + evaluated on every
+    //     (mermaid, highlighter grammars, katex) are parsed + evaluated on every
     //     cold start even though nothing rendered them. By the time the
     //     bundle hit ~28 MB that eval was ~1s of launch on an M-series.
-    //   · Default splitting emits a chunk per shiki grammar/theme — thousands
-    //     of files, which electron-builder OOMs scanning (#38888).
+    //   · Default splitting emitted a chunk per highlighter grammar/theme —
+    //     thousands of files, which electron-builder OOMs scanning (#38888).
     // `advancedChunks` is the middle ground: heavyweight libraries merge into
     // a handful of named vendor chunks loaded on first use, app-level dynamic
     // imports stay lazy, and the file count stays in the tens.
@@ -173,9 +173,9 @@ export default defineConfig(({ command }) => ({
           groups: [
             // Shared foundations FIRST (first match wins): an unmatched
             // module shared by the entry and a heavy chunk gets merged INTO
-            // the heavy chunk, and the entry then statically imports 19 MB of
-            // shiki just to reach react/hast utils — putting the heavy chunk
-            // right back on the boot path.
+            // the heavy chunk, and the entry then statically imports the whole
+            // heavy chunk just to reach react/hast utils — putting it right
+            // back on the boot path.
             //
             // @tanstack/react-query is here for the same reason react-router
             // is: it carries MODULE-LEVEL context (QueryClientContext) that
@@ -200,15 +200,10 @@ export default defineConfig(({ command }) => ({
               name: 'vendor-util',
               test: /node_modules[\\/](lodash-es|es-toolkit|dayjs|d3-array|d3-color|d3-force|d3-interpolate|d3-time[^\\/]*|dompurify)[\\/]/
             },
-            // One chunk per heavyweight, lazy-only library family.
-            // @streamdown/code lives WITH shiki because it statically imports
-            // the full shiki bundle. Pele (mermaid fences) is deliberately not
-            // grouped: `pele/lazy` keeps each diagram type in its own small
-            // chunk, and a group would merge them back into one.
-            {
-              name: 'shiki',
-              test: /node_modules[\\/](shiki|@shikijs|react-shiki|@streamdown[\\/]code|oniguruma-to-es|oniguruma-parser|regex(-[^\\/]+)?)[\\/]/
-            },
+            // One chunk per heavyweight, lazy-only library family. Pele
+            // (mermaid fences) is deliberately not grouped: `pele/lazy` keeps
+            // each diagram type in its own small chunk, and a group would
+            // merge them back into one.
             { name: 'katex', test: /node_modules[\\/]katex[\\/]/ }
           ]
         }

@@ -2463,7 +2463,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   margin: 0 !important;
 }
 
-/* react-shiki nests its own `pre.shiki` inside our `.aui-shiki` Pre, so the
+/* The highlighter nests its own `pre.shiki` inside our `.aui-shiki` Pre, so the
    code card's `[&_pre]` padding lands on both and doubles the inset. The outer
    Pre already carries the card's padding — zero the inner one. */
 [data-slot='aui_assistant-message-content'] .aui-md .aui-shiki .shiki {
@@ -2533,7 +2533,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   opacity: 1;
 }
 
-/* Shiki surfaces in the inline file diff + source preview: strip the theme's
+/* Highlighted surfaces in the inline file diff + source preview: strip the theme's
    own background/margins, and lay each `.line` on its own grid row so the
    inter-line `\n` text nodes can't double-space full-width rows. Empty lines
    carry a non-breaking space so blank rows keep their height. */

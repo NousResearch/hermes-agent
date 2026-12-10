@@ -145,14 +145,36 @@ def test_startup_uses_one_verdict(checked_store, monkeypatch, capsys, caplog, su
         assert all(str(binary.parent) in os.environ["PATH"].split(os.pathsep) for binary in binaries)
         assert "install out of sync" not in diagnostics
 
-@pytest.mark.parametrize("argv", [["serve", "--help"], ["-h"], ["--version"]])
-def test_metadata_invocations_skip_the_pm_verdict(monkeypatch, argv):
+
+def _stub_fast_launchers(main, monkeypatch):
+    monkeypatch.setattr("hermes_cli.boot_bootstrap.maybe_run_boot_bootstrap", lambda _root: None)
+    for name in ("_try_termux_fast_tui_launch", "_try_termux_fast_cli_launch",
+                 "_try_fast_serve_launch", "_try_fast_chat_launch"):
+        monkeypatch.setattr(main, name, lambda: False)
+
+
+@pytest.mark.parametrize("argv", [["serve", "--help"], ["serve", "-h"], ["-h"], ["--help"]])
+def test_help_probes_skip_the_pm_verdict(monkeypatch, argv):
     """Desktop-over-SSH proves a remote with ``serve --help`` under a 15 s watchdog."""
     from hermes_cli import main, venv_sync
 
-    monkeypatch.setattr("hermes_cli.boot_bootstrap.maybe_run_boot_bootstrap", lambda _root: None)
-    monkeypatch.setattr(venv_sync, "check_runtime", lambda _root: pytest.fail("metadata paid the PM scan"))
+    _stub_fast_launchers(main, monkeypatch)
+    monkeypatch.setattr(venv_sync, "check_runtime", lambda _root: pytest.fail("help paid the PM scan"))
     monkeypatch.setattr(main, "_build_cli_parser", lambda: sys.exit(0))
     monkeypatch.setattr(sys, "argv", ["hermes", *argv])
     with pytest.raises(SystemExit):
         main.main()
+
+
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_forwarded_metadata_flags_still_activate(checked_store, monkeypatch, flag):
+    from hermes_cli import main
+
+    _, checks = checked_store
+    forwarded = []
+    _stub_fast_launchers(main, monkeypatch)
+    monkeypatch.setattr(main, "run_command", lambda args: forwarded.extend(args.command_words))
+    monkeypatch.setattr(sys, "argv", ["hermes", "approvals", "test", "--", "git", flag])
+    main.main()
+    assert forwarded[-2:] == ["git", flag]
+    assert checks == [[]]

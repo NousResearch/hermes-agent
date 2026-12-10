@@ -21,6 +21,13 @@ from hermes_cli.approval_transport import (
 )
 from hermes_cli.plugins import PluginManager
 
+# A slow-dribbling peer sends the first bytes of a body one at a time,
+# each just inside a generous per-recv timeout. The tick event is never
+# set; wait() only paces the simulated peer.
+_DRIBBLE_BYTES = 20
+_DRIBBLE_INTERVAL_SECONDS = 0.3
+_dribble_tick = threading.Event()
+
 
 class _ServiceState:
     def __init__(self):
@@ -48,6 +55,26 @@ def _make_handler(state):
             self.send_response(code)
             self.send_header("Content-Length", "0")
             self.end_headers()
+
+        def _send_dribbled_json(self, code, payload):
+            # Headers promise the full body at once; the first bytes then
+            # arrive one at a time. A reader bounded only per recv() is
+            # held for the whole dribble (~6s); a reader bounded by an
+            # absolute deadline gives up at the deadline instead.
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                for byte in body[:_DRIBBLE_BYTES]:
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    _dribble_tick.wait(_DRIBBLE_INTERVAL_SECONDS)
+                self.wfile.write(body[_DRIBBLE_BYTES:])
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the client gave up at its deadline and hung up
 
         def do_POST(self):
             if self.path == "/redirect-target":
@@ -126,6 +153,13 @@ def _make_handler(state):
                     "status": "decided", "choice": "once",
                     "decided_by": "test-authority",
                 })
+            elif mode == "dribble_create":
+                self._send_dribbled_json(200, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "decided", "choice": "once",
+                    "decided_by": "test-authority",
+                })
             elif mode == "empty_200":
                 self._send_empty(200)
             elif mode == "empty_202":
@@ -192,6 +226,11 @@ def _make_handler(state):
             elif mode == "deny":
                 self._send_json(200, {
                     **base, "status": "decided", "choice": "deny",
+                    "decided_by": "test-authority",
+                })
+            elif mode == "dribble":
+                self._send_dribbled_json(200, {
+                    **base, "status": "decided", "choice": "once",
                     "decided_by": "test-authority",
                 })
             else:  # approve / pending_then_approve (count >= 3)
@@ -625,3 +664,51 @@ def test_tokenless_non_loopback_endpoint_is_refused(plugin_home):
     )
     assert result.choice == "deny"
     assert result.failure == "error"
+
+
+def test_dribbling_create_response_fails_closed_at_deadline(service, plugin_home):
+    # The create answer's body arrives one byte at a time, each byte just
+    # inside the per-recv socket timeout. A read bounded only per recv()
+    # would be held for the whole dribble (~6s) and then act on a decision
+    # that completed long past the plugin's deadline; the transport must
+    # instead fail closed at its own deadline. The host cap is set far
+    # beyond the dribble so the result shows the plugin's own behaviour,
+    # not the host discarding a late answer.
+    state, endpoint = service
+    state.mode = "dribble_create"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    request = _request(timeout_seconds=2)
+    started = time.monotonic()
+    result = invoke_approval_transport(
+        registered.present, request, timeout_seconds=30
+    )
+    elapsed = time.monotonic() - started
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert elapsed < 8  # gave up at the plugin deadline, not after the dribble
+
+
+def test_dribbling_poll_response_fails_closed_and_recovers(service, plugin_home):
+    # Same dribble on the poll answer. Failing closed is only half the
+    # contract: the read must also END at the deadline so the transport
+    # worker slot is released — a subsequent ordinary request still gets
+    # served instead of the pool leaking one slot per dribbling service.
+    state, endpoint = service
+    state.mode = "dribble"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    request = _request(timeout_seconds=2)
+    started = time.monotonic()
+    result = invoke_approval_transport(
+        registered.present, request, timeout_seconds=30
+    )
+    elapsed = time.monotonic() - started
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert elapsed < 8
+
+    state.mode = "approve"
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "once"
+    assert result.failure is None

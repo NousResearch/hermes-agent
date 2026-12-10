@@ -197,6 +197,45 @@ def _request_body(request) -> dict:
     }
 
 
+def _response_socket(resp):
+    """Best-effort access to the response's socket, to re-arm its timeout.
+    Returns None when the stack does not expose one (the deadline check
+    in _read_bounded still bounds the total read between chunks)."""
+    fp = getattr(resp, "fp", None)
+    raw = getattr(fp, "raw", None)
+    return getattr(raw, "_sock", None) or getattr(fp, "_sock", None)
+
+
+def _read_bounded(resp, deadline: float) -> bytes:
+    """Read at most _MAX_RESPONSE_BYTES + 1 bytes, bounded in TOTAL by
+    *deadline* (monotonic). A per-recv timeout alone does not bound a
+    response: a peer dribbling one byte just inside each recv timeout
+    would hold this read — and the caller's transport worker slot —
+    past the deadline. Re-arm the socket timeout from the remaining
+    wall-clock time before each single underlying read (read1) and
+    re-check the deadline after each chunk, so the read ends at the
+    deadline whether the peer is fast, slow, or trickling."""
+    chunks: list[bytes] = []
+    total = 0
+    sock = _response_socket(resp)
+    while total <= _MAX_RESPONSE_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TransportUnavailable(
+                "approval deadline exceeded while reading the service response")
+        if sock is not None:
+            try:
+                sock.settimeout(min(_MAX_CALL_SECONDS, remaining))
+            except OSError:
+                pass  # deadline re-check above still bounds the loop
+        chunk = resp.read1(min(8192, _MAX_RESPONSE_BYTES + 1 - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
 def _call(opener, method: str, url: str, *, token: str | None, body: dict | None,
           deadline: float) -> tuple[int, dict | None]:
     """One HTTP call → (status, parsed JSON body or None for an empty body)."""
@@ -212,7 +251,7 @@ def _call(opener, method: str, url: str, *, token: str | None, body: dict | None
     try:
         with opener.open(req, timeout=min(_MAX_CALL_SECONDS, remaining)) as resp:
             status = resp.status
-            raw = resp.read(_MAX_RESPONSE_BYTES + 1)
+            raw = _read_bounded(resp, deadline)
     except urllib.error.HTTPError as exc:
         raise TransportUnavailable(f"approval service answered HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError, TimeoutError) as exc:

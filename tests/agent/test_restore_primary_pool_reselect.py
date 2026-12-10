@@ -199,3 +199,20 @@ class TestRestorePrimaryPoolReselect:
         assert agent._restore_primary_runtime() is False
 
         assert (agent.base_url, agent.api_key) == ("https://openrouter.ai/api/v1", "fallback-key")
+
+    def test_restore_waits_while_the_entry_behind_a_configured_url_is_rate_limited(self):
+        """The session ran at a configured URL over an entry that records the canonical one, so no entry serves
+        the session's URL: the gate still counts that entry and waits for its reset."""
+        benched = {
+            **_make_entry("entry-1", "original-key-entry-1", priority=0),
+            "last_status": "exhausted", "last_status_at": time.time(), "last_error_code": 429,
+            "last_error_reset_at": time.time() + 3600,
+        }
+        agent = self._make_agent(_build_mock_pool([benched]))
+        proxy = "https://codex-proxy.example.com/v1"
+        agent._primary_runtime = {**agent._primary_runtime, "base_url": proxy,
+                                  "client_kwargs": {"api_key": "original-key-entry-1", "base_url": proxy}}
+        self._on_fallback(agent)
+        agent._codex_reopen_checked_at = time.monotonic()  # the gate alone, not the Codex early-reopen probe
+
+        assert agent._restore_primary_runtime() is False

@@ -104,6 +104,16 @@ def test_an_available_row_for_another_endpoint_does_not_hide_the_primary_rows_re
     assert agent._fallback_activated is False
 
 
+def test_reopen_is_probed_for_a_session_on_a_configured_proxy(tmp_path, monkeypatch):
+    """The session ran at a configured model.base_url over the canonical row, so no row serves its URL."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_exhausted_codex_pool(tmp_path, 3 * 86400)
+    agent = _fallback_agent()
+    agent._primary_runtime = {**agent._primary_runtime, "base_url": "https://codex-proxy.example.com/v1"}
+
+    assert _restore(agent, quota_restored=True) is True
+
+
 def test_a_wrong_restored_verdict_does_not_flip_back_every_turn(tmp_path, monkeypatch):
     """The probe caches "restored" for its interval and a fresh 429 does not clear it."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

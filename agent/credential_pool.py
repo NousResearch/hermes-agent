@@ -6,7 +6,7 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, _serving, borrowed_pool_root, persisted_row, seen_in_store
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, _endpoint_scope, _serving, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
 from agent.custom_entry_pool import bare_custom_owns_keyed_pool
 
@@ -986,10 +986,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
         """Clear cooldowns that have elapsed or (Codex) reopened early, then report availability (with ``endpoint_url``:
-        of the entries serving it). The lift ``select()`` performs, without leasing an entry. ``has_available`` and
-        ``next_available_at`` never run the early-reopen probe.
-        """
+        of the entries serving it, if one does). The lift ``select()`` performs, without leasing an entry. ``has_available``
+        and ``next_available_at`` never run the early-reopen probe."""
         with self._lock:
+            endpoint_url = _endpoint_scope(self._entries, endpoint_url)
             available, pending = self._available_entries(clear_expired=True, model=model)
         if (renew := _serving(pending, endpoint_url)) and not _serving(available, endpoint_url):  # a cooling row whose expired token the probe needs rotated first
             self._refresh_pending_entries(renew)
@@ -998,14 +998,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return bool(_serving(available, endpoint_url))
 
     def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[float]:
-        """Earliest epoch time (seconds) any entry (with ``endpoint_url``: any entry serving it) re-enters rotation.
+        """Earliest epoch time (seconds) any entry (with ``endpoint_url``: any entry serving it, if one does) re-enters rotation.
 
-        ``None`` when an entry is available now, or when no exhausted entry
-        carries a usable recovery time (empty pool, or only ``STATUS_DEAD``
-        entries). Callers must treat ``None`` as "no wait information".
+        ``None`` when an entry is available now, or when no exhausted entry carries a usable recovery time (empty pool,
+        or only ``STATUS_DEAD`` entries). Callers must treat ``None`` as "no wait information".
         Runs under ``self._lock`` for the same reason as ``has_available``.
         """
         with self._lock:
+            endpoint_url = _endpoint_scope(self._entries, endpoint_url)
             available, _pending = self._available_entries(model=model)
             if _serving(available, endpoint_url):
                 return None

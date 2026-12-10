@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import config as config_mod, web_deps
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.web_routers._common import _config_profile_scope
+from hermes_cli.web_routers._common import _config_profile_scope, config_write_allowed_or_409
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
     load_progress, presets, supervisor,
@@ -320,6 +320,7 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     # Runs on quickstart/activate/stop job threads; the RMW span races the dashboard's
     # debounced PUT /api/config autosave without the lock.
     with CONFIG_MUTATION_LOCK:
+        config_write_allowed_or_409("save the local runtime setting")
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled
         config_mod.save_config(config)

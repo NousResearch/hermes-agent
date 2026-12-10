@@ -519,3 +519,25 @@ def test_unreadable_marker_refuses_its_own_folder_only():
     (stray / 'SKILL.md').unlink()  # a marker-only folder is not a skill, so the name is free elsewhere
     result = create('managed', category='other')
     assert result['success'], result
+
+
+def test_hub_install_strips_catalog_markers_from_the_bundle():
+    from tools.skills_guard import content_hash
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_install import bundle_content_hash, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub_models import SkillBundle
+    marker = json.dumps(dict(schema_version=1, plugin_id='fixture-catalog',
+        source=source_id('fixture-catalog', 'team'), identifier=plan()['identifier'], local_edits='refuse'))
+    files = {'SKILL.md': '---\nname: managed\ndescription: Managed\n---\nHub', '.hermes-catalog.json': marker,
+             'references/.hermes-catalog.json': marker, 'references/ok.md': 'ok'}
+    fetched = lambda: SkillBundle(name='managed', files=dict(files), source='github', identifier='some/repo',
+                                  trust_level='community')
+    bundle = fetched()
+    scan = type('Scan', (), {'verdict': 'safe', 'scan_provenance': None})()
+    install_dir = install_from_quarantine(quarantine_bundle(bundle), 'managed', '', bundle, scan)
+    assert list(install_dir.rglob('.hermes-catalog.json')) == []
+    assert (install_dir / 'references/ok.md').read_text() == 'ok'
+    entry = HubLockFile().get_installed('managed')
+    assert sorted(entry['files']) == ['SKILL.md', 'references/ok.md']
+    # The update check hashes a fresh fetch, so the installed hash must match the unstripped bundle's.
+    assert entry['content_hash'] == content_hash(install_dir) == bundle_content_hash(fetched())

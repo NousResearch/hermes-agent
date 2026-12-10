@@ -63,11 +63,19 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     return target
 
 
+def _without_catalog_markers(files: dict[str, str | bytes]) -> dict[str, str | bytes]:
+    """Only a catalog provider publishes ``.hermes-catalog.json``; a hub or URL bundle shipping one
+    would claim provider ownership of a local install, so it never lands (and never counts in the hash)."""
+    return {rel_path: content for rel_path, content in files.items()
+            if rel_path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] != provenance.MARKER}
+
+
 def quarantine_bundle(bundle: SkillBundle) -> Path:
     """Write a skill bundle to the quarantine directory for scanning."""
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
     ensure_hub_dirs()
     skill_name = _validate_skill_name(bundle.name)
+    bundle.files = _without_catalog_markers(bundle.files)
     # Validate every path before touching disk so a bad member aborts cleanly.
     validated_files = [(_validate_bundle_rel_path(rel_path), content) for rel_path, content in bundle.files.items()]
     quarantine_dir = _quarantine_dir()
@@ -298,7 +306,8 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     That function keys files by ``relative_to(...).as_posix()`` — forward slashes on every OS. See #62310.
     """
     h = hashlib.sha256()
-    normalized = {rel_path.replace("\\", "/"): content for rel_path, content in bundle.files.items()}
+    normalized = {rel_path.replace("\\", "/"): content
+                  for rel_path, content in _without_catalog_markers(bundle.files).items()}
     for rel_path in sorted(normalized):
         h.update(rel_path.encode("utf-8"))
         h.update(b"\x00")

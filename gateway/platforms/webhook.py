@@ -117,8 +117,8 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
 
 
 # Families whose identity in this build is a ``sha256:`` digest, never the raw header an earlier build
-# keyed them by. Standard Webhooks / Svix sign their message id, the same form in both builds: a row
-# cannot be told apart by its key, so it is not looked up.
+# keyed them by: the ones a pre-upgrade lookup serves. Standard Webhooks / Svix kept their signed message
+# id as the key; only a row an overriding id header keyed differs, and it is not looked up.
 _PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab"})
 
 

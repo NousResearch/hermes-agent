@@ -22,7 +22,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.platforms.webhook import WebhookAdapter
 from gateway.session_envelope import restore_native
 from tests.fixtures.storage_holder import raw_holder
-from tests.gateway.fixtures.webhook_route_authority import mount_authority
+from tests.gateway.fixtures.webhook_route_authority import earlier_webhook_build, mount_authority
 from tests.gateway.test_automation_notification_category import _authority, _native_owner
 
 
@@ -131,8 +131,7 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
                 'X-GitHub-Delivery': 'd-old', 'X-Hub-Signature-256':
                 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()})
 
-        with patch.object(webhook, 'MessageEvent', _flag_on_event), patch.object(
-                webhook, '_delivery_id', side_effect=lambda _family, headers, _body: webhook._header_delivery_id(headers)):
+        with patch.object(webhook, 'MessageEvent', _flag_on_event), earlier_webhook_build():
             assert (await post('ordinary text')).status == 202
         retry = await post('ordinary text')
         assert (retry.status, (await retry.json())['status']) == (200, 'duplicate')

@@ -4,7 +4,27 @@ import base64
 import hashlib
 import hmac
 import time
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
+from unittest.mock import patch
+
+
+@contextmanager
+def earlier_webhook_build():
+    """Webhook admissions committed inside this block are the ones an earlier build wrote: keyed by
+    the provider's id header and without this build's ``webhook_identity`` envelope marker."""
+    from gateway import session_envelope
+    from gateway.platforms import webhook
+    snapshot = session_envelope._snapshot_native
+
+    def unmarked(*args, **kwargs):
+        payload = snapshot(*args, **kwargs)
+        payload['native_text_v1'].pop('webhook_identity', None)
+        return payload
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(session_envelope, '_snapshot_native', unmarked))
+        stack.enter_context(patch.object(
+            webhook, '_delivery_id', side_effect=lambda _family, headers, _body: webhook._header_delivery_id(headers)))
+        yield
 
 
 def standard_webhook_headers(secret: str, delivery_id: str, body: bytes) -> dict:

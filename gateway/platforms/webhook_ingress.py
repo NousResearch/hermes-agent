@@ -280,9 +280,11 @@ async def _webhook_retry(authority, event, payload, rows):
 
 def _same_delivery(row, payload, event):
     """``row`` committed this delivery, *payload* as prepared now (fields a pre-destination receipt
-    lacks are dropped from it)."""
+    or an earlier build's row lacks are dropped from it)."""
     from gateway.session_ingress_media import ingress_fingerprint
     retained = row['payload']['native_text_v1']
+    if _IDENTITY_MARK not in retained:
+        payload['native_text_v1'].pop(_IDENTITY_MARK)
     if 'ingress_sha256' in retained:
         # Committed rewritten: the provider resends the delivery as received.
         return retained['ingress_sha256'] in {ingress_fingerprint(received, event.raw_message)
@@ -304,14 +306,18 @@ def _duplicate(authority, event, row):
     return receipt
 
 
+# Envelope field every row this build commits for a webhook delivery carries (``_snapshot_native``).
+_IDENTITY_MARK = 'webhook_identity'
+
+
 def _pre_upgrade_retry(authority, event, payload, principal):
     """The receipt of a delivery an earlier build keyed by its unsigned id header, when this request is
     that delivery retried unchanged; else None (admitted as new). ``event._webhook_pre_upgrade_key`` is
-    that build's ``(chat id, request id)`` on this route; *principal* is this delivery's. Only a row
-    keyed the earlier build's way is a candidate: this build keys these families by a ``sha256:``
-    identity, so a ``sha256:`` row is never read through a header. The row answers only when it equals
-    *payload* in everything but its key, as a same-key retry is compared. Nothing is written for the
-    match: every later retry checks the row again until it is pruned."""
+    that build's ``(chat id, request id)`` on this route; *principal* is this delivery's. Only a row an
+    earlier build wrote is a candidate: every row this build writes carries ``_IDENTITY_MARK``, so none
+    is ever read through a header. The row answers only when it equals *payload* in everything but its
+    key, as a same-key retry is compared. Nothing is written for the match: every later retry checks
+    the row again until it is pruned."""
     if event._webhook_pre_upgrade_key is None:
         return None
     chat_id, request_id = event._webhook_pre_upgrade_key
@@ -319,22 +325,24 @@ def _pre_upgrade_retry(authority, event, payload, principal):
     identity[2] = chat_id
     rows = authority_store(authority).admissions.match(
         principal_id='messaging:' + json.dumps(identity, separators=(',', ':')), request_id=request_id)
-    if len(rows) != 1 or rows[0].request_id.startswith('sha256:'):
+    if len(rows) != 1 or _IDENTITY_MARK in rows[0].payload['native_text_v1']:
         return None
     row = asdict(rows[0])
-    if not _same_delivery(row, _keyed_as(payload, row), event):
+    if not _same_delivery(row, _keyed_as(authority, payload, row), event):
         return None
     return _duplicate(authority, event, row)
 
 
-def _keyed_as(payload, row):
-    """A copy of *payload* with the fields its key determined (chat id, message id, session route)
-    taken from *row*."""
+def _keyed_as(authority, payload, row):
+    """A copy of *payload* under *row*'s chat id and message id, its session route recomputed for
+    that chat id (a session grouping change still differs)."""
+    from gateway.session_envelope import restore_native_source
     keyed = deepcopy(payload)
     envelope, retained = keyed['native_text_v1'], row['payload']['native_text_v1']
     envelope['source']['chat_id'] = retained['source']['chat_id']
     envelope['event']['message_id'] = retained['event']['message_id']
-    envelope['route'] = retained['route']
+    envelope['route'] = authority.runner.session_store._generate_session_key(
+        restore_native_source(keyed, authority.runner))
     return keyed
 
 

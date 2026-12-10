@@ -1052,4 +1052,17 @@ describe('selectConnection', () => {
     expect(ensureGatewayAgent).not.toHaveBeenCalled()
     expect($connection.get()?.mode).toBe('remote')
   })
+
+  it('skips startup default and last-used restore when the hash carries an explicit new-chat draft owner', async () => {
+    list.mockResolvedValueOnce({ ...registry, lastUsed: 'homelab', launchMode: 'last-used' })
+    $connection.set({ connectionId: 'local', mode: 'local' })
+    window.location.hash = '#/?connection=homelab&profile=research'
+
+    try {
+      await initializeConnectionsRegistry()
+      expect(ensureGatewayAgent).not.toHaveBeenCalled()
+    } finally {
+      window.location.hash = '#/'
+    }
+  })
 })

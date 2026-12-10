@@ -28,8 +28,9 @@ from persistence.sqlite.conversation._store.replayed_user import (
 )
 from persistence.sqlite.conversation._store.core import REACTIONS_METADATA_KEY, _CONTENT_JSON_PREFIX, _CONVERSATION_ROW_COLUMNS
 from persistence.sqlite.conversation._store.identity import (
-    _absorbed_uids_json, _restore_identity_columns, _stable_tool_key, _tool_call_uid_map, _tool_call_uid_or_none,
-    _tool_call_uids_json, _uid_list,
+    _absorbed_uids_json, _live_row_is_active, _restore_identity_columns,
+    _stable_tool_key, _stamp_carried_live_suffix, _stamp_matched_live_row, _tool_call_uid_map,
+    _tool_call_uid_or_none, _tool_call_uids_json, _uid_list,
 )
 from persistence.sqlite.conversation._store.messages_sql import (
     DISPLAY_VISIBLE_SQL, _ACTIVE_IDS_SQL, _ARCHIVE_ACTIVE_SQL, _BUMP_GENERATION_SQL, _DELETE_COMPRESSION_LOCK_SQL,
@@ -708,9 +709,10 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
         raise RuntimeError("active transcript changed before the rewrite could be persisted")
     kept = kept_tool_calls = 0
     if archive_dropped:
-        # Only the first len(messages)+1 live rows matter: the prefix to match plus the row whose
-        # id anchors the archive UPDATE (which itself covers every later row via `id >= ?`).
-        live = conn.execute(_LIVE_IDENTITY_SQL, (session_id, len(messages) + 1)).fetchall()
+        # Fetch every active row in id order: compaction can shrink len(messages) well below
+        # len(live) while carrying tail rows from the end of live, so LIMIT len(messages) + 1
+        # would truncate the carried tail before identity matching can see it.
+        live = conn.execute(_LIVE_IDENTITY_SQL, (session_id,)).fetchall()
         kept = _stamp_kept_live_prefix(holder, live, messages)
         kept_tool_calls = sum(_tool_calls_len(row[4], scalar=1) for row in live[:kept])
         if kept < len(live):
@@ -733,22 +735,38 @@ def _row_identity(role: str, content: Any, tool_call_id: Any, tool_calls: Any) -
 
 
 def _stamp_kept_live_prefix(holder: StoreHolder, live: list, messages: list[dict[str, Any]]) -> int:
-    """Length of the in-order prefix of *messages* already present as the leading live rows; each
-    matched message gets its existing ``_row_id`` (and ``message_uid``) stamped, as a fresh insert would set them."""
+    """Stamp matched live-row identity onto *messages* and return the contiguous kept prefix length.
+
+    The leading contiguous prefix keeps its physical rows in place; carried rows beyond the first
+    divergence still match remaining active *live* rows by ``_row_identity`` (at most once per live
+    row, preserving message order) so ``_insert_message_rows`` retains their ``message_uid`` and
+    original ``timestamp`` instead of minting duplicates.
+    """
     kept = 0
     for row, msg in zip(live, messages):
+        if not isinstance(msg, dict) or not _live_row_is_active(row):
+            break
         role = msg.get("role", "unknown")
         # Cheap scalars first; the content compare pays decode/sanitize/encode on both sides.
         if row[1] != role or row[3] != msg.get("tool_call_id"):
             break
+        msg_uid = message_uid_or_none(msg)
+        if msg_uid is not None and row[5] and row[5] != msg_uid:
+            break
         identity = _row_identity(role, msg.get("content"), msg.get("tool_call_id"),
-                                      _parse_tool_calls(msg.get("tool_calls")))
+                                 _parse_tool_calls(msg.get("tool_calls")))
         if identity != _row_identity(row[1], _decode_content(row[2]), row[3], _parse_tool_calls(row[4])):
             break
-        msg["_row_id"] = row[0]
-        if row[5]:
-            msg[MESSAGE_UID] = row[5]
+        _stamp_matched_live_row(msg, row)
         kept += 1
+    if kept >= len(messages) or kept >= len(live):
+        return kept
+    _stamp_carried_live_suffix(
+        live[kept:],
+        messages[kept:],
+        lambda role, content, call_id, calls, *, decode_row: _row_identity(
+            role, _decode_content(content) if decode_row else content, call_id, _parse_tool_calls(calls)),
+    )
     return kept
 
 

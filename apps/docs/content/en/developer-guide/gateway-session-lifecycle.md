@@ -407,7 +407,9 @@ follow-up run in the opener's task, and for the outer final of a queued chain it
 A follow-up with no event of its own (a late `/steer`, interrupt text) is judged by the event the
 runner resolves for it (`_follow_up_turn_event`), the one its processing hook binds.
 A private follow-up starts in-band only once the opener's marker is cleared; if every clear
-write fails, it goes back to the queue head and the opener keeps its token.
+write fails, it goes back to the queue head and the opener keeps its token. A normal follow-up
+run in-band after a private turn gets no marker: until its own input is stored the transcript's
+unanswered tail is the private turn's input, so it is not recovered after an unclean restart.
 Native session-queue admissions replayed at boot do not consult this check.
 
 ### Auto-Resume on Next Access

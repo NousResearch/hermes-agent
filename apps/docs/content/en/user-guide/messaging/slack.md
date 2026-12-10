@@ -351,7 +351,9 @@ channel instead. A `/steer` that
 runs as its own queued turn answers privately to its sender; text steered into
 a turn that is already running is answered in that turn's lane, or in the
 channel when it runs after that turn as a turn of its own. A channel slash
-command interrupted by a gateway restart is not resumed; run it again. Not
+command interrupted by a gateway restart is not resumed; run it again. A
+message sent while a channel slash command runs is not recovered after an
+unclean restart either; resend it. Not
 covered, and they may post in the channel: a command still queued when the
 gateway restarted, a reply the session queue replays after a restart, a command
 Hermes runs again after the conversation ran out of room and could not be

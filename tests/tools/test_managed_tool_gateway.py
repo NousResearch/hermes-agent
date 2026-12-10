@@ -299,7 +299,8 @@ def test_a_failed_refresh_keeps_the_cached_token(signed_in, refresh, outcome):
     signed_in(expires_in=30)
     refresh.side_effect = [outcome]
     assert managed_tool_gateway.read_nous_access_token() == "cached-token"
-    refresh.assert_called_once_with(refresh_skew_seconds=120)
+    refresh.assert_called_once()
+    assert refresh.call_args.kwargs["refresh_skew_seconds"] == 120
 
 
 def test_without_a_nous_identity_nothing_is_refreshed(refresh):

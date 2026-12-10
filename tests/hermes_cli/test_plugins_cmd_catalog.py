@@ -729,11 +729,11 @@ def test_brief_install_prints_the_pin_and_outcome_and_a_restart_hint_only_for_a_
     assert ("Restart the gateway" in text) is bool(gateway_pid)
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("via", ["url-install", "catalog-update", "url-update"])
 def test_example_files_are_not_copied_through_symlinks_the_repo_ships(world, tmp_path, via):
-    """``.example`` materialisation stays inside the plugin dir: a repo symlink as the example (reading a
-    file outside) or as its destination (dangling to a path outside) is skipped, before any enable. A fresh
-    install already refuses a dangling link as unreadable, so the destination case is driven by updates."""
+    """Example files are only copied when neither the example nor its destination is a symlink; a linked
+    pair is skipped, so nothing outside the plugin dir is read or created, and no plugin is enabled."""
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "kept.txt").write_text("outside bytes\n")

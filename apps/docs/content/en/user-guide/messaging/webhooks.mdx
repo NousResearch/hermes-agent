@@ -537,7 +537,7 @@ hermes webhook test github-issues
 hermes webhook test github-issues --payload '{"issue": {"number": 42, "title": "Test"}}'
 ```
 
-`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given, so on a `github`, `gitlab` or `linear` route sending the same one twice returns `duplicate` (see [Idempotency](#idempotency)).
+`test` signs the way the route's `signature` pin expects: `X-Hub-Signature-256` for `github`, `X-Gitlab-Token` for `gitlab`, `Linear-Signature` for `linear`, and `X-Webhook-Signature-V2` + `X-Webhook-Timestamp` for `generic` or unpinned routes. Without `--payload`, each run sends a body with a fresh random `id`, so repeated runs and re-tests after editing the route are new deliveries; a `--payload` body is sent as given (see [Idempotency](#idempotency)). Repeating the same `--payload` is the same delivery on a `github`, `gitlab` or `linear` route (and on a `generic` route within the same second), so it returns `duplicate`, or `503` once the route has been edited; change a field in the body, such as an `id`, to send a new delivery.
 
 ### How dynamic subscriptions work
 

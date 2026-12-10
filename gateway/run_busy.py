@@ -376,6 +376,22 @@ class GatewayBusySessionMixin:
                 )
         return pending_event, pending
 
+    def _follow_up_turn_event(
+        self, next_source: SessionSource, session_key: Optional[str], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: str,
+    ) -> tuple[Any, MessageEvent]:
+        """``(intake adapter, event)`` of a drained follow-up turn: its own event, or, with none (a late
+        /steer, interrupt text), a carry-over event for its text (``_carry_over_event``), which the
+        adapter class may claim (``claim_follow_up_event``) as it claims one drained from its queue.
+        Its processing hooks then see that turn, so per-turn adapter state (Slack's slash reply lane)
+        is not the opener's."""
+        adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if pending_event is not None:
+            return adapter, pending_event
+        event = self._carry_over_event(session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key
+        claim = getattr(type(adapter), "claim_follow_up_event", None)
+        return adapter, claim(adapter, event) if callable(claim) else event
+
     def _follow_up_turn_scope(
         self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
     ) -> Any:

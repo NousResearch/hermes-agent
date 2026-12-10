@@ -6248,6 +6248,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # A turn drained in-band answers its own invocation's owner, or none: never the drainer's.
         return claim_pending_turn(super().get_pending_message(session_key))
 
+    def claim_follow_up_event(self, event: MessageEvent) -> MessageEvent:
+        # Text drained with no event of its own (a late /steer, interrupt text): never the opener's lane.
+        return claim_pending_turn(event)
+
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,
         chat_type: str = "group") -> Optional[str]:

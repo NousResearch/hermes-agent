@@ -92,5 +92,14 @@ def agent_init_failure_message(error: BaseException) -> str:
     limit would cut mid-path."""
     from hermes_cli.gateway_client import GatewayUnavailableError
 
+    # A below-floor context window names its own cause and its own fix; the generic
+    # "couldn't start the model connection" lead would bury both under a wrong diagnosis.
+    from agent.context_floor import MinimumContextWindowError
+    if isinstance(error, MinimumContextWindowError):
+        from agent.turn_failure_copy import site_copy
+        return site_copy(
+            "context_window_too_small", model=error.model, window=error.window,
+            minimum=error.minimum, remedy=error.remedy,
+        )
     limit = None if isinstance(error, GatewayUnavailableError) else _SUMMARY_LIMIT
     return t("cli.error.agent_init_failed", error=_short(refusal_text(error), limit) or type(error).__name__)

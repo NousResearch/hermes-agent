@@ -78,7 +78,8 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Preserve request headers only while redirects stay on one origin."""
+    """Preserve request headers only while redirects stay on one origin, reached the same way: a
+    plaintext ``http://`` hop that skips the proxy (``dials_loopback``) and one that does not differ."""
 
     def __init__(
         self, original_url: str, *, cross_origin_safe_headers: Iterable[str] = _CROSS_ORIGIN_SAFE_HEADERS

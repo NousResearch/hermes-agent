@@ -265,6 +265,7 @@ def test_redirect_to_dotted_loopback_reaches_the_proxy_without_installed_or_requ
 
     for name in ("no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy.server_port}"}), SecretProcessor()))
     try:

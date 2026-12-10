@@ -123,6 +123,7 @@ async def test_media_redirect_to_dotted_numeric_loopback_reaches_the_proxy_witho
     connector, connector_port, direct = await _capture_server(lambda: location[0])
     location.append(f"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1.:{connector_port}/relay/media/abc\r\n"
                     "Content-Length: 0\r\n\r\n".encode())
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)  # no OS proxy-exception lists
     monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
     client = RelayMediaClient(media_base_url(f"ws://127.0.0.1:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")

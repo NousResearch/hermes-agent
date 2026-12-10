@@ -26,6 +26,7 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
+from gateway.media_drop_notice import append_media_drop_notice
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
@@ -4171,11 +4172,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
+            media_dropped: list[dict] = []
+            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key, dropped=media_dropped)
             images, text_content = self.extract_images(response)
-            # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
-            # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
-            # the body for extract_local_files below to pick up rather than silently dropped (#34517).
+            # Strip remaining internal directives (#1561); unknown MEDIA: extensions stay for extract_local_files (#34517).
             text_content = _strip_media_directives(text_content).strip()
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
@@ -4206,7 +4206,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             from gateway.platforms.docker_media_paths import stage_docker_media
             before_staging = len(media_files) + len(local_files)
             media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
-        return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
+        return footer_onto_photo_caption(self, _ExtractedResponse(text_content=append_media_drop_notice(text_content, media_dropped), images=images, media_files=media_files,
             staging_failed=len(media_files) + len(local_files) < before_staging,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 

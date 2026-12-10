@@ -438,6 +438,12 @@ def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
         return {"Linear-Signature": body_mac}
     if scheme == "gitlab":
         return {"X-Gitlab-Token": secret, "X-Gitlab-Event": "test"}
+    return generic_v2_signature_headers(secret, body)
+
+
+def generic_v2_signature_headers(secret: str, body: bytes) -> dict[str, str]:
+    """The generic V2 pair an inbound webhook route verifies: hex HMAC-SHA256 of ``<timestamp>.<body>``.
+    Shared by ``hermes webhook test`` and ``hooks.outbound`` deliveries so Hermes -> Hermes stays signed one way."""
     timestamp = str(int(time.time()))
     v2 = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     return {"X-Webhook-Signature-V2": v2, "X-Webhook-Timestamp": timestamp}

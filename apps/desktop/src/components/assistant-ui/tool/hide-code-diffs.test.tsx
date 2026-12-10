@@ -1,7 +1,8 @@
 import type { ThreadMessage } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import * as reviewStore from '@/store/review'
 import { $hideCodeDiffs, $toolDisclosureStates, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
 
 import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
@@ -94,4 +95,40 @@ it('still discloses failed edits when code diffs are hidden', async () => {
   fireEvent.click(toggle)
   expect(await screen.findByText('File is read-only')).toBeTruthy()
   expect(container.textContent).not.toContain('afterEdit')
+})
+
+it('expands a compact inline diff on click and still lets users open the Review pane when code diffs are hidden', async () => {
+  const openSpy = vi.spyOn(reviewStore, 'openReviewForPath').mockResolvedValue(undefined)
+  setHideCodeDiffs(true)
+
+  try {
+    const { container } = render(
+      <ThreadRuntime messages={[editMessage('patch')]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-tool-row]')).not.toBeNull())
+    const row = container.querySelector('[data-tool-row]')!
+    const rowBtn = row.querySelector<HTMLButtonElement>('[data-slot="disclosure-row-toggle"]')!
+    expect(rowBtn.disabled).toBe(false)
+
+    // Clicking the file-edit row directly expands the compact inline diff in chat.
+    fireEvent.click(rowBtn)
+    await waitFor(() => expect(row.hasAttribute('data-tool-open')).toBe(true))
+    expect(row.textContent).toContain('afterEdit')
+    expect(openSpy).not.toHaveBeenCalled()
+
+    // Clicking again collapses it.
+    fireEvent.click(rowBtn)
+    await waitFor(() => expect(row.hasAttribute('data-tool-open')).toBe(false))
+
+    // The secondary button still opens the file in the Review pane on demand.
+    const diffPaneBtn = row.querySelector<HTMLButtonElement>('[data-slot="tool-open-diff-pane"]')!
+    expect(diffPaneBtn).not.toBeNull()
+    fireEvent.click(diffPaneBtn)
+    expect(openSpy).toHaveBeenCalledWith('/repo/demo.ts', null, 'main')
+  } finally {
+    openSpy.mockRestore()
+  }
 })

@@ -4,10 +4,10 @@ import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store
 
 import {
   BOTTOM_EDGE_PX,
+  PREFETCH_EDGE_PX,
   resolveShowEarlierAction,
   shouldAutoShowEarlier,
-  shouldAutoShowNewer,
-  TOP_EDGE_PX
+  shouldAutoShowNewer
 } from './transcript-window'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
@@ -364,7 +364,7 @@ export function useTranscriptEdgePaging({
 
         // A scroll before the deferred baseline can still land at either edge.
         // The paging helpers ignore timeline jumps and unsettled restores.
-        if (nextScrollTop <= TOP_EDGE_PX) {
+        if (nextScrollTop <= PREFETCH_EDGE_PX) {
           tryShowEarlier()
         } else if (isHistorical) {
           tryShowNewer()
@@ -386,7 +386,7 @@ export function useTranscriptEdgePaging({
 
     const onWheel = (event: WheelEvent) => {
       const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
-      const atEdge = event.deltaY < 0 ? el.scrollTop <= TOP_EDGE_PX : remaining <= BOTTOM_EDGE_PX
+      const atEdge = event.deltaY < 0 ? el.scrollTop <= PREFETCH_EDGE_PX : remaining <= PREFETCH_EDGE_PX
 
       // Pinch-zoom arrives as a ctrl wheel, and a wheel that a nested scroller
       // (an expanded tool result) can still take is that scroller's, not a

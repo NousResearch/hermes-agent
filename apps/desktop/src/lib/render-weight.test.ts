@@ -68,6 +68,20 @@ describe('messagePaintWeight', () => {
     ])
 
     expect(patch).toBeGreaterThan(5)
+    expect(patch).toBeLessThanOrEqual(16)
+  })
+
+  it('does not charge unrendered write_file args.content to DOM paint weight', () => {
+    const htmlWrite = messagePaintWeight([
+      {
+        type: 'tool-call',
+        toolName: 'write_file',
+        args: { path: 'index.html', content: '<div>'.repeat(10_000) },
+        result: { path: 'index.html' }
+      }
+    ])
+
+    expect(htmlWrite).toBe(1)
   })
 
   it('prices an image card flat, however long its data URL', () => {

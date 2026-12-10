@@ -93,4 +93,12 @@ describe('turnWorkFold', () => {
       b: -1
     })
   })
+
+  it('counts contiguous non-empty reasoning blocks as thoughts in the activity overview', () => {
+    const reasoning = (text: string) => ({ text, type: 'reasoning' })
+    const row = turnWorkRow('a', [reasoning('first'), reasoning('second'), ran(110), reasoning('third'), said])
+
+    expect(row.thoughts).toBe(2)
+    expect(turnWorkFold([row], 100)?.overview?.thoughtCount).toBe(2)
+  })
 })

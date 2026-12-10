@@ -179,6 +179,24 @@ describe('buildGroups', () => {
     ])
   })
 
+  it('groups consecutive leading assistant/background messages into a turn so windowed tails fold', () => {
+    const groups = buildGroups(
+      signature([
+        ['a0', 'assistant', 3],
+        ['a1', 'assistant', 4],
+        ['b1', 'background', 1],
+        ['a2', 'assistant', 2],
+        ['u1', 'user', 1],
+        ['a3', 'assistant', 5]
+      ])
+    )
+
+    expect(groups).toEqual([
+      { id: 'a0', ids: ['a0', 'a1', 'b1', 'a2'], indices: [0, 1, 2, 3], kind: 'turn', weight: 10 },
+      { id: 'u1', ids: ['u1', 'a3'], indices: [4, 5], kind: 'turn', weight: 6 }
+    ])
+  })
+
   it('defaults a missing/zero weight to 1', () => {
     const groups = buildGroups('0:a:assistant:0')
 

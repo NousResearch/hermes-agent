@@ -793,9 +793,27 @@ _ROOT_CREDENTIAL_PATHS = (
 def _home_cache_roots(home: Path) -> list[Path]:
     """One Hermes home's deliverable cache roots: canonical ``cache/<subdir>``, the legacy
     ``*_cache`` dirs (``get_hermes_dir`` still writes there when populated, e.g. TTS
-    ``audio_cache``) and its connector downloads dir."""
-    return [*(home / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS),
-            *(home / d for d in _LEGACY_MEDIA_CACHE_NAMES), home / CONNECTOR_DOWNLOADS_SUBDIR]
+    ``audio_cache``) and its connector downloads dir.
+
+    A root that is itself a symlink, or resolves outside its home (a symlinked ``cache/``), is
+    dropped: an allowlisted path is trusted ahead of the denylist, so a bot able to write its
+    own home must not turn ``image_cache -> ~/.hermes`` into a pass for credential files. A
+    symlinked HERMES_HOME as a whole (#31733) is fine: both sides are compared resolved."""
+    roots = [*(home / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS),
+             *(home / d for d in _LEGACY_MEDIA_CACHE_NAMES), home / CONNECTOR_DOWNLOADS_SUBDIR]
+    resolved_home = _resolve_path(home, expand=True)
+    kept = []
+    for root in roots:
+        try:
+            if root.is_symlink():
+                continue
+        except OSError:
+            continue
+        resolved = _resolve_path(root, expand=True)
+        if resolved is not None and resolved_home is not None and not _path_is_within(resolved, resolved_home):
+            continue
+        kept.append(root)
+    return kept
 
 
 def _served_profile_home() -> Optional[Path]:
@@ -848,10 +866,13 @@ def _media_delivery_allowed_roots() -> list[Path]:
         root for chunk in media_delivery_allow_dirs().split(os.pathsep)
         for raw_root in chunk.split(",")
         if (root := Path(os.path.expanduser(raw_root.strip()))).is_absolute())
-    # Static roots are the LAUNCH home's caches: only for the launch profile's own turns (or when a
-    # test pins them), never for a served profile, which gets its own caches from _profile_cache_roots.
-    static_roots = (MEDIA_DELIVERY_SAFE_ROOTS if _served_profile_home() is None
-                    or MEDIA_DELIVERY_SAFE_ROOTS is not _MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT else ())
+    # Static roots are the LAUNCH home's caches: only for the launch profile's own turns, never for
+    # a served profile (it gets its own caches from _profile_cache_roots). Roots an embedder ADDED
+    # to the tuple stay global; the launch-home defaults never reach a served profile.
+    static_roots = MEDIA_DELIVERY_SAFE_ROOTS
+    if _served_profile_home() is not None:
+        launch_defaults = set(map(Path, _MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT))
+        static_roots = tuple(r for r in MEDIA_DELIVERY_SAFE_ROOTS if Path(r) not in launch_defaults)
     return [*map(Path, static_roots), *_profile_cache_roots(),
             *_kanban_attachment_roots(), *operator_roots]
 

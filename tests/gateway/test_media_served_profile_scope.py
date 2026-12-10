@@ -31,7 +31,7 @@ def homes(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "_HERMES_ROOT", root)
     static = tuple(root / "cache" / d for d in base._MEDIA_DELIVERY_CACHE_SUBDIRS)
     monkeypatch.setattr(base, "MEDIA_DELIVERY_SAFE_ROOTS", static)
-    monkeypatch.setattr(base, "_MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT", static, raising=False)
+    monkeypatch.setattr(base, "_MEDIA_DELIVERY_SAFE_ROOTS_IMPORT_DEFAULT", static)
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(tmp_path / "attachments"))
     monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "false")   # launch profile: non-strict
@@ -127,3 +127,43 @@ async def test_post_stream_media_validates_under_routed_profile(homes):
     sent = " ".join(str(a) for c in ok.await_args_list for a in (*c.args, *c.kwargs.values()))
     assert own in sent
     assert stray not in sent
+
+
+def test_symlinked_cache_root_in_own_home_is_not_a_pass(homes, tmp_path):
+    """A bot that can write its own home must not alias a cache name to a secret-bearing dir."""
+    secret = _file(homes.root / "auth.json", b"{}")
+    (homes.bot / "image_cache").symlink_to(homes.root)
+    elsewhere = tmp_path / "elsewhere"
+    _file(elsewhere / "x.png")
+    (homes.bot / "cache" / "videos").symlink_to(elsewhere)
+    with _as(homes.bot):
+        assert not _ok(str(homes.bot / "image_cache" / "auth.json"))
+        assert not _ok(secret)
+        assert not _ok(str(homes.bot / "cache" / "videos" / "x.png"))
+
+
+def test_sibling_legacy_cache_and_own_connector_downloads(homes):
+    (homes.sib / "audio_cache").mkdir()
+    sib_tts = _file(homes.sib / "audio_cache/n.mp3")
+    own_dl = _file(homes.bot / base.CONNECTOR_DOWNLOADS_SUBDIR / "f.pdf")
+    with _as(homes.bot):
+        assert not _ok(sib_tts)
+        assert _ok(own_dl)
+
+
+def test_embedder_added_safe_root_stays_global_but_launch_defaults_do_not(homes, monkeypatch, tmp_path):
+    extra = tmp_path / "shared"
+    shared = _file(extra / "s.png")
+    monkeypatch.setattr(base, "MEDIA_DELIVERY_SAFE_ROOTS", (*base.MEDIA_DELIVERY_SAFE_ROOTS, extra))
+    launch_img = _file(homes.root / "cache/images/l.png")
+    with _as(homes.bot):
+        assert _ok(shared)
+        assert not _ok(launch_img)
+
+
+def test_override_equal_to_launch_home_is_the_launch_profile(homes, monkeypatch):
+    monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "true")
+    monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "false")
+    img = _file(homes.root / "cache/images/l.png")
+    with _as(homes.root / "profiles" / ".."):
+        assert _ok(img)

@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
-from pm.downloader import Source
 from pm.index_config import npm_registry, npm_registry_url
+
+if TYPE_CHECKING:
+    from pm.downloader import Source
 
 _LAYOUT = json.loads(Path(__file__).with_name("artifact-mirror.json").read_text(encoding="utf-8-sig"))
 KEY_PREFIX = _LAYOUT["prefix"]
@@ -59,6 +62,9 @@ def load_signed_artifacts(path: Path | None = None) -> dict[str, str]:
 
 
 def pinned_source(url: str, dest: Path, sha256: str) -> Source:
+    # pm.install imports resolve_artifacts on CLI startup; keep pm.downloader off that path.
+    from pm.downloader import Source
+
     archive = mirror_url(sha256)
     # The lock records registry.npmjs.org; a user's npm mirror serves the same pinned bytes (#123132).
     mirrored = npm_registry_url(url, os.environ)

@@ -11,6 +11,7 @@ import {
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
+import { $nativeChromeTop } from '@/store/native-chrome'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
@@ -87,6 +88,7 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
       controlsEnd > 0 &&
       (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
+    $nativeChromeTop.set(chrome?.top ?? 0)
     root.style.setProperty(
       '--window-native-top',
       customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`
@@ -110,6 +112,7 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     stopStart()
     stopChrome()
     root.style.removeProperty('--window-native-start')
+    $nativeChromeTop.set(0)
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
     root.removeAttribute('data-window-controls-end')

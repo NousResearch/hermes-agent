@@ -532,7 +532,7 @@ class ExternalRestoreRoots:
             lexical = self.home.joinpath(*normalize_archive_parts(rel))
             target = lexical.parent.resolve() / lexical.name
             inside = target.resolve().is_relative_to(self.home)
-            token = inside and external_lands_on_proxy_token(target.relative_to(self.home).as_posix(), self.hermes_root)
+            token = inside and external_lands_on_proxy_token(target, self.hermes_root)
         except OSError as exc:  # a folder that cannot be resolved: reported with its own error
             raise ValueError(str(exc)) from exc
         except (RuntimeError, ValueError):

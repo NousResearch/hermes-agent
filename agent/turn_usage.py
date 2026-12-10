@@ -115,7 +115,7 @@ def _fold_moa_usage(agent, canonical_usage):
                 canonical_usage = canonical_usage + _ref_usage
                 _has_folded_advisor_usage = True
         except Exception as _moa_acct_exc:  # pragma: no cover - defensive
-            logger.debug("MoA reference usage accounting failed: %s", _moa_acct_exc)
+            logger.debug("MoA reference usage accounting failed: %s", _moa_acct_exc, exc_info=True)
     if _moa_client is not None and hasattr(_moa_client, "consume_and_save_trace"):
         try:
             # Streaming path: pass the streamed acting text so the trace is self-contained.
@@ -124,8 +124,17 @@ def _fold_moa_usage(agent, canonical_usage):
                 agent.session_id, aggregator_output_fallback=_agg_streamed_text or None
             )
         except Exception as _moa_trace_exc:  # pragma: no cover - defensive
-            logger.debug("MoA trace flush failed: %s", _moa_trace_exc)
+            logger.debug("MoA trace flush failed: %s", _moa_trace_exc, exc_info=True)
     return _moa_client, canonical_usage, _moa_ref_cost, _has_folded_advisor_usage
+
+
+def _write_invocation_audit_safely(agent, **counts: Any) -> None:
+    """Record telemetry without allowing local audit failures to affect the turn."""
+    try:
+        from agent import usage_audit
+        usage_audit.write_invocation_audit(agent, **counts)
+    except Exception as audit_exc:
+        logger.warning("usage_audit invocation failed: %s", audit_exc, exc_info=True)
 
 
 def _with_declared_write_tier(usage: Any, event: Any) -> Any:
@@ -143,6 +152,33 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
         return usage
     from dataclasses import replace
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
+
+
+def _record_unavailable_usage(
+    agent: Any,
+    compressor: Any,
+    *,
+    api_duration: float,
+    compression_attempts: int,
+    rearmed: bool,
+) -> ResponseUsageOutcome:
+    """Record a successful provider response that omitted usage metadata."""
+    _write_invocation_audit_safely(
+        agent, prompt_tokens=None, completion_tokens=None, total_tokens=None
+    )
+    if getattr(compressor, "awaiting_real_usage_after_compression", False):
+        compressor.update_from_response({})
+    note_usage_less = getattr(compressor, "note_usage_less_response", None)
+    if callable(note_usage_less):
+        note_usage_less()
+    logger.info(
+        "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
+        agent.session_api_calls,
+        agent.model,
+        agent.provider or "unknown",
+        api_duration,
+    )
+    return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
 
 def record_response_usage(
@@ -164,29 +200,13 @@ def record_response_usage(
         # its invocation visible (including cron job/fire attribution) without inventing
         # token counts or changing the token/cost counters below. This is telemetry-only:
         # a local append failure must not invalidate the received provider response.
-        try:
-            from agent import usage_audit
-            usage_audit.write_invocation_audit(
-                agent,
-                prompt_tokens=None,
-                completion_tokens=None,
-                total_tokens=None,
-            )
-        except Exception as audit_exc:
-            logger.warning("usage_audit invocation failed: %s", audit_exc)
-        if getattr(compressor, "awaiting_real_usage_after_compression", False):
-            # No usage -> cannot adjudicate the prior compaction; consume the
-            # pending verdict so later readings aren't charged to it and
-            # preflight deferral isn't latched indefinitely.
-            compressor.update_from_response({})
-        _note_usage_less = getattr(compressor, "note_usage_less_response", None)
-        if callable(_note_usage_less):
-            _note_usage_less()
-        logger.info(
-            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
-            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+        return _record_unavailable_usage(
+            agent,
+            compressor,
+            api_duration=api_duration,
+            compression_attempts=compression_attempts,
+            rearmed=rearmed,
         )
-        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
         normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
@@ -218,17 +238,13 @@ def record_response_usage(
     }
     # Per-call attribution happens before a later turn rotates the credential/provider.
     # It is telemetry-only: a local audit failure cannot invalidate a received response.
-    try:
-        from agent import usage_audit
-        usage_audit.write_invocation_audit(
-            agent,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            non_attributable_moa_aggregate=_has_folded_moa_advisor_usage,
-        )
-    except Exception as audit_exc:
-        logger.warning("usage_audit invocation failed: %s", audit_exc)
+    _write_invocation_audit_safely(
+        agent,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        non_attributable_moa_aggregate=_has_folded_moa_advisor_usage,
+    )
 
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.

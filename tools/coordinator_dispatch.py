@@ -12,6 +12,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - unavailable on Windows
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - unavailable on Unix
+    msvcrt = None
+
 from hermes_constants import (
     coordinator_dispatch_identity_error,
     get_default_hermes_root,
@@ -216,14 +226,13 @@ def _route_lock(executable: str) -> Iterator[None]:
     )
     lock_dir.mkdir(parents=True, exist_ok=True)
     with (lock_dir / f"{lock_name}.lock").open("a+") as handle:
-        try:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if fcntl is not None:
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise _DispatchBusy(f"coordinator launcher {canonical!r} is busy") from exc
             unlock = lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except ImportError:
-            import msvcrt
-
+        elif msvcrt is not None:
             try:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
@@ -231,8 +240,8 @@ def _route_lock(executable: str) -> Iterator[None]:
                     f"coordinator launcher {canonical!r} is busy"
                 ) from exc
             unlock = lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        except BlockingIOError as exc:
-            raise _DispatchBusy(f"coordinator launcher {canonical!r} is busy") from exc
+        else:
+            raise _DispatchConfigError("coordinator launcher locking is unavailable")
         try:
             yield
         finally:

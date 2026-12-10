@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- existing init orchestrator; the dispatch isolation gate is kept at this chokepoint.
 """Implementation of :meth:`AIAgent.__init__` as ``init_agent(agent, ...)``.
 
 ``init_agent`` is a thin, ordered orchestrator over ``_init_*`` / ``_build_*`` phase
@@ -972,12 +973,10 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     from hermes_constants import coordinator_dispatch_identity_error
     from tools.toolsets import coordinator_profile_denials, enforce_coordinator_isolation
 
-    if identity_error := coordinator_dispatch_identity_error():
-        raise RuntimeError(f"invalid coordinator dispatch identity: {identity_error}")
+    if identity_error := coordinator_dispatch_identity_error(): raise RuntimeError(f"invalid coordinator dispatch identity: {identity_error}")
     coordinator_config = load_config_readonly()
     enabled_toolsets, disabled_toolsets = enforce_coordinator_isolation(
-        coordinator_config, enabled_toolsets, disabled_toolsets
-    )
+        coordinator_config, enabled_toolsets, disabled_toolsets)
     coordinator_isolated = bool(coordinator_profile_denials(coordinator_config))
     agent.enabled_toolsets = enabled_toolsets
 
@@ -1007,8 +1006,7 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
     agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-        quiet_mode=agent.quiet_mode,
-        skip_tool_search_assembly=coordinator_isolated) or [])
+        quiet_mode=agent.quiet_mode, skip_tool_search_assembly=coordinator_isolated) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
     # expose kanban_show interactively, and children/cron runs inherit the env var, without

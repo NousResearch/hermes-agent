@@ -1241,7 +1241,7 @@ def _write_usage_audit(record: dict) -> None:
 
         append_usage_audit(_usage_audit_path(), record)
     except Exception as e:
-        logger.warning("usage_audit write failed: %s", e)
+        logger.warning("usage_audit write failed: %s", e, exc_info=True)
 
 
 def _interpreter_shutting_down(exc: Optional[BaseException] = None) -> bool:
@@ -2422,7 +2422,9 @@ class _FireAudit:
             pool_entries = pool.entries() if pool is not None and callable(getattr(pool, "entries", None)) else []
             pool_entry = next((entry for entry in pool_entries if entry.id == credential_id), None)
         except Exception as exc:
-            logger.warning("usage_audit credential lookup failed: %s", type(exc).__name__)
+            logger.warning(
+                "usage_audit credential lookup failed: %s", type(exc).__name__, exc_info=True
+            )
             pool_entry = None
         credential_label = (
             "credential-" + uuid.uuid5(uuid.NAMESPACE_URL, str(credential_id)).hex[:12]

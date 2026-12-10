@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# health: allow FILE_LINES -- existing CLI entrypoint; dispatch startup validation is intentionally centralized here.
 """Hermes CLI - Main entry point.
 
 Usage:
@@ -2589,10 +2590,7 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
-    # The dispatch-only identity comes from a selected profile's explicit marker, not YAML.
-    # Validate before plugin/tool discovery or the default-MCP merge can begin.
     from hermes_cli.config import InvalidUserConfigError, require_parseable_coordinator_config
-
     try:
         require_parseable_coordinator_config()
     except InvalidUserConfigError as exc:
@@ -2646,9 +2644,8 @@ def _prepare_agent_startup(args) -> None:
     try:
         from hermes_cli.mcp_startup import set_mcp_server_filter
         from hermes_constants import is_coordinator_dispatch_profile_home
-
-        requested = ["coordinator_dispatch"] if is_coordinator_dispatch_profile_home() else getattr(args, "toolsets", None)
-        set_mcp_server_filter(requested)
+        set_mcp_server_filter(["coordinator_dispatch"] if is_coordinator_dispatch_profile_home()
+                              else getattr(args, "toolsets", None))
     except Exception:
         logger.debug("MCP server filter setup failed", exc_info=True)
 

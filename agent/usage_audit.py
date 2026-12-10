@@ -116,7 +116,7 @@ def append_usage_audit(path: Path, record: dict) -> None:
                 _unlock_usage_audit(lock_fd)
             os.close(lock_fd)
     except Exception as exc:  # telemetry must not affect a completed provider response
-        logger.warning("usage_audit write failed: %s", exc)
+        logger.warning("usage_audit write failed: %s", exc, exc_info=True)
 
 
 def write_usage_audit(record: dict) -> None:
@@ -154,7 +154,9 @@ def write_invocation_audit(
             entries = pool.entries() if pool is not None and callable(getattr(pool, "entries", None)) else []
             entry = next((candidate for candidate in entries if candidate.id == credential_id), None)
         except Exception as exc:
-            logger.warning("usage_audit credential lookup failed: %s", type(exc).__name__)
+            logger.warning(
+                "usage_audit credential lookup failed: %s", type(exc).__name__, exc_info=True
+            )
             entry = None
         credential_label = (
             "credential-" + uuid.uuid5(uuid.NAMESPACE_URL, str(credential_id)).hex[:12]
@@ -190,4 +192,4 @@ def write_invocation_audit(
             "outcome": "success",
         })
     except Exception as exc:  # telemetry must not affect a completed provider response
-        logger.warning("usage_audit invocation failed: %s", exc)
+        logger.warning("usage_audit invocation failed: %s", exc, exc_info=True)

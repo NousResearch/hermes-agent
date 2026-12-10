@@ -289,9 +289,10 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
     from gateway import run_notifications_ledger as ledger
 
     monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
-    unblock, settled = Event(), []
+    unblock, settled, daemon = Event(), [], []
 
     def blocked_claim():
+        daemon.append(__import__("threading").current_thread().daemon)
         unblock.wait(10)
         return True
 
@@ -308,6 +309,7 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
             break
         await asyncio.sleep(0.01)
     assert settled == [("defer", "deleg_late", "claim-1")]
+    assert daemon == [True]  # a wedged op cannot hold process exit open
 
 def test_unroutable_async_event_remains_retryable(
     monkeypatch, isolated_registry,

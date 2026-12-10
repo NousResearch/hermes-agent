@@ -2,8 +2,9 @@
 
 Split out of ``gateway/run_notifications.py``. Every ledger op opens ``state.db`` under the module
 ``_DB_LOCK`` and waits out its 10 s busy timeout, so on the event loop a busy ``state.db`` freezes
-every adapter heartbeat. ``asyncio.to_thread`` copies the context, so the profile scope that picked
-this ledger's ``state.db`` follows the hop.
+every adapter heartbeat. Ops run on a daemon pool that keeps each caller's context, so the profile
+scope that picked this ledger's ``state.db`` follows the hop, and an op wedged behind a held SQLite
+lock cannot hold process exit open (the ledger already survives a crash mid-op: leases expire).
 
 A submitted op is never abandoned: on a cancel the caller waits for it to land and settles what it
 claimed before re-raising, so a cancelled delivery cannot leave a row claimed until its lease ends.
@@ -18,10 +19,19 @@ import logging
 import threading
 from typing import Any, Callable, Iterable
 
+from agent.daemon_pool import DaemonThreadPoolExecutor
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
 
 Settle = Callable[[str, str, str], None]
+
+_POOL = DaemonThreadPoolExecutor(max_workers=4, thread_name_prefix="delegation-ledger")
+
+
+def _submit(fn: Callable[[], Any]) -> asyncio.Future:
+    """Run ``fn`` on the ledger pool in the caller's context."""
+    return asyncio.wrap_future(_POOL.submit(fn))
 
 # How long a cancelled caller waits for its in-flight ledger op before leaving it to finish alone.
 CANCEL_LAND_TIMEOUT_S = 5.0
@@ -50,7 +60,7 @@ async def settle_claims(settle: Settle, ops: Iterable[tuple[str, str, str]]) -> 
     ops = [op for op in ops if op[2]]
     if not ops:
         return
-    future = asyncio.ensure_future(asyncio.to_thread(lambda: [settle(*op) for op in ops]))
+    future = _submit(lambda: [settle(*op) for op in ops])
     try:
         await asyncio.shield(future)
     except asyncio.CancelledError:
@@ -62,7 +72,7 @@ async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim
     """Run one ledger claim off the loop and return its result. Truthy means claimed; the claim id is
     ``claim_id``, else the result itself. A cancel while it runs defers a row it claimed (refunding the
     attempt: nothing was delivered), then re-raises."""
-    future = asyncio.ensure_future(asyncio.to_thread(fn))
+    future = _submit(fn)
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:

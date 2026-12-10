@@ -3209,11 +3209,11 @@ def _route_block(
 
 
 def redact_review_value(value: Any) -> Any:
-    """Redact secrets at the domain boundary for durable review handoffs."""
+    """Registry-only secret redaction at the domain boundary for durable review handoffs (#167124)."""
     if isinstance(value, str):
-        from agent.redact import redact_sensitive_text
+        from agent.redact import redact_registered_values
 
-        return redact_sensitive_text(value, force=True)
+        return redact_registered_values(value)
     if isinstance(value, dict):
         return {key: redact_review_value(item) for key, item in value.items()}
     if isinstance(value, list):

@@ -928,3 +928,101 @@ def test_synthesized_run_for_unassigned_card_keeps_null_profile(kanban_home: Pat
             "SELECT profile, outcome FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1", (tid,),
         ).fetchone()
         assert (run["outcome"], run["profile"]) == ("blocked", None)
+
+
+# ---------------------------------------------------------------------------
+# #167124: review handoffs are authored artifacts — registry-only redaction
+# ---------------------------------------------------------------------------
+
+_EXAMPLE_SUMMARY = (
+    "Usage: marisa_release_smoke.py --tag v1.0 --pass example-token-123\n"
+    "PASS=667 FAIL=0"
+)
+
+
+def _stored_run(conn, tid):
+    return conn.execute(
+        "SELECT summary, metadata FROM task_runs WHERE task_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (tid,),
+    ).fetchone()
+
+
+def test_request_review_example_token_survives(kanban_home: Path) -> None:
+    """#167124: an unregistered runbook example in a review summary and nested
+    metadata persists byte-exact; the old force=True shape pass masked it."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="review me", assignee="worker")
+        kb.claim_task(conn, tid)
+        run_id = kb.get_task(conn, tid).current_run_id
+        assert kb.request_review(
+            conn, tid,
+            summary=_EXAMPLE_SUMMARY,
+            metadata={"notes": _EXAMPLE_SUMMARY, "nested": {"tally": "PASS=667 FAIL=0"}},
+            reviewer="reviewer",
+            expected_run_id=run_id,
+        ) is True
+
+        run = _stored_run(conn, tid)
+        assert run["summary"] == _EXAMPLE_SUMMARY
+        stored_meta = json.loads(run["metadata"])
+        assert stored_meta["notes"] == _EXAMPLE_SUMMARY
+        assert stored_meta["nested"]["tally"] == "PASS=667 FAIL=0"
+
+
+@pytest.fixture
+def registered_vault_value(kanban_home: Path):
+    """A vault secret registered for the test profile home, cleared after."""
+    from agent.redact_vault_values import (
+        clear_vault_redaction_values,
+        register_vault_redaction_value,
+    )
+
+    value = "example-vault-token-123"
+    register_vault_redaction_value(value)
+    yield value
+    clear_vault_redaction_values()
+
+
+def test_request_review_registered_value_masked(
+    kanban_home: Path, registered_vault_value: str,
+) -> None:
+    """#167124: a registered vault value in a review summary is still masked."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="review me", assignee="worker")
+        kb.claim_task(conn, tid)
+        run_id = kb.get_task(conn, tid).current_run_id
+        assert kb.request_review(
+            conn, tid,
+            summary=f"rotated key is {registered_vault_value} do not share",
+            reviewer="reviewer",
+            expected_run_id=run_id,
+        ) is True
+
+        run = _stored_run(conn, tid)
+        assert registered_vault_value not in run["summary"]
+        assert "«redacted-vault-secret»" in run["summary"]
+
+
+def test_request_changes_reason_example_token_survives(kanban_home: Path) -> None:
+    """#167124: an unregistered runbook example in a changes-requested reason
+    persists byte-exact in the event payload."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="review me", assignee="builder")
+        claimed = kb.claim_task(conn, tid)
+        assert kb.request_review(
+            conn, tid, summary="v1", reviewer="reviewer",
+            expected_run_id=claimed.current_run_id,
+        )
+        review = kb.claim_review_task(conn, tid)
+        assert review is not None
+        ok, implementer = kb.request_changes(
+            conn, tid, reason=_EXAMPLE_SUMMARY,
+            expected_run_id=review.current_run_id,
+        )
+        assert (ok, implementer) == (True, "builder")
+
+        ev = _events(conn, tid, kind="changes_requested")[0][1]
+        assert ev["reason"] == _EXAMPLE_SUMMARY
+        run = _stored_run(conn, tid)
+        assert run["summary"] == _EXAMPLE_SUMMARY

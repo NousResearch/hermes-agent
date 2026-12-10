@@ -3,14 +3,24 @@ ledger + death-supervisor registration), Streamable HTTP / SSE connect (prefligh
 protocol negotiation and initial tool discovery. Split from tools/mcp/client.py."""
 
 import codecs
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import shutil
 import subprocess
 import sys
 from typing import List, Tuple
+import uuid
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
-from tools.mcp.models import _env_ref_name, _prepend_path
+from tools.mcp.models import (
+    _ancestor_cgroup_memory_max_bytes,
+    _env_ref_name,
+    _get_lifecycle_memory_max_mb,
+    _prepend_path,
+    _sanitize_mcp_unit_component,
+    resolve_mcp_memory_max_bytes,
+    should_isolate_mcp_stdio_in_scope,
+)
 import json
 import logging
 import os
@@ -27,6 +37,8 @@ from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
+from gateway import systemd_scope as _systemd_scope
+from hermes_platform.host import facts
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     NonMcpEndpointError,
@@ -173,7 +185,6 @@ class LiveEndpointUnavailable(ConnectionError):
 def _live_endpoint(server_name: str) -> Optional[tuple[str, dict]]:
     from agent.redact import register_vault_redaction_value
     from hermes_platform import declaration
-    from hermes_platform.host import facts
     from hermes_platform.resolver.app import AppResolver
     from tools.mcp.errors import liveness_for
 
@@ -221,6 +232,96 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
         configured_header_names = {key.lower() for key in headers}
         return [url, _apply_identity_header(server_name, config, headers)], configured_header_names
     return list(_stdio_launch(config)), set()
+
+
+_mcp_scope_degraded_warned = False
+
+
+def _warn_mcp_scope_degraded_once(detail: str) -> None:
+    global _mcp_scope_degraded_warned
+    if _mcp_scope_degraded_warned:
+        return
+    _mcp_scope_degraded_warned = True
+    logger.warning(
+        "Stdio MCP servers cannot be isolated in transient systemd scopes (%s); "
+        "children remain in this unit's cgroup. Give the gateway user a lingering "
+        "session bus (`loginctl enable-linger <user>`) to isolate them.",
+        detail,
+    )
+
+
+def _read_self_cgroup_text() -> Optional[str]:
+    try:
+        return Path("/proc/self/cgroup").read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _prepare_stdio_systemd_scope(
+    server_name: str,
+    command: str,
+    args: list,
+    safe_env: dict,
+    config: dict,
+    *,
+    is_linux: Optional[bool] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    is_supervised_gateway: Optional[bool] = None,
+    scope_available: Optional[Callable[[], bool]] = None,
+    enclosing_memory_max: Optional[Callable[[], Optional[int]]] = None,
+    build_scope_argv: Optional[Callable[..., list[str]]] = None,
+    user_bus_env: Optional[Callable[[dict], dict]] = None,
+) -> tuple[str, list, Optional[dict], Optional[str]]:
+    """Wrap a stdio MCP command in its own transient systemd scope when running inside a
+    supervised gateway tree on Linux (#159117). Synchronous (may read ``/proc/self/cgroup`` and
+    probe ``systemd-run`` on cache miss), so callers on an event loop run it via
+    ``asyncio.to_thread``."""
+    explicit_mb = _get_lifecycle_memory_max_mb(config)
+    linux_host = facts.os_family().startswith("linux") if is_linux is None else is_linux
+    env_map = os.environ if environ is None else environ
+    if not linux_host or env_map.get("INVOCATION_ID", "").strip() == "":
+        return command, list(args), safe_env or None, None
+
+    supervised_gw = (
+        _systemd_scope._is_supervised_gateway_process()
+        if is_supervised_gateway is None else is_supervised_gateway
+    )
+    if not should_isolate_mcp_stdio_in_scope(
+        is_linux=linux_host,
+        environ=env_map,
+        is_supervised_gateway=supervised_gw,
+    ):
+        return command, list(args), safe_env or None, None
+
+    check_available = _systemd_scope._systemd_run_user_scope_available if scope_available is None else scope_available
+    if not check_available():
+        _warn_mcp_scope_degraded_once("systemd-run --user --scope unavailable")
+        return command, list(args), safe_env or None, None
+
+    enclosing_fn = (
+        (lambda: _ancestor_cgroup_memory_max_bytes(_read_self_cgroup_text()))
+        if enclosing_memory_max is None else enclosing_memory_max
+    )
+    build_fn = _systemd_scope._build_systemd_scope_argv if build_scope_argv is None else build_scope_argv
+    bus_env_fn = _systemd_scope.systemd_user_bus_env if user_bus_env is None else user_bus_env
+
+    safe_name = _sanitize_mcp_unit_component(server_name)
+    suffix = f"{safe_name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    memory_max_bytes = (
+        resolve_mcp_memory_max_bytes(explicit_mb, enclosing_fn())
+        if explicit_mb is not None else None
+    )
+    raw_argv = [command, *args]
+    scoped_argv = build_fn(
+        raw_argv, suffix, prefix="hermes-mcp", memory_max_bytes=memory_max_bytes,
+    )
+    if scoped_argv == raw_argv:
+        _warn_mcp_scope_degraded_once("systemd-run disappeared after availability probe")
+        return command, list(args), safe_env or None, None
+
+    scope_unit = f"hermes-mcp-{suffix}.scope"
+    spawn_env = bus_env_fn(safe_env)
+    return scoped_argv[0], scoped_argv[1:], spawn_env, scope_unit
 
 
 def _track_spawned_children(server_name: str, new_pids: set[int]) -> None:

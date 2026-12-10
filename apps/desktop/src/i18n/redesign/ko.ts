@@ -281,8 +281,9 @@ export const koRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '기기 업데이트 채널',
         heldBody: v =>
-          `이 빌드는 안정 릴리스 ${v}보다 최신입니다. 채팅이 이미 ${v}에서 열 수 없는 Hermes 런타임을 사용하고 있어, 더 새로운 안정 릴리스가 나올 때까지 Hermes는 이 빌드를 유지합니다.`
+          `이 빌드는 릴리스 ${v}보다 최신입니다. 채팅이 이미 ${v}에서 열 수 없는 Hermes 런타임을 사용하고 있어, 더 새로운 릴리스가 나올 때까지 Hermes는 이 빌드를 유지합니다.`
       }
     },
     connections: {
@@ -294,6 +295,7 @@ export const koRedesign: RedesignOverlay = {
       launchModeDesc: '끄면 채팅이 기본 기기에서 열립니다.',
       searchPlaceholder: '기기 검색…',
       noSearchResults: '검색과 일치하는 기기가 없습니다.',
+      addConnection: '기기 추가',
       kindRemote: '원격 기기',
       kindRemoteDesc: 'HTTP(S)로 접근할 수 있는 Hermes 실행 기기 — LAN, Tailscale 또는 인터넷.',
       urlTitle: '기기 URL',

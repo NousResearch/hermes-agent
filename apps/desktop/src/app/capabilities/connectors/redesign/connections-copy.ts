@@ -485,6 +485,14 @@ const ko: ConnectionsCopy = {
     waiting: '로그인 대기 중'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, 캘린더, 드라이브 등 Google 계정의 모든 서비스.'
+    },
+    'model-providers': {
+      name: '모델 공급자',
+      subtitle: 'AI 구독에 로그인하면 그 모델을 Hermes에서 쓸 수 있습니다.'
+    },
     'customers-growth': {
       name: '고객 및 성장',
       subtitle: '마케팅, 영업, 지원.'
@@ -571,6 +579,15 @@ const ko: ConnectionsCopy = {
       '이미 사용 중인 앱을 연결하세요. 연결은 계정을 따라가며, 각 연결을 사용할 에이전트는 에이전트 설정에서 선택합니다.',
     title: '연결'
   },
+  provider: {
+    account: name => `${name} 계정`,
+    chooseMainModel: '메인 모델 선택',
+    descriptions: { chatgpt: 'ChatGPT Plus 또는 Pro 요금제의 모델을 사용합니다' },
+    disconnectBody: name =>
+      `이 머신에서 이 에이전트에 저장된 ${name} 계정이 모두 로그아웃되고, 해당 모델이 모델 선택기에서 사라집니다. 이 에이전트의 ${name} 로그인을 함께 쓰는 에이전트도 로그인을 잃습니다. 언제든 다시 연결할 수 있습니다.`,
+    models: '모델',
+    modelsBody: name => `${name} 모델이 모델 선택기에 있습니다. 어떤 채팅에든 골라 쓰거나 메인 모델로 지정하세요.`
+  },
   removeAccount: {
     body: name => `${name} 계정이 이 연결에서 제거됩니다. 앱은 다른 계정으로 계속 연결된 상태로 유지됩니다.`,
     cancel: '취소',
@@ -633,6 +650,8 @@ const ko: ConnectionsCopy = {
     waitingFor: app => `${app} 대기 중…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI 구독',
     'ai-media-presentations': 'AI, 미디어 및 프레젠테이션',
     'automation-ai-apis': '자동화, AI 및 API',
     'bi-search-warehouses': 'BI, 검색 및 데이터 웨어하우스',

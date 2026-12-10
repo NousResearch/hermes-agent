@@ -171,6 +171,10 @@ export const koOverrides = {
     mostUsed: '가장 많이 사용',
     updateAvailable: '업데이트',
     updatesAvailable: count => `업데이트 · ${count}`,
+    filtersActive: count => `필터(${count}개 적용 중)`,
+    sortedBy: label => `정렬: ${label}`,
+    updatesFilter: count => `업데이트 ${count}`,
+    updateAllCount: count => `모두 업데이트(${count})`,
     relevance: '관련도',
     searchCategories: '카테고리 검색',
     noCategoryMatches: (query: string) => `“${query}”와 일치하는 카테고리가 없습니다.`,
@@ -649,6 +653,8 @@ export const koOverrides = {
 
   boot: {
     ready: 'Hermes Desktop 준비 완료',
+    loadingDesktopHeadline: '데스크톱 앱을 불러오는 중…',
+    loadingSubtitle: '에이전트가 준비되면 바로 이곳에서 열립니다. 잠시 걸릴 수 있습니다.',
     desktopBootFailedWithMessage: message => `데스크톱 부팅 실패: ${message}`,
     steps: {
       connectingGateway: '데스크톱 게이트웨이에 연결하는 중',
@@ -753,6 +759,7 @@ export const koOverrides = {
     },
     webapp: {
       ready: 'Hermes가 준비되었습니다',
+      loadingHeadline: '웹앱을 불러오는 중…',
       steps: { startingConnection: '연결 시작 중', startingHermes: 'Hermes 시작 중…' }
     }
   },
@@ -2086,8 +2093,9 @@ export const koOverrides = {
       updates: '업데이트',
       channel: {
         title: '업데이트 채널',
+        backendTitle: '백엔드 업데이트 채널',
         description:
-          '안정 릴리스는 배포된 릴리스만 설치합니다. 모든 커밋은 변경이 들어오는 대로 main 브랜치를 따라갑니다.',
+          '안정 릴리스는 배포된 릴리스만 설치합니다. 카나리는 야간 미리보기 빌드를 따릅니다. 모든 커밋은 변경이 들어오는 대로 main 브랜치를 따라갑니다.',
         stable: '안정 릴리스',
         main: '모든 커밋',
         stableConfirmTitle: '안정 릴리스로 전환할까요?',
@@ -2099,10 +2107,10 @@ export const koOverrides = {
         branch: b => `브랜치: ${b}`,
         change: '변경',
         latestRelease: v => `최신 안정 릴리스(${v})를 쓰고 있습니다.`,
-        rollbackTitle: v => `안정 릴리스 ${v}(으)로 되돌리기`,
-        rollbackBody: v => `이 빌드는 안정 릴리스 ${v}보다 최신입니다. 설치하면 Hermes가 그 릴리스로 되돌아갑니다.`,
+        rollbackTitle: v => `릴리스 ${v}(으)로 되돌리기`,
+        rollbackBody: v => `이 빌드는 릴리스 ${v}보다 최신입니다. 설치하면 Hermes가 그 릴리스로 되돌아갑니다.`,
         heldBody: v =>
-          `이 빌드는 안정 릴리스 ${v}보다 최신입니다. 세션이 이미 ${v}에서 열 수 없는 게이트웨이 런타임을 쓰고 있어, 더 새로운 안정 릴리스가 나올 때까지 Hermes는 이 빌드에 머뭅니다.`,
+          `이 빌드는 릴리스 ${v}보다 최신입니다. 세션이 이미 ${v}에서 열 수 없는 게이트웨이 런타임을 쓰고 있어, 더 새로운 릴리스가 나올 때까지 Hermes는 이 빌드에 머뭅니다.`,
         rollbackAction: v => `${v}(으)로 롤백`,
         allChanges: '모든 변경 사항 보기',
         packagedStableDescription:
@@ -2494,16 +2502,16 @@ export const koOverrides = {
         title: '로그인 마무리'
       },
       userDevice: {
-        section: '내 컴퓨터',
-        title: '이 컴퓨터에서 실행',
+        section: '이 컴퓨터',
+        title: '원격 실행',
         description:
-          'Hermes Cloud 등 다른 곳에서 실행 중인 에이전트가 이 컴퓨터에서 명령을 실행하고, 파일을 읽고 편집하고, 앱을 사용하도록 허용합니다. Hermes의 명령 승인은 그대로 적용됩니다.',
+          '원격 및 Cloud 에이전트가 이 컴퓨터에서 명령을 실행하고, 파일을 편집하고, 앱을 사용하도록 허용합니다. 명령 승인은 그대로 적용됩니다.',
         modes: { off: '끄기', ask: '매번 묻기', always: '항상 허용' },
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
           '여기서 명령을 실행하려면 Git for Windows가 필요합니다. git-scm.com에서 설치한 뒤 Hermes를 다시 시작하세요.',
-        computerUseOn: '컴퓨터 사용을 이용할 수 있습니다.',
-        computerUseOff: '이 컴퓨터에 컴퓨터 사용이 설치되어 있지 않습니다.',
+        computerUseOn: '컴퓨터 사용 가능',
+        computerUseOff: '컴퓨터 사용 불가',
         failed: '이 설정을 변경하지 못했습니다'
       },
       cloudBrowserPendingTitle: '브라우저에서 로그인을 마치세요',
@@ -3609,6 +3617,12 @@ export const koOverrides = {
       halfAgent: '에이전트',
       halfAgentIn: (profile: string) => `${profile}의 에이전트`,
       defaultProfile: 'Hermes(기본)',
+      pluginOptions: '플러그인 옵션',
+      updatesSection: '업데이트',
+      autoUpdateHint: '실행할 때 자동으로 업데이트합니다',
+      localFilesSection: '로컬 파일',
+      reloadLocalPlugins: '로컬 플러그인 다시 불러오기',
+      reloadLocalPluginsHint: '직접 수정한 내용을 디스크에서 다시 읽습니다',
       kindAgent: '에이전트',
       kindDesktop: '데스크톱',
       kindBoth: '에이전트 + 데스크톱',
@@ -3651,6 +3665,9 @@ export const koOverrides = {
       pinnedProvenance: (sha: string) =>
         `커밋 ${sha}에 고정되었습니다. 새 고정으로 다시 설치하기 전까지 업데이트를 거부합니다.`,
       pinnedBadge: (sha: string) => `고정 @ ${sha}`,
+      capabilitiesTitle: '호스트 기능',
+      pinInspectionFailed: (pin, reason) => `커밋 ${pin}을(를) 검사하지 못했습니다: ${reason}`,
+      pinInspectionMismatch: pin => `커밋 ${pin}은(는) 아직 검사되지 않았습니다. 설치하기 전에 검토를 다시 시도하세요.`,
       folderAccess: {
         title: '폴더 접근 권한',
         hint: name => `${name}은(는) 이 폴더들의 파일을 읽고 변경할 수 있습니다. 권한을 취소하면 즉시 적용됩니다.`,
@@ -4580,6 +4597,7 @@ export const koOverrides = {
     failedDelete: '프로필을 삭제하지 못했습니다',
     failedCopy: '설정 명령을 복사하지 못했습니다',
     failedLoadSoul: 'SOUL.md를 불러오지 못했습니다',
+    unfinishedDelete: '삭제를 마치지 못했습니다',
     failedSaveSoul: 'SOUL.md를 저장하지 못했습니다',
     failedCreate: '프로필을 생성하지 못했습니다',
     failedRename: '프로필 이름을 바꾸지 못했습니다',
@@ -6950,13 +6968,22 @@ export const koOverrides = {
     },
     mcpSetup: {
       installTitle: 'MCP 서버 추가',
+      updateTitle: 'MCP 서버 업데이트',
       enableTitle: 'MCP 서버 사용',
+      disableTitle: 'MCP 서버 사용 중지',
+      removeTitle: 'MCP 서버 제거',
       authorizeTitle: 'MCP 서버 승인',
       installAction: '설치',
+      updateAction: '업데이트',
       enableAction: '사용',
+      disableAction: '사용 중지',
+      removeAction: '제거',
       authorizeAction: '승인',
       installed: server => `${server}을(를) 설치했습니다`,
+      updated: server => `${server}을(를) 업데이트했습니다`,
       enabled: server => `${server}을(를) 켰습니다`,
+      disabled: server => `${server}을(를) 껐습니다`,
+      removed: server => `${server}을(를) 제거했습니다`,
       authorized: server => `${server}을(를) 승인했습니다`,
       failed: server => `${server} 설정에 실패했습니다`,
       toolCount: count => `도구 ${count}개`,
@@ -6967,6 +6994,7 @@ export const koOverrides = {
       launchCommand: target => `실행: ${target}`,
       launchCwd: dir => `작업 디렉터리: ${dir}`,
       launchEnv: keys => `환경 변수: ${keys}`,
+      launchPrevious: target => `이전: ${target}`,
       launchRemote: target => `연결 대상: ${target}`
     },
     tool: {

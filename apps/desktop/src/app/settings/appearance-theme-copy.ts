@@ -102,6 +102,16 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
       slim: ['Compacta', 'Filas más finas que conservan un espacio cómodo.'],
       rows: ['Muy compacta', 'Máxima densidad para ver tantos chats como sea posible.']
     }
+  },
+  ko: {
+    colorMode: ['색상 모드', '밝은 색이나 어두운 색을 쓰거나, 시스템 설정을 따릅니다.'],
+    accent: ['강조 색상', '강조 표시와 선택된 컨트롤의 색상을 정합니다.'],
+    sidebarView: '사이드바 보기',
+    sidebarViews: {
+      cards: ['기본', '여유로운 카드형입니다. 기기 한 대에서 에이전트를 몇 개 쓸 때 가장 좋습니다.'],
+      slim: ['컴팩트', '더 얇은 행이면서도 여유 있는 간격을 유지합니다.'],
+      rows: ['매우 컴팩트', '화면에 최대한 많은 채팅이 보이도록 밀도를 가장 높입니다.']
+    }
   }
 }
 

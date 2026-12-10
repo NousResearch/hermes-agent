@@ -9,6 +9,7 @@ no evidence the original note is kept verbatim.
 """
 
 import json
+import shutil
 
 import pytest
 
@@ -116,7 +117,9 @@ class TestConfirmedNoteInToolResult:
         note = result["exit_code_meaning"]
         assert "cgroup OOM" in note
         assert "do NOT re-run" in note
-        assert "terminal(background=true)" in note
+        # Background scopes share the per-worker cap: never offered as an escape.
+        assert "does not raise the limit" in note
+        assert "its own memory-capped" not in note
         # The generic hedged SIGKILL note must be replaced, not appended to.
         assert "explicit kill -9" not in note
 
@@ -159,3 +162,43 @@ class TestConfirmedOomNoteHelper:
             137, "", {"cgroup_oom_probe": {"systemd_unit": "from-result.scope"}},
             _Env({"systemd_unit": "from-env.scope"}))
         assert note is not None and "from-result.scope" in note
+
+
+class TestConfirmedOomNoteGuidance:
+    """The advice must be true on the host: heavy-run only when present, and never
+    background=true as an escape (it is scoped with the same per-worker MemoryMax)."""
+
+    def _note(self, monkeypatch, which):
+        monkeypatch.setattr(shutil, "which",
+                            lambda name, *a, **k: which if name == "heavy-run" else None)
+        monkeypatch.setattr(cgroup_oom, "systemd_unit_oom_killed", lambda unit: True)
+        note = _confirmed_oom_note(137, "", {}, _Env({"systemd_unit": "hermes-worker-proc_1.scope"}))
+        assert note is not None
+        return note
+
+    def test_mentions_heavy_run_when_on_path(self, monkeypatch):
+        note = self._note(monkeypatch, "/usr/local/bin/heavy-run")
+        assert "`heavy-run -- <command>`" in note
+        assert "/usr/local/bin" not in note  # never hardcode the resolved path
+        assert "resource exhaustion" in note and "do NOT re-run it unchanged" in note
+        assert "Reduce the footprint" in note
+        assert "hermes-worker-proc_1.scope" in note  # evidence formatting kept
+
+    def test_omits_heavy_run_when_absent(self, monkeypatch):
+        note = self._note(monkeypatch, None)
+        assert "heavy-run" not in note
+        assert "Reduce the footprint" in note
+
+    @pytest.mark.parametrize("which", [None, "/usr/local/bin/heavy-run"])
+    def test_never_claims_background_escapes_the_cap(self, monkeypatch, which):
+        note = self._note(monkeypatch, which)
+        assert "its own memory-capped" not in note
+        assert "move the work to terminal(background=true)" not in note
+        assert "same per-worker memory cap" in note
+
+    def test_unconfirmed_kill_never_gets_the_note(self, monkeypatch):
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/x/heavy-run")
+        monkeypatch.setattr(cgroup_oom, "systemd_unit_oom_killed", lambda unit: False)
+        monkeypatch.setattr(cgroup_oom, "read_oom_kill_count", lambda: 5)
+        assert _confirmed_oom_note(
+            137, "", {}, _Env({"systemd_unit": "u.scope", "oom_kill_baseline": 5})) is None

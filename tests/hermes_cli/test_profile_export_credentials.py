@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.profiles import export_profile
+from hermes_cli.home_data_layout import PROXY_TOKEN_FILE
+from hermes_cli.profiles import create_profile, export_profile
 
 # Long enough to match agent.redact prefix patterns (sk- + 10+ chars).
 _LEAKED_KEY = "sk-or-v1-reallyLongSecretKeyValue12345678"
@@ -367,3 +368,16 @@ def test_clone_all_leaves_the_source_gateways_webapp_sign_in_state_behind(profil
 
     assert not (profile_dir / "webapp").exists(), sorted(p.name for p in (profile_dir / "webapp").iterdir())
     assert (default_home / RECORD_PATH).exists()
+
+
+def test_clone_all_leaves_the_source_proxy_token_behind(profile_env):
+    """``proxy_token`` belongs to the source profile's running proxy; a ``--clone-all`` clone
+    must not inherit it."""
+    default_home = profile_env / ".hermes"
+    (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
+    (default_home / PROXY_TOKEN_FILE).write_text("source-live-token\n", encoding="utf-8")
+
+    profile_dir = create_profile("coder", clone_all=True, no_alias=True)
+
+    assert not (profile_dir / PROXY_TOKEN_FILE).exists()
+    assert (default_home / PROXY_TOKEN_FILE).read_text(encoding="utf-8") == "source-live-token\n"

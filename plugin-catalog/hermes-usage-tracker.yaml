@@ -1,0 +1,18 @@
+name: hermes-usage-tracker
+repo: https://github.com/CadenCrab/Hermes-Ussage-Tracker
+sha: 1d04d4d8e655f24c89d2557269c1ee862b3aa92d
+version: "1.1.1"
+title: Usage Tracker
+description: "Desktop plugin that shows plan usage for Claude, ChatGPT/Codex, Nous Portal, OpenRouter and other signed-in providers: 5-hour and weekly windows, reset countdowns, a 7-day history graph and low-usage alerts, as a Usage page, a line under the message box, a sidebar panel and a status-bar chip. Disclosure — makes no network calls of its own and reads no credentials or files: it only calls Hermes's own gateway methods (model.options, usage.bars, session.account_usage) through the Desktop SDK, and stores preferences and 7 days of usage history in the plugin's local storage on this computer. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no agent tools, hooks, middleware or env vars."
+maintainer: CadenCrab
+tier: community
+category: desktop
+docs_url: https://github.com/CadenCrab/Hermes-Ussage-Tracker#readme
+readme: true
+requires_hermes: ">=0.23.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

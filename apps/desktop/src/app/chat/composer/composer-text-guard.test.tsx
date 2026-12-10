@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearSessionDraft, mainComposerScope, stashSessionDraft } from '@/store/composer'
 
-import type { QueueEditState } from './composer-utils'
 import { useComposerDraft } from './hooks/use-composer-draft'
 
 // Regression for #49903: on desktop v0.17.0 the composer threw an uncaught
@@ -41,7 +40,6 @@ function Harness() {
     activeQueueSessionKey: SESSION,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef: { current: null as QueueEditState | null },
     sessionId: SESSION
   })
 

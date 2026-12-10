@@ -103,7 +103,7 @@ interface UseComposerQueueArgs {
   sessionId: string | null | undefined
 }
 
-/** Text kept in the composer, followed by the draft a queued-row edit interrupted (when it differs). */
+/** A queued-row edit that could not be saved, followed by what the composer already holds (when it differs). */
 const withPreEditDraft = (text: string, draft: string) => (draft.trim() && draft !== text ? `${text}\n\n${draft}` : text)
 
 /** The owner answered with a named refusal: nothing was replaced. Anything else (a lost reply, a
@@ -112,12 +112,11 @@ const isOwnerRefusal = (error: unknown) => typeof (error as { data?: { reason?: 
 
 /**
  * The composer's queue engine — everything about queued turns: the per-session
- * queue store binding, in-place queued-prompt editing (begin/step/exit), the
- * shared drain lock + send-then-remove sequence, manual send-now, and the
- * edge-independent auto-drain with bounded retries. It consumes the draft API
- * (draftRef/clearDraft/loadIntoComposer/focusInput) and writes the
- * coordinator-owned `queueEditRef` so the draft engine can read the edit state
- * without a back-reference. Behaviour-identical to the inline original.
+ * queue store binding, inline queued-row editing (begin/exit), the shared drain
+ * lock + send-then-remove sequence, manual send-now, and the edge-independent
+ * auto-drain with bounded retries. A queued-row edit lives in the row's own
+ * textarea: the composer draft is written only when a server row's edit can no
+ * longer be saved, so the typed words are never dropped.
  */
 export function useComposerQueue({
   activeQueueSessionKey,
@@ -177,8 +176,19 @@ export function useComposerQueue({
   )
 
   const editingQueuedPrompt = queueEdit ? (queuedPrompts.find(entry => entry.id === queueEdit.entryId) ?? null) : null
+  // What the inline editor holds right now. The row's textarea owns the text and reports every
+  // change here, so typing never re-renders the composer.
+  const queueEditTextRef = useRef('')
+
+  const setQueuedEditText = useCallback((text: string) => {
+    queueEditTextRef.current = text
+  }, [])
+
+  const getQueuedEditText = useCallback(() => queueEditTextRef.current, [])
+  const attachmentsRef = useRef(attachments)
+  attachmentsRef.current = attachments
   // A server row's edit: its id while editing, and while the owner answers its save. Presentation
-  // only: the owner's FIFO keeps running (it may claim the row mid-edit), so the composer keeps
+  // only: the owner's FIFO keeps running (it may claim the row mid-edit), so the inline editor keeps
   // the edited text until the owner accepts the replacement.
   const serverEditRef = useRef<string | null>(null)
   // The one save the owner is answering: the exact edit it was made in, its own token and the
@@ -188,13 +198,27 @@ export function useComposerQueue({
   // stays open and a Save of the same text retries under this identity (the owner replays it).
   const unconfirmedRef = useRef<{ admissionId: string; edited: string; submissionId: string } | null>(null)
 
-  // The owner refused the replacement or started the row: nothing typed is lost. The edit stays
-  // in the composer as an unsent draft (followed by the draft it interrupted), with the reason.
-  const keepServerEditAsDraft = (edit: QueueEditState, text: string) => {
+  const closeQueueEdit = () => {
     serverEditRef.current = null
     unconfirmedRef.current = null
     setQueueEditSnapshot(null)
-    loadIntoComposer(withPreEditDraft(text, edit.draft), edit.attachments)
+  }
+
+  // Edited words that could not go back into the queue move to the composer draft, ahead of
+  // whatever is already typed there (which is never overwritten).
+  const keepEditedTextInComposer = (text: string) => {
+    if (text.trim()) {
+      loadIntoComposer(withPreEditDraft(text, draftRef.current), attachmentsRef.current)
+    }
+  }
+
+  // The owner refused the replacement or started the row: nothing typed is lost. The edit closes
+  // and its text becomes an unsent composer draft, with the reason.
+  const keepServerEditAsDraft = (text: string) => {
+    serverEditRef.current = null
+    unconfirmedRef.current = null
+    setQueueEditSnapshot(null)
+    keepEditedTextInComposer(text)
     notify({
       kind: 'warning',
       title: t.promptNotices.sessionCommands.queueEditKeptTitle,
@@ -209,6 +233,7 @@ export function useComposerQueue({
   const drainFailuresRef = useRef(new Map<string, number>())
   const [drainRetryTick, setDrainRetryTick] = useState(0)
 
+  // Open a queued row for inline editing. One edit at a time; the main composer is not involved.
   const beginQueuedEdit = (entry: QueuedPromptEntry) => {
     // A server row is editable only when its owner serves `replace` for it.
     if (!activeQueueSessionKey || queueEdit || (entry.serverStatus && !entry.serverControls?.includes('replace'))) {
@@ -216,68 +241,11 @@ export function useComposerQueue({
     }
 
     serverEditRef.current = entry.serverStatus ? entry.id : null
-    setQueueEditSnapshot({
-      attachments: cloneAttachments(attachments),
-      draft: draftRef.current,
-      entryId: entry.id,
-      sessionKey: activeQueueSessionKey
-    })
     // Edit what the panel SHOWS. A queued `/skill` entry's text is the
-    // expanded skill body — never drop that into the composer.
-    loadIntoComposer(entry.displayText ?? entry.text, entry.attachments)
+    // expanded skill body — never put that in the editor.
+    queueEditTextRef.current = entry.displayText ?? entry.text
+    setQueueEditSnapshot({ entryId: entry.id, sessionKey: activeQueueSessionKey })
     triggerHaptic('selection')
-    focusInput()
-  }
-
-  // Walk queued entries while editing (ArrowUp = older, ArrowDown = newer),
-  // saving the in-progress edit on each step. Stepping newer past the last
-  // entry exits edit mode and restores the pre-edit draft.
-  const stepQueuedEdit = (direction: -1 | 1) => {
-    if (!queueEdit) {
-      return false
-    }
-
-    // A server row's text lives in the owner's FIFO: only an explicit save replaces it.
-    if (editingQueuedPrompt?.serverStatus) {
-      return true
-    }
-
-    const index = queuedPrompts.findIndex(e => e.id === queueEdit.entryId)
-    const target = index + direction
-
-    if (index < 0 || target < 0) {
-      return index >= 0 // at the oldest: swallow; missing entry: let it fall through
-    }
-
-    const frozen = draftRef.current.trim()
-      ? freezeQueuedDraftText(draftRef.current, t.composer)
-      : { text: draftRef.current }
-
-    if (!frozen) {
-      return true
-    }
-
-    const saved = updateQueuedPrompt(queueEdit.sessionKey, queueEdit.entryId, {
-      attachments: cloneAttachments(attachments),
-      text: frozen.text,
-      displayText: frozen.displayText ?? null,
-      frozenTransport: frozen.frozenTransport ?? null
-    })
-
-    const next = queuedPrompts[target]
-
-    if (next) {
-      setQueueEditSnapshot({ ...queueEdit, entryId: next.id })
-      loadIntoComposer(next.displayText ?? next.text, next.attachments)
-    } else {
-      setQueueEditSnapshot(null)
-      loadIntoComposer(queueEdit.draft, queueEdit.attachments)
-    }
-
-    triggerHaptic(saved ? 'success' : 'selection')
-    focusInput()
-
-    return true
   }
 
   const exitQueuedEdit = (action: 'cancel' | 'save'): boolean => {
@@ -286,17 +254,18 @@ export function useComposerQueue({
     }
 
     if (action === 'save') {
-      const text = draftRef.current
-      const next = cloneAttachments(attachments)
+      const text = queueEditTextRef.current
+      // The inline editor changes the words only: the entry keeps its own attachments.
+      const kept = editingQueuedPrompt?.attachments ?? []
 
-      if (!text.trim() && next.length === 0) {
+      if (!text.trim() && kept.length === 0) {
         return false
       }
 
       // Editing a queued entry into a slash-command + attachment combo would
       // produce an undrainable entry (submitText rejects it on every attempt).
       // Refuse the save so the queue can never hold an entry that livelocks.
-      if (isSlashCommandText(text) && next.length) {
+      if (isSlashCommandText(text) && kept.length) {
         notify({
           kind: 'warning',
           title: t.desktop.slashCommandIgnoredTitle,
@@ -316,7 +285,7 @@ export function useComposerQueue({
       if (serverEditRef.current === queueEdit.entryId) {
         // The owner replaces the admission and its pending fanout repaints the card. Text only,
         // like the row it replaces: the owner serves `replace` only for text-only rows.
-        if (next.length > 0 || !text.trim()) {
+        if (!text.trim()) {
           return false
         }
 
@@ -328,8 +297,8 @@ export function useComposerQueue({
         }
 
         if (edited !== editingQueuedPrompt?.text) {
-          // The edit stays open until the owner answers: only an accepted replacement restores the
-          // pre-edit draft; a refusal keeps the edited text; an unknown outcome keeps the edit open.
+          // The edit stays open until the owner answers: an accepted replacement closes it; a
+          // refusal keeps the edited text as a composer draft; an unknown outcome keeps it open.
           const save = { edit: queueEdit, text, token: Symbol('queued-edit-save') }
           const retained = unconfirmedRef.current
 
@@ -363,21 +332,23 @@ export function useComposerQueue({
               return
             }
 
-            // What the composer holds now, typed after Save included.
-            const current = draftRef.current
+            // What the inline editor holds now, typed after Save included.
+            const current = queueEditTextRef.current
 
             if (outcome === 'refused') {
-              keepServerEditAsDraft(save.edit, current)
+              keepServerEditAsDraft(current)
 
               return
             }
 
             serverEditRef.current = null
             setQueueEditSnapshot(null)
-            loadIntoComposer(
-              current === save.text ? save.edit.draft : withPreEditDraft(current, save.edit.draft),
-              save.edit.attachments
-            )
+
+            // Words typed after Save are not in the accepted replacement: keep them as a draft.
+            if (current !== save.text) {
+              keepEditedTextInComposer(current)
+            }
+
             focusInput()
           }
 
@@ -393,22 +364,26 @@ export function useComposerQueue({
         triggerHaptic('success')
       } else {
         const saved = updateQueuedPrompt(queueEdit.sessionKey, queueEdit.entryId, {
-          attachments: next,
           text: frozen.text,
           displayText: frozen.displayText ?? null,
           frozenTransport: frozen.frozenTransport ?? null
         })
 
+        // A saved edit is fresh intent: a head held for this edit (or stuck on its retry budget)
+        // gets a clean attempt from the auto-drain that closing the edit re-arms.
+        drainFailuresRef.current.delete(queueEdit.entryId)
+        clearQueuedPromptDrainFailures(queueEdit.sessionKey, queueEdit.entryId)
         triggerHaptic(saved ? 'success' : 'selection')
       }
     } else {
       triggerHaptic('cancel')
     }
 
+    // Closing the edit releases the FIFO head it may have been holding: the auto-drain effect
+    // keys on the edited id, so an idle queue sends the saved (or, on cancel, original) head now.
     serverEditRef.current = null
     unconfirmedRef.current = null
     setQueueEditSnapshot(null)
-    loadIntoComposer(queueEdit.draft, queueEdit.attachments)
     focusInput()
 
     return true
@@ -503,7 +478,7 @@ export function useComposerQueue({
   }, [activeQueueSessionKey, attachments, clearDraft, draftRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
-  // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
+  // `pickEntry` lets each caller choose the head or an entry by id, from the
   // queue as it stands inside the cross-window claim. Resolves null when there
   // is nothing to send: another window already sent the picked entry.
   const runDrain = useCallback(
@@ -576,9 +551,11 @@ export function useComposerQueue({
 
   const pickDrainHead = useCallback(
     (entries: QueuedPromptEntry[]) => {
-      const skip = queueEditRef.current?.entryId
+      // FIFO order is the contract: a head open for inline editing holds the whole queue. It is
+      // never sent half-typed, and nothing behind it is sent ahead of it.
+      const head = entries.find(e => !e.serverStatus)
 
-      return entries.find(e => !e.serverStatus && e.id !== skip)
+      return head && head.id !== queueEditRef.current?.entryId ? head : undefined
     },
     [queueEditRef] // reads the edit id off a ref so the lock-holder always sees the latest
   )
@@ -766,9 +743,14 @@ export function useComposerQueue({
       }
     }
 
-    // By id: inside the claim the head may already be gone — sent by another
-    // window — which is not a failed send.
-    void runDrain(entries => entries.find(e => e.id === entry.id))
+    // Re-check `pickDrainHead` inside the claim: if the user opened this row for editing (or
+    // another window already sent it) before the lock was acquired, hold the queue rather than
+    // submitting the pre-edit text.
+    void runDrain(entries => {
+      const head = pickDrainHead(entries)
+
+      return head?.id === entry.id ? head : undefined
+    })
       .then(sent => {
         if (sent === false) {
           onFail()
@@ -822,10 +804,11 @@ export function useComposerQueue({
     if (shouldAutoDrain({ isBusy: busy || replyPaused, parked: queueParked, queueLength: queuedPrompts.length })) {
       return autoDrainNext()
     }
-  }, [autoDrainNext, busy, drainRetryTick, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
+    // `queueEdit?.entryId`: closing an edit that held the head resumes the FIFO at once.
+  }, [autoDrainNext, busy, drainRetryTick, queueEdit?.entryId, queueParked, queuedPrompts.length, replyPaused, sessionsLoading])
 
-  // Queue-edit cleanup: on session swap the scope effect already stashed the
-  // edit snapshot; only restore into the composer when still on the same scope.
+  // Queue-edit cleanup: the edited row left the queue, or the chat changed. The composer draft is
+  // left alone, except to receive a server row's edit that can no longer be saved.
   useEffect(() => {
     if (!queueEdit) {
       return
@@ -843,19 +826,25 @@ export function useComposerQueue({
       }
 
       if (serverEditRef.current === queueEdit.entryId) {
-        keepServerEditAsDraft(queueEdit, draftRef.current)
+        keepServerEditAsDraft(queueEditTextRef.current)
 
         return
       }
-
-      setQueueEditSnapshot(null)
-      loadIntoComposer(queueEdit.draft, queueEdit.attachments)
-
-      return
     }
 
-    setQueueEditSnapshot(null)
+    closeQueueEdit()
   }, [activeQueueSessionKey, editingQueuedPrompt, queueEdit, setQueueEditSnapshot]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The run finished while the FIFO head is open for editing: the queue waits on that edit, and
+  // saving it sends it. Not while something else already holds the queue (a park, a paused reply,
+  // a backend transition), and never for a server row, whose owner runs its own FIFO.
+  const queueEditHoldsHead =
+    Boolean(queueEdit) &&
+    !busy &&
+    !backendSwitching &&
+    !queueParked &&
+    !replyPaused &&
+    queuedPrompts.find(entry => !entry.serverStatus)?.id === queueEdit?.entryId
 
   return {
     beginQueuedEdit,
@@ -863,12 +852,14 @@ export function useComposerQueue({
     drainNextQueued,
     editingQueuedPrompt,
     exitQueuedEdit,
+    getQueuedEditText,
     queueCurrentDraft,
     queueEdit,
+    queueEditHoldsHead,
     queueParked,
     queuedPrompts,
     sendQueuedNow: sendQueuedUnlessPaused,
-    steerQueuedNow: steerQueuedUnlessPaused,
-    stepQueuedEdit
+    setQueuedEditText,
+    steerQueuedNow: steerQueuedUnlessPaused
   }
 }

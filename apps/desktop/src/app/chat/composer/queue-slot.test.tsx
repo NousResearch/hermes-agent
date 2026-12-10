@@ -22,11 +22,14 @@ function renderSlot(
     drainNextQueued: vi.fn(async () => undefined),
     exitQueuedEdit: vi.fn(),
     gateway: { request } as unknown as HermesGateway,
+    getQueuedEditText: () => '',
     queueEdit: null,
+    queueEditHoldsHead: false,
     queueParked: false,
     queuedPrompts: getQueuedPrompts('stored'),
     sendQueuedNow: vi.fn(),
     sessionId: 'runtime-1',
+    setQueuedEditText: vi.fn(),
     steerQueuedNow: vi.fn(),
     t: en,
     ...overrides
@@ -111,7 +114,7 @@ it('Steer on a server-queued card asks the authority to steer that admission', a
   expect(inputs.steerQueuedNow).not.toHaveBeenCalled()
 })
 
-it('Edit on a server-queued card opens it in the composer', async () => {
+it('Edit on a server-queued card opens it for inline editing', async () => {
   reconcilePendingSubmissions('stored', [
     { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
   ])

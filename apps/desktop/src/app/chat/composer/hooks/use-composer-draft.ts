@@ -1,6 +1,6 @@
 import { useAui, useAuiState, useComposerRuntime } from '@assistant-ui/react'
 import { SLASH_COMMAND_RE } from '@hermes/shared'
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { translateNow } from '@/i18n'
@@ -42,7 +42,6 @@ import {
   cloneAttachments,
   DRAFT_PERSIST_DEBOUNCE_MS,
   isPendingDraftPersistCurrent,
-  type QueueEditState
 } from '../composer-utils'
 import {
   ackComposerInsert,
@@ -93,7 +92,6 @@ interface UseComposerDraftArgs {
   activeQueueSessionKey: string | null
   focusKey: ChatBarProps['focusKey']
   inputDisabled: boolean
-  queueEditRef: RefObject<QueueEditState | null>
   sessionId: string | null | undefined
 }
 
@@ -125,7 +123,6 @@ export function useComposerDraft({
   activeQueueSessionKey,
   focusKey,
   inputDisabled,
-  queueEditRef,
   sessionId
 }: UseComposerDraftArgs) {
   const aui = useAui()
@@ -196,8 +193,6 @@ export function useComposerDraft({
   const savedDraftRef = useRef<SavedDraft>({ attachments: [], text: '' })
   const sessionIdRef = useRef(sessionId)
   sessionIdRef.current = sessionId
-  const queueEditStateRef = useRef<QueueEditState | null>(queueEditRef.current)
-  queueEditStateRef.current = queueEditRef.current
 
   const [focusRequestId, setFocusRequestId] = useState(0)
 
@@ -527,13 +522,12 @@ export function useComposerDraft({
     }
   }, [setComposerText, target])
 
-  // Schedule the debounced per-session stash of `text`. Browsing history /
-  // editing a queued prompt suppress it so recalled text never clobbers the
-  // draft. A text already scheduled for this scope keeps its timer: typed text
+  // Schedule the debounced per-session stash of `text`. Browsing history
+  // suppresses it so recalled text never clobbers the draft. A text already scheduled for this scope keeps its timer: typed text
   // is scheduled at the keystroke, and the coalesced store write that lands it
   // later must not restart the window (a window closed inside it loses the draft).
   const scheduleDraftPersist = (text: string) => {
-    if (isBrowsingHistory(sessionIdRef.current) || queueEditRef.current) {
+    if (isBrowsingHistory(sessionIdRef.current)) {
       return
     }
 
@@ -579,7 +573,6 @@ export function useComposerDraft({
 
         if (
           !retry ||
-          queueEditRef.current ||
           isBrowsingHistory(sessionIdRef.current) ||
           retry.attachmentIds.join('\n') === retryAttachmentIds(attachments).join('\n')
         ) {
@@ -589,7 +582,7 @@ export function useComposerDraft({
         draftRetryRef.current = undefined
         writeDraftRetry(draftScopeRef.current, undefined)
       }),
-    [attachmentScope, queueEditRef]
+    [attachmentScope]
   )
 
   const scheduleDraftPersistRef = useRef(scheduleDraftPersist)
@@ -670,7 +663,7 @@ export function useComposerDraft({
       unsubscribe()
       window.clearTimeout(draftPersistTimerRef.current)
     }
-  }, [composerRuntime, queueEditRef, storeWriter])
+  }, [composerRuntime, storeWriter])
 
   const insertText = (text: string) => {
     const base = draftRef.current
@@ -874,11 +867,8 @@ export function useComposerDraft({
 
     return () => {
       const latestText = syncDraftFromEditor()
-      const editing = queueEditStateRef.current
 
-      if (editing?.sessionKey === activeQueueSessionKey) {
-        stashOwnEdits(activeQueueSessionKey, editing.draft, editing.attachments)
-      } else if (!isBrowsingHistory(sessionId)) {
+      if (!isBrowsingHistory(sessionId)) {
         stashOwnEdits(activeQueueSessionKey, latestText)
       }
     }
@@ -928,9 +918,8 @@ export function useComposerDraft({
   useEffect(() => {
     const flushPendingDraftPersist = () => {
       const scope = draftScopeRef.current
-      const editing = queueEditStateRef.current
 
-      if (editing?.sessionKey === scope || isBrowsingHistory(sessionIdRef.current)) {
+      if (isBrowsingHistory(sessionIdRef.current)) {
         return
       }
 

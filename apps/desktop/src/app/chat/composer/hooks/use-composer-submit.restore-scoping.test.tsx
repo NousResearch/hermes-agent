@@ -174,7 +174,6 @@ function Harness({ pendingScope, suspend, onSubmit }: HarnessProps) {
     activeQueueSessionKey,
     focusKey: active,
     inputDisabled: false,
-    queueEditRef,
     sessionId: active
   })
 
@@ -186,13 +185,11 @@ function Harness({ pendingScope, suspend, onSubmit }: HarnessProps) {
     disabled: false,
     inputDisabled: false,
     drainNextQueued: async () => false,
-    exitQueuedEdit: () => false,
     onCancel: () => {},
     onSteer: actions.redirectPrompt,
     onSteerHidden: actions.injectHiddenPrompt,
     onSubmit: onSubmit ?? actions.submitText,
     queueCurrentDraft: () => false,
-    queueEdit: null,
     queuedPrompts: [],
     sessionId: active
   })

@@ -22,7 +22,6 @@ import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
-import type { QueueEditState } from '../composer-utils'
 import { type ComposerTarget, getActiveComposer, markActiveComposer } from '../focus'
 import { caretOffsetInEditor, composerPlainText } from '../rich-editor'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
@@ -53,7 +52,6 @@ function ProbeHarness({ activeQueueSessionKey, onLayoutSnapshot, onTextSnapshot,
     activeQueueSessionKey,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef: { current: null as QueueEditState | null },
     sessionId
   })
 
@@ -423,7 +421,6 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
         activeQueueSessionKey,
         focusKey: null,
         inputDisabled: false,
-        queueEditRef: { current: null as QueueEditState | null },
         sessionId: activeQueueSessionKey
       })
       actions = useComposerActions({ activeSessionId: null, currentCwd: '', requestGateway: vi.fn() })
@@ -555,7 +552,6 @@ describe('useComposerDraft — same-draft scope rekey preserves only the focused
         activeQueueSessionKey: activeScope,
         focusKey: null,
         inputDisabled: false,
-        queueEditRef: { current: null },
         sessionId: activeScope
       })
 
@@ -719,7 +715,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
         activeQueueSessionKey: 'keyboard-focus',
         focusKey,
         inputDisabled: false,
-        queueEditRef: { current: null },
         sessionId: 'keyboard-focus'
       })
 
@@ -755,7 +750,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
         activeQueueSessionKey: 'keyboard-focus',
         focusKey,
         inputDisabled: false,
-        queueEditRef: { current: null },
         sessionId: 'keyboard-focus'
       })
 
@@ -788,7 +782,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
         activeQueueSessionKey: 'session-hidden',
         focusKey: null,
         inputDisabled: false,
-        queueEditRef: { current: null as QueueEditState | null },
         sessionId: 'session-hidden'
       })
 
@@ -878,7 +871,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
         activeQueueSessionKey: 'late-reject',
         focusKey: null,
         inputDisabled: false,
-        queueEditRef: { current: null },
         sessionId: 'late-reject'
       })
 
@@ -923,7 +915,6 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
       activeQueueSessionKey: sessionId,
       focusKey: null,
       inputDisabled: disabled,
-      queueEditRef: { current: null },
       sessionId
     })
 

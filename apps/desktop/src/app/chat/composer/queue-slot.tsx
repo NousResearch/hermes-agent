@@ -19,11 +19,16 @@ export interface ComposerQueueSlotInputs {
   drainNextQueued: () => Promise<unknown>
   exitQueuedEdit: (action: 'cancel' | 'save') => unknown
   gateway: HermesGateway | null | undefined
+  /** The inline editor's current text (its initial value when the editor mounts). */
+  getQueuedEditText: () => string
   queueEdit: QueueEditState | null
+  /** The run finished while the FIFO head is being edited: the queue waits on that edit. */
+  queueEditHoldsHead: boolean
   queueParked: boolean
   queuedPrompts: QueuedPromptEntry[]
   sendQueuedNow: (id: string) => unknown
   sessionId: null | string | undefined
+  setQueuedEditText: (text: string) => void
   steerQueuedNow: (id: string) => unknown
   t: Translations
 }
@@ -75,19 +80,26 @@ export function renderComposerQueueSlot({
   drainNextQueued,
   exitQueuedEdit,
   gateway,
+  getQueuedEditText,
   queueEdit,
+  queueEditHoldsHead,
   queueParked,
   queuedPrompts,
   sendQueuedNow,
   sessionId,
+  setQueuedEditText,
   steerQueuedNow,
   t
 }: ComposerQueueSlotInputs): ReactNode {
-  return activeQueueSessionKey && queuedPrompts.length > 0 ? (
+  // An edit whose row the owner retired while its save is unconfirmed keeps its editor on screen
+  // (the retry needs it), even when nothing else is queued.
+  return activeQueueSessionKey && (queuedPrompts.length > 0 || queueEdit?.sessionKey === activeQueueSessionKey) ? (
     <QueuePanel
       busy={busy}
-      editingId={queueEdit?.entryId ?? null}
+      editingId={queueEdit?.sessionKey === activeQueueSessionKey ? queueEdit.entryId : null}
+      editReadyToSend={queueEditHoldsHead}
       entries={queuedPrompts}
+      getEditText={getQueuedEditText}
       onDelete={id => {
         const serverStatus = queuedPrompts.find(entry => entry.id === id)?.serverStatus
 
@@ -122,6 +134,8 @@ export function renderComposerQueueSlot({
           : undefined
       }
       onEdit={beginQueuedEdit}
+      onEditExit={exitQueuedEdit}
+      onEditTextChange={setQueuedEditText}
       onResume={() => {
         // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
         resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(

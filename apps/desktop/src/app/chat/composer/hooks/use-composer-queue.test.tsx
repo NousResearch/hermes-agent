@@ -12,6 +12,7 @@ import {
   isQueueParked,
   MAX_AUTO_DRAIN_ATTEMPTS,
   parkQueuedPrompts,
+  removeQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   simulateComposerQueueReloadForTests
 } from '@/store/composer-queue'
@@ -757,7 +758,8 @@ describe('useComposerQueue scope', () => {
   })
 
   // RT-35: a server-queued row is an admission in the owner's FIFO. Saving its edit asks the owner
-  // to replace it; the owner's pending fanout then repaints the card (no client-side edit).
+  // to replace it; the owner's pending fanout then repaints the card (no client-side edit). The
+  // edit is typed in the row's own editor, so the composer draft is not part of it.
   it('saving an edit of a server-queued row replaces its admission at the owner', async () => {
     reconcilePendingSubmissions(SESSION_KEY, [
       { admission_id: 'adm-1', status: 'queued', user: 'old words', controls: ['steer', 'replace'] }
@@ -766,17 +768,18 @@ describe('useComposerQueue scope', () => {
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    expect(draftRef.current).toBe('old words')
-    draftRef.current = 'new words'
+    expect(hook.result.current.getQueuedEditText()).toBe('old words')
+    expect(draftRef.current).toBe('my draft')
+    act(() => hook.result.current.setQueuedEditText('new words'))
     act(() => {
       expect(hook.result.current.exitQueuedEdit('save')).toBe(true)
     })
 
     expect(replaceServerQueued).toHaveBeenCalledWith('adm-1', 'new words', expect.any(String))
     expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['old words'])
-    // The pre-edit draft comes back once the owner accepted the replacement.
-    await waitFor(() => expect(draftRef.current).toBe('my draft'))
-    expect(hook.result.current.queueEdit).toBeNull()
+    // The edit closes once the owner accepted the replacement; the composer never changed.
+    await waitFor(() => expect(hook.result.current.queueEdit).toBeNull())
+    expect(draftRef.current).toBe('my draft')
   })
 
   it('a refused replacement keeps the edited text as an unsent draft and says why', async () => {
@@ -792,19 +795,19 @@ describe('useComposerQueue scope', () => {
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'new words'
+    act(() => hook.result.current.setQueuedEditText('new words'))
     act(() => {
       expect(hook.result.current.exitQueuedEdit('save')).toBe(true)
     })
 
     await waitFor(() => expect(hook.result.current.queueEdit).toBeNull())
-    // Nothing typed is lost: the edit, then the draft it interrupted.
+    // Nothing typed is lost: the edit, then what the composer already held.
     expect(draftRef.current).toBe('new words\n\nmy draft')
     expect($notifications.get().some(n => n.kind === 'warning')).toBe(true)
   })
 
-  // Review: the composer stays editable while the owner answers a Save. That answer settles only the
-  // save it belongs to and never overwrites text typed since.
+  // Review: the editor stays editable while the owner answers a Save. That answer settles only the
+  // save it belongs to and never drops text typed since.
   it.each([
     ['accepted', true],
     ['refused', false]
@@ -816,11 +819,11 @@ describe('useComposerQueue scope', () => {
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued: () => reply.promise })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'new words'
+    act(() => hook.result.current.setQueuedEditText('new words'))
     act(() => {
       hook.result.current.exitQueuedEdit('save')
     })
-    draftRef.current = 'typed after save'
+    act(() => hook.result.current.setQueuedEditText('typed after save'))
     await act(async () => (accepted ? reply.resolve({}) : reply.reject({ data: { reason: 'admission_started' } })))
 
     expect(hook.result.current.queueEdit).toBeNull()
@@ -841,14 +844,15 @@ describe('useComposerQueue scope', () => {
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'new words'
+    act(() => hook.result.current.setQueuedEditText('new words'))
     act(() => {
       hook.result.current.exitQueuedEdit('save')
     })
     await act(async () => replies[0]!.reject(new Error('Hermes gateway is not connected')))
 
     expect(hook.result.current.queueEdit?.entryId).toBe('adm-1')
-    expect(draftRef.current).toBe('new words')
+    expect(hook.result.current.getQueuedEditText()).toBe('new words')
+    expect(draftRef.current).toBe('my draft')
     expect($notifications.get().some(n => n.kind === 'warning')).toBe(true)
 
     // The replacement committed: the owner's snapshot lists it, and the old row is gone. The edit
@@ -876,14 +880,14 @@ describe('useComposerQueue scope', () => {
     const replaceServerQueued = vi.fn(async (_admissionId: string, _text: string, _submissionId: string) => {
       throw new Error('socket closed')
     })
-    const { draftRef, hook } = renderQueueHook({ busy: true, replaceServerQueued })
+    const { hook } = renderQueueHook({ busy: true, replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'new words'
+    act(() => hook.result.current.setQueuedEditText('new words'))
     await act(async () => {
       hook.result.current.exitQueuedEdit('save')
     })
-    draftRef.current = 'other words'
+    act(() => hook.result.current.setQueuedEditText('other words'))
     await act(async () => {
       hook.result.current.exitQueuedEdit('save')
     })
@@ -902,7 +906,7 @@ describe('useComposerQueue scope', () => {
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued: () => reply.promise })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'new words'
+    act(() => hook.result.current.setQueuedEditText('new words'))
     act(() => {
       hook.result.current.exitQueuedEdit('save')
     })
@@ -910,30 +914,34 @@ describe('useComposerQueue scope', () => {
       hook.result.current.exitQueuedEdit('cancel')
     })
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'reopened edit'
+    act(() => hook.result.current.setQueuedEditText('reopened edit'))
     await act(async () => reply.resolve({}))
 
     expect(hook.result.current.queueEdit?.entryId).toBe('adm-1')
-    expect(draftRef.current).toBe('reopened edit')
+    expect(hook.result.current.getQueuedEditText()).toBe('reopened edit')
+    expect(draftRef.current).toBe('my draft')
   })
 
-  it('a started-row snapshot arriving mid-edit keeps the edit as a draft', () => {
+  it.each([
+    ['an empty composer', '', 'half-typed edit'],
+    ['a composer that already holds text', 'typing here', 'half-typed edit\n\ntyping here']
+  ])('a started-row snapshot arriving mid-edit keeps the edit as a draft in %s', (_label, draft, kept) => {
     reconcilePendingSubmissions(SESSION_KEY, [
       { admission_id: 'adm-1', status: 'queued', user: 'old words', controls: ['steer', 'replace'] }
     ])
     clearNotifications()
     const replaceServerQueued = vi.fn(async () => ({}))
-    const { draftRef, hook } = renderQueueHook({ busy: true, replaceServerQueued })
+    const { draftRef, hook } = renderQueueHook({ busy: true, draft, replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
-    draftRef.current = 'half-typed edit'
+    act(() => hook.result.current.setQueuedEditText('half-typed edit'))
     // The owner claimed the row: the next pending snapshot carries it as started.
     act(() =>
       reconcilePendingSubmissions(SESSION_KEY, [{ admission_id: 'adm-1', status: 'started', user: 'old words' }])
     )
 
     expect(hook.result.current.queueEdit).toBeNull()
-    expect(draftRef.current).toBe('half-typed edit')
+    expect(draftRef.current).toBe(kept)
     expect(replaceServerQueued).not.toHaveBeenCalled()
     expect($notifications.get().some(n => n.kind === 'warning')).toBe(true)
   })
@@ -945,5 +953,252 @@ describe('useComposerQueue scope', () => {
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
 
     expect(hook.result.current.queueEdit).toBeNull()
+  })
+})
+
+// HADESK-651: a queued row is edited in its own row. The composer draft is never part of the edit,
+// and a FIFO head open for editing holds the whole queue: it is not sent half-typed and nothing
+// behind it runs ahead of it.
+describe('useComposerQueue inline edit', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    $queuedPromptsBySession.set({})
+    $parkedQueueSessions.set({})
+    clearNotifications()
+    setSessionsLoading(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $queuedPromptsBySession.set({})
+    $parkedQueueSessions.set({})
+    clearNotifications()
+    setSessionsLoading(true)
+  })
+
+  const queueTwo = () => {
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'first' })
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'second' })
+
+    return getQueuedPrompts(SESSION_KEY)
+  }
+
+  const sentTexts = (onSubmit: { mock: { calls: unknown[][] } }) => onSubmit.mock.calls.map(call => call[0])
+  const settle = () => act(async () => { await Promise.resolve() })
+
+  it('edits a row without touching the composer draft', () => {
+    const [first] = queueTwo()
+    const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'composer words' })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    expect(hook.result.current.queueEdit?.entryId).toBe(first!.id)
+    expect(hook.result.current.getQueuedEditText()).toBe('first')
+    expect(draftRef.current).toBe('composer words')
+
+    act(() => hook.result.current.setQueuedEditText('first, edited'))
+    act(() => {
+      expect(hook.result.current.exitQueuedEdit('save')).toBe(true)
+    })
+
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['first, edited', 'second'])
+    expect(hook.result.current.queueEdit).toBeNull()
+    expect(draftRef.current).toBe('composer words')
+  })
+
+  it('cancelling keeps the row as it was and the composer draft as it is', () => {
+    const [first] = queueTwo()
+    const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'composer words' })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    act(() => hook.result.current.setQueuedEditText('thrown away'))
+    act(() => {
+      hook.result.current.exitQueuedEdit('cancel')
+    })
+
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['first', 'second'])
+    expect(draftRef.current).toBe('composer words')
+  })
+
+  it('holds the whole queue when the run finishes while #1 is being edited', async () => {
+    const [first] = queueTwo()
+    const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    act(() => hook.result.current.setQueuedEditText('first, half ty'))
+    expect(hook.result.current.queueEditHoldsHead).toBe(false)
+    hook.rerender({ busy: false })
+    await settle()
+
+    // Neither the half-typed head nor the row behind it was sent.
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(hook.result.current.queueEditHoldsHead).toBe(true)
+    // An empty Enter in the composer does not jump the held head either.
+    await act(async () => {
+      expect(await hook.result.current.drainNextQueued()).toBe(false)
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['first', 'second'])
+  })
+
+  it('Save & send sends the edited #1 at once, ahead of #2', async () => {
+    const [first] = queueTwo()
+    const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    hook.rerender({ busy: false })
+    await settle()
+    act(() => hook.result.current.setQueuedEditText('first, edited'))
+    act(() => {
+      hook.result.current.exitQueuedEdit('save')
+    })
+
+    await waitFor(() => expect(sentTexts(onSubmit)).toEqual(['first, edited']))
+    // #2 is promoted to the head and waits for the run that send started.
+    await waitFor(() => expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['second']))
+  })
+
+  it('Cancel on a held #1 discards the edit and resumes the FIFO with the original', async () => {
+    const [first] = queueTwo()
+    const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    hook.rerender({ busy: false })
+    await settle()
+    act(() => hook.result.current.setQueuedEditText('thrown away'))
+    act(() => {
+      hook.result.current.exitQueuedEdit('cancel')
+    })
+
+    await waitFor(() => expect(sentTexts(onSubmit)).toEqual(['first']))
+    await waitFor(() => expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['second']))
+  })
+
+  it('editing #2 lets #1 drain, then holds the promoted row once it is the head', async () => {
+    const [, second] = queueTwo()
+    const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+    act(() => hook.result.current.beginQueuedEdit(second!))
+    act(() => hook.result.current.setQueuedEditText('second, half ty'))
+    hook.rerender({ busy: false })
+
+    await waitFor(() => expect(sentTexts(onSubmit)).toEqual(['first']))
+    await settle()
+    // The edit is still open on the same row, now the head, and it is not sent mid-edit.
+    expect(hook.result.current.queueEdit?.entryId).toBe(second!.id)
+    expect(hook.result.current.getQueuedEditText()).toBe('second, half ty')
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.id)).toEqual([second!.id])
+    expect(hook.result.current.queueEditHoldsHead).toBe(true)
+    expect(sentTexts(onSubmit)).toEqual(['first'])
+  })
+
+  it('a parked queue is not reported as waiting on the edit', async () => {
+    const [first] = queueTwo()
+    const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    act(() => {
+      parkQueuedPrompts(SESSION_KEY)
+    })
+    hook.rerender({ busy: false })
+    await settle()
+
+    expect(hook.result.current.queueEditHoldsHead).toBe(false)
+    act(() => {
+      hook.result.current.exitQueuedEdit('save')
+    })
+    await settle()
+    // Saving a parked row only saves it: the park still holds the queue.
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('removing the row being edited closes the edit and leaves the composer draft alone', () => {
+    const [first] = queueTwo()
+    const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'composer words' })
+
+    act(() => hook.result.current.beginQueuedEdit(first!))
+    act(() => {
+      removeQueuedPrompt(SESSION_KEY, first!.id)
+    })
+
+    expect(hook.result.current.queueEdit).toBeNull()
+    expect(draftRef.current).toBe('composer words')
+  })
+
+  it('switching chats closes the edit without writing to either composer draft', () => {
+    enqueueQueuedPrompt('session-a', { attachments: [], text: 'for A' })
+    const loadIntoComposer = vi.fn()
+
+    const hook = renderHook(
+      ({ key }: { key: string }) =>
+        useComposerQueue({
+          activeQueueSessionKey: key,
+          attachments: [],
+          busy: true,
+          clearDraft: () => undefined,
+          draftRef: { current: 'draft' },
+          focusInput: () => undefined,
+          loadIntoComposer,
+          onCancel: vi.fn(),
+          onSteer: undefined,
+          onSubmit: vi.fn(async () => true),
+          queueEditRef: { current: null },
+          queueSessionKey: key,
+          sessionId: key
+        }),
+      { initialProps: { key: 'session-a' } }
+    )
+
+    act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts('session-a')[0]!))
+    act(() => hook.result.current.setQueuedEditText('half typed'))
+    hook.rerender({ key: 'session-b' })
+
+    expect(hook.result.current.queueEdit).toBeNull()
+    expect(loadIntoComposer).not.toHaveBeenCalled()
+    expect(getQueuedPrompts('session-a').map(entry => entry.text)).toEqual(['for A'])
+  })
+
+  it('auto-drain re-checks the edit hold inside the cross-window claim before submitting', async () => {
+    const [first] = queueTwo()
+    const lockWait = deferred()
+    let releaseEntered!: () => void
+    const enteredLock = new Promise<void>(resolve => {
+      releaseEntered = resolve
+    })
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (_name: string, callback: () => Promise<unknown>) => {
+          releaseEntered()
+          await lockWait.promise
+
+          return callback()
+        }
+      }
+    })
+
+    try {
+      const { hook, onSubmit } = renderQueueHook({ busy: true })
+
+      // Run finishes while #1 is NOT being edited yet: auto-drain queues behind the lock.
+      hook.rerender({ busy: false })
+      await enteredLock
+
+      // User clicks Edit on #1 before the drain claim is granted.
+      act(() => hook.result.current.beginQueuedEdit(first!))
+      lockWait.resolve({})
+      await settle()
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(hook.result.current.queueEdit?.entryId).toBe(first!.id)
+      expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['first', 'second'])
+    } finally {
+      if (originalLocks) {
+        Object.defineProperty(navigator, 'locks', originalLocks)
+      } else {
+        Reflect.deleteProperty(navigator, 'locks')
+      }
+    }
   })
 })

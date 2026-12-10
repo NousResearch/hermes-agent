@@ -3140,8 +3140,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptyTurn: string
     hiddenQueued: string
     attachments: (count: number) => string
-    editingInComposer: string
-    editingQueuedInComposer: string
     restoredDraftNotice: string
     restoredDraftUndo: string
     /** The local-setup offer above the input after the first finished task. */
@@ -3152,6 +3150,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSend: string
     queueSteer: string
     queueDelete: string
+    queueSaveAndSend: string
+    queueEditHint: string
+    queueEditPausedReady: string
+    queueNextPreview: (preview: string) => string
     queueLostNote: string
     restoreImageDraft: string
     queueCancelFailed: string

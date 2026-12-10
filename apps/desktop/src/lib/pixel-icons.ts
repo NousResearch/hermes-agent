@@ -154,6 +154,7 @@ export const TABLER_PIXEL = {
   Square: 'stop-solid', // only drawn filled, as the stop control
   Starmap: 'algorithm',
   SteeringWheel: 'joystick',
+  StopAndSend: 'stop-and-send', // queued row "Stop & send this"
   StopFilled: 'stop-solid',
   Sun: 'sun',
   Terminal: 'terminal',

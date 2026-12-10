@@ -1,10 +1,24 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
+import { en } from '@/i18n/en'
 import type { QueuedPromptEntry } from '@/store/composer-queue'
 
 import { QueuePanel } from './queue-panel'
+
+// Tip is a passthrough that records its props: placement (e.g. Remove's `align="end"`) is a prop
+// contract, and Radix only mounts the content once a real pointer hovers.
+const { tipProps } = vi.hoisted(() => ({ tipProps: vi.fn() }))
+
+vi.mock('@/components/ui/tooltip', () => ({
+  Tip: ({ children, ...props }: { children: ReactNode; label: ReactNode }) => {
+    tipProps(props)
+
+    return children
+  }
+}))
 
 const entry = (id: string, text: string): QueuedPromptEntry => ({
   attachments: [],
@@ -20,9 +34,12 @@ function renderPanel(entries: QueuedPromptEntry[], onDiscardLost?: (id: string) 
         busy={false}
         editingId={null}
         entries={entries}
+        getEditText={() => ''}
         onDelete={vi.fn()}
         onDiscardLost={onDiscardLost}
         onEdit={vi.fn()}
+        onEditExit={vi.fn()}
+        onEditTextChange={vi.fn()}
         onResume={vi.fn()}
         onSendNow={vi.fn()}
         parked={false}
@@ -107,9 +124,12 @@ describe('QueuePanel lost turn', () => {
           busy={false}
           editingId={null}
           entries={[{ ...entry('a', 'first'), serverStatus: 'unknown' }]}
+          getEditText={() => ''}
           onDelete={vi.fn()}
           onDiscardLost={vi.fn()}
           onEdit={vi.fn()}
+          onEditExit={vi.fn()}
+          onEditTextChange={vi.fn()}
           onResume={vi.fn()}
           onSendNow={vi.fn()}
           parked={false}
@@ -117,5 +137,317 @@ describe('QueuePanel lost turn', () => {
       </I18nProvider>
     )
     expect(await screen.findByText('Turn lost during restart')).toBeTruthy()
+  })
+})
+
+type PanelProps = ComponentProps<typeof QueuePanel>
+
+function renderWith(overrides: Partial<PanelProps> = {}, outer?: () => void) {
+  const props: PanelProps = {
+    busy: true,
+    editingId: null,
+    entries: [entry('a', 'Refactor the queue panel')],
+    getEditText: () => '',
+    onDelete: vi.fn(),
+    onEdit: vi.fn(),
+    onEditExit: vi.fn(),
+    onEditTextChange: vi.fn(),
+    onResume: vi.fn(),
+    onSendNow: vi.fn(),
+    onSteerNow: vi.fn(),
+    parked: false,
+    ...overrides
+  }
+
+  const view = render(
+    <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+      <div data-slot="composer-status-stack" onClick={outer} onKeyDown={outer} role="presentation">
+        <QueuePanel {...props} />
+      </div>
+    </I18nProvider>
+  )
+
+  return { props, view }
+}
+
+const c = en.composer
+const header = async () => screen.findByRole('button', { name: /queued/i })
+
+// HADESK-651: a single queued turn is acted on straight from the collapsed bar; actions fade in on
+// hover/focus and never toggle the section underneath them.
+describe('QueuePanel collapsed header', () => {
+  it('offers Edit, Steer, Stop & send and Remove for one queued turn without expanding', async () => {
+    const { props, view } = renderWith()
+    const trigger = await header()
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    const actions = view.container.querySelector('[data-slot="status-section-collapsed-actions"]') as HTMLElement
+    expect(actions).toBeTruthy()
+    expect(
+      within(actions)
+        .getAllByRole('button')
+        .map(button => button.getAttribute('aria-label'))
+    ).toEqual([c.queueEdit, c.queueSteer, c.queueSendNext, c.queueDelete])
+
+    fireEvent.click(within(actions).getByRole('button', { name: c.queueEdit }))
+    fireEvent.click(within(actions).getByRole('button', { name: c.queueSteer }))
+    fireEvent.click(within(actions).getByRole('button', { name: c.queueSendNext }))
+    fireEvent.click(within(actions).getByRole('button', { name: c.queueDelete }))
+
+    expect(props.onEdit).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
+    expect(props.onSteerNow).toHaveBeenCalledWith('a')
+    expect(props.onSendNow).toHaveBeenCalledWith('a')
+    expect(props.onDelete).toHaveBeenCalledWith('a')
+    // No click reached the toggle: the section is still collapsed and no row rendered.
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(view.container.querySelector('[data-slot="queue-row"]')).toBeNull()
+  })
+
+  it('stops action clicks and Enter/Space at the button', async () => {
+    // A React handler above the panel stands in for the section toggle and any row activator.
+    const outer = vi.fn()
+    renderWith({}, outer)
+    await header()
+
+    const remove = screen.getByRole('button', { name: c.queueDelete })
+    fireEvent.click(remove)
+    fireEvent.keyDown(remove, { key: 'Enter' })
+    fireEvent.keyDown(remove, { key: ' ' })
+
+    expect(outer).not.toHaveBeenCalled()
+  })
+
+  it('previews the single turn inline as one line, kept out of the toggle name', async () => {
+    const { view } = renderWith({ entries: [entry('a', 'First line\nsecond line')] })
+    const trigger = await header()
+    const hint = view.container.querySelector('[data-slot="status-section-collapsed-hint"]') as HTMLElement
+
+    expect(hint.textContent).toBe('— First line second line')
+    expect(hint.getAttribute('aria-hidden')).toBe('true')
+    expect(trigger.contains(hint)).toBe(true)
+  })
+
+  it('hides Steer when idle and labels the send action Send now', async () => {
+    renderWith({ busy: false })
+    await header()
+
+    expect(screen.queryByRole('button', { name: c.queueSteer })).toBeNull()
+    expect(screen.queryByRole('button', { name: c.queueSendNext })).toBeNull()
+    expect(screen.getByRole('button', { name: c.queueSend })).toBeTruthy()
+  })
+
+  it('hides Steer for a turn the redirect cannot carry', async () => {
+    renderWith({ entries: [entry('a', '/compact')] })
+    await header()
+
+    expect(screen.queryByRole('button', { name: c.queueSteer })).toBeNull()
+    expect(screen.getByRole('button', { name: c.queueSendNext })).toBeTruthy()
+  })
+
+  it('end-aligns the Remove tooltip so it never clips past the composer edge', async () => {
+    tipProps.mockClear()
+    renderWith()
+    await header()
+
+    const removeTips = tipProps.mock.calls.map(([props]) => props).filter(props => props.label === c.queueDelete)
+    expect(removeTips.length).toBeGreaterThan(0)
+    expect(removeTips.every(props => props.align === 'end')).toBe(true)
+    // The other actions keep the default placement.
+    expect(tipProps.mock.calls.some(([props]) => props.label === c.queueEdit && props.align === undefined)).toBe(true)
+  })
+
+  it('hints only the next turn for 2+ queued and keeps per-item actions off the header', async () => {
+    const { view } = renderWith({ entries: [entry('a', 'first up'), entry('b', 'second')] })
+    await header()
+
+    const hint = view.container.querySelector('[data-slot="status-section-collapsed-hint"]')
+    expect(hint?.textContent).toBe(`— ${c.queueNextPreview('first up')}`)
+    expect(view.container.querySelector('[data-slot="status-section-collapsed-actions"]')).toBeNull()
+    expect(screen.queryByRole('button', { name: c.queueEdit })).toBeNull()
+    expect(screen.queryByRole('button', { name: c.queueDelete })).toBeNull()
+  })
+
+  it('keeps a parked queue to its Resume accessory, with no hover actions', async () => {
+    const { props, view } = renderWith({ parked: true })
+    await header()
+
+    expect(view.container.querySelector('[data-slot="status-section-collapsed-actions"]')).toBeNull()
+    expect(view.container.querySelector('[data-slot="status-section-collapsed-hint"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: c.queueResume }))
+    expect(props.onResume).toHaveBeenCalled()
+  })
+})
+
+const rowsOf = (container: HTMLElement) => container.querySelectorAll<HTMLElement>('[data-slot="queue-row"]')
+const editorOf = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-slot="queue-edit"]')
+const inputOf = (container: HTMLElement) =>
+  container.querySelector<HTMLTextAreaElement>('[data-slot="queue-edit-input"]') as HTMLTextAreaElement
+
+describe('QueuePanel expanded rows', () => {
+  it('numbers rows in FIFO order with the four actions on the right, no dismiss or bubble', async () => {
+    const { view } = renderWith({ entries: [entry('a', 'first up'), entry('b', 'second')] })
+    fireEvent.click(await header())
+
+    expect(view.container.querySelector('[data-slot="status-section-collapsed-hint"]')).toBeNull()
+    expect(view.container.querySelector('[data-slot="status-section-collapsed-actions"]')).toBeNull()
+
+    const rows = rowsOf(view.container)
+    expect(rows).toHaveLength(2)
+    expect([...rows].map(row => row.querySelector('[data-slot="queue-row-index"]')?.textContent)).toEqual(['1', '2'])
+    expect(rows[0].querySelector('[data-slot="queue-row-index"]')?.className).toContain('tabular-nums')
+    // The shared row chrome (leading dismiss, comment glyph) is not used for queued turns.
+    expect(view.container.querySelector('[data-slot="status-row"]')).toBeNull()
+    expect(view.container.querySelector('.status-row-dismiss')).toBeNull()
+
+    for (const row of rows) {
+      expect(
+        within(row.querySelector('[data-slot="queue-row-actions"]') as HTMLElement)
+          .getAllByRole('button')
+          .map(button => button.getAttribute('aria-label'))
+      ).toEqual([c.queueEdit, c.queueSteer, c.queueSendNext, c.queueDelete])
+    }
+  })
+
+  it('removes the clicked row', async () => {
+    const { props, view } = renderWith({ entries: [entry('a', 'first up'), entry('b', 'second')] })
+    fireEvent.click(await header())
+
+    fireEvent.click(within(rowsOf(view.container)[1]).getByRole('button', { name: c.queueDelete }))
+    expect(props.onDelete).toHaveBeenCalledWith('b')
+  })
+})
+
+// HADESK-651: a queued turn is edited in its own row. The composer is not part of it.
+describe('QueuePanel inline edit', () => {
+  const two = [entry('a', 'first up'), entry('b', 'second')]
+
+  it('opens the collapsed section and turns the row into a focused textarea holding its text', async () => {
+    const { props, view } = renderWith({ entries: two })
+    const trigger = await header()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+
+    view.rerender(
+      <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+        <div data-slot="composer-status-stack">
+          <QueuePanel {...props} editingId="a" getEditText={() => 'first up'} />
+        </div>
+      </I18nProvider>
+    )
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    const editor = editorOf(view.container) as HTMLElement
+    const input = inputOf(view.container)
+    expect(editor.querySelector('[data-slot="queue-row-index"]')?.textContent).toBe('1')
+    expect(input.value).toBe('first up')
+    expect(input.rows).toBe(1)
+    expect(input.ownerDocument.activeElement).toBe(input)
+    expect(input.selectionStart).toBe('first up'.length)
+    // The other row stays a plain row, and only one row is edited at a time.
+    const [sibling] = rowsOf(view.container)
+    expect(rowsOf(view.container)).toHaveLength(1)
+    expect(within(sibling).getByRole('button', { name: c.queueEdit }).hasAttribute('disabled')).toBe(true)
+    // The header never names the queue paused for an edit.
+    expect(trigger.textContent).toContain(c.queued(2))
+  })
+
+  it('shows the key hint with Cancel and Save while the run is working', async () => {
+    const { view } = renderWith({ editingId: 'a', entries: two, getEditText: () => 'first up' })
+    await header()
+
+    const editor = editorOf(view.container) as HTMLElement
+    expect(editor.querySelector('[data-slot="queue-edit-cue"]')?.textContent).toBe(c.queueEditHint)
+    expect(editor.hasAttribute('data-ready')).toBe(false)
+    expect(within(editor).getByRole('button', { name: en.common.cancel })).toBeTruthy()
+    expect(within(editor).getByRole('button', { name: en.common.save })).toBeTruthy()
+  })
+
+  it('reports typing, saves on Enter, keeps Shift+Enter and IME Enter, cancels on Escape', async () => {
+    const outer = vi.fn()
+    const { props, view } = renderWith({ editingId: 'a', entries: two, getEditText: () => 'first up' }, outer)
+    await header()
+    const input = inputOf(view.container)
+
+    fireEvent.change(input, { target: { value: 'first up, edited' } })
+    expect(props.onEditTextChange).toHaveBeenCalledWith('first up, edited')
+
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { isComposing: true, key: 'Escape' })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    expect(props.onEditExit).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(props.onEditExit).toHaveBeenLastCalledWith('save')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(props.onEditExit).toHaveBeenLastCalledWith('cancel')
+    // Neither key reaches a handler above the panel (Escape there would halt the running turn).
+    expect(outer.mock.calls.filter(([event]) => event.type === 'keydown' && event.key !== 'Enter').length).toBe(0)
+    expect(outer.mock.calls.filter(([event]) => event.key === 'Escape').length).toBe(0)
+  })
+
+  it('refuses to save an emptied text-only row', async () => {
+    const { props, view } = renderWith({ editingId: 'a', entries: two, getEditText: () => 'first up' })
+    await header()
+    const input = inputOf(view.container)
+
+    fireEvent.change(input, { target: { value: '   ' } })
+    expect(within(editorOf(view.container) as HTMLElement).getByRole('button', { name: en.common.save })).toHaveProperty(
+      'disabled',
+      true
+    )
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(props.onEditExit).not.toHaveBeenCalled()
+  })
+
+  it('names the paused queue and offers Save & send once the run finished on the edited head', async () => {
+    const { props, view } = renderWith({
+      busy: false,
+      editReadyToSend: true,
+      editingId: 'a',
+      entries: two,
+      getEditText: () => 'first up'
+    })
+
+    const trigger = await header()
+    const editor = editorOf(view.container) as HTMLElement
+
+    expect(editor.querySelector('[data-slot="queue-edit-cue"]')?.textContent).toBe(c.queueEditPausedReady)
+    expect(editor.hasAttribute('data-ready')).toBe(true)
+    // Same header, same card: only the cue and the primary action change.
+    expect(trigger.textContent).toContain(c.queued(2))
+    expect(trigger.textContent).not.toContain('paused')
+    fireEvent.click(within(editor).getByRole('button', { name: c.queueSaveAndSend }))
+    expect(props.onEditExit).toHaveBeenCalledWith('save')
+  })
+
+  it('keeps the editor, its text and focus when the row ahead is sent and it becomes #1', async () => {
+    const { props, view } = renderWith({ editingId: 'b', entries: two, getEditText: () => 'second' })
+    await header()
+    const input = inputOf(view.container)
+
+    fireEvent.change(input, { target: { value: 'second, half typed' } })
+    input.setSelectionRange(3, 3)
+    expect(editorOf(view.container)?.querySelector('[data-slot="queue-row-index"]')?.textContent).toBe('2')
+
+    view.rerender(
+      <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+        <div data-slot="composer-status-stack">
+          <QueuePanel {...props} entries={[two[1]]} />
+        </div>
+      </I18nProvider>
+    )
+
+    expect(inputOf(view.container)).toBe(input)
+    expect(input.value).toBe('second, half typed')
+    expect(input.ownerDocument.activeElement).toBe(input)
+    expect(input.selectionStart).toBe(3)
+    expect(editorOf(view.container)?.querySelector('[data-slot="queue-row-index"]')?.textContent).toBe('1')
+  })
+
+  it('keeps the editor on screen when its row left the queue with a save still unconfirmed', async () => {
+    const { view } = renderWith({ editingId: 'gone', entries: [], getEditText: () => 'new words' })
+
+    expect(inputOf(view.container).value).toBe('new words')
   })
 })

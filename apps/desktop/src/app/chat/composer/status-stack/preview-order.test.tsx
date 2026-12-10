@@ -17,8 +17,11 @@ const queue = (
     busy
     editingId={null}
     entries={[{ attachments: [], id: 'queued', queuedAt: 1, text: 'Queued request' }]}
+    getEditText={() => ''}
     onDelete={noop}
     onEdit={noop}
+    onEditExit={noop}
+    onEditTextChange={noop}
     onResume={noop}
     onSendNow={noop}
     parked={false}

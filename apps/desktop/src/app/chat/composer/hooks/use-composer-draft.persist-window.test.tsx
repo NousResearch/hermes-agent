@@ -55,7 +55,6 @@ function Harness({ scope = SCOPE }: { scope?: string }) {
     activeQueueSessionKey: scope,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef,
     sessionId: scope
   })
 

@@ -28,7 +28,7 @@ import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
-import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { cloneAttachments } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { composerPlainText } from '../rich-editor'
@@ -73,7 +73,6 @@ interface UseComposerSubmitArgs {
   draftRef: RefObject<string>
   drainNextQueued: () => Promise<boolean>
   editorRef: RefObject<HTMLDivElement | null>
-  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
   focusInput: () => void
   inputDisabled: boolean
   loadIntoComposer: (text: string, attachments: ComposerAttachment[]) => void
@@ -86,7 +85,6 @@ interface UseComposerSubmitArgs {
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
    *  queued in place of the draft's text, with its attachments. */
   queueCurrentDraft: (submissionId?: string, prompt?: string) => boolean | Promise<boolean>
-  queueEdit: QueueEditState | null
   queuedPrompts: QueuedPromptEntry[]
   sessionId: string | null | undefined
   setComposerText: (value: string) => void
@@ -118,7 +116,6 @@ export function useComposerSubmit({
   draftRef,
   drainNextQueued,
   editorRef,
-  exitQueuedEdit,
   focusInput,
   inputDisabled,
   loadIntoComposer,
@@ -128,7 +125,6 @@ export function useComposerSubmit({
   onSubmit,
   onSessionCreated,
   queueCurrentDraft,
-  queueEdit,
   queuedPrompts,
   sessionId,
   setComposerText,
@@ -487,7 +483,7 @@ export function useComposerSubmit({
     // command, so it falls back to the ordinary-message behavior.
     const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
 
-    if (!payloadPresent || queueEdit || isSideQuestion) {
+    if (!payloadPresent || isSideQuestion) {
       return null
     }
 
@@ -555,7 +551,7 @@ export function useComposerSubmit({
   // completed, never into it (a steer, or the gateway's interrupt for a plain send). Also while a restart
   // has the backend away and the composer is otherwise disabled: Enter keeps the words.
   const holdsForContinuation = (text: string, payloadPresent: boolean) =>
-    replyPaused && !queueEdit && payloadPresent && !isSlashCommandText(text)
+    replyPaused && payloadPresent && !isSlashCommandText(text)
 
   const holdForContinuation = (text: string, editorHadFocus: boolean) => {
     const retry = takeDraftRetry?.(text, cloneAttachments(attachments))
@@ -640,11 +636,9 @@ export function useComposerSubmit({
     // interrupted." — the message looks eaten. Queue the words as the next turn
     // instead; the prompt stays answerable and the queue drains on settle. A
     // setup card that just closed for this message ends its turn the same way.
-    const blockingPrompt = !queueEdit && (parked === 'yielded' || hasBlockingPromptRequest(sessionId))
+    const blockingPrompt = parked === 'yielded' || hasBlockingPromptRequest(sessionId)
 
-    if (queueEdit) {
-      exitQueuedEdit('save')
-    } else if (busy) {
+    if (busy) {
       if (!submitWhileBusy(text, payloadPresent, blockingPrompt)) {
         return
       }
@@ -674,7 +668,7 @@ export function useComposerSubmit({
   // attachments is; with no turn running it goes now, as /queue does then. Returns false when the
   // draft is not one.
   const queuedTypedPrompt = (text: string, editorHadFocus: boolean): boolean => {
-    const prompt = attachments.length && !queueEdit ? queueSlashPrompt(text) : null
+    const prompt = attachments.length ? queueSlashPrompt(text) : null
 
     if (prompt === null) {
       return false

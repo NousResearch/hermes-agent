@@ -53,7 +53,7 @@ except Stop:
 
 
 def _git_request(style: str, family: str, tmp_path: Path) -> str:
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", _SWITCH)}
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", _SWITCH.upper())}
     result = subprocess.run(
         [sys.executable, "-c", _DRIVER.format(style=style, family=family, switch=_SWITCH), "-",
          str(ROOT), str(tmp_path / "home")],

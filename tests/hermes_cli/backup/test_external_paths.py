@@ -4,10 +4,47 @@ provider's ``backup_paths()`` and restored to its home-relative location."""
 import zipfile
 from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import hermes_cli.gateway_setup_service as service_setup
+
+
+def _raise():
+    raise RuntimeError("provider failed")
+
+
+@pytest.mark.parametrize("declare, expected, warns", [
+    (lambda h: [str(h / ".store")], [".store"], False),
+    (lambda h: (h / ".store", str(h / ".other")), [".other", ".store"], False),
+    (lambda h: [str(h), "~", str(h / ".store")], [".store"], False),  # all of home is never a provider's path
+    (lambda h: [str(h.parent / "elsewhere"), ".relative"], [], False),
+    (lambda h: str(h / ".store"), [], True),
+    (lambda h: {str(h / ".store"): True}, [], True),
+    (lambda h: [str(h / ".store"), 5], [], True),
+    (lambda h: [str(h / ".store"), None], [], True),
+    (lambda h: _raise(), [], True),
+], ids=["list", "tuple-of-pathlike", "home-itself", "outside-or-relative", "scalar-string", "mapping",
+        "mixed-entries", "none-entry", "raises"])
+def test_a_providers_declared_paths_count_only_when_its_whole_declaration_is_valid(
+        tmp_path, monkeypatch, caplog, declare, expected, warns):
+    """``backup_paths()`` must be an iterable of paths; anything else, or one bad entry, makes that
+    provider declare nothing (with a warning) while other providers still count."""
+    from hermes_cli.backup_restore import external_restore_roots
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HOME", str(home))
+    providers = {"fixture": SimpleNamespace(backup_paths=lambda: declare(home)),
+                 "steady": SimpleNamespace(backup_paths=lambda: [str(home / ".steady")])}
+    monkeypatch.setattr("plugins.memory.list_memory_provider_names", lambda: list(providers))
+    monkeypatch.setattr("plugins.memory.load_memory_provider", lambda name, **kw: providers[name])
+
+    roots = external_restore_roots(True).roots
+
+    assert sorted(r.relative_to(home.resolve()).as_posix() for r in roots) == sorted([*expected, ".steady"])
+    assert ("'fixture'" in caplog.text) == warns
 
 
 @pytest.fixture(autouse=True)

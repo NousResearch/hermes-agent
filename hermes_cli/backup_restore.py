@@ -16,6 +16,7 @@ import stat
 import sys
 import tempfile
 import zipfile
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -491,10 +492,14 @@ class ExternalRestoreRoots:
         return target
 
 
-def _home_relative_root(raw: Any, home: Path) -> set[Path]:
-    """A declared absolute path, resolved, when it lies under ``home``."""
-    path = Path(raw).expanduser()
-    return {path.resolve()} if path.is_absolute() and path.resolve().is_relative_to(home) else set()
+def _declared_roots(declared: Any, home: Path) -> set[Path]:
+    """A provider's ``backup_paths()`` resolved: each absolute path strictly under ``home`` (never home
+    itself: a provider may not claim all of it). ``TypeError`` unless every entry is a path."""
+    if isinstance(declared, (str, bytes, Mapping)) or not isinstance(declared, Iterable):
+        raise TypeError(f"backup_paths() returned {type(declared).__name__}, not a list of paths")
+    paths = [Path(raw).expanduser() for raw in declared]  # TypeError on any entry that is not a path
+    return {path.resolve() for path in paths
+            if path.is_absolute() and path.resolve() != home and path.resolve().is_relative_to(home)}
 
 
 def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
@@ -507,10 +512,9 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     for name in list_memory_provider_names() if has_external else ():
         try:
             provider = load_memory_provider(name, register_skills=False)
-            for raw in (provider.backup_paths() if provider else None) or []:
-                roots |= _home_relative_root(raw, home)
+            roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
         except Exception as exc:  # one broken plugin must not block the rest of the restore
-            logger.warning("backup_paths() failed for memory provider %r: %s", name, exc, exc_info=True)
+            logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
     return ExternalRestoreRoots(home, frozenset(roots))
 
 

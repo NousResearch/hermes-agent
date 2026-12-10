@@ -176,6 +176,8 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
     effort = parse_reasoning_effort(cfg.get("reasoning_effort"))
     target = _route_target(agent, cfg)
     if target is None and effort is None:
+        # Nothing to bind or undo; the finalizer still records what this route accepted.
+        agent._voice_turn_unrouted = True
         return system_prompt
     state: dict[str, Any] = {"reasoning_config": copy.deepcopy(getattr(agent, "reasoning_config", None))}
     agent._voice_route_state = state
@@ -235,7 +237,8 @@ def session_runtime_view(agent: Any) -> Any:
 def end_voice_turn_route(agent: Any) -> None:
     """Undo ``begin_voice_turn_route`` (idempotent; every turn exit calls it)."""
     state = getattr(agent, "_voice_route_state", None)
-    if not state:
+    unrouted = getattr(agent, "_voice_turn_unrouted", False)
+    if not (state or unrouted):
         return
     if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
         # The last accepted request's reasoning; an omitted one (None) is the configured effort,
@@ -246,6 +249,10 @@ def end_voice_turn_route(agent: Any) -> None:
             "reasoning_config": copy.deepcopy(agent.reasoning_config if accepted is None else accepted),
             "verdicts": {name: copy.deepcopy(getattr(agent, name)) for name in _REASONING_VERDICTS if hasattr(agent, name)},
         }
+    if not state:
+        # A voice turn on the session's own route and effort: an effort the user set while it ran stays.
+        agent._voice_turn_unrouted = False
+        return
     agent._voice_route_state = None
     agent._turn_route_task = ""
     try:

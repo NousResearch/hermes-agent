@@ -245,16 +245,18 @@ def test_routed_review_keeps_its_own_effort_after_a_voice_turn(tmp_path, monkeyp
     ("one_shot", "none"),  # thinking-only truncation: the recovery request went out with reasoning off
     ("failed_retry", "high"),  # that recovery request failed: the last accepted request was "high"
 ])
-def test_review_resends_the_turns_last_accepted_reasoning(tmp_path, monkeypatch, ending, review_effort):
+@pytest.mark.parametrize("inherit", [False, True])  # True: no voice setting at all, the default voice route
+def test_review_resends_the_turns_last_accepted_reasoning(tmp_path, monkeypatch, inherit, ending, review_effort):
     script = [Text("", reasoning="thinking", finish_reason="length")]
     script += [Text("done")] if ending == "one_shot" else [Error(status=400, message="invalid request")]
+    session = {"enabled": True, "effort": "high"} if inherit else {"enabled": False}
     with FakeLLMServer(script) as server:
-        home = write_hermes_home(tmp_path / "home", server.base_url,
-                                 extra_config="auxiliary:\n  voice_chat:\n    reasoning_effort: high\n")
+        home = write_hermes_home(tmp_path / "home", server.base_url, extra_config=(
+            "" if inherit else "auxiliary:\n  voice_chat:\n    reasoning_effort: high\n"))
         monkeypatch.setenv("HERMES_HOME", str(home))
         parent = AIAgent(model="fake-model", provider="custom", base_url=server.base_url, api_key="sk-test-main",
                          quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
-                         reasoning_config={"enabled": False})
+                         reasoning_config=dict(session))
         parent._voice_turn_pending = True
         voice = parent.run_conversation("voice")
         sent = len(server.main_requests())
@@ -267,4 +269,29 @@ def test_review_resends_the_turns_last_accepted_reasoning(tmp_path, monkeypatch,
             release_cache_parity_fork(parent, fork, task="background_review")
             parent.release_clients()
         assert [r.get("reasoning_effort") for r in server.main_requests()[sent:]] == [review_effort]
-        assert parent.reasoning_config == {"enabled": False}
+        assert parent.reasoning_config == session
+
+
+def test_default_voice_turn_keeps_an_effort_set_while_it_runs(monkeypatch):
+    from types import SimpleNamespace
+
+    from agent import auxiliary_task_config
+    from agent.voice_turn_route import begin_voice_turn_route, end_voice_turn_route, session_runtime_view
+
+    monkeypatch.setattr(auxiliary_task_config, "_get_auxiliary_task_config", lambda task: {})
+    parent = SimpleNamespace(
+        provider="custom", model="fake-model", base_url="http://main.invalid/v1", api_mode="chat_completions",
+        reasoning_config={"enabled": True, "effort": "high"}, _voice_turn_pending=True,
+    )
+    before = dict(vars(parent), _voice_turn_pending=False)
+    assert begin_voice_turn_route(parent, [], "prompt") == "prompt"
+    assert session_runtime_view(parent) is parent  # no route to hide: surfaces read the live agent
+    parent.reasoning_config = {"enabled": True, "effort": "low"}  # the user picks an effort mid-turn
+    parent._turn_received_provider_response = True
+    end_voice_turn_route(parent)
+    end_voice_turn_route(parent)  # every turn exit calls it
+    assert parent.reasoning_config == {"enabled": True, "effort": "low"}
+    assert parent._voice_review_reasoning["reasoning_config"] == {"enabled": True, "effort": "low"}
+    after = vars(parent)
+    assert {k: after[k] for k in before if k != "reasoning_config"} == {
+        k: v for k, v in before.items() if k != "reasoning_config"}

@@ -201,3 +201,24 @@ def test_packet_time_inference_does_not_claim_audio_already_pending(monkeypatch,
     # Only the packet that arrived with alice alone is hers.
     assert [(uid, len(pcm)) for uid, pcm in getattr(receiver, drain)()] == [(42, 192000)]
     assert not receiver._capture_speaker
+
+
+@pytest.mark.parametrize("drain", ["check_silence", "flush_pending"])
+@pytest.mark.parametrize("dave", [True, False], ids=["dave", "no-dave"])
+def test_roster_that_settles_while_a_packet_decodes_does_not_claim_it(monkeypatch, drain, dave):
+    bot, alice, bob = _member(BOT_ID, bot=True), _member(42), _member(77)
+    receiver = _receiver([bot, alice, bob], allowed={"42"})
+    if dave:
+        _enable_dave(receiver, monkeypatch)
+
+    def decode(_data):
+        _set_roster(receiver, [bot, alice])  # bob leaves while this packet is decoded
+        return bytes(192000)
+
+    receiver._decoders[100] = MagicMock()
+    receiver._decoders[100].decode.side_effect = decode
+    receiver._on_packet(struct.pack(">BBHII", 0x80, 0x78, 1, 960, 100) + bytes(24))
+    receiver._last_packet_time[100] -= 3 if drain == "check_silence" else 0
+
+    assert getattr(receiver, drain)() == []
+    assert 100 not in receiver._ssrc_to_user

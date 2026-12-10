@@ -1001,14 +1001,12 @@ class VoiceReceiver:
             if not decrypted:
                 return
         # --- DAVE E2EE decrypt ---
+        # Roster decision taken once on arrival; PCM append reuses it (the roster may change during decode).
+        with self._lock:
+            # Rejoin race: SPEAKING may never be resent for a user who was
+            # already talking — DAVE tries the sole-member inference here.
+            user_id = packet_speaker(self, ssrc, infer=bool(dave_session))
         if dave_session:
-            with self._lock:
-                user_id = self._ssrc_to_user.get(ssrc, 0)
-                if not user_id:
-                    # Rejoin race: SPEAKING may never be resent for a user who
-                    # was already talking — try the sole-member inference
-                    # before giving up on this frame.
-                    user_id = infer_for_packet(self, ssrc)
             if user_id:
                 try:
                     import davey
@@ -1052,7 +1050,7 @@ class VoiceReceiver:
             pcm = self._decoders[ssrc].decode(decrypted)
             self._decode_ok += 1
             with self._lock:
-                note_capture_start(self, ssrc)
+                note_capture_start(self, ssrc, user_id)
                 self._buffers[ssrc].extend(pcm)
                 self._last_packet_time[ssrc] = time.monotonic()
         except Exception as e:
@@ -1177,7 +1175,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
-from plugins.platforms.discord.adapter_voice_speaker import infer_for_packet, note_capture_start, sole_allowed_speaker
+from plugins.platforms.discord.adapter_voice_speaker import note_capture_start, packet_speaker, sole_allowed_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 

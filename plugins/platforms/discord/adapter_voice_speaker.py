@@ -27,11 +27,22 @@ def sole_allowed_speaker(voice_client: Any, allowed_user_ids: set) -> int:
     return member.id
 
 
-def note_capture_start(receiver: Any, ssrc: int) -> None:
-    """Before an unmapped SSRC's buffer takes its first PCM, record who the roster names then;
-    the drain attributes that buffer only if the roster still names the same user."""
+def packet_speaker(receiver: Any, ssrc: int, infer: bool) -> int:
+    """The roster decision for one packet on arrival, before decode (lock held): the mapped
+    user, else packet-time inference when *infer* (DAVE, which needs a user to decrypt), else
+    the sole allowed speaker without caching it. 0 means nobody."""
+    uid = receiver._ssrc_to_user.get(ssrc, 0)
+    if uid:
+        return uid
+    return infer_for_packet(receiver, ssrc) if infer else sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)
+
+
+def note_capture_start(receiver: Any, ssrc: int, packet_uid: int) -> None:
+    """Before an unmapped SSRC's buffer takes its first PCM, record *packet_uid*, the packet's
+    arrival-time roster decision (never a fresh roster read, which may have changed during
+    decode); the drain attributes that buffer only if the roster still names the same user."""
     if not receiver._buffers[ssrc] and ssrc not in receiver._ssrc_to_user:
-        receiver._capture_speaker[ssrc] = sole_allowed_speaker(receiver._vc, receiver._allowed_user_ids)
+        receiver._capture_speaker[ssrc] = packet_uid
 
 
 def infer_for_packet(receiver: Any, ssrc: int) -> int:

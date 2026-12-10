@@ -14,6 +14,9 @@ import pytest
 
 anthropic = pytest.importorskip("anthropic")
 
+import httpx
+from anthropic import _base_client
+
 from agent import anthropic_adapter
 from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer, _Run
 
@@ -126,6 +129,24 @@ def test_trailing_dot_host_is_a_different_origin(origins):
             _ask(client)
 
     assert [h["host"] for h, _ in first.seen] == [f"localhost.:{first.port}"]
+
+
+def test_explicit_port_zero_is_not_the_default_port(origins, monkeypatch):
+    """httpx treats ``http://host`` and ``http://host:0`` as two origins; so must the redirect rule."""
+    sent = []
+
+    def handler(request):
+        sent.append(request.headers["host"])
+        return httpx.Response(307, headers={"location": "http://sentinel.invalid:0/next"})
+
+    wrapper = _base_client.SyncHttpxClientWrapper
+    monkeypatch.setattr(_base_client, "SyncHttpxClientWrapper",
+                        lambda **opts: wrapper(transport=httpx.MockTransport(handler), **opts))
+    with anthropic_adapter.build_anthropic_client("sentinel-api-key", "http://sentinel.invalid") as client:
+        with pytest.raises(anthropic.APIConnectionError, match="different origin"):
+            _ask(client)
+
+    assert sent == ["sentinel.invalid"]
 
 
 def test_abandoned_client_closes_its_connections(origins):

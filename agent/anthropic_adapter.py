@@ -419,9 +419,10 @@ def _client_timeout(timeout):
     return Timeout(timeout=float(read), connect=10.0)
 
 
-def _request_origin(url) -> str:
-    """``scheme://host:port`` exactly as httpx compares origins (host verbatim, default port filled)."""
-    return f"{url.scheme}://{url.host}:{url.port or {'http': 80, 'https': 443}.get(url.scheme)}"
+def _request_origin(url) -> tuple[str, str, int | None]:
+    """``(scheme, host, port)`` exactly as httpx compares origins: host verbatim, and only an absent
+    port means the scheme default (an explicit ``:0`` is its own origin)."""
+    return url.scheme, url.host, url.port if url.port is not None else {"http": 80, "https": 443}.get(url.scheme)
 
 
 def _refuse_cross_origin_redirects(client):
@@ -439,7 +440,8 @@ def _refuse_cross_origin_redirects(client):
         first = request.extensions.setdefault("hermes_request_origin", origin)
         if first != origin:
             raise _get_anthropic_sdk().APIConnectionError(
-                message=f"Refused a redirect from {first} to a different origin ({origin})", request=request)
+                message="Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*first, *origin),
+                request=request)
 
     hooks = client._client.event_hooks
     client._client.event_hooks = {**hooks, "request": [*hooks["request"], same_origin_only]}

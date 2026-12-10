@@ -144,6 +144,10 @@ _PERSISTENCE_CAUSE_BY_PHRASE = (
     # RPC-wrapped errors lose their exception type; retain the same sidecar/main-file split.
     (("deleted state.db-wal", "deleted state.db-shm"), "deleted_wal"),
     (("was replaced underneath",), "replaced"),
+    # The owner's receipt budget expired (its own loop stalled on the store), not a lost local
+    # write — the transcript entry sits in the worker's durable journal. Keep the generic
+    # "disk full / another process holds the database" advice off this path.
+    (("worker_receipt_timeout",), "owner_receipt_timeout"),
     (_DB_CORRUPTION_MARKERS, "corrupt"),
     (("locked", "busy"), "locked"),
     # A flush rejected by the session-row FK: the row was removed under a live agent (#123583).
@@ -160,7 +164,8 @@ def classify_persistence_error(exc_or_str) -> str:
     corruption to the FTS index (the transcript store is not damaged); "replaced" =
     main-file replacement; "deleted_wal" = a retired sidecar generation requiring
     capture inspection; "session_row_missing" = the session row was deleted under a
-    live agent (FK rejection; the flush recreates it).
+    live agent (FK rejection; the flush recreates it); "owner_receipt_timeout" = the owner's
+    receipt budget expired, not a lost local write (the entry is in the worker's durable journal).
 
     A contract error that declares its cause answers with it; any other error or string is
     classified by result code, then by phrase. Corruption comes BEFORE the lock/disk buckets

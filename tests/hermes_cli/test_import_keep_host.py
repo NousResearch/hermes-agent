@@ -352,15 +352,18 @@ def test_undo_removes_the_profile_the_transfer_brought_only_after_releasing_its_
     assert seen == [("writer", False, True)] and not (dst / "profiles/writer").exists()
 
 
-def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch, install_memory_provider):
-    """A source's external memory file must not irreversibly replace the cloud copy."""
+@pytest.mark.parametrize("spelling", ["memory-provider/store.json", "memory-provider\\store.json"],
+                         ids=["slash", "backslash"])
+def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch, install_memory_provider, spelling):
+    """A source's external memory file must not irreversibly replace the cloud copy, however the
+    archive separates its folders: the undo point holds the file the restore replaces."""
     src, dst, tmp = homes
     for home in (src, dst):
         install_memory_provider(home, "memory-provider")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     member = "_external/memory-provider/store.json"
     with zipfile.ZipFile(archive, "a") as zf:
-        zf.writestr(member, '{"memory": "source"}\n')
+        zf.writestr("_external/" + spelling, '{"memory": "source"}\n')
     _write(tmp, "memory-provider/store.json", '{"memory": "cloud"}\n')
     external_file = tmp / "memory-provider/store.json"
 

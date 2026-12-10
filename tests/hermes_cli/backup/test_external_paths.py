@@ -236,6 +236,52 @@ class TestMemoryProviderExternalPaths:
         out = capsys.readouterr().out
         assert "_external/.memstore/elsewhere/marker.txt: no installed memory provider declares" in out
 
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("linked_first", [True, False], ids=["refused-then-real", "planned-then-linked"])
+    def test_the_writer_restores_only_what_the_check_before_the_import_planned(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider, linked_first):
+        """A member refused before the import started stays refused even if its folder becomes one a
+        provider declares; a planned member whose folder becomes a link elsewhere is refused."""
+        import hermes_cli.backup as backup_mod
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        install_memory_provider(hermes_home, ".memstore")
+        notes = dst_home / "notes"
+        notes.mkdir()
+        sub = dst_home / ".memstore" / "sub"
+        sub.parent.mkdir()
+
+        def make_sub(linked: bool) -> None:
+            if sub.is_symlink():
+                sub.unlink()
+            elif sub.exists():
+                sub.rmdir()
+            if linked:
+                sub.symlink_to(notes)
+            else:
+                sub.mkdir()
+        make_sub(linked_first)
+        check = backup_mod._find_corrupt_members
+
+        def check_then_change_folder(zf, members):  # runs after the plan, before the first write
+            make_sub(not linked_first)
+            return check(zf, members)
+        monkeypatch.setattr(backup_mod, "_find_corrupt_members", check_then_change_folder)
+
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("config.yaml", "model: restored\n")
+            zf.writestr("_external/.memstore/sub/x.json", "{}")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        assert not (sub / "x.json").exists() and list(notes.iterdir()) == []
+        assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
+        assert "_external/.memstore/sub/x.json: " in capsys.readouterr().out
+
     def test_a_damaged_member_the_import_does_not_restore_does_not_block_it(
             self, tmp_path, monkeypatch, capsys):
         """The integrity check covers what the import writes: a damaged `_external/` member that no

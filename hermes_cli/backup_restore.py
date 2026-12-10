@@ -491,16 +491,41 @@ class ExternalRestoreRoots:
                              "install the provider, then re-run the import")
         return target
 
-    def restorable(self, members: list[str], prefix: str) -> list[str]:
-        """``members`` without the ``prefix`` (``_external/``) ones :meth:`target` refuses: the restore
-        skips those, so the integrity check and ``--keep-host`` must not plan for them either."""
-        def refused(member: str) -> bool:
+    def plan(self, members: list[str], prefix: str) -> "ExternalPlan":
+        """Judge every ``prefix`` (``_external/``) member once, before the restore writes anything."""
+        targets: dict[str, Path] = {}
+        refused: dict[str, str] = {}
+        for member in (m for m in members if m.startswith(prefix)):
             try:
-                self.target(member[len(prefix):])
-            except ValueError:
-                return True
-            return False
-        return [m for m in members if not (m.startswith(prefix) and refused(m))]
+                targets[member] = self.target(member[len(prefix):])
+            except ValueError as exc:
+                refused[member] = str(exc)
+        return ExternalPlan(self, prefix, targets, refused)
+
+
+@dataclass(frozen=True)
+class ExternalPlan:
+    """The ``_external/`` members an import restores, each with the path judged for it, and the ones it
+    does not with why. The integrity check, ``--keep-host`` and the writer all use this one plan."""
+
+    roots: ExternalRestoreRoots
+    prefix: str
+    targets: Mapping[str, Path]  # member -> the path it is written to
+    refused: Mapping[str, str]  # member -> why it is not restored
+
+    def restorable(self, members: list[str]) -> list[str]:
+        """``members`` without the ``_external/`` ones the restore skips."""
+        return [m for m in members if not m.startswith(self.prefix) or m in self.targets]
+
+    def confirm(self, member: str) -> Path:
+        """The planned path of ``member``, judged again when it is written: ``ValueError`` when it was
+        not planned, or its folder no longer resolves to the planned path."""
+        planned = self.targets.get(member)
+        if planned is None:
+            raise ValueError(self.refused.get(member, "not checked before the import started"))
+        if self.roots.target(member[len(self.prefix):]) != planned:
+            raise ValueError("its folder changed after the import checked it")
+        return planned
 
 
 def _declared_roots(declared: Any, home: Path) -> set[Path]:

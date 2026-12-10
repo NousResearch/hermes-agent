@@ -36,7 +36,7 @@ from hermes_cli.home_data_layout import (
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
-    ExternalRestoreRoots, external_restore_roots,
+    ExternalPlan, external_restore_roots,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -707,8 +707,8 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
-        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members))  # before any member lands
-        listed, members = members, external.restorable(members, _EXTERNAL_PREFIX)  # the writer reports the rest
+        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
+        listed, members = members, external.restorable(members)  # judged before any member lands; the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
@@ -725,7 +725,7 @@ def run_import(args) -> Optional[int]:
         from gateway.runtime_ownership import OwnershipConflict
         from hermes_cli.backup_keep_host import KeepHostRefused, keep_host_import
         try:  # the restore writes into a retired home as before the guard; the steps after it are guarded
-            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
+            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root, external.targets) as keep_host:
                 hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
                     zf, listed, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records, external=external)
@@ -823,7 +823,7 @@ def run_import(args) -> Optional[int]:
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalRestoreRoots,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalPlan,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -847,15 +847,15 @@ def _import_members(
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, external: ExternalRestoreRoots, new_file_mode: int, errors: list[str], hermes_root: Path
+    zf: zipfile.ZipFile, member: str, external: ExternalPlan, new_file_mode: int, errors: list[str], hermes_root: Path
 ) -> bool:
     """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored,
-    whoever declares it), or (with ``errors`` appended) a traversal, outside every installed provider's paths, or unwritable."""
-    rel = member[len(_EXTERNAL_PREFIX):]
+    whoever declares it), or (with ``errors`` appended) when the plan made before the import refused it, its folder
+    changed since, or it cannot be written."""
     try:
-        if external_lands_on_proxy_token(rel, hermes_root):
+        if external_lands_on_proxy_token(member[len(_EXTERNAL_PREFIX):], hermes_root):
             return False
-        target = external.target(rel)
+        target = external.confirm(member)
     except (OSError, ValueError) as exc:
         errors.append(f"  {member}: {exc}")
         return False
@@ -875,7 +875,7 @@ def _import_external_member(
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalRestoreRoots,
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalPlan,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 

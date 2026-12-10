@@ -1,30 +1,36 @@
-# Submitted: https://github.com/NousResearch/hermes-agent/pull/159051
-# SHA bump 0.1.0 -> 0.2.0 (DeepSeek + per-service selection).
+# Submitted: https://github.com/NousResearch/hermes-agent/pull/159051 (0.1.0, merged)
+# Update PR: pin bump 0.2.0 (sha e71ce93) -> 0.4.1 (Anthropic, Claude DirectSDK, Gemini,
+# Antigravity, Xiaomi, Hermes-reported usage, pinned status chip).
 # El sha fija el commit publicado; cualquier cambio de código requiere un SHA nuevo.
 name: hermes-quota-live
 repo: https://github.com/fgvilches/hermes-quota-live
-sha: "e71ce9322c42c0c954cc86f69c19052aefd21de1"
+sha: "9868d741cd6926f0a7fb8a8a4d45fbe7b3d32106"
 subdir: ""
 title: "Hermes Quota Live"
-description: "Real provider quota (DeepSeek, OpenCode Go, OpenRouter, Copilot, Z.ai) inside the Hermes desktop app, showing only the services you have. Disclosure — with the provider keys you configured (DEEPSEEK_API_KEY, OPENCODE_GO_API_KEY, OPENROUTER_API_KEY, GH_TOKEN/GITHUB_TOKEN, GLM_API_KEY) it calls each vendor's own quota or balance endpoint to read your quota: DeepSeek (api.deepseek.com/user/balance), OpenCode Go (opencode.ai), OpenRouter (openrouter.ai), GitHub's internal copilot_internal/user endpoint (api.github.com) and Z.ai/BigModel; this happens every 30 seconds while the panel or status chip is shown, only for providers with a credential that you have not switched off in the panel's settings. It also reads token usage, session titles and working directories from Hermes' state.db (read-only); with HERMES_QUOTA_OQG=1 it additionally polls a local opencode-quota-gui on 127.0.0.1:4144. The only thing it writes is ~/.hermes/quota-live-prefs.json in the active profile, holding which providers you chose to show; no data is sent anywhere else."
+description: "Real provider quota (Anthropic, Claude DirectSDK, Gemini, Antigravity, Xiaomi MiMo, DeepSeek, OpenCode Go, OpenRouter, GitHub Copilot, Z.ai) inside the Hermes desktop app, showing only the services you have and an explicit reason when a provider cannot report. Anything Hermes itself already reports usage for (Codex, third-party DirectSDK plugins, credential pools) is rendered too, from Hermes' own account-usage cache. Disclosure — quota is read through Hermes' own account-usage route (agent.account_usage.fetch_account_usage and its cache, which use the credential Hermes already stores) and through the provider plugins you installed (Claude DirectSDK asks Claude Code for its get_usage limits; Antigravity via its provider hook). The plugin's own direct calls are: api.anthropic.com/api/oauth/usage with an OAuth token you declared to Hermes; cloudcode-pa.googleapis.com and oauth2.googleapis.com/token with a GEMINI_OAUTH_REFRESH_TOKEN you declared; token-plan-cn.xiaomimimo.com and token-plan-sgp.xiaomimimo.com with a Xiaomi Token Plan key you declared; api.deepseek.com (account balance); opencode.ai; openrouter.ai; api.github.com (the internal copilot_internal/user endpoint, like the official VS Code extension); and open.bigmodel.cn — every 30 seconds while the panel or the status chip is visible, only for providers you did not switch off in the panel's settings. It reads token usage, session titles and working directories from Hermes' state.db (read-only); with HERMES_QUOTA_OQG=1 it also polls a local opencode-quota-gui on 127.0.0.1:4144. It never opens .env, auth.json, another tool's login or any credential store, never writes or rotates a token, and the only file it writes is ~/.hermes/quota-live-prefs.json in the active profile, holding which providers you chose to show. No telemetry, no self-update."
 maintainer: "Felipe González"
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-version: "0.2.0"
+version: "0.4.1"
 docs_url: ""
-image: https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/panel-cuota.png
+image: https://raw.githubusercontent.com/fgvilches/hermes-quota-live/9868d741cd6926f0a7fb8a8a4d45fbe7b3d32106/docs/screenshots/vista-usado.png
 screenshots:
-  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/panel-cuota.png
-  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/e71ce9322c42c0c954cc86f69c19052aefd21de1/docs/screenshots/vista-usado.png
+  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/9868d741cd6926f0a7fb8a8a4d45fbe7b3d32106/docs/screenshots/vista-usado.png
 readme: true
 platforms: []
 onboarding: false
 default: false
 known_issues:
-  - "Z.ai shows no card when the API key has no coding plan; the card is hidden instead of inventing a quota."
-  - "DeepSeek only exposes an account balance (USD/CNY), so its card shows the amount with no percentage."
-  - "The Copilot card reads GitHub's internal copilot_internal/user endpoint with the user's own token, like the official VS Code extension does."
+  - "Providers without a credential are not probed and appear in the settings gear as 'no key'; enable one there to keep its card once it can report."
+  - "Gemini needs a Hermes-declared GEMINI_OAUTH_REFRESH_TOKEN (Gemini Code Assist OAuth). A plain Gemini API key has no quota endpoint, so it only yields a reason card."
+  - "Antigravity needs an installed Antigravity provider plugin that implements fetch_account_usage; the panel never reads the Antigravity login itself."
+  - "Claude DirectSDK asks the installed Claude Code CLI for its limits; a console/API-key login reports no subscription windows, and an Enterprise plan reports its extra-usage credit pot instead of session/weekly windows."
+  - "Claude (Anthropic) needs an Anthropic OAuth credential in Hermes (or a declared CLAUDE_CODE_OAUTH_TOKEN); a console API key has no quota endpoint."
+  - "Xiaomi MiMo needs a Token Plan key (tp-...) in XIAOMI_API_KEY; an ordinary inference key has no Token Plan credits and yields an inactive card."
+  - "Z.ai shows no card when the API key has no coding plan; no quota is invented."
+  - "DeepSeek exposes only an account balance (USD/CNY), so its card shows an amount with no percentage."
+  - "The GitHub Copilot card reads GitHub's internal copilot_internal/user endpoint with the user's own token."
 capabilities:
   provides_tools: []
   provides_hooks: []

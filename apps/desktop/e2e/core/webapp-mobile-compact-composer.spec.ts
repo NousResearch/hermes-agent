@@ -67,10 +67,10 @@ test('Portal shell replaces the compact sheet with the simplified single-row com
     await expect(input).toContainText('portal draft survives the keyboard')
     await expect(input).toBeFocused()
 
-    const surfaceHeight = (await page.locator('[data-slot="composer-surface"]').first().boundingBox())?.height ?? 0
-
     // The short-phone cap keeps the card compact instead of growing with the transcript's room.
-    expect(surfaceHeight).toBeLessThanOrEqual(240)
+    await expect
+      .poll(async () => (await page.locator('[data-slot="composer-surface"]').first().boundingBox())?.height ?? 0)
+      .toBeLessThanOrEqual(240)
 
     // Resizing to wide desktop restores the inline model pill and hides the narrow overflow menu.
     await page.setViewportSize({ height: 900, width: 1200 })

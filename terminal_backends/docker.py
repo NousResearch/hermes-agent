@@ -1194,8 +1194,6 @@ class DockerEnvironment(BaseEnvironment):
                     "starting fresh (task=%s, profile=%s).",
                     container_id[:12], actual_image, self._image, task_label, profile_name)
                 try:
-                    # A sibling may still use it; the helper's rm without -f atomically refuses
-                    # a running container instead of killing its work.
                     self._remove_legacy_container(container_id)
                 except (subprocess.TimeoutExpired, OSError) as e:
                     logger.warning("Failed to remove mismatched container %s: %s", container_id[:12], e)
@@ -1283,9 +1281,11 @@ class DockerEnvironment(BaseEnvironment):
             timeout=10, fail="Docker ownership probe failed: %s")
         if owner is None or owner.returncode != 0 or owner.stdout.strip() not in ("", "<no value>"):
             return  # Managed or unprovable state requires the ownership-aware reaper.
-        # No -f: the daemon refuses a running container, so a sibling's live work is never killed.
-        # -v: a removable container still drops its anonymous volumes instead of orphaning them.
-        run_capture([self._docker_exe, "rm", "-v", container_id], timeout=30)
+        # An explicit shared key names one container, so changed settings replace it even while running.
+        # Otherwise no -f: the daemon refuses a running container, so a sibling's live work is never killed.
+        # -v: see :meth:`cleanup`.
+        force = [] if _ENVIRONMENT_LABEL_KEY in self._labels else ["-f"]
+        run_capture([self._docker_exe, "rm", *force, "-v", container_id], timeout=30)
 
     def _adopt_reuse_image(self, image: str) -> None:
         """Bind proof and recovery to the image the existing image policy keeps."""

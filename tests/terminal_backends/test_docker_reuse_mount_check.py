@@ -209,6 +209,19 @@ def test_an_explicit_volume_only_covers_the_same_bind(docker, make_env, layout, 
     assert (env._container_id == "old") is reused
 
 
+@pytest.mark.parametrize("entry", [
+    {"Type": "bind", "Destination": "/workspace/"},  # trailing slash still names /workspace
+    {"Type": "bind", "Destination": "/workspace"},  # no RW field: writable, so a :ro request does not cover it
+])
+def test_inspect_entry_spellings_are_judged_like_the_plain_form(docker, make_env, layout, entry):
+    docker.containers = [("old", "running", json.dumps([{**entry, "Source": str(layout["home"])}]))]
+
+    env = make_env(volumes=[f"{layout['home']}:/workspace:ro"])
+
+    assert env._container_id == "fresh-container"
+    assert not docker.ran("rm")
+
+
 @pytest.mark.parametrize("extra,reused", [
     (["-v", "{home}:/workspace"], True),
     (["--volume", "{home}:/workspace"], False),

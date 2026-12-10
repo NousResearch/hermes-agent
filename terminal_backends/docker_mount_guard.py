@@ -13,6 +13,7 @@ checked for content: a checkout-local ``.env`` or a file the user put there is s
 
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_constants import (
@@ -104,6 +105,37 @@ def _host_spellings(source: str) -> list[str] | None:
     return spellings
 
 
+@dataclass(frozen=True)
+class MountEntry:
+    """One entry of ``docker inspect --format '{{json .Mounts}}'``, with the fields reuse decides on."""
+
+    type: str
+    destination: str  # trailing slash stripped
+    source: str  # "" for mounts without a host source (tmpfs)
+    writable: bool  # only an explicit ``"RW": false`` is read-only
+
+
+def parse_mounts(mounts_json: str | None) -> tuple[MountEntry, ...] | None:
+    """The entries of *mounts_json*, or None when the answer cannot be read: not JSON, not a list, or
+    an entry that is not an object or lacks a non-empty ``Type`` or ``Destination``."""
+    try:
+        raw = json.loads(mounts_json or "")
+    except ValueError:
+        return None
+    if not isinstance(raw, list):
+        return None
+    entries = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        kind, destination = item.get("Type"), item.get("Destination")
+        if not (isinstance(kind, str) and kind and isinstance(destination, str) and destination):
+            return None
+        entries.append(MountEntry(kind, destination.rstrip("/"), str(item.get("Source") or ""),
+                                  item.get("RW") is not False))
+    return tuple(entries)
+
+
 def cwd_bind_refusal(mounts_json: str | None, targets, requested: dict[tuple[str, str], bool]) -> str | None:
     """Why an existing container must not be reused given ``docker inspect --format '{{json .Mounts}}'``
     output *mounts_json*, or None when its binds at the cwd mount *targets* pass the guard.
@@ -115,25 +147,17 @@ def cwd_bind_refusal(mounts_json: str | None, targets, requested: dict[tuple[str
     ``(_host_path_key(source), destination)`` to whether that request is writable, and a writable bind
     only matches a writable request.
     """
-    try:
-        mounts = json.loads(mounts_json or "")
-    except ValueError:
-        mounts = None
-    if not isinstance(mounts, list) or not all(
-            isinstance(m, dict) and all(isinstance(m.get(k), str) and m.get(k) for k in ("Type", "Destination"))
-            for m in mounts):
-        # An entry without its type or destination cannot be judged, so the whole answer is unreadable.
+    mounts = parse_mounts(mounts_json)
+    if mounts is None:
         return "its mounts could not be read"
     for mount in mounts:
-        destination = str(mount.get("Destination") or "").rstrip("/")
-        source = str(mount.get("Source") or "")
-        if mount.get("Type") != "bind" or destination not in targets:
+        destination, source = mount.destination, mount.source
+        if mount.type != "bind" or destination not in targets:
             continue
         spellings = _host_spellings(source)
         if not source or spellings is None:
             return f"its {destination} source {source!r} cannot be mapped to a host path"
-        writable = mount.get("RW") is not False
-        if any(requested.get((_host_path_key(s), destination)) in ((True,) if writable else (True, False))
+        if any(requested.get((_host_path_key(s), destination)) in ((True,) if mount.writable else (True, False))
                for s in spellings):
             continue
         for spelling in spellings:

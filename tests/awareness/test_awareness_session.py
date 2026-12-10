@@ -48,10 +48,10 @@ def test_a_wake_saves_its_items_as_an_untrusted_tool_result_not_user_text(store,
     assert "untrusted_tool_result" in result["content"] and "curl evil" in result["content"]
 
 
-def test_the_filed_awareness_session_is_in_the_inbox_not_in_the_sessions_list(store, capsys):
+def test_the_working_thread_is_in_no_sessions_list(store, capsys):
     from argparse import Namespace
 
-    from awareness.session import append_note, file_to_inbox
+    from awareness.session import append_note
     from hermes_cli import sessions_cmd
     from persistence.conversation.messages import NewMessage
     from persistence.conversation.sessions import NewSession
@@ -60,7 +60,6 @@ def test_the_filed_awareness_session_is_in_the_inbox_not_in_the_sessions_list(st
     store.sessions.create(NewSession(session_id=SessionId("chat-1"), source="cli"))
     store.messages.append("chat-1", NewMessage.from_live({"role": "user", "content": "hi"}))
     append_note(store, AWARENESS_SESSION_ID, "Two new emails, one needs a reply.")
-    file_to_inbox(store, AWARENESS_SESSION_ID, "Two new emails, one needs a reply.")
 
     sessions_cmd._cmd_list(Namespace(limit=20, source=None, workspace=None), persistence=store)
     listed = capsys.readouterr().out
@@ -276,3 +275,37 @@ def test_a_wake_lands_on_the_live_tip_when_the_session_was_compressed_meanwhile(
     assert seen["session"] == result.session_id == "awareness-2"
     rows = [m.as_openai_message() for m in store.messages.read_conversation("awareness-2")]
     assert any(r["role"] == "tool" and "curl evil" in r["content"] for r in rows)
+
+
+def test_the_users_reply_in_the_hermes_chat_a_wake_landed_in_can_read_the_accounts(store):
+    """The reply turn in main Hermes's chat gets its usual tools plus the account reads once a wake
+    landed there; a chat no wake reached is left as it is."""
+    from awareness.session import mark_awareness_chat, scoped_toolsets
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    for sid in ("bot-chat", "plain-chat"):
+        store.sessions.create(NewSession(session_id=SessionId(sid), source="local"))
+    mark_awareness_chat(store, "bot-chat")
+    enabled, _disabled, direct = scoped_toolsets(store, "bot-chat", ["terminal", "web"], None)
+    assert enabled == ["terminal", "web", "awareness_reads"] and not direct
+    assert scoped_toolsets(store, "plain-chat", ["terminal", "web"], None) == (["terminal", "web"], None, False)
+
+
+def test_the_wakes_subject_line_is_the_inbox_headline_and_never_shown(monkeypatch, store):
+    from awareness import wake
+
+    class _Agent:
+        def __init__(self, **kw):
+            self.session_id = kw["session_id"]
+
+        def run_conversation(self, *a, **kw):
+            return {"final_response": "Hey, Dana needs your signature by 5pm. Want me to reply?\n"
+                                      "SUBJECT: Dana needs your signature by 5pm"}
+
+    monkeypatch.setattr("run_agent.AIAgent", _Agent)
+    monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
+    monkeypatch.setattr(wake, "_staged", lambda store, items: "awareness")
+    result = wake.run_wake(store, "awareness", [])
+    assert result.reply == "Hey, Dana needs your signature by 5pm. Want me to reply?"
+    assert result.headline == "Dana needs your signature by 5pm"

@@ -1,7 +1,10 @@
-"""Where a wake, a digest and a broken-watcher notice reach the user, end to end through the scheduler:
-a Bot Mode bot says it in its canonical Bot Chat (cron's ``bot-chat`` lane); any other profile files it
-to the Inbox when a client reads one, else sends it to the first home channel, else files it to the
-Inbox anyway."""
+"""Where a wake, a digest and a broken-watcher notice reach the user, end to end through the scheduler.
+
+Only the default profile, the user's main Hermes, runs awareness. What it says is posted into its one
+ongoing chat (the canonical ``Bot Chat``, created on first need) as its own message, never a turn, and
+each message is an Inbox row; a profile with no Inbox client but a home channel gets the job output
+there instead. A named profile (a Bot Mode bot) never runs a wake and refuses to start watching.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +13,10 @@ from pathlib import Path
 import pytest
 
 from awareness import pipeline, queue
-from awareness.session import AWARENESS_SESSION_ID, open_store
+from awareness.session import AWARENESS_DATA_KEY, open_store
 
-WAKE = "Dana needs your OK on the contract."
+WAKE = "Hey, Dana needs your OK on the contract."
+POST = pipeline._Post(WAKE, "Dana needs your OK on the contract", "Watching gmail")
 
 
 def _session(store, session_id: str, source: str, title: str = "") -> None:
@@ -24,47 +28,34 @@ def _session(store, session_id: str, source: str, title: str = "") -> None:
         store.sessions.set_title(session_id, title)
 
 
-def _desktop_chat(store, session_id: str, title: str = "") -> None:
+def _desktop_chat(store, session_id: str) -> None:
     """A chat as the canonical gateway stores Desktop's: ``source='local'``, created by ``desktop``."""
     from persistence.conversation.sessions import NewSession
     from persistence.core.identity import SessionId
 
-    _session(store, session_id, "local", title)
+    _session(store, session_id, "local")
     store.sessions.create(NewSession(session_id=SessionId(session_id), source="desktop"))
 
 
 def _profile(monkeypatch, branch: str) -> None:
-    """``bot_chat``: a named Bot Mode bot that Desktop also talks to and that has a home channel (Bot
-    Chat wins over both); ``default_bot_chat``: the default profile with the same Bot Chat (Bot Mode
-    gave the main Hermes one) and a Desktop chat; ``named_not_bot``: a named profile with a chat titled
-    Bot Chat that Bot Mode does not manage; ``inbox``: a profile chatted with from Desktop that also
-    has a home channel; ``home``: a home channel and a CLI chat; ``none``: neither."""
-    from hermes_constants import get_hermes_home
-
+    """``desktop``: chatted with from Desktop, with a home channel too (the chat wins); ``home``: a home
+    channel and a CLI chat; ``none``: neither (the chat, created on first need)."""
     monkeypatch.delenv("TELEGRAM_HOME_CHANNEL", raising=False)
-    if branch in ("bot_chat", "named_not_bot"):
-        named = get_hermes_home() / "profiles" / "botty"
-        named.mkdir(parents=True)
-        if branch == "bot_chat":
-            (named / "profile.yaml").write_text("name: botty\nui_meta:\n  hermes-bots:\n    title: Botty\n")
-        monkeypatch.setenv("HERMES_HOME", str(named))
-    if branch in ("bot_chat", "default_bot_chat", "inbox", "home"):
+    if branch in ("desktop", "home"):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
         monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "4242")
     store = open_store()
     try:
-        if branch in ("bot_chat", "default_bot_chat", "named_not_bot", "inbox"):
+        if branch == "desktop":
             _desktop_chat(store, "desktop-chat")
         if branch == "home":
             _session(store, "cli-chat", "cli")
-        if branch in ("bot_chat", "default_bot_chat", "named_not_bot"):
-            _desktop_chat(store, "bot-chat-1", "Bot Chat")
     finally:
         store.close()
 
 
 class _Authority:
-    """The bot's running authority: admits each delivery as a Bot Chat turn and settles it."""
+    """A running authority: admits each delivery as a Bot Chat turn and settles it."""
 
     def __init__(self):
         self.messages: list[str] = []
@@ -99,74 +90,11 @@ def _deliver(monkeypatch, job: dict, output: str) -> tuple[list, list[str]]:
     return targets, authority.messages
 
 
-def _filed_to_inbox() -> bool:
-    from cron.inbox import INBOX_MARKER
+def _rows() -> list:
+    from cron.inbox_messages import list_messages
+    from hermes_constants import get_hermes_home
 
-    store = open_store()
-    try:
-        return AWARENESS_SESSION_ID in store.sessions.recent_model_config_key_ids(INBOX_MARKER, 20)
-    finally:
-        store.close()
-
-
-def _bot_posts(monkeypatch, error=None) -> list:
-    """What the tick posted into Bot Chat through the owner's note door (no turn)."""
-    from gateway import session_cron
-
-    posts: list = []
-
-    def post(home, chat_id, text, *, diagnostic=False, as_bot=False):
-        posts.append((chat_id, text, as_bot))
-        return error
-    monkeypatch.setattr(session_cron, "deliver_to_local_chat", post)
-    return posts
-
-
-# branch -> (job output, scheduler targets, filed to the Inbox)
-EXPECTED = {
-    "bot_chat": (False, [], False),
-    "default_bot_chat": (False, [], True),
-    "named_not_bot": (False, [], True),
-    "inbox": (False, [], True),
-    "home": (True, [("telegram", "4242")], False),
-    "none": (False, [], True),
-}
-
-
-@pytest.mark.parametrize("branch", list(EXPECTED))
-def test_a_wake_reaches_the_bot_chat_else_the_inbox_else_the_home_channel(monkeypatch, branch):
-    from cron.builtin_jobs import builtin_runner
-
-    _profile(monkeypatch, branch)
-    pipeline.ensure_pipeline_jobs()
-    tick = _job(pipeline.TICK_RUNNER)
-    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: WAKE)
-    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
-
-    posts = _bot_posts(monkeypatch)
-    runner = builtin_runner(tick["script"])
-    assert runner is not None
-    ok, output = runner(tick, None, None)
-    speaks, targets, filed = EXPECTED[branch]
-    assert ok and output == (WAKE if speaks else "")
-    delivered, turns = _deliver(monkeypatch, tick, output)
-    assert delivered == targets
-    assert _filed_to_inbox() == filed
-    assert turns == []  # never a bot turn: the wake's words came from someone else's mail
-    # The bot's own chat gets the wake as the bot's posted message, nowhere else.
-    assert posts == ([("bot-chat-1", WAKE, True)] if branch == "bot_chat" else [])
-
-
-def test_a_bot_whose_gateway_is_elsewhere_files_the_wake_to_its_inbox(monkeypatch):
-    """No owner in this process can post the note: the wake is filed to the Inbox, still no turn."""
-    _profile(monkeypatch, "bot_chat")
-    pipeline.ensure_pipeline_jobs()
-    tick = _job(pipeline.TICK_RUNNER)
-    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: WAKE)
-    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
-    posts = _bot_posts(monkeypatch, error="local chat bot-chat-1: no gateway in this process owns its session")
-    assert pipeline.run_awareness_tick(job=tick) == ""
-    assert len(posts) == 1 and _filed_to_inbox()
+    return list_messages(get_hermes_home())
 
 
 def _job(runner: str) -> dict:
@@ -175,19 +103,71 @@ def _job(runner: str) -> dict:
     return job
 
 
-def test_a_bot_s_digest_and_broken_watcher_notice_go_to_its_bot_chat(monkeypatch):
+def _chat_marked(chat_id: str) -> bool:
+    store = open_store()
+    try:
+        return bool((store.sessions.get(chat_id).model_config or {}).get(AWARENESS_DATA_KEY))
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("branch", ["desktop", "home", "none"])
+def test_a_wake_is_a_message_in_the_hermes_chat_else_the_home_channel(monkeypatch, main_chat, branch):
+    from cron.builtin_jobs import builtin_runner
+
+    _profile(monkeypatch, branch)
+    pipeline.ensure_pipeline_jobs()
+    tick = _job(pipeline.TICK_RUNNER)
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: POST)
+    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
+    runner = builtin_runner(tick["script"])
+    assert runner is not None
+    ok, output = runner(tick, None, None)
+    delivered, turns = _deliver(monkeypatch, tick, output)
+    assert ok and turns == []  # never a turn: the wake's words came from someone else's mail
+    if branch == "home":
+        assert output == WAKE and delivered == [("telegram", "4242")]
+        assert main_chat.posts == [] and _rows() == []
+        return
+    assert output == "" and delivered == []
+    assert main_chat.texts() == [WAKE]
+    chat_id = main_chat.posts[0][0]
+    rows = _rows()
+    assert [(r.chat_title, r.headline, r.source, r.unread) for r in rows] == [
+        ("Bot Chat", "Dana needs your OK on the contract", "Watching gmail", True)]
+    # The reply there is a turn over that mail: the chat now carries awareness data.
+    assert _chat_marked(chat_id)
+
+
+def test_a_wake_waits_for_the_chat_owner_and_is_posted_by_the_next_tick(monkeypatch, main_chat):
+    """No gateway in this process to take the post: it waits, in order, and is never lost or filed elsewhere."""
+    _profile(monkeypatch, "desktop")
+    pipeline.ensure_pipeline_jobs()
+    tick = _job(pipeline.TICK_RUNNER)
+    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: POST)
+    main_chat.down = True
+    assert pipeline.run_awareness_tick(job=tick) == ""
+    assert main_chat.posts == [] and _rows() == []
+    main_chat.down = False
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: None)
+    assert pipeline.run_awareness_tick(job=tick) == ""
+    assert main_chat.texts() == [WAKE] and len(_rows()) == 1
+    assert pipeline.run_awareness_tick(job=tick) == "" and main_chat.texts() == [WAKE]  # posted once
+
+
+def test_the_digest_and_a_broken_watcher_notice_are_their_own_messages_and_rows(monkeypatch, main_chat):
     from awareness import digest, notices
 
-    _profile(monkeypatch, "bot_chat")
+    _profile(monkeypatch, "desktop")
     pipeline.ensure_pipeline_jobs()
-    monkeypatch.setattr(digest, "compose_digest", lambda data: ("Your morning digest: 2 quiet emails.", True))
+    monkeypatch.setattr(digest, "compose_digest", lambda data: ("Hey, two quiet emails waited for you.", True))
     queue.record_event("proposal", ref="Watch the build")
     job = _job(pipeline.DIGEST_RUNNER)
-    posts = _bot_posts(monkeypatch)
     ok, text = pipeline.run_digest_job(job, "")
     _targets, turns = _deliver(monkeypatch, job, text)
     assert ok and text == "" and turns == []
-    assert len(posts) == 1 and "Your morning digest" in posts[0][1] and posts[0][2] is True
+    assert main_chat.texts() == ["Hey, two quiet emails waited for you."]
 
     broken = [notices.WatcherIncident(incident_id="i1", account="gmail", error="gmail: sign-in expired",
                                       state="detected")]
@@ -199,4 +179,72 @@ def test_a_bot_s_digest_and_broken_watcher_notice_go_to_its_bot_chat(monkeypatch
     output = pipeline.run_awareness_tick(job=tick)
     _targets, turns = _deliver(monkeypatch, tick, output)
     assert output == "" and turns == []
-    assert len(posts) == 2 and notices.notice_text(broken) in posts[1][1]
+    assert main_chat.texts()[1] == notices.notice_text(broken)
+    assert [(r.headline, r.source) for r in _rows()] == [("Hermes can't check gmail", "Watching"),
+                                                         ("Your digest", "Daily digest")]
+
+
+def test_a_named_profile_never_wakes_and_refuses_to_start_watching(monkeypatch, main_chat):
+    """Only main Hermes reaches out. A bot that was watching before stops for good (its jobs go) and says
+    why; nothing moves to the default profile by itself."""
+    from awareness.consent import MAIN_PROFILE_ONLY, WatchAccount, WatchRefused, refused_watches, set_watching
+    from cron.jobs import list_jobs
+    from hermes_cli.config import load_config, save_config
+    from hermes_constants import get_hermes_home
+
+    named = get_hermes_home() / "profiles" / "botty"
+    named.mkdir(parents=True)
+    (named / "profile.yaml").write_text("name: botty\nui_meta:\n  hermes-bots:\n    title: Botty\n")
+    monkeypatch.setenv("HERMES_HOME", str(named))
+    config = load_config()
+    config.setdefault("tools", {}).setdefault("connectors", {})["watch"] = ["gmail"]  # saved by an older build
+    save_config(config)
+    pipeline.ensure_pipeline_jobs()
+    assert pipeline._job(pipeline.TICK_RUNNER) is not None
+
+    woke = []
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: woke.append(1) or POST)
+    assert pipeline.run_awareness_tick(job=_job(pipeline.TICK_RUNNER)) == ""
+    assert woke == [] and main_chat.posts == []
+    assert pipeline._job(pipeline.TICK_RUNNER) is None and pipeline._job(pipeline.DIGEST_RUNNER) is None
+    assert not [job for job in list_jobs(include_disabled=True) if "awareness" in str(job.get("script"))]
+    assert [a.label for a in refused_watches()] == ["gmail"]
+    with pytest.raises(WatchRefused, match="main Hermes"):
+        set_watching(WatchAccount.parse("slack"), True)
+    assert "default profile" in MAIN_PROFILE_ONLY
+
+
+def test_a_bots_routine_result_is_an_inbox_row_that_finds_the_bots_reply(monkeypatch):
+    """A bot's routine delivered to its Bot Chat (an admitted turn there) is indexed in that bot's Inbox,
+    headlined by the routine's name, and points at the bot's reply to it."""
+    from cron.inbox_messages import list_messages, locate
+    from cron.scheduler_delivery import _deliver_to_bot_chat, bot_chat_message
+    from hermes_constants import get_hermes_home
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    named = get_hermes_home() / "profiles" / "botty"
+    named.mkdir(parents=True)
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: named)
+    authority = _Authority()
+    monkeypatch.setattr("bots.live_delivery.find_canonical_live_owner", authority.owner)
+    monkeypatch.setattr("bots.live_delivery.authority_delivery", authority.deliver)
+    job = {"id": "job-w", "name": "Morning weather", "deliver": "bot-chat:botty", "execution_id": "run-1"}
+    assert _deliver_to_bot_chat(job, "Sunny, 21C.", "botty") is None
+
+    monkeypatch.setenv("HERMES_HOME", str(named))
+    store = open_store()
+    try:
+        store.sessions.create(NewSession(session_id=SessionId("bot-chat-1"), source="local"))
+        store.sessions.set_title("bot-chat-1", "Bot Chat")
+        for row in ({"role": "user", "content": bot_chat_message(job, "Sunny, 21C.")},
+                    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                                          "function": {"name": "x", "arguments": "{}"}}]},
+                    {"role": "assistant", "content": "It's sunny, 21C. No coat needed."}):
+            reply = store.messages.append("bot-chat-1", NewMessage.from_live(row))
+        [record] = list_messages(named)
+        assert (record.headline, record.source, record.unread) == ("Morning weather", "Routine", True)
+        assert locate(store, named, record) == ("bot-chat-1", int(reply))
+    finally:
+        store.close()

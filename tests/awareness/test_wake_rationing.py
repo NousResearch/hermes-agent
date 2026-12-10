@@ -32,7 +32,7 @@ def wakes(monkeypatch):
 
     def fake_wake(store, session_id, items):
         calls.append(list(items))
-        return SimpleNamespace(reply="told", silent=False, cost_usd=0.0, proposals=(), session_id=session_id)
+        return SimpleNamespace(reply="told", silent=False, cost_usd=0.0, proposals=(), session_id=session_id, headline="")
 
     monkeypatch.setattr("awareness.wake.run_wake", fake_wake)
     return calls

@@ -169,8 +169,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    something back; then status, the Desktop panel and the next digest say it once: "Daily limit
    reached: Hermes saved 3 more for your digest". Otherwise they say "Hermes stepped in N times today".
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
-   session, resumed every time, so its own history is its memory of what it already told you and what
-   you declined. The wake turn is the one written over mail someone else wrote, so it alone is
+   session, a hidden working thread resumed every time, so its own history is its memory of what it
+   already told you and what you declined. What it decides to tell you is then posted into the Hermes
+   chat (below), with an Inbox headline the wake writes itself (no extra call). The wake turn is the one written over mail someone else wrote, so it alone is
    read-only: your main model with `session_search` and `connector_read` (reads of your connected
    accounts through the same read-only path as `hermes connectors call`, refusing anything that sends
    or changes), sent directly, never deferred behind `tool_search`, plus your memory as in every
@@ -196,8 +197,8 @@ answer. The list is rebuilt at most once a day; mail you send in between counts 
 
 It also learns from how you react: when you answer a wake about someone, mention them, or mail them
 soon after, they count for more; a wake about someone you ignore for a day counts against them.
-Each wake about a person ends with two replies you can send as they are, from the Awareness
-conversation or any of your own chats with Hermes:
+Each wake about a person ends with two replies you can send as they are, from the Hermes chat or
+any of your own chats with Hermes:
 
 - **"Don't interrupt me for Dana"**: Dana's messages never wake you again; they wait for the
   digest, however urgent triage thinks they are.
@@ -206,24 +207,34 @@ conversation or any of your own chats with Hermes:
 Hermes confirms the choice in its reply; sending the other phrase undoes it. `hermes awareness
 status` lists the people Hermes treats as important and why ("Dana Lee (you reply within an hour)").
 
-Where it speaks, checked in this order each time a message goes out:
+**Only your main Hermes reaches out.** Watching runs in your default profile only. A Bot Mode bot
+(a named profile) never runs awareness: it messages you only about its own routines, in its Bot
+Chat. Turning watching on in a named profile is refused with one line ("Only your main Hermes (the
+default profile) watches accounts and reaches out; turn watching on there."), and a watch list a
+named profile saved before this is left as it is but does nothing; `hermes awareness status` there
+says so. Nothing is moved to your default profile for you: you turn watching on there yourself.
 
-1. **A Bot Mode bot's Bot Chat.** When the watched profile is a Bot Mode bot (a named profile, never
-   your default one) with a canonical Bot Chat, every wake, digest and broken-watcher notice is posted
-   there as the bot's own message. Your default profile, your main Hermes, always uses the Inbox or
-   the home channel below, even when Bot Mode has given it a Bot Chat. Posting it starts no
-   turn: the text was written from mail someone else sent, so the bot never runs tools over it. Your
-   reply there is an ordinary Bot Chat turn, in your own words. If the bot's gateway does not run in
-   the process that runs the tick, the message goes to the bot's Inbox instead.
-2. **Your Inbox** (Desktop and the Web app; the Awareness session is filed there as one unread
-   item) when the profile has used an Inbox client.
-3. **The first platform with a home channel.**
-4. Otherwise **the Inbox**, for whenever you open it.
+**Where it speaks: the Hermes chat.** Every wake, digest and broken-watcher notice is a message in
+your main Hermes's one ongoing chat, the same chat Bot Mode's Hermes row opens and the pinned
+**Hermes** entry at the top of the Desktop sidebar opens outside Bot Mode (it is found by its name,
+"Bot Chat", and created the first time Hermes has something to say). Each message is its own turn
+and opens like your assistant talking to you ("Hey, Dana sent the contract over..."). Posting it
+starts no model turn: its words came from mail someone else sent. Your reply there is an ordinary
+turn in your own words, with your usual tools plus reads of the watched accounts; anything that
+would go out (a send, a post, a change) asks you first, once per action, with the recipient and the
+text on the card. If the gateway that owns the chat is not running in the process that runs the tick
+(for example a manual `hermes cron tick`), the message waits and the next tick posts it.
 
-Because the destination is chosen per message, a home channel you set up later receives the next
-wake, notice or digest. Wherever it speaks, the Awareness session itself is a working thread, so it
-never appears among your chats. You reach it from the Inbox, and opening or replying to it there keeps
-it out of the chat list.
+Each message is also a row in the **Inbox**, with Hermes's avatar, a short headline (like an email
+subject), where it came from ("Watching gmail", "Daily digest") and the time. Clicking the row opens
+the chat, scrolls to that message and highlights it; if the message is gone (deleted, or folded away
+when the chat was compressed), the chat opens at the bottom and says so. A bot's routine result in
+its Bot Chat is an Inbox row the same way, under that bot's avatar. Scheduled jobs that file to the
+Inbox are unchanged: each run is its own item.
+
+A profile that has never used Desktop or the Web app but has a home channel gets the message there
+instead, and a home channel you set up later receives the next one. The Awareness session itself
+is Hermes's hidden working thread: it never appears among your chats.
 
 ## The daily digest
 
@@ -289,7 +300,7 @@ If a tick cannot read the account (signed out, account removed, sign-in expired)
 `Watcher for <account> is broken: ...`. The scheduler's [failure incidents](cron.md#failure-incidents-alert-once-remind-on-a-cooldown-acknowledge)
 group every tick with the same cause into one incident, so a broken watcher is one entry in
 `hermes cron incidents`, not one per tick, and it never wakes the model. The next Awareness tick tells
-you once, where the Awareness session speaks, and marks the incident alerted; you are reminded only
+you once, in the Hermes chat (with its own Inbox row), and marks the incident alerted; you are reminded only
 after `cron.failure_repeat_alert_hours`, and the digest lists it under "Could not check" while it
 lasts. Fix the cause (for example `hermes connectors connect gmail --reconnect`) and the next good
 tick resolves it.

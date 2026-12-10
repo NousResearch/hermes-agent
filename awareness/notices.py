@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 from cron.builtin_jobs import builtin_script
 
-__all__ = ["WatcherIncident", "due_watcher_notices", "mark_told", "notice_text", "open_watcher_incidents"]
+__all__ = ["WatcherIncident", "due_watcher_notices", "mark_told", "notice_headline", "notice_text",
+           "open_watcher_incidents"]
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,15 @@ def notice_text(incidents: list[WatcherIncident]) -> str:
     return ("Hermes could not check some of the accounts it watches:\n" + "\n".join(lines)
             + "\nFix the cause (for an expired sign-in: `hermes connectors connect <app> --reconnect`); "
               "the next good check clears this. Details: `hermes cron incidents`.")
+
+
+def notice_headline(incidents: list[WatcherIncident]) -> str:
+    """The notice's Inbox headline: which account (or how many) Hermes could not check."""
+    from awareness.consent import account_labels
+
+    labels = account_labels()
+    names = sorted({labels.get(i.account, i.account) for i in incidents})
+    return f"Hermes can't check {names[0]}" if len(names) == 1 else f"Hermes can't check {len(names)} accounts"
 
 
 def mark_told(incidents: list[WatcherIncident]) -> None:

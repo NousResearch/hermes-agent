@@ -1,0 +1,76 @@
+"""The Inbox's message rows (cron/inbox_messages.py through gateway/session_inbox.py): a message a profile
+posted into an ongoing chat is listed only to a client that asks for ``message`` items, names the chat's
+LIVE tip and the message's row there (none once it is gone), and is marked read by its record."""
+from types import SimpleNamespace
+
+import pytest
+
+# Import-time update recovery stats the checkout's git dir; collection runs before the home I/O guard.
+import gateway.session_managed_worker
+from gateway.session_contract import SessionActor
+
+
+def _connection(owner):
+    actor = SessionActor('desktop-user', owner.profile_id, frozenset({'session:read', 'session:control'}), 't1')
+    return SimpleNamespace(authority=owner, actor=actor, transport=SimpleNamespace(desktop_local=True))
+
+
+def _bot_chat(owner, text):
+    """Main Hermes's chat with one message Hermes posted, indexed as the Bot Chat door does."""
+    from cron.inbox_messages import record_message
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    store = owner.persistence
+    store.sessions.create(NewSession(session_id=SessionId('bot-chat'), source='local'))
+    store.sessions.set_title('bot-chat', 'Bot Chat')
+    store.messages.append('bot-chat', NewMessage.from_live({'role': 'user', 'content': 'hi'}))
+    row_id = store.messages.append('bot-chat', NewMessage.from_live({'role': 'assistant', 'content': text}))
+    record_message(store.scope.profile_dir, chat_title='Bot Chat', session_id='bot-chat', anchor_text=text,
+                   headline='Dana needs your signature by 5pm', source='Watching gmail')
+    return int(row_id)
+
+
+@pytest.mark.asyncio
+async def test_an_older_client_sees_only_runs_and_a_new_one_gets_the_message_at_its_row(owner):
+    from gateway.session_inbox import list_items, mark_read
+    row_id = _bot_chat(owner, 'Hey, Dana sent the contract over and needs your signature by 5pm.')
+    connection = _connection(owner)
+
+    assert (await list_items(connection, None, {}))['items'] == []  # what an older Desktop asks for
+    listed = await list_items(connection, None, {'kinds': ['run', 'message']})
+    [item] = listed['items']
+    assert listed['unread_count'] == 1
+    assert (item['kind'], item['session_id'], item['message_id'], item['headline'], item['source'], item['unread']) == (
+        'message', 'bot-chat', row_id, 'Dana needs your signature by 5pm', 'Watching gmail', True)
+
+    read = await mark_read(connection, None, {'session_id': 'bot-chat', 'kind': 'message', 'record_id': item['record_id']})
+    assert read == {'session_id': 'bot-chat', 'unread': False, 'record_id': item['record_id']}
+    assert (await list_items(connection, None, {'kinds': ['message']}))['unread_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_after_compression_the_row_opens_the_live_tip_and_says_when_the_message_is_gone(owner):
+    """The record names the chat by title, so a compressed chat is opened at its continuation; a message
+    compression folded away has no row there (Desktop opens the chat at the bottom and says so)."""
+    from gateway.session_inbox import list_items
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import SessionId
+    _bot_chat(owner, 'Hey, Dana needs you.')
+    listed = await list_items(_connection(owner), None, {'kinds': ['message']})
+    assert listed['items'][0]['message_id'] is not None  # anchored to its uid and turn time now
+
+    owner.persistence.lineage.publish_compression_child(
+        'bot-chat', CompressionChild(session_id=SessionId('bot-chat-2'), source='local'),
+        [NewMessage.from_live({'role': 'user', 'content': '[summary of earlier turns]'})], require_compression_lease=False)
+    [item] = (await list_items(_connection(owner), None, {'kinds': ['message']}))['items']
+    assert (item['session_id'], item['message_id']) == ('bot-chat-2', None)
+
+
+@pytest.mark.asyncio
+async def test_kinds_is_checked(owner):
+    from gateway.session_inbox import list_items
+    from persistence.core.errors import AuthorityRefusal
+    with pytest.raises(AuthorityRefusal):
+        await list_items(_connection(owner), None, {'kinds': ['email']})

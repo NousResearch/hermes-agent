@@ -516,12 +516,21 @@ canonical_method("cron.cancel", params=CronAdmissionParams, result=CronCancelRes
 # ── inbox (gateway/session_inbox.py) ──────────────────────────────────────────────────────────
 
 
+InboxKind = Literal["run", "message"]
+
+
 class InboxListParams(ProfileParams):
     limit: int = 50
+    # ``run``: cron run sessions (what every client lists). ``message``: messages a profile posted into
+    # an ongoing chat (cron/inbox_messages.py), which only a client asking for them gets.
+    kinds: list[InboxKind] = Field(default_factory=lambda: ["run"])
 
 
 class InboxItem(Result):
-    """A scheduled job's finished (or still running) run session filed into the profile's Inbox."""
+    """One Inbox row. ``run``: a scheduled job's finished (or still running) run session.
+    ``message``: a message a profile posted into an ongoing chat (an awareness wake or digest, a bot's
+    routine result): ``session_id`` is that chat's live tip, ``message_id`` the message's row there
+    (None once it is gone: deleted or compressed away), ``record_id`` what ``inbox.read`` marks."""
 
     session_id: str
     job_id: str
@@ -530,6 +539,12 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    kind: InboxKind = "run"
+    record_id: str | None = None
+    message_id: int | None = None
+    chat_title: str | None = None
+    headline: str | None = None
+    source: str | None = None
 
 
 class InboxListResult(Result):
@@ -538,21 +553,26 @@ class InboxListResult(Result):
 
 
 canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
-                 doc="The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.")
+                 doc="The owning profile's Inbox, newest first: cron run sessions filed by deliver=inbox, and "
+                     "with kinds=['message'] the messages it posted into an ongoing chat.")
 
 
 class InboxReadParams(ProfileParams):
     session_id: str
     read: bool = True
+    kind: InboxKind = "run"
+    record_id: str | None = None  # required for ``message``
 
 
 class InboxReadResult(Result):
     session_id: str
     unread: bool
+    record_id: str | None = None
 
 
 canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
-                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
+                 doc="Mark one Inbox item read (or unread): a run's session watermark (last_read_at), or a "
+                     "message record's own read state (kind='message', record_id).")
 
 
 class KanbanRunParams(Params):

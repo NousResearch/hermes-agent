@@ -125,11 +125,12 @@ def test_a_home_channel_added_after_creation_receives_the_next_wake(monkeypatch)
     tick = pipeline._job(pipeline.TICK_RUNNER)
     assert tick is not None and tick["deliver"] == "local"  # no Inbox client, no home channel yet
 
-    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: "Dana needs your OK.")
+    monkeypatch.setattr(pipeline, "_ration_and_wake",
+                        lambda store, session_id, now: pipeline._Post("Dana needs your OK.", "Dana", "Watching gmail"))
     monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
     runner = builtin_runner(tick["script"])
     assert runner is not None
-    # With nowhere else to go a wake is filed to the Inbox, which must not pin later wakes there.
+    # With nowhere else to go a wake lands in the Hermes chat, which must not pin later wakes there.
     assert runner(tick, None, None) == (True, "")
 
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")

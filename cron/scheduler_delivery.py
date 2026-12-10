@@ -805,10 +805,9 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
     import uuid
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
-    from bots.live_delivery import (
-        deliver_to_live_owner, find_canonical_live_owner, read_delivery_result,
-    )
+    from bots.live_delivery import find_canonical_live_owner, read_delivery_result
     from cron.bot_chat_legacy import deferrable_failure, park
+    from cron.inbox_messages import deliver_routine_result
 
     job_id = job.get("id", "?")
     profile_label = profile or "(own)"
@@ -849,7 +848,7 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
             if owner is None:
                 return f"bot-chat delivery to profile '{profile_label}' unverified: no canonical Bot Chat"
             try:  # A failure notice rides as ``diagnostic`` so the target's reply stays muted.
-                receipt = deliver_to_live_owner(home, owner, message, delivery_id=key,
+                receipt = deliver_routine_result(home, owner, message, job, delivery_id=key,
                     **({"notification_category": "diagnostic"} if for_failure else {}))
             except Exception as exc:
                 if (why := deferrable_failure(exc)) is None:

@@ -23,7 +23,7 @@ def test_the_forced_item_wakes_and_the_readback_shows_the_refusals(monkeypatch):
 
     def fake_wake(store, session_id, items):
         woken.append([i.item_id for i in items])
-        return SimpleNamespace(reply="[SILENT]", silent=True, cost_usd=0.0, proposals=(), session_id=session_id)
+        return SimpleNamespace(reply="[SILENT]", silent=True, cost_usd=0.0, proposals=(), session_id=session_id, headline="")
 
     monkeypatch.setattr("awareness.wake.run_wake", fake_wake)
     force_wake("mailfeed", "otherfeed")

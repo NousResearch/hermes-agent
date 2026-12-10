@@ -27,6 +27,8 @@ __all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
 logger = logging.getLogger(__name__)
 
 _PROPOSAL = re.compile(r"^\s*PROPOSE JOB:\s*(.+)$", re.MULTILINE)
+# The Inbox row's headline, written by the wake itself (no second call) and cut from the message.
+_SUBJECT = re.compile(r"^\s*SUBJECT:\s*(.+?)\s*$", re.MULTILINE)
 
 # The wake's user message: fixed text only. The flagged items are never user prose: they are saved as
 # the result of a connector_read call just before it, inside the untrusted-data delimiters every
@@ -54,13 +56,17 @@ anything, so offer, never claim to have acted. When the user answers, their turn
 tools (anything that goes out still asks them first). The line Hermes adds under your reply, offering
 "Don't interrupt me for <name>" or "Always let <name> through", is real: Hermes handles those replies
 automatically, so never tell the user it may not work. To suggest a scheduled job, add a line
-"PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you."""
+"PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you.
+When you tell the user, end with one more line, "SUBJECT: <at most 60 characters>": the headline the
+Inbox lists your message under, like an email subject ("Dana needs your signature by 5pm"). Hermes
+removes that line from what the user reads."""
 
 
 @dataclass(frozen=True)
 class WakeResult:
     reply: str
     silent: bool
+    headline: str
     cost_usd: float
     proposals: tuple[str, ...]
     session_id: str
@@ -191,7 +197,10 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
         # A provider error comes back as the turn's text; the batch goes to the digest instead.
         raise RuntimeError(f"Awareness wake failed: {str(result.get('error') or 'the turn failed')[:300]}")
     reply = str(result.get("final_response") or "").strip()
+    subjects = _SUBJECT.findall(reply)
+    reply = _SUBJECT.sub("", reply).strip()
     return WakeResult(reply=reply, silent=not reply or _is_cron_silence_response(reply),
+                      headline=(subjects[-1] if subjects else ""),
                       cost_usd=float(result.get("estimated_cost_usd") or 0.0),
                       proposals=tuple(p.strip() for p in _PROPOSAL.findall(reply)),
                       session_id=str(getattr(agent, "session_id", session_id) or session_id))

@@ -132,6 +132,11 @@ def _is_bot_managed(profile_dir: Path) -> bool:
     return _bots_meta(_read_yaml_dict(profile_dir / "profile.yaml", "hermes-bots")) is not None
 
 
+def is_main_profile(home: str | os.PathLike | None = None) -> bool:
+    """True when *home* is the default profile, the user's main Hermes. Never raises."""
+    return _profile_name(_resolve_home(home)) == "default"
+
+
 def is_bot_profile(home: str | os.PathLike | None = None) -> bool:
     """True when the profile at *home* is a Bot Mode bot of its own: a named profile Bot Mode manages
     (``profile.yaml`` ``ui_meta['hermes-bots']``). Never the default profile, the user's main Hermes,

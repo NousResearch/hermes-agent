@@ -231,6 +231,7 @@ STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`h
 STATE_PEOPLE_BUILT = "people_built_at"  # the last full people rebuild (at most daily)
 STATE_PEOPLE_TRIED = "people_tried_at"  # the last rebuild attempt (a failed one retries after an hour)
 STATE_ACTIVITY = "activity_hours"  # when the user is active: counts per local hour (awareness.rhythm)
+STATE_PENDING_POSTS = "pending_posts"  # messages the chat's owner could not take yet (awareness.pipeline)
 STATE_AGENDA = "agenda"  # today's and tomorrow's calendar events as the last rebuild read them
 
 

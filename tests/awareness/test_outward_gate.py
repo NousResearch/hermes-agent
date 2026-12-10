@@ -96,3 +96,34 @@ def test_a_subagent_the_awareness_chat_delegates_to_asks_too(mail_server, cards)
         assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None and len(cards) == 1
     finally:
         reset_current_observability_context(tokens)
+
+
+def test_a_send_in_the_hermes_chat_a_wake_landed_in_asks_and_a_plain_chat_does_not(mail_server, cards):
+    """The wake is a message in main Hermes's ongoing chat now: once one landed there (the chat carries
+    awareness data), every outward action there asks; reads stay free, and a chat no wake reached is
+    unchanged. A compression continuation of that chat keeps asking."""
+    from awareness.session import mark_awareness_chat
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    handle = open_store()
+    for sid in ("bot-chat", "plain-chat"):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="local"))
+    handle.sessions.set_title("bot-chat", "Bot Chat")
+    mark_awareness_chat(handle, "bot-chat")
+    handle.lineage.publish_compression_child(
+        "bot-chat", CompressionChild(session_id=SessionId("bot-chat-2"), source="local"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+    handle.close()
+    for sid, asks in (("bot-chat", True), ("bot-chat-2", True), ("plain-chat", False)):
+        tokens = _in_session(sid)
+        try:
+            before = len(cards)
+            refused = _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS)
+            assert (refused is not None) == asks and (len(cards) == before + 1) == asks
+            assert _trust_gate_check("mailfeed", "GMAIL_FETCH_EMAILS", None, {}) is None
+        finally:
+            reset_current_observability_context(tokens)
+    assert "dana@acme.example" in cards[0]["message"]

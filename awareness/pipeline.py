@@ -10,19 +10,22 @@ code below asks for one), created when the first account is watched and removed 
 - ``Awareness digest`` (daily, shortly after the user's day usually starts): one aux-composed message from everything
   that waited.
 
-What they say goes to the awareness session's Inbox item, or the job's output for a home channel
-(the job's ``deliver``), never anywhere else. Every step is counted in ``awareness_events``.
+What they say is posted into main Hermes's one ongoing chat as its own messages, each indexed as an
+Inbox row (awareness.session.post_to_main_chat), or is the job's output for a home channel (the job's
+``deliver``), never anywhere else. Only the default profile runs them. Every step is counted in
+``awareness_events``.
 """
 
 from __future__ import annotations
 
 import contextvars
+import json
 import logging
 import threading
 import uuid
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator, Optional, Sequence
 
@@ -195,8 +198,17 @@ def _wakes_today(now: datetime) -> int:
     return len({e["ref"] for e in queue.events_since(local_day_start(now).isoformat()) if e["kind"] == "wake"})
 
 
-def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str]:
-    """The wake's reply to deliver (None: no wake, or the session stayed silent)."""
+@dataclass(frozen=True)
+class _Post:
+    """One message for the user: its text, and the Inbox row's headline and source line."""
+
+    text: str
+    headline: str
+    source: str
+
+
+def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[_Post]:
+    """The wake's message to deliver (None: no wake, or the session stayed silent)."""
     from awareness.rationing import plan_wake
     from awareness.settings import awareness_settings
     from awareness.wake import run_wake
@@ -236,7 +248,19 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
         from awareness.session import append_to_turn, session_tip
 
         append_to_turn(store, session_tip(store), choices)
-    return "\n\n".join(part for part in (result.reply, choices) if part)
+    from cron.inbox_messages import headline_of
+
+    text = "\n\n".join(part for part in (result.reply, choices) if part)
+    return _Post(text, result.headline or headline_of(result.reply.split("\n", 1)[0]), _source_of(plan.wake))
+
+
+def _source_of(items: Sequence[QueuedChange]) -> str:
+    """The Inbox row's source line: the watched accounts the message is about."""
+    from awareness.consent import account_labels
+
+    labels = account_labels()
+    names = sorted({labels.get(i.account, i.account) for i in items})
+    return "Watching " + ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
 
 
 def _save_notes(store: Any, notes: Sequence[str]) -> None:
@@ -249,29 +273,51 @@ def _save_notes(store: Any, notes: Sequence[str]) -> None:
         append_note(store, tip, note)
 
 
-def _deliver(store: Any, target: Target, text: str) -> str:
-    """Inbox: the session (already holding ``text``) is filed unread and the job output stays empty.
-    Bot Chat: ``text`` is posted there as the bot's own message, never a turn (its words came from mail
-    someone else wrote); a profile whose gateway is not in this process files it to the Inbox instead.
+def _deliver(store: Any, target: Target, posts: Sequence[_Post]) -> str:
+    """Main Hermes's chat: each post is its own message there (never a turn: its words came from mail
+    someone else wrote) and its own Inbox row; one the chat's owner cannot take now (no gateway in this
+    process, a turn holding the chat) waits, in order, for a later tick. The job output stays empty.
     A home channel: the text is the job's output, which the scheduler posts."""
-    from awareness.session import file_to_inbox, post_to_bot_chat, session_tip
-
-    if not text or not (target.inbox or target.bot_chat):
-        return text
-    if target.bot_chat:
-        error = post_to_bot_chat(store, text)
-        if error is None:
-            return ""
-        logger.warning("Awareness could not post to Bot Chat, so it went to the Inbox: %s", error)
-    file_to_inbox(store, session_tip(store), text)
+    posts = [post for post in posts if post.text]
+    if not target.chat:
+        return "\n\n".join(post.text for post in posts)
+    flush_posts(store, posts)
     return ""
+
+
+def _pending_posts() -> list[_Post]:
+    raw = queue.read_state(queue.STATE_PENDING_POSTS)
+    try:
+        return [_Post(**post) for post in json.loads(raw[0])] if raw else []
+    except (TypeError, ValueError):
+        logger.warning("awareness: unreadable pending posts dropped")
+        return []
+
+
+def flush_posts(store: Any, posts: Sequence[_Post] = ()) -> None:
+    """Post what waits, then ``posts``, into main Hermes's chat, stopping at the first the owner
+    refuses (the rest keep their order for the next tick)."""
+    from awareness.session import post_to_main_chat
+
+    waiting = [*_pending_posts(), *posts]
+    for index, post in enumerate(waiting):
+        error = post_to_main_chat(store, post.text, headline=post.headline, source=post.source)
+        if error is not None:
+            logger.info("awareness: %d message(s) wait for the chat: %s", len(waiting) - index, error)
+            waiting = waiting[index:]
+            break
+    else:
+        waiting = []
+    queue.write_state(queue.STATE_PENDING_POSTS, json.dumps([asdict(post) for post in waiting]))
 
 
 def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
     """One tick; returns the job output (empty = nothing for the scheduler to deliver)."""
-    from awareness.notices import due_watcher_notices, mark_told, notice_text
+    from awareness.notices import due_watcher_notices, mark_told, notice_headline, notice_text
     from awareness.session import ensure_session, open_store, resolve_target
 
+    if not main_profile_watches():
+        return ""
     now = now or _hermes_now()
     store = open_store()
     try:
@@ -280,10 +326,10 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
         refresh_people(store, now)
         _triage_all(store, session_id, now)
         with _delivery_lock(store):
-            reply = _ration_and_wake(store, session_id, now)
-            notes = [notice_text(broken)] if broken else []
-            _save_notes(store, notes)
-        output = _deliver(store, _route(job, resolve_target(store)), "\n\n".join([*notes, *([reply] if reply else [])]).strip())
+            post = _ration_and_wake(store, session_id, now)
+            notes = [_Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
+            _save_notes(store, [note.text for note in notes])
+        output = _deliver(store, _route(job, resolve_target(store)), [*notes, *([post] if post else [])])
         if broken:
             mark_told(broken)
             for incident in broken:
@@ -311,6 +357,8 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
     from awareness.notices import open_watcher_incidents
     from awareness.session import ensure_session, open_store, resolve_target
 
+    if not main_profile_watches():
+        return ""
     now = now or _hermes_now()
     store = open_store()
     try:
@@ -337,9 +385,28 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
-        return _deliver(store, _route(job, resolve_target(store)), text)
+        return _deliver(store, _route(job, resolve_target(store)), [_Post(text, _digest_headline(items), "Daily digest")])
     finally:
         store.close()
+
+
+def _digest_headline(items: Sequence[QueuedChange]) -> str:
+    return f"Your digest: {len(items)} thing{'s' if len(items) != 1 else ''} waiting" if items else "Your digest"
+
+
+def main_profile_watches() -> bool:
+    """Awareness runs in the default profile only (awareness.consent.main_profile_refusal). A named
+    profile whose jobs still exist from before removes them here, once, and does nothing else."""
+    from awareness.consent import main_profile_refusal
+
+    refusal = main_profile_refusal()
+    if refusal is None:
+        return True
+    from awareness.watch_jobs import remove_all_jobs
+
+    remove_all_jobs()
+    logger.info("awareness: %s", refusal)
+    return False
 
 
 COMEBACK_TIMEOUT_S = 10.0  # the user's turn waits on it: past this, the note is rendered in code
@@ -458,7 +525,7 @@ def _deliver_value() -> str:
 def _deliver_for(target: Target) -> str:
     """The job's ``deliver``: only a home channel is the scheduler's to post; the Inbox and Bot Chat
     are written by the tick itself (``_deliver``)."""
-    return "local" if target.inbox or target.bot_chat else str(target.platform)
+    return "local" if target.chat else str(target.platform)
 
 
 def ensure_pipeline_jobs() -> None:

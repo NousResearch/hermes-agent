@@ -21,8 +21,8 @@ from awareness.consent import WatchAccount, watched_accounts
 from awareness.push import ingest_events, mirror_watch
 from cron.builtin_jobs import builtin_script
 
-__all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "run_watch_job", "start_watching",
-           "stop_watching", "watcher_job"]
+__all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
+           "start_watching", "stop_watching", "watcher_job"]
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +132,19 @@ def stop_watching(account: WatchAccount) -> bool:
     if not watched_accounts():
         remove_pipeline_jobs()
     return bool(changed or removed)
+
+
+def remove_all_jobs() -> None:
+    """Every awareness job of this profile: the watchers and the shared tick and digest."""
+    from cron.jobs import list_jobs, remove_job
+
+    from awareness.pipeline import remove_pipeline_jobs
+
+    prefix = builtin_script(WATCH_RUNNER, "")
+    for job in list_jobs(include_disabled=True):
+        if str(job.get("script") or "").startswith(prefix):
+            remove_job(job["id"])
+    remove_pipeline_jobs()
 
 
 def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:

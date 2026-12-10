@@ -82,6 +82,43 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False, as_bot=False
     return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
+async def _canonical_bot_chat_tip(authority):
+    """The profile's Bot Chat tip, found by its title; minted through the Bot Chat door when there is
+    none (``session_bot._create_bot_chat``: lookup and creation under the titled-create lock, so a
+    chat Desktop or a delivery minted meanwhile is adopted, never doubled), born hidden as Bot Mode
+    requires. '' when the door minted nothing and no chat holds the title."""
+    from gateway.session_bot import _create_bot_chat
+    from gateway.session_runtime_workers import tracked_write
+    store = authority_persistence(authority)
+    row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
+    if row is None:
+        ref = await _create_bot_chat(authority, _actor(authority, None))
+        if ref is not None:
+            await tracked_write(authority, lambda: store.sessions.set_hidden(ref.session_id, True))
+            return ref.session_id
+        row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
+        if row is None:
+            return ''
+    return await asyncio.to_thread(store.lineage.tip, row.session_id) or row.session_id
+
+
+def post_to_bot_chat(home, text):
+    """Post *text* as the profile's own message into its canonical Bot Chat, created on first need:
+    ``(error, chat_id)``, error None once admitted. A note at the FIFO head, never a turn
+    (``deliver_to_local_chat``'s *as_bot*). Only the owner in this process can do it."""
+    owner = owner_for_home(home)
+    if owner is None:
+        return 'no gateway in this process owns the Bot Chat', ''
+    authority, loop = owner
+    try:
+        chat_id = asyncio.run_coroutine_threadsafe(_canonical_bot_chat_tip(authority), loop).result(timeout=60)
+    except (AuthorityRefusal, TimeoutError) as exc:
+        return f'the Bot Chat could not be opened: {exc!r}', ''
+    if not chat_id:
+        return 'the Bot Chat could not be created', ''
+    return deliver_to_local_chat(home, chat_id, text, as_bot=True), chat_id
+
+
 def current_execution():
     return _execution.get()
 

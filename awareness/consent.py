@@ -5,6 +5,12 @@ A list of account identifiers, empty by default (nothing is watched until the us
 ``mcp:<server>`` (an MCP server configured in this profile). Profiles never share it: it is read
 from whichever profile's config the caller's scope binds.
 
+Only the default profile, the user's main Hermes, watches: it is the one agent that reaches out.
+A named profile (a Bot Mode bot) never runs awareness. Turning a watch on there is refused with
+``MAIN_PROFILE_ONLY``, and a watch list a named profile saved before this is inert (it reads as
+watching nothing; ``refused_watches`` lists it for that same one-line notice). Nothing moves to
+the default profile by itself: consent stays something the user gives there, to that profile.
+
 A hosted entry carries the account's stable Portal connection id once Hermes knows it
 (``<app>[/<name>]@<connection id>``). Its key, which names the account's queue rows, cursor and
 watcher job, is then ``<app>@<connection id>``, so renaming the account keeps it watched; the name
@@ -20,7 +26,23 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
-__all__ = ["WatchAccount", "account_labels", "rekey", "set_watching", "watched_accounts"]
+__all__ = ["MAIN_PROFILE_ONLY", "WatchAccount", "WatchRefused", "account_labels", "main_profile_refusal",
+           "refused_watches", "rekey", "set_watching", "watched_accounts"]
+
+MAIN_PROFILE_ONLY = ("Only your main Hermes (the default profile) watches accounts and reaches out; "
+                     "turn watching on there.")
+
+
+class WatchRefused(ValueError):
+    """A named profile asked to watch an account (``MAIN_PROFILE_ONLY``)."""
+
+
+def main_profile_refusal() -> Optional[str]:
+    """``MAIN_PROFILE_ONLY`` when the bound profile is not the default one, else None."""
+    from bots.roster_probe import is_main_profile
+    from hermes_constants import get_hermes_home
+
+    return None if is_main_profile(get_hermes_home()) else MAIN_PROFILE_ONLY
 
 _MCP_PREFIX = "mcp:"
 _PART = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -88,8 +110,7 @@ def _key_of(raw: str) -> Optional[str]:
         return None
 
 
-def watched_accounts() -> list[WatchAccount]:
-    """The accounts this profile agreed to have watched; unparseable entries are skipped."""
+def _saved_accounts() -> list[WatchAccount]:
     from hermes_cli.config import load_config_readonly
 
     accounts: list[WatchAccount] = []
@@ -101,6 +122,17 @@ def watched_accounts() -> list[WatchAccount]:
         if account.key not in {a.key for a in accounts}:
             accounts.append(account)
     return accounts
+
+
+def watched_accounts() -> list[WatchAccount]:
+    """The accounts this profile agreed to have watched; unparseable entries are skipped. None in a
+    named profile (``main_profile_refusal``)."""
+    return [] if main_profile_refusal() else _saved_accounts()
+
+
+def refused_watches() -> list[WatchAccount]:
+    """A named profile's saved watch list, inert: what its one-line notice is about."""
+    return _saved_accounts() if main_profile_refusal() else []
 
 
 def account_labels() -> dict[str, str]:
@@ -127,9 +159,12 @@ def _watch_list_update() -> Iterator[None]:
 
 def set_watching(account: WatchAccount, on: bool) -> bool:
     """Add or remove ``account`` from the watch list; True when the list changed. Turning off also
-    matches an entry by its label, so ``gmail/work off`` stops an id-keyed ``gmail/work@...``."""
+    matches an entry by its label, so ``gmail/work off`` stops an id-keyed ``gmail/work@...``. Turning
+    on in a named profile raises ``WatchRefused``."""
     from hermes_cli.config import read_raw_config
 
+    if on and (refusal := main_profile_refusal()):
+        raise WatchRefused(refusal)
     with _watch_list_update():
         cfg = read_raw_config()
         current = [str(item) for item in _watch_list(cfg)]

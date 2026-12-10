@@ -44,8 +44,14 @@ def _queue(args) -> int:
 def _status(args) -> int:
     from awareness.consent import account_labels
     from awareness.settings import awareness_settings
+    from awareness.consent import main_profile_refusal, refused_watches
     from awareness.status import status_report
 
+    if refusal := main_profile_refusal():
+        inert = [a.label for a in refused_watches()]
+        print(json.dumps({"refused": refusal, "inert": inert}) if args.json
+              else refusal + (f" Saved here but not watched: {', '.join(inert)}." if inert else ""))
+        return 0
     report = status_report()
     if args.json:
         print(json.dumps({**asdict(report), "accounts": [

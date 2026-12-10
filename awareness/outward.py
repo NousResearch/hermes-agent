@@ -1,8 +1,9 @@
 """Outward actions in a chat that carries watched-account mail ask first, whatever the server's trust.
 
-The awareness session's history holds third-party text (the flagged mail, quoted as untrusted data).
-Once the user replies there, their turns have their usual tools (``awareness.session.scoped_toolsets``),
-and that text could steer the recipient or the body of what goes out. So in that lineage, every
+A chat Hermes posted awareness text into (main Hermes's chat, or the awareness working thread) holds
+third-party text: what the mail said, in Hermes's words or quoted as untrusted data. Once the user
+replies there, their turns have their usual tools (``awareness.session.scoped_toolsets``), and that
+text could steer the recipient or the body of what goes out. So in such a chat, every
 outward connector or MCP action (anything the shared read classification does not call a read:
 ``tools.mcp.policy.classify_retry_safety`` for an MCP tool, ``tools.connectors.reads`` for a hosted
 one) shows a card with its arguments (the recipient and the body) and runs only once approved, one
@@ -17,7 +18,7 @@ from typing import Optional
 
 from approval.context import get_current_session_id
 from approval.prompt import request_elicitation_consent
-from awareness.session import in_awareness_lineage, open_store
+from awareness.session import carries_awareness_data, open_store
 from tools.registry import tool_error
 
 __all__ = ["ask_before_outward", "in_awareness_chat"]
@@ -30,8 +31,8 @@ _DELEGATE_DEPTH = 8
 
 
 def in_awareness_chat() -> bool:
-    """Whether the tool call runs in the awareness session's lineage (its root or a continuation), or in
-    a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
+    """Whether the tool call runs in a chat whose history carries awareness data
+    (``carries_awareness_data``: the chat or any compression ancestor), or in a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
     marker), but the child works over the same mail, so the rule follows the marker up."""
     session_id = get_current_session_id()
     if not session_id:
@@ -41,7 +42,7 @@ def in_awareness_chat() -> bool:
         for _hop in range(_DELEGATE_DEPTH):
             if not session_id:
                 return False
-            if in_awareness_lineage(store, session_id):
+            if carries_awareness_data(store, session_id):
                 return True
             row = store.sessions.get(session_id)
             session_id = str(((row.model_config or {}) if row is not None else {}).get("_delegate_from") or "")

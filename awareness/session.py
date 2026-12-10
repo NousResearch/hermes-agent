@@ -1,15 +1,16 @@
-"""The profile's one long-lived awareness session, and where what it says reaches the user.
+"""Main Hermes's awareness: its working thread, and its one ongoing chat with the user.
 
-Every wake resumes the same conversation (root id ``awareness``, titled ``Awareness``; compression
-moves it onto a continuation, so the live tip is read each time). Its own history is its memory of
-what it already told the user and what they declined.
+Only the default profile, the user's main Hermes, watches accounts (awareness.consent). Every wake
+runs in its working thread (root id ``awareness``, titled ``Awareness``, hidden from every chat list;
+compression moves it onto a continuation, so the live tip is read each time). Its own history is its
+memory of what it already told the user and what they declined.
 
-Where it speaks: a named profile that is a Bot Mode bot posts into its canonical Bot Chat as its own
-message (never the default profile, the user's main Hermes, even when Bot Mode gave it a Bot Chat);
-else the profile's Inbox when it has an Inbox client (a Desktop/Web session,
-or an Inbox item already filed); else the first platform with a home channel; else the Inbox anyway
-(Desktop and the Web app list it whenever they connect). Filing marks the awareness session itself as
-the unread Inbox item, so the user opens one thread, not one item per wake.
+What it says lands in the profile's ONE ongoing chat: the canonical Bot Chat Bot Mode opens (the
+session titled ``Bot Chat``, found by that name, created on first need through the Bot Chat door,
+born hidden), as its own message, never a turn. Each such message is indexed for the Inbox
+(cron.inbox_messages) and marks the chat as carrying awareness data, which is what gives the user's
+reply there the reads of the watched accounts and asks before anything goes out (awareness.outward).
+A profile with no Inbox client (Desktop or the Web app) but a home channel gets it there instead.
 """
 
 from __future__ import annotations
@@ -19,8 +20,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-__all__ = ["AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
-           "ensure_session", "file_to_inbox", "open_store", "resolve_target", "session_tip"]
+__all__ = ["AWARENESS_DATA_KEY", "AWARENESS_SESSION_ID", "AWARENESS_TITLE", "Target", "append_note", "aux_cost",
+           "carries_awareness_data", "ensure_session", "open_store", "post_to_main_chat", "resolve_target",
+           "session_tip"]
 
 logger = logging.getLogger(__name__)
 
@@ -33,30 +35,23 @@ SOURCE = "awareness"
 WAKE_TOOLSETS = ["session_search", "awareness_reads"]
 READS_TOOLSET = "awareness_reads"
 AUX_TASK = "awareness"
+# On a chat's session row: Hermes posted awareness text there, so its history holds third-party data.
+AWARENESS_DATA_KEY = "awareness_data"
 
 
 @dataclass(frozen=True)
 class Target:
-    """``inbox`` (``platform`` None), the profile's own Bot Chat (``bot-chat``) or a platform's home
-    channel. ``platform`` is the job's ``deliver`` value for every target but the Inbox."""
+    """Main Hermes's chat (``platform`` None) or a platform's home channel (its ``deliver`` value)."""
 
     platform: Optional[str] = None
 
     @property
-    def inbox(self) -> bool:
+    def chat(self) -> bool:
         return self.platform is None
 
     @property
-    def bot_chat(self) -> bool:
-        from cron.scheduler_delivery import BOT_CHAT_PLATFORM
-
-        return self.platform == BOT_CHAT_PLATFORM
-
-    @property
     def label(self) -> str:
-        if self.inbox:
-            return "Inbox"
-        return "Bot Chat" if self.bot_chat else f"{self.platform} home channel"
+        return "Hermes chat" if self.chat else f"{self.platform} home channel"
 
 
 def open_store() -> Any:
@@ -75,7 +70,7 @@ def session_tip(store: Any) -> str:
 
 def ensure_session(store: Any) -> str:
     """The awareness session's live tip, creating the root row on first use. It is a working thread:
-    its words reach the user in the Inbox, a Bot Chat or a home channel, so it belongs in no chat list.
+    its words reach the user in main Hermes's chat or a home channel, so it belongs in no chat list.
     Every row of the lineage carries ``WORKING_THREAD_KEY`` (no listing or "N chats" count shows it)
     and is hidden (Desktop parks a hidden row it resolves by id off the sidebar, so opening or replying
     to it from the Inbox keeps it out too). A row from before this, or a continuation that did not
@@ -129,16 +124,6 @@ def append_note(store: Any, session_id: str, text: str) -> None:
         NewMessage.from_live({"role": "assistant", "content": text})])
 
 
-def file_to_inbox(store: Any, session_id: str, text: str) -> None:
-    from cron.inbox import INBOX_MARKER, PREVIEW_CHARS
-
-    preview = " ".join(str(text or "").split())[:PREVIEW_CHARS]
-    tip = store.sessions.patch_model_config_at_tip(session_id, {INBOX_MARKER: {
-        "job_id": AWARENESS_SESSION_ID, "job_name": AWARENESS_TITLE, "delivered_at": time.time(),
-        "preview": preview}})
-    store.sessions.set_read(tip or session_id, False)
-
-
 def _has_inbox_client(store: Any) -> bool:
     from cron.inbox import INBOX_DEFAULT_SOURCES, INBOX_MARKER
     from gateway.session_policy import SURFACE_GROUPS
@@ -170,41 +155,35 @@ def _home_platform() -> Optional[str]:
         return None
 
 
-def _speaks_in_bot_chat(store: Any) -> bool:
-    """A named profile that is a Bot Mode bot and has its canonical Bot Chat (titled exactly ``Bot
-    Chat``; ``get_by_title`` skips a retired one). The default profile, the user's main Hermes, never
-    does: it speaks in the Inbox even when Bot Mode gave it a Bot Chat."""
-    from bots.roster_probe import BOT_CHAT_TITLE, is_bot_profile
-    from hermes_constants import get_hermes_home
-
-    return is_bot_profile(get_hermes_home()) and store.sessions.get_by_title(BOT_CHAT_TITLE) is not None
-
-
-def post_to_bot_chat(store: Any, text: str) -> Optional[str]:
-    """Post ``text`` into this bot's canonical Bot Chat as its own (``assistant``) message, with no
-    turn: the user's reply there is an ordinary Bot Chat turn in their own words, and the awareness
-    text it answers stays the bot's earlier message. None once admitted, else why not."""
-    from bots.roster_probe import BOT_CHAT_TITLE
-    from gateway.session_cron import deliver_to_local_chat
-    from hermes_constants import get_hermes_home
-
-    row = store.sessions.get_by_title(BOT_CHAT_TITLE)
-    if row is None:
-        return "this profile has no Bot Chat"
-    return deliver_to_local_chat(get_hermes_home(), store.lineage.tip(row.session_id), text, as_bot=True)
-
-
 def resolve_target(store: Any) -> Target:
-    """Bot Chat for a named profile that is a Bot Mode bot, else the Inbox when a client reads it (the
-    default profile always lands here or below, Bot Chat or not), else the first home channel, else
-    the Inbox anyway."""
-    from cron.scheduler_delivery import BOT_CHAT_PLATFORM
-
-    if _speaks_in_bot_chat(store):
-        return Target(platform=BOT_CHAT_PLATFORM)
+    """The chat, when an Inbox client reads this profile or no home channel exists; else the first
+    home channel."""
     if _has_inbox_client(store):
         return Target()
     return Target(platform=_home_platform())
+
+
+def mark_awareness_chat(store: Any, chat_id: str) -> None:
+    """Record on the chat's tip that its history now carries awareness data."""
+    store.sessions.patch_model_config_at_tip(chat_id, {AWARENESS_DATA_KEY: True})
+
+
+def post_to_main_chat(store: Any, text: str, *, headline: str, source: str) -> Optional[str]:
+    """Post ``text`` into main Hermes's chat as its own message and index it for the Inbox; None once
+    admitted, else why not (the caller keeps it to post again)."""
+    from bots.roster_probe import BOT_CHAT_TITLE
+    from cron.inbox_messages import record_message
+    from gateway.session_cron import post_to_bot_chat
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home().resolve()
+    error, chat_id = post_to_bot_chat(home, text)
+    if error is not None:
+        return error
+    mark_awareness_chat(store, chat_id)
+    record_message(home, chat_title=BOT_CHAT_TITLE, session_id=chat_id, anchor_text=text, headline=headline,
+                   source=source)
+    return None
 
 
 def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
@@ -214,13 +193,13 @@ def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[lis
 
     Only the wake's own turn, the one written over untrusted mail, is read-only: ``run_wake`` asks
     for exactly ``WAKE_TOOLSETS``, sent directly (never behind the tool_search bridge). A turn the user
-    starts in the awareness session (its lineage's root is ``awareness``, whatever the row's
-    ``source``: the Desktop bind relabels it) is an ordinary interactive turn on that surface, by
-    Teknium's ruling: its usual toolsets and approvals for anything that goes out, plus the reads of
-    the watched accounts (``connector_read``, never deferred), so "reply to Dana" works and "what did
-    she say exactly?" reads the original rather than the snippet. The mail stays quoted as untrusted
-    data in the history (agent.tool_dispatch_helpers). Any other session: as given."""
-    if not in_awareness_lineage(store, session_id):
+    starts in a chat whose history carries awareness data (main Hermes's chat once a wake or digest
+    landed there, or the working thread itself) is an ordinary interactive turn on that surface, by
+    Teknium's ruling: its usual toolsets, with approval for anything that goes out
+    (awareness.outward), plus the reads of the watched accounts (``connector_read``, never deferred),
+    so "reply to Dana" works and "what did she say exactly?" reads the original rather than the
+    snippet. Any other session: as given."""
+    if not carries_awareness_data(store, session_id):
         return enabled, disabled, False
     if enabled is not None and sorted(enabled) == sorted(WAKE_TOOLSETS):
         return list(WAKE_TOOLSETS), None, True
@@ -232,6 +211,22 @@ def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[lis
     if READS_TOOLSET not in enabled:
         enabled = [*enabled, READS_TOOLSET]
     return enabled, disabled, False
+
+
+def carries_awareness_data(store: Any, session_id: Optional[str]) -> bool:
+    """Whether ``session_id``'s history holds awareness data: the working thread (its lineage's root is
+    ``awareness``), or a chat Hermes posted awareness text into (any row of its compression lineage
+    marked ``AWARENESS_DATA_KEY``: a continuation minted before the mark still counts)."""
+    if not session_id or store is None:
+        return False
+    lineage = store.lineage.lineage(session_id) or (session_id,)
+    if lineage[0] == AWARENESS_SESSION_ID:
+        return True
+    for row_id in lineage:
+        row = store.sessions.get(row_id)
+        if row is not None and (row.model_config or {}).get(AWARENESS_DATA_KEY):
+            return True
+    return False
 
 
 def in_awareness_lineage(store: Any, session_id: Optional[str]) -> bool:

@@ -99,7 +99,7 @@ def test_a_trickle_of_mail_is_sorted_once_per_window_and_still_wakes_one_window_
     monkeypatch.setattr("agent.auxiliary_client.call_llm", call)
     woke_at: list[datetime] = []
     monkeypatch.setattr("awareness.wake.run_wake", lambda store, sid, items: woke_at.append(clock["now"]) or SimpleNamespace(
-        reply="told", silent=False, cost_usd=0.0, proposals=(), session_id=sid))
+        reply="told", silent=False, cost_usd=0.0, proposals=(), session_id=sid, headline=""))
 
     def tick(minutes: int) -> None:
         clock["now"] = t0 + timedelta(minutes=minutes)

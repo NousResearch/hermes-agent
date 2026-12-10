@@ -83,7 +83,7 @@ def woken(monkeypatch):
 
     def fake_wake(store, session_id, items):
         batches.append([i.item_id for i in items])
-        return SimpleNamespace(reply="Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id)
+        return SimpleNamespace(reply="Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id, headline="")
 
     monkeypatch.setattr("awareness.wake.run_wake", fake_wake)
     return batches
@@ -294,7 +294,7 @@ def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_
         store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": "Hey, Dana needs you."}))
         replied.set()
         digest_done.wait(1.0)  # the digest gets every chance to write now
-        return SimpleNamespace(reply="Hey, Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id)
+        return SimpleNamespace(reply="Hey, Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id, headline="")
 
     monkeypatch.setattr("awareness.wake.run_wake", slow_wake)
     monkeypatch.setattr("awareness.digest.compose_digest", lambda data, **kw: ("Your morning digest.", True))

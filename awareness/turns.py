@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent.session_source import session_source_for
-from awareness.session import AWARENESS_SESSION_ID
+from awareness.session import carries_awareness_data
 from gateway.config import Platform
 from persistence.authority.vocabulary import NOT_CLIENT_LABELS
 
@@ -26,8 +26,20 @@ def _messaging_labels() -> frozenset[str]:
 
 
 def in_awareness_session(agent: Any) -> bool:
-    """Whether the turn runs on the awareness session (its root or a continuation)."""
-    return str(getattr(agent, "session_id", "") or "").startswith(AWARENESS_SESSION_ID)
+    """Whether the turn runs in a chat Hermes's awareness speaks in (main Hermes's chat once a wake or
+    digest landed there, or the working thread): ``awareness.session.carries_awareness_data`` on the
+    agent's own store."""
+    session_id = str(getattr(agent, "session_id", "") or "")
+    store = getattr(agent, "persistence", None)
+    if store is not None or not session_id:
+        return carries_awareness_data(store, session_id)
+    from awareness.session import open_store
+
+    store = open_store()
+    try:
+        return carries_awareness_data(store, session_id)
+    finally:
+        store.close()
 
 
 def own_turn(agent: Any) -> bool:

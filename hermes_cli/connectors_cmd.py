@@ -178,7 +178,7 @@ def _set_watch(account, on: bool) -> None:
 
 
 def _watch(args) -> int:
-    from awareness.consent import WatchAccount
+    from awareness.consent import WatchAccount, main_profile_refusal
     from awareness.watchers import DEFINITIONS
     from tools.connectors.gateway.errors import ToolGatewayError
 
@@ -188,6 +188,9 @@ def _watch(args) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     on = args.state == "on"
+    if on and (refusal := main_profile_refusal()):
+        print(refusal, file=sys.stderr)
+        return 1
     try:
         if on and account.app is not None:
             if account.app not in DEFINITIONS:
@@ -204,10 +207,10 @@ def _watch(args) -> int:
 
 def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
     """After a connect: watch only on an explicit yes (asked on a terminal, default no)."""
-    from awareness.consent import WatchAccount
+    from awareness.consent import WatchAccount, main_profile_refusal
     from awareness.watchers import DEFINITIONS
 
-    if app not in DEFINITIONS or choice is False:
+    if app not in DEFINITIONS or choice is False or main_profile_refusal():
         return
     if choice is None:
         if not sys.stdin.isatty():

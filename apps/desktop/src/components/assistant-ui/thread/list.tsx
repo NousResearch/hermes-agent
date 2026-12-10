@@ -1783,9 +1783,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     requestToLatest,
     onNewerRequested: pinFirstMountedRow
   })
-
   useMessageReveal(scrollRef, !sessionLoading && groups.length > 0)
-
   useTimelineReveal({
     viewport: scrollRef,
     groups: weightedGroups,

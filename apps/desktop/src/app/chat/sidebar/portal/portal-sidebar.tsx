@@ -639,6 +639,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
+  // The plain browsing view (no search, no status or archive filter) keeps the shelves on top.
+  const browsing = !searching && !statusOrArchivedFiltering
   // Nothing in flight: a settled list may show its empty notes.
   const quiet = !loading && !search.pending && !search.failed
   const settled = quiet && rows.length === 0
@@ -693,7 +695,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           onKeyDown={moveRowFocus}
           ref={setSectionsEl}
         >
-          {!searching && !statusOrArchivedFiltering && <PortalHermesEntry />}
+          {browsing && <PortalHermesEntry />}
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
@@ -711,7 +713,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               }
             />
           ) : (
-            !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
+            browsing && <PortalPinnedShelf />
           )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList

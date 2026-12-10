@@ -7,14 +7,17 @@ A member holding an allowed role, in the guild or through ``discord.dm_role_auth
 """
 from __future__ import annotations
 
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import hermes_yaml as yaml
 import pytest
 
 import gateway.run as gateway_run
-from gateway.config import Platform, PlatformConfig
+from gateway.config import Platform, PlatformConfig, load_gateway_config
 from gateway.session import SessionSource
 from plugins.platforms.discord.adapter import DiscordAdapter
 
@@ -141,3 +144,39 @@ def test_pasted_user_entry_admits_that_user_until_it_is_removed(env, entry):
     assert runner._is_user_authorized(source) is True
     env.setenv("DISCORD_ALLOWED_USERS", "777")  # out-of-process .env edit
     assert runner._is_user_authorized(source) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("roles_after, dispatched", [(["9"], 0), ([str(_ROLE), "9"], 1)])
+async def test_voice_turn_follows_a_role_edit_made_during_transcription(
+    tmp_path, monkeypatch, roles_after, dispatched,
+):
+    """Intake admitted the speaker by role; config.yaml changed before the transcript came back."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("DISCORD_ALLOWED_ROLES", "DISCORD_ALLOWED_USERS", "DISCORD_ALLOW_ALL_USERS",
+                "GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS"):
+        for name in (var, f"HERMES_BRIDGED_{var}"):  # setenv first so teardown removes bridged values
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+
+    def write(roles, age_s):
+        path = tmp_path / "config.yaml"
+        path.write_text(yaml.safe_dump({"platforms": {"discord": {"enabled": True}},
+                                        "discord": {"allowed_roles": roles}}), encoding="utf-8")
+        stamp = time.time_ns() - age_s * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+
+    write([str(_ROLE)], 20)
+    adapter, guild, members, runner = _setup()
+    adapter.config = load_gateway_config().platforms[Platform.DISCORD]
+    adapter._derive_connect_gates()
+    adapter._voice_text_channels = {_GUILD: _CHANNEL}
+    adapter._voice_sources = {_GUILD: _source(_MEMBER, True).to_dict()}
+    adapter.handle_message = AsyncMock()
+    runner._voice_mode, runner._session_db, runner.session_store = {}, None, MagicMock()
+    assert adapter._is_allowed_user(str(_MEMBER), members[_MEMBER], guild=guild) is True  # intake
+    write(roles_after, 10)
+
+    await runner._handle_voice_channel_input(_GUILD, _MEMBER, "status?", adapter=adapter)
+
+    assert adapter.handle_message.await_count == dispatched

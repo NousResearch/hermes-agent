@@ -417,7 +417,10 @@ class GatewayVoiceMixin:
         # resume-pending marker (issue #23778).
         # The /voice join copy never carries the per-event role grant (to_dict drops it), so a
         # role-only speaker was always refused here. Recompute it for THIS speaker against the
-        # guild's current member, with the flag's message-path meaning, never the joiner's.
+        # guild's current member, with the flag's message-path meaning, never the joiner's. The gate
+        # is refreshed first: config may have changed while the clip was being transcribed.
+        if callable(refresh := getattr(adapter, "_refresh_live_gates", None)):
+            refresh()
         if isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client else None

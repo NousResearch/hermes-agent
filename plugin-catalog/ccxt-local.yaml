@@ -1,7 +1,7 @@
 name: ccxt-local
 title: CCXT Local
 repo: https://github.com/ccxt/ccxt-plugins
-sha: ccc306474c456c19ccf1cfcf545c437fbc93c5ca
+sha: 7c76c3fd7b8e0b2425541c254d1c438db8b565fd
 subdir: hermes/ccxt-local
 version: "0.0.2"
 description: "The official local CCXT MCP server (npx -y ccxt-mcp, Node.js 20+) and its usage skill: connects Hermes to 100+ crypto exchanges and prediction markets for market data, balances, orders and positions, with opt-in trading. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: on first start npx downloads the ccxt-mcp package from npm, unpinned, so the server's code and tool set are not covered by the pinned sha. The server runs on the user's machine and calls only the exchange APIs of the accounts the user configures. API keys live in its local config file and are sent only to their exchange, never to the model or to CCXT; it also keeps a markets cache and a journal of mutating calls on disk. Account tiers (trading, transfers, withdrawals) are off until the user enables them per account in that file; live orders ask for confirmation through MCP elicitation. The package marks the server untrusted, so Hermes asks before every call to it, reads included, and refuses unapproved calls in unattended runs. Forwards CCXT_MCP_CONFIG when set (optional config path)."

@@ -202,8 +202,19 @@ it('hides store-bound tools through their stores, so a later Show brings them ba
   $layoutTree.set(DEFAULT_TREE)
   const $files = atom(true)
   const $terminal = atom(true)
-  bindPaneVisibility('files', $files, () => $files.set(false), () => $files.set(true))
-  bindToolPaneCollapse('terminal', $terminal, () => $terminal.set(false), () => $terminal.set(true), atom(false))
+  bindPaneVisibility(
+    'files',
+    $files,
+    () => $files.set(false),
+    () => $files.set(true)
+  )
+  bindToolPaneCollapse(
+    'terminal',
+    $terminal,
+    () => $terminal.set(false),
+    () => $terminal.set(true),
+    atom(false)
+  )
   prepareDeveloperToolPanel('terminal')
   revealTreePane('terminal')
 
@@ -237,7 +248,10 @@ it('keeps one panel when it is closed and reopened with a Browser tab in it', ()
 
   prepareDeveloperToolPanel('files')
   const panel = findGroupOfPane($layoutTree.get()!, 'files')!
-  moveTreePane(browser, { groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '', pos: 'right' })
+  moveTreePane(browser, {
+    groupId: $layoutTree.get() ? findGroupOfPane($layoutTree.get()!, 'workspace')!.id : '',
+    pos: 'right'
+  })
   prepareDeveloperToolPanel(browser)
   expect(findGroupOfPane($layoutTree.get()!, browser)?.id).toBe(panel.id)
 
@@ -400,7 +414,9 @@ it('restores a tool-panel plugin pane (Bot Screen) when the side is hidden and s
     title: 'A · Screen'
   })
 
-  expect(findGroupOfPane($layoutTree.get()!, paneId)?.id).toBe(findGroupOfPane($layoutTree.get()!, 'portal-overview')?.id)
+  expect(findGroupOfPane($layoutTree.get()!, paneId)?.id).toBe(
+    findGroupOfPane($layoutTree.get()!, 'portal-overview')?.id
+  )
   expect(isPaneVisible(paneId)).toBe(true)
 
   expect(toggleDeveloperToolPanel()).toBe(true)
@@ -470,7 +486,11 @@ it('keeps a chat’s hidden panel while another chat shows its tools', () => {
     render: () => null
   })
   $layoutTree.set(
-    split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files', 'review'], { active: 'review' })])
+    split('row', [
+      group(['sessions']),
+      group(['workspace']),
+      group(['portal-overview', 'files', 'review'], { active: 'review' })
+    ])
   )
   $selectedStoredSessionId.set('chat-a')
   expect(toggleDeveloperToolPanel()).toBe(true)
@@ -498,7 +518,11 @@ it('does not bring one chat’s hidden panel back in another chat', () => {
     render: () => null
   })
   $layoutTree.set(
-    split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files', 'review'], { active: 'review' })])
+    split('row', [
+      group(['sessions']),
+      group(['workspace']),
+      group(['portal-overview', 'files', 'review'], { active: 'review' })
+    ])
   )
   $selectedStoredSessionId.set('chat-a')
   expect(toggleDeveloperToolPanel()).toBe(true)
@@ -571,7 +595,12 @@ it('records the tab the panel paints as its front, not the first tool in the tre
     data: { placement: 'right', uncloseable: true },
     render: () => null
   })
-  const stopTerminal = registry.register({ id: 'terminal', area: 'panes', data: { placement: 'right' }, render: () => null })
+  const stopTerminal = registry.register({
+    id: 'terminal',
+    area: 'panes',
+    data: { placement: 'right' },
+    render: () => null
+  })
   $layoutTree.set(
     split('row', [
       group(['sessions']),
@@ -701,7 +730,11 @@ it('forgets what the toggle hid once a tool is shown another way', () => {
     render: () => null
   })
   $layoutTree.set(
-    split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files', 'review'], { active: 'review' })])
+    split('row', [
+      group(['sessions']),
+      group(['workspace']),
+      group(['portal-overview', 'files', 'review'], { active: 'review' })
+    ])
   )
   expect(toggleDeveloperToolPanel()).toBe(true)
 

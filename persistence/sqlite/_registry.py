@@ -478,8 +478,7 @@ def wal_active(db_path: Path) -> bool:
 
 def wal_active_on(db_path: Path, identity: Optional[tuple[int, int]]) -> bool:
     """Whether the live shared holder for *db_path* writes in WAL mode on the file whose ``(st_dev, st_ino)`` is
-    *identity*, such as a side reader's ``_db_file_identity``; False when no holder for that file is open, or either
-    identity is unknown."""
+    *identity*; False when no holder for that file is open, or either identity is unknown."""
     try:
         path = Path(db_path).resolve()
     except OSError:

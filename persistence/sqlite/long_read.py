@@ -18,7 +18,11 @@ logger = logging.getLogger("hermes_state")
 
 
 @contextmanager
-def side_reader(db_path: Path, open_reader: Callable[[], AbstractContextManager[Any]]) -> Generator[Optional[Any], None, None]:
+def side_reader(
+    db_path: Path,
+    open_reader: Callable[[], AbstractContextManager[Any]],
+    reader_store: Callable[[Any], Any],
+) -> Generator[Optional[Any], None, None]:
     """Yield a ready reader from ``open_reader`` on *db_path*, or None when one is not safe or cannot open.
 
     None when the file's open shared holder does not write in WAL mode or no longer holds the file now at the path
@@ -38,7 +42,9 @@ def side_reader(db_path: Path, open_reader: Callable[[], AbstractContextManager[
             try:
                 reader = held.enter_context(open_reader())
                 reader.ready()
-                if not _registry.wal_active_on(db_path, reader._bound_store().holder()._db_file_identity):
+                store = reader_store(reader)
+                identity = store.holder()._db_file_identity if hasattr(store, "holder") else None
+                if not _registry.wal_active_on(db_path, identity):
                     logger.debug("long-read handle for %s opened a file its writer does not hold, reading the shared "
                                  "store", db_path)
                     reader = None
@@ -46,7 +52,9 @@ def side_reader(db_path: Path, open_reader: Callable[[], AbstractContextManager[
                 logger.debug("long-read handle for %s unavailable, reading the shared store: %s", db_path, exc)
                 reader = None
             finally:
-                if reader is None:
-                    held.close()
-                budget.long_read_opened()
+                try:
+                    if reader is None:
+                        held.close()
+                finally:
+                    budget.long_read_opened()
         yield reader

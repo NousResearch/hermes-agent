@@ -164,23 +164,35 @@ def _normalize_family_key(c: str) -> Optional[str]:
     return hit[0] if hit else None
 
 
-def _resolve_family(explicit: Optional[str]) -> tuple[str, dict[str, Any]]:
-    """Decide which FAL family to use. Returns ``(family_id, meta)``."""
+def _selected_family(explicit: Optional[str]) -> tuple[str, str]:
+    """Return the first nonblank choice and its source, without substituting an unknown model."""
     import os
     try:
         from hermes_cli.config import load_config
         cfg = load_config()
     except Exception as exc:
-        logger.debug("Could not load video_gen config: %s", exc)
+        logger.debug("Could not load video_gen config: %s", exc, exc_info=True)
         cfg = None
     cfg = cfg.get("video_gen") if isinstance(cfg, dict) else None
     cfg = cfg if isinstance(cfg, dict) else {}
     fal_cfg = cfg.get("fal") if isinstance(cfg.get("fal"), dict) else {}
-    for c in (explicit, os.environ.get("FAL_VIDEO_MODEL"), fal_cfg.get("model"), cfg.get("model")):
-        fid = _normalize_family_key(c) if isinstance(c, str) else None
-        if fid:
-            return fid, FAL_FAMILIES[fid]
-    return DEFAULT_MODEL, FAL_FAMILIES[DEFAULT_MODEL]
+    for source, choice in (
+        ("model argument", explicit), ("FAL_VIDEO_MODEL", os.environ.get("FAL_VIDEO_MODEL")),
+        ("video_gen.fal.model", fal_cfg.get("model")), ("video_gen.model", cfg.get("model")),
+    ):
+        if isinstance(choice, str) and choice.strip():
+            return choice.strip(), source
+    return DEFAULT_MODEL, "default"
+
+
+def _resolve_family(explicit: Optional[str]) -> tuple[str, dict[str, Any]]:
+    """Resolve the selected family; only an absent selection uses the default."""
+    selected, source = _selected_family(explicit)
+    fid = _normalize_family_key(selected)
+    if not fid:
+        raise ValueError(f"Unknown FAL video family {selected!r} selected by {source}. "
+                         f"Known families: {', '.join(FAL_FAMILIES)}. Choose one in `hermes tools` → Video Generation.")
+    return fid, FAL_FAMILIES[fid]
 
 
 def _build_payload(family: dict[str, Any], *, prompt: str, image_url: Optional[str], duration: Optional[int], aspect_ratio: str,
@@ -361,7 +373,10 @@ class FALVideoGenProvider(VideoGenProvider):
                 for fid, meta in FAL_FAMILIES.items()]
 
     def default_model(self) -> Optional[str]:
-        return DEFAULT_MODEL
+        # Tool dispatch supplies this as an explicit model: retain even an invalid configured
+        # choice so generate() can report it, instead of overwriting it with Pixverse.
+        selected, _source = _selected_family(None)
+        return _normalize_family_key(selected) or selected
 
     def get_setup_schema(self) -> dict[str, Any]:
         return {"name": "FAL", "badge": "paid", "env_vars": [{"key": "FAL_KEY", "prompt": "FAL.ai API key", "url": "https://fal.ai/dashboard/keys"}],
@@ -399,12 +414,15 @@ class FALVideoGenProvider(VideoGenProvider):
                 return _fal_error(_NO_BACKEND_MSG, "auth_required", prompt)
         except ValueError as exc:
             return _fal_error(str(exc), "auth_required", prompt)
+        prompt = (prompt or "").strip()
+        try:
+            family_id, family = _resolve_family(model)
+        except ValueError as exc:
+            return _fal_error(str(exc), "invalid_model", prompt, model=model or "")
         try:
             _load_fal_client()
         except ImportError:
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
-        prompt = (prompt or "").strip()
-        family_id, family = _resolve_family(model)
         image_url_norm = (image_url or "").strip() or None
         modality_used = "image" if image_url_norm else "text"  # routes to the i2v vs t2v endpoint
         endpoint = family[f"{modality_used}_endpoint"]

@@ -272,16 +272,48 @@ class TestFamilyRouting:
         assert with_fake_fal["endpoint"] == expected_endpoint
 
 
-    def test_unknown_family_falls_back_to_default(self, with_fake_fal):
+    @pytest.mark.parametrize("source", ["explicit", "env", "fal", "video_gen"])
+    @pytest.mark.parametrize("selected,expected", [
+        ("happy-wan", None),
+        ("alibaba/happy-wan/text-to-video", None),
+        ("happywan", None),
+        ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
+        ("  ", "fallback"),
+    ])
+    def test_selected_family_never_silently_substitutes(
+        self, with_fake_fal, monkeypatch, tmp_path, source, selected, expected,
+    ):
+        import hermes_yaml as yaml
         from plugins.video_gen.fal import FALVideoGenProvider, FAL_FAMILIES, DEFAULT_MODEL
 
-        result = FALVideoGenProvider().generate(
-            "x",
-            model="not-a-real-family",
-        )
-        assert result["success"] is True
-        expected_endpoint = FAL_FAMILIES[DEFAULT_MODEL]["text_endpoint"]
-        assert with_fake_fal["endpoint"] == expected_endpoint
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.delenv("FAL_VIDEO_MODEL", raising=False)
+        lower = "unsupported-lower-priority" if expected == "seedance-2.0-mini" else "wan-3.0"
+        cfg = {"model": lower, "fal": {"model": lower}}
+        explicit = None
+        if source == "explicit":
+            explicit = selected
+        elif source == "env":
+            monkeypatch.setenv("FAL_VIDEO_MODEL", selected)
+        elif source == "fal":
+            cfg["fal"]["model"] = selected
+        else:
+            cfg = {"model": selected}
+        (tmp_path / "config.yaml").write_text(yaml.safe_dump({"video_gen": cfg}), encoding="utf-8")
+
+        result = FALVideoGenProvider().generate("a dog", model=explicit)
+        if expected is None:
+            assert result["success"] is False
+            assert result["error_type"] == "invalid_model"
+            assert selected in result["error"]
+            assert "Known families:" in result["error"]
+            assert with_fake_fal["endpoint"] is None
+        else:
+            if expected == "fallback":
+                expected = DEFAULT_MODEL if source == "video_gen" else "wan-3.0"
+            assert result["success"] is True
+            assert result["model"] == expected
+            assert with_fake_fal["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]
 
 
 class TestFamilyKeyNormalization:

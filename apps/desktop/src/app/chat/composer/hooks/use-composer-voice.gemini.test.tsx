@@ -10,6 +10,8 @@ import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $voiceLiveStatus } from '@/store/voice-live'
 
+import { onComposerVoiceToggleRequest } from '../focus'
+
 import { useComposerVoice } from './use-composer-voice'
 
 interface EngineOptions {
@@ -290,6 +292,8 @@ function primedHandle() {
 
 const click = () => fireEvent.click(screen.getByRole('button'))
 const end = () => act(() => voice.endConversation())
+// The `composer.voice` hotkey handler the composer last subscribed (`../focus` is mocked).
+const hotkeyToggle = () => vi.mocked(onComposerVoiceToggleRequest).mock.calls.at(-1)![0]
 const clickCalls = () => mocks.calls.slice(0, mocks.calls.indexOf('click:returned') + 1)
 
 beforeEach(() => {
@@ -468,6 +472,28 @@ describe('useComposerVoice with Gemini Live', () => {
 
     expect(handle.cancel).toHaveBeenCalledTimes(1)
     expect(voice.voiceConversationActive).toBe(false)
+    expect(mocks.liveOptions.at(-1)?.takePrimedAudio?.()).toBeNull()
+  })
+
+  it('the hotkey Off cancels an unclaimed unlock before the handler returns', () => {
+    setStatus('gemini-live', { 'gemini-live': engine(true) })
+
+    const handle = primedHandle()
+
+    render(<Harness />)
+    click()
+
+    expect(voice.voiceConversationActive).toBe(true)
+
+    act(() => {
+      hotkeyToggle()('main')
+      // Inside the handler, not on the effect flush after it: the microphone prompt must close now.
+      expect(handle.cancel).toHaveBeenCalledTimes(1)
+    })
+
+    expect(handle.cancel).toHaveBeenCalledTimes(1)
+    expect(voice.voiceConversationActive).toBe(false)
+    expect(mocks.liveResult.end).toHaveBeenCalled()
     expect(mocks.liveOptions.at(-1)?.takePrimedAudio?.()).toBeNull()
   })
 
@@ -713,6 +739,26 @@ describe('useComposerVoice with the other engines', () => {
       expect(mocks.primeLiveAudio).toHaveBeenCalledTimes(1)
       expect(voice.conversation.needsResume).toBe(false)
       expect(mocks.liveOptions.at(-1)?.enabled).toBe(true)
+    })
+
+    it('the hotkey Off while awaiting the Start tap ends it at once and never unlocks audio', () => {
+      mocks.isTouch.mockReturnValue(true)
+      startWithWakeListening(() => Promise.resolve({ paused: true }))
+      primeLikeReal()
+      mocks.liveResult.needsResume = false
+      mocks.wakeStartPending = true
+      render(<Harness />)
+
+      expect(voice.conversation.needsResume).toBe(true)
+
+      act(() => {
+        hotkeyToggle()('main')
+        expect(mocks.liveResult.end).toHaveBeenCalled()
+      })
+
+      expect(voice.voiceConversationActive).toBe(false)
+      expect(voice.conversation.needsResume).toBe(false)
+      expect(mocks.primeLiveAudio).not.toHaveBeenCalled()
     })
   })
 

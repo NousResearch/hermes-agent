@@ -709,6 +709,24 @@ describe('GeminiLiveSession output transcript after Interrupt', () => {
     expect(h.handlers.onTranscript.mock.calls[0]![0]).toMatchObject({ speaker: 'user', text: 'new question' })
   })
 
+  it('keeps suppression when a pre-Interrupt input Blob finishes decoding after the Interrupt', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const slow = slowBlob(content({ inputTranscription: { text: 'what I said before' } }))
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    ws.deliverRaw(slow.blob)
+    h.session.interrupt()
+    h.handlers.onSpeakingChange.mockClear()
+    slow.release()
+    await settle()
+    // A separate residual frame of the interrupted reply, stamped at the current epoch.
+    await feed(ws, outputText('stale residue'))
+
+    expect(h.handlers.onTranscript).not.toHaveBeenCalled()
+    expect(h.handlers.onSpeakingChange).not.toHaveBeenCalledWith(true)
+  })
+
   it('delivers a queued result once the post-Interrupt suppression has expired', async () => {
     const h = await started()
     const ws = h.sockets[0]!

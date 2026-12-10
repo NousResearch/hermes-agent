@@ -163,7 +163,8 @@ def test_base_url_override_moves_request_and_socket(mint):
 
 def test_rejection_is_reported_with_fixed_text_and_no_vendor_content(mint, caplog):
     vendor_text = f"API key not valid {KEY} contact vendor-secret-detail"
-    mint(outcome=_http_error(403, vendor_text))
+    rejection = _http_error(403, vendor_text)
+    mint(outcome=rejection)
     caplog.set_level(logging.WARNING, logger="speech.voice.gemini_live")
 
     with pytest.raises(RuntimeError) as excinfo:
@@ -175,7 +176,8 @@ def test_rejection_is_reported_with_fixed_text_and_no_vendor_content(mint, caplo
     assert "API key not valid" not in message
     assert "vendor-secret-detail" not in message
     assert KEY not in message
-    assert excinfo.value.__context__.fp.closed
+    # The rejected response's body is released, not left for the garbage collector.
+    assert rejection.fp.closed
     # The vendor HTTPError (whose body holds the vendor text) is not chained to the client error.
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__ is True

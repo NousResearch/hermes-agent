@@ -492,6 +492,12 @@ export class GeminiLiveSession implements LiveVoiceTransport {
   }
 
   private onInputTranscript(text: string, frame: FrameIngress): void {
+    // Input decoded from before a local silence (a delayed pre-Interrupt Blob, or while paused) is not
+    // fresh speech: it must not lift the suppression that keeps the interrupted reply's residue out.
+    if (this.paused || frame.epoch !== this.localEpoch) {
+      return
+    }
+
     // A mixed frame must not clear suppression on its input and then let its stale output text through.
     if (this.turnState.suppressing) {
       frame.audioDropped = true

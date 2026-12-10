@@ -709,13 +709,14 @@ export function useVoiceLiveConversation({
 
       session.close()
 
-      if (startEpochRef.current !== epoch) {
+      // onClosed already cleaned up, notified and reported the failure for this start.
+      if (startEpochRef.current !== epoch || closeHandled) {
         return
       }
 
       clearSessionFlags()
 
-      if (!closeHandled && !fatalErrorShown) {
+      if (!fatalErrorShown) {
         notifyError(startFailure(error, voiceCopy, liveCopy), voiceCopy.couldNotStartSession)
       }
 

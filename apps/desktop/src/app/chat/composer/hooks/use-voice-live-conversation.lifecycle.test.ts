@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { createElement, StrictMode, type ReactNode } from 'react'
+import { createElement, type ReactNode, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { VoiceLiveHandlers } from '@/lib/voice-live'
@@ -112,9 +112,10 @@ describe('Voice-live terminal notifications', () => {
     expect(onFatalError).toHaveBeenCalledTimes(1)
   })
 
-  it('does not add a second toast when the pending start rejects after the close', async () => {
+  it('does not add a second toast or onFatalError when the pending start rejects after the close', async () => {
     transport.startGate = true
-    const hook = mountLive()
+    const onFatalError = vi.fn()
+    const hook = mountLive(onFatalError)
     let pending!: Promise<void>
 
     await act(async () => {
@@ -131,6 +132,27 @@ describe('Voice-live terminal notifications', () => {
     })
 
     expect($notifications.get()).toHaveLength(1)
+    expect(onFatalError).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows one toast and one onFatalError when the pending start rejects with no close', async () => {
+    transport.startGate = true
+    const onFatalError = vi.fn()
+    const hook = mountLive(onFatalError)
+    let pending!: Promise<void>
+
+    await act(async () => {
+      pending = hook.result.current.start()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      transport.rejectStart?.(new Error('socket gone'))
+      await pending
+    })
+
+    expect($notifications.get()).toHaveLength(1)
+    expect(onFatalError).toHaveBeenCalledTimes(1)
   })
 })
 

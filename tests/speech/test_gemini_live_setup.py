@@ -113,7 +113,7 @@ class TestCapabilities:
 
     @pytest.mark.parametrize("model", [f"{NEW}-custom", f"{MID}-extended-thinking", f"{NEW}-001", f"x-{NEW}"])
     def test_only_exact_ids_match_a_sibling_never_by_prefix_or_substring(self, model):
-        assert model_capabilities(model) == GeminiLiveCapabilities(False, False, False, False)
+        assert model_capabilities(model) == GeminiLiveCapabilities(False, False)
 
     @pytest.mark.parametrize("model", [NEW, MID, FLASH])
     def test_models_prefix_is_tolerated(self, model):

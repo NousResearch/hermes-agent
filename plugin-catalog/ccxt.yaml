@@ -1,0 +1,19 @@
+name: ccxt
+title: CCXT
+repo: https://github.com/ccxt/ccxt-plugins
+sha: ccc306474c456c19ccf1cfcf545c437fbc93c5ca
+subdir: hermes/ccxt
+version: "0.0.2"
+description: "Public crypto market data from major exchanges through the official hosted CCXT MCP server (Streamable HTTP at https://mcp.ccxt.com/mcp, no sign-in, no keys): prices, order books, candles, recent trades, funding rates, open interest, market search and route quotes from the CCXT order router. Bundles a skill for using the server and the CCXT coding skills for TypeScript, Python, PHP, C#, Go, Java, Rust and the CLI. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.ccxt.com, which receives tool names and arguments (exchange, symbol, timeframe), never the conversation, accepts no credentials, and records anonymous usage analytics without IP addresses. Every tool is read-only; there is no trading or account access. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: CCXT
+tier: community
+category: tools
+docs_url: https://github.com/ccxt/ccxt-plugins/tree/main/hermes/ccxt
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

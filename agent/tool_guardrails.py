@@ -39,6 +39,13 @@ STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
 _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
 # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
 STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
+# Total occurrences of an identical (tool, args, result) SUCCESS within one turn
+# that trip the interleaved-repeat notice. Deliberately higher than the
+# consecutive-streak threshold: alternating the same call among others can be
+# legitimate re-checking, but a handful of identical interleaved repeats in one
+# unattended turn is a runaway signature (the ops-loop cron burned 504 calls
+# this way). Steer (never halt, #96247) at twice this many occurrences.
+STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD = 6
 # Repeating multi-call cycles (A,B,A,B,... with identical args AND results) defeat the
 # consecutive streak above — every alternation resets it, so a model replaying the same
 # 2–4 call batch each iteration ran to the budget unflagged (port of can1357/oh-my-pi#10521,
@@ -298,6 +305,10 @@ _DECISION_MESSAGES: dict[str, str] = {
         "You have now repeated the same cycle of {period} tool calls (ending with {tool_name}) {count} "
         "times with identical arguments and identical results. " + _STEER_CHANGE_COURSE
     ),
+    "interleaved_identical_repeat_steer": (
+        "You have now made this {tool_name} call {count} times this turn with identical arguments "
+        "and identical results, interleaved with other calls. " + _STEER_CHANGE_COURSE
+    ),
     "loop_web_search_cap": (
         "Blocked web_search: this turn has already made {cap} web searches, the per-turn limit. "
         "This looks like a runaway search loop. Work with the results you already have and give the user your answer."
@@ -320,6 +331,12 @@ _IDENTICAL_CYCLE_NOTICE = (
     "(ending with {tool_name}) with identical arguments and identical results. "
     "Do not repeat the batch — change arguments, use a different tool, or "
     "proceed with what you have.]"
+)
+
+_IDENTICAL_REPEAT_NOTICE = (
+    "[hermes note: you have now made this {tool_name} call {count} times this turn with "
+    "identical arguments and identical results, even interleaved with other calls. "
+    "Do not repeat it — change arguments, use a different tool, or proceed with what you have.]"
 )
 
 _IDENTICAL_SUCCESS_NOTICE = (
@@ -367,6 +384,11 @@ class ToolCallGuardrailController:
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
+        # Interleaved-repeat tracker: TOTAL occurrences of an identical
+        # (tool, args, result) pair within the turn regardless of intervening
+        # calls. signature -> (last result hash, count); replaced when the
+        # result diverges.
+        self._repeat_counts: dict[ToolCallSignature, tuple[str, int]] = {}
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -562,6 +584,21 @@ class ToolCallGuardrailController:
             # legitimate waiting); every further repeat carries the steer with its rising count.
             if count >= self.config.no_progress_block_after:
                 steer = self._steer("identical_call_streak_steer", tool_name, count, signature, ordinal=_ordinal(count))
+
+        # Interleaved-repeat detector: alternating the SAME call among others defeats the
+        # consecutive streak above, and cycles longer than _STALL_GUARD_MAX_CYCLE_PERIOD evade
+        # the batch-cycle detector, so count TOTAL identical (tool, args, result) successes
+        # within the turn instead. Pollers stay exempt, as everywhere else. Failures are left
+        # to the exact-failure detectors.
+        if notice is None and is_plain_str and not failed and not is_stall_guard_repeatable(tool_name):
+            prev = self._repeat_counts.get(signature)
+            repeat_total = prev[1] + 1 if prev is not None and prev[0] == result_hash else 1
+            self._repeat_counts[signature] = (result_hash, repeat_total)
+            if repeat_total >= STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD:
+                notice, kind = (_IDENTICAL_REPEAT_NOTICE.format(count=repeat_total, tool_name=tool_name),
+                                "interleaved_identical_repeat")
+                if repeat_total >= 2 * STALL_GUARD_INTERLEAVED_REPEAT_THRESHOLD:
+                    steer = self._steer("interleaved_identical_repeat_steer", tool_name, repeat_total, signature)
 
         # Batch-cycle detection (oh-my-pi#10521): a repeating multi-call cycle resets the
         # consecutive streak on every alternation, so check the call history for a period-p lap.

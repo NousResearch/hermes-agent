@@ -14,6 +14,7 @@ from gateway.session_context import (
     reset_session_vars,
     _VAR_MAP,
     _UNSET,
+    set_current_session_id,
 )
 
 
@@ -391,3 +392,20 @@ async def test_plugin_slash_command_receives_calling_session(monkeypatch):
 
     assert (handled, result) == (True, "ok")
     assert seen == [("details", source, "20261018_live", key, "telegram", "20261018_live")]
+
+
+def test_set_current_session_id_fails_closed_when_child_guard_raises(monkeypatch):
+    """An unavailable child-context guard must not clobber the process env."""
+    monkeypatch.setenv("HERMES_SESSION_ID", "parent-session")
+
+    def raise_from_guard():
+        raise RuntimeError("guard unavailable")
+
+    monkeypatch.setattr(
+        "agent.delegation_context.is_delegated_child_context",
+        raise_from_guard,
+    )
+
+    set_current_session_id("child-session")
+
+    assert os.environ["HERMES_SESSION_ID"] == "parent-session"

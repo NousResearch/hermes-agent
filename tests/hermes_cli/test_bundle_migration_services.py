@@ -309,3 +309,38 @@ def test_windows_task_removal_checks_live_owner_macos_pwd_order_non_english_abse
     assert services_mod._parse_windows_script_hermes_home(vbs_obrien) == Path(
         "C:\\Users\\O'Brien\\AppData\\Local\\hermes"
     )
+
+
+def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_foreign(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own_home = tmp_path / "Users" / "Jane Doe" / "AppData" / "Local" / "hermes"
+    foreign_home = tmp_path / "Users" / "Jane Doe" / "AppData" / "Local" / "other-hermes"
+    own_vbs = own_home / "gateway-service" / "Hermes_Gateway.vbs"
+    foreign_vbs = foreign_home / "gateway-service" / "Hermes_Gateway.vbs"
+    own_vbs.parent.mkdir(parents=True)
+    foreign_vbs.parent.mkdir(parents=True)
+    own_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{own_home}"\r\n'.encode("utf-16"))
+    foreign_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{foreign_home}"\r\n'.encode("utf-16"))
+
+    own_xml = _build_scheduled_task_xml("Hermes_Gateway", own_vbs, None)
+    foreign_xml = _build_scheduled_task_xml("Hermes_Gateway", foreign_vbs, None)
+
+    assert services_mod._launcher_ref_from_task_xml(own_xml) == str(own_vbs)
+    assert services_mod._launcher_ref_from_task_xml(foreign_xml) == str(foreign_vbs)
+
+    monkeypatch.setattr(
+        services_mod.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=own_xml.encode("utf-16"), stderr=b""),
+    )
+    assert services_mod.check_windows_task_ownership("Hermes_Gateway", own_home) is None
+
+    monkeypatch.setattr(
+        services_mod.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout=foreign_xml.encode("utf-16"), stderr=b""),
+    )
+    conflict = services_mod.check_windows_task_ownership("Hermes_Gateway", own_home)
+    assert conflict is not None
+    assert conflict[1] == foreign_home

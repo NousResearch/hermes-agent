@@ -99,15 +99,19 @@ def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_us
     process would pin there (``run_as_user``'s for an explicit ``--system --run-as-user`` install)."""
     from hermes_cli import gateway as gw
 
-    if system and action == "rewrite" and refuse_unknown_unit_account(unit_path):
-        return False
     home = service_home_for_unit(unit_path, system)
     if system and run_as_user:
         try:
             home = Path(gw._hermes_home_for_target_user(gw._system_service_identity(run_as_user)[2]))
         except ValueError:
             pass  # unknown account: generate_systemd_unit refuses it later with the real error
-    return definition_belongs_to_home(unit_path, home, action)
+    belongs = definition_belongs_to_home(unit_path, home, action)
+    if belongs and system and action == "rewrite" and refuse_unknown_unit_account(unit_path):
+        # Not rewritten, but still the unit this command acts on: the PID and restart settings read
+        # next are its home's (as systemd_unit_is_current would adopt it), not this process's.
+        gw._sync_hermes_home_from_systemd_unit(system=system)
+        return False
+    return belongs
 
 
 def foreign_systemd_unit_home(system: bool) -> str | None:

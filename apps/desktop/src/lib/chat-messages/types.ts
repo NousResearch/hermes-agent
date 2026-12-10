@@ -183,6 +183,9 @@ export type GatewayEventPayload = {
   /** message.start of an automation admission: its async-result card's kind
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
+  /** The card's header text (automation-prompt.ts paints the row from it). */
+  display_text?: string
+  notification_category?: string
   cwd?: string
   branch?: string
   terminal_backend?: string

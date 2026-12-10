@@ -405,6 +405,28 @@ def test_undo_brings_back_a_file_under_a_linked_provider_folder_whose_real_name_
     assert marker.read_text() == "original\n"
 
 
+def test_undo_after_an_import_run_twice_brings_back_the_files_only_the_second_run_replaced(
+        homes, monkeypatch, install_memory_provider):
+    """The first run installs the memory provider and leaves its file out; the second run, which
+    reuses the first run's undo point, replaces that file. Undoing brings back its original bytes."""
+    src, dst, tmp = homes
+    install_memory_provider(src, "provider-state")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+    _write(tmp, "provider-state/marker.txt", "original\n")
+    marker = tmp / "provider-state/marker.txt"
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    assert marker.read_text() == "original\n"
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert marker.read_text() == "replacement\n"
+    assert len(list((dst / "backups").glob("pre-transfer-*.zip"))) == 1
+
+    assert _run(monkeypatch, dst, _undo_point(dst), keep_host=True) is None
+    assert marker.read_text() == "original\n"
+
+
 @pytest.mark.platforms("posix")
 def test_keep_host_leaves_out_external_files_no_installed_provider_declares(homes, monkeypatch, capsys):
     """Members the restore does not write are neither backed up into the undo point nor able to

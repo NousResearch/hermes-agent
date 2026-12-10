@@ -57,6 +57,7 @@ import copy
 import json
 import logging
 import secrets
+import shutil
 import zipfile
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -340,6 +341,32 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optio
     return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
 
 
+def _hold_external_originals(undo: Path, external_targets: Mapping[str, Path]) -> Optional[Path]:
+    """``undo``, an unfinished import's undo point, holding as well the existing files at
+    ``external_targets`` it lacks: running that import again can replace files its first run left
+    out. The archive is extended in a copy beside it and swapped in whole; None when one is a link."""
+    with zipfile.ZipFile(undo) as zf:
+        held = set(zf.namelist())
+    missing = {name: target for name, target in external_targets.items()
+               if name not in held and (target.is_symlink() or target.is_file())}
+    if any(target.is_symlink() for target in missing.values()):
+        logger.warning("Undo point cannot include linked external state: %s", undo)
+        return None
+    if missing:
+        from utils import atomic_replace, mkstemp_beside
+        fd, staged = mkstemp_beside(undo, suffix=".partial")
+        try:
+            with open(fd, "wb") as out, undo.open("rb") as src:
+                shutil.copyfileobj(src, out)
+            with zipfile.ZipFile(staged, "a", zipfile.ZIP_DEFLATED) as zf:
+                for name, target in missing.items():
+                    zf.write(target, name)
+            atomic_replace(staged, undo)
+        finally:
+            Path(staged).unlink(missing_ok=True)  # gone once swapped in
+    return undo
+
+
 def _profile_names(root: Path) -> set[str]:
     from hermes_constants import PROFILE_ID_RE, named_profile_has_identity
     profiles = root / "profiles"
@@ -441,11 +468,13 @@ class KeepHostImport:
         return undo
 
     def begin(self) -> None:
-        """Take the undo point (or reuse an unfinished import's) and mark the import unfinished."""
+        """Take the undo point (or reuse an unfinished import's, adding the files outside the home this
+        run replaces that it lacks) and mark the import unfinished."""
         from utils import atomic_write_text
         reused = self._unfinished_undo()
         try:
-            self.undo = reused or create_undo_point(self.root, self.external)
+            self.undo = (_hold_external_originals(reused, self.external) if reused
+                         else create_undo_point(self.root, self.external))
             if self.undo is not None:
                 atomic_write_text(self._marker(), str(self.undo), mode=0o600)
         except OSError as exc:

@@ -54,7 +54,7 @@ describe('GeminiUplink.sendAudio', () => {
   it('sends a realtimeInput audio message while open and under budget', () => {
     const { socket, uplink } = setup()
 
-    expect(uplink.sendAudio(socket, frame(), ctx())).toBe(true)
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('sent')
     expect(socket.sent).toHaveLength(1)
 
     const audio = JSON.parse(socket.sent[0]).realtimeInput.audio
@@ -68,10 +68,10 @@ describe('GeminiUplink.sendAudio', () => {
     const { socket, uplink } = setup()
 
     socket.bufferedAmount = UPLINK_BUFFER_BUDGET
-    expect(uplink.sendAudio(socket, frame(), ctx())).toBe(true)
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('sent')
 
     socket.bufferedAmount = UPLINK_BUFFER_BUDGET + 1
-    expect(uplink.sendAudio(socket, frame(), ctx())).toBe(false)
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('dropped')
     expect(socket.sent).toHaveLength(1)
     expect(uplink.droppedFrames).toBe(1)
   })
@@ -79,8 +79,8 @@ describe('GeminiUplink.sendAudio', () => {
   it('drops and counts frames while muted or paused', () => {
     const { socket, uplink } = setup()
 
-    expect(uplink.sendAudio(socket, frame(), ctx({ muted: true }))).toBe(false)
-    expect(uplink.sendAudio(socket, frame(), ctx({ paused: true }))).toBe(false)
+    expect(uplink.sendAudio(socket, frame(), ctx({ muted: true }))).toBe('dropped')
+    expect(uplink.sendAudio(socket, frame(), ctx({ paused: true }))).toBe('dropped')
     expect(socket.sent).toEqual([])
     expect(uplink.droppedFrames).toBe(2)
   })
@@ -90,8 +90,8 @@ describe('GeminiUplink.sendAudio', () => {
 
     socket.readyState = CLOSING
 
-    expect(uplink.sendAudio(null, frame(), ctx())).toBe(false)
-    expect(uplink.sendAudio(socket, frame(), ctx())).toBe(false)
+    expect(uplink.sendAudio(null, frame(), ctx())).toBe('dropped')
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('dropped')
     expect(socket.sent).toEqual([])
     expect(uplink.droppedFrames).toBe(2)
   })
@@ -101,7 +101,7 @@ describe('GeminiUplink echo gate', () => {
   it('drops while the player is playing when speaker barge-in is off', () => {
     const { socket, uplink } = setup()
 
-    expect(uplink.sendAudio(socket, frame(), ctx({ speakerBargeIn: false, playerPlaying: true }))).toBe(false)
+    expect(uplink.sendAudio(socket, frame(), ctx({ speakerBargeIn: false, playerPlaying: true }))).toBe('dropped')
     expect(uplink.droppedFrames).toBe(1)
   })
 
@@ -110,8 +110,8 @@ describe('GeminiUplink echo gate', () => {
     const gated = { speakerBargeIn: false, playbackEndSec: 10, outputLatencySec: 0.1 }
     const release = 10 + 0.1 + ECHO_TAIL_SEC
 
-    expect(uplink.sendAudio(socket, frame(), ctx({ ...gated, audioTimeSec: release - 0.01 }))).toBe(false)
-    expect(uplink.sendAudio(socket, frame(), ctx({ ...gated, audioTimeSec: release + 0.01 }))).toBe(true)
+    expect(uplink.sendAudio(socket, frame(), ctx({ ...gated, audioTimeSec: release - 0.01 }))).toBe('dropped')
+    expect(uplink.sendAudio(socket, frame(), ctx({ ...gated, audioTimeSec: release + 0.01 }))).toBe('sent')
     expect(socket.sent).toHaveLength(1)
   })
 
@@ -120,7 +120,7 @@ describe('GeminiUplink echo gate', () => {
 
     const playing = ctx({ speakerBargeIn: true, playerPlaying: true, audioTimeSec: 10, playbackEndSec: 10.2 })
 
-    expect(uplink.sendAudio(socket, frame(), playing)).toBe(true)
+    expect(uplink.sendAudio(socket, frame(), playing)).toBe('sent')
     expect(uplink.droppedFrames).toBe(0)
   })
 })

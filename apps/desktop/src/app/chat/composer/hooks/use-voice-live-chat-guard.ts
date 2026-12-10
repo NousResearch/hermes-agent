@@ -11,7 +11,9 @@ interface VoiceLiveChatGuardOptions<R> {
 /**
  * A live-voice delegation's Stop must reach only the chat its turn was
  * submitted in: if the user has since switched chats, `haltRun` would stop
- * some other turn, so the cancel is dropped instead.
+ * some other turn, so the cancel is dropped instead. A turn accepted after the
+ * user left its chat is reported as not accepted: the composer now shows
+ * another chat, whose replies must never answer this call.
  */
 export function useVoiceLiveChatGuard<R>({ haltRun, onSubmit, sessionIdRef }: VoiceLiveChatGuardOptions<R>) {
   const liveTurnChatRef = useRef<{ sessionId: string | null | undefined } | null>(null)
@@ -28,12 +30,19 @@ export function useVoiceLiveChatGuard<R>({ haltRun, onSubmit, sessionIdRef }: Vo
       liveTurnChatRef.current = turn
       const accepted = await onSubmit(value, options)
 
-      // A fresh chat only gets its id once the turn is accepted.
-      if (accepted && liveTurnChatRef.current === turn) {
-        turn.sessionId = sessionIdRef.current
+      if (!accepted || liveTurnChatRef.current !== turn) {
+        return accepted
       }
 
-      return accepted
+      // Only a fresh chat gets its id on acceptance; a chat that already had
+      // one and is no longer the composer's chat is stale.
+      if (turn.sessionId == null) {
+        turn.sessionId = sessionIdRef.current
+
+        return true
+      }
+
+      return sessionIdRef.current === turn.sessionId
     },
     [onSubmit, sessionIdRef]
   )

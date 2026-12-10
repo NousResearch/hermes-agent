@@ -20,6 +20,9 @@ const LOCAL_PATH_PLACEHOLDER = '[local file]'
 // Ends on a non-punctuation character so a sentence's trailing "," or "." survives.
 // A backslash-escaped space ("My\ Files") stays inside the path.
 const PATH_BODY = '(?:\\\\ |[^\\s)\\]"\'<>])*[^\\s)\\]"\'<>,.;:!?]'
+// A file:// URI never holds a raw space, but pasted ones do and the end is then
+// unknowable: redact to the end of the line, over-redacting rather than leaking a fragment.
+const FILE_URI_BODY = '[^\\n]*[^\\s,.;:!?]'
 const PATH_START = '(?:[Ff][Ii][Ll][Ee]://|/Users/|~/|[A-Za-z]:\\\\)'
 
 // A quoted path may hold spaces and percent-escapes, so it is redacted up to its
@@ -27,12 +30,13 @@ const PATH_START = '(?:[Ff][Ii][Ll][Ee]://|/Users/|~/|[A-Za-z]:\\\\)'
 const QUOTED_LOCAL_PATH = new RegExp(`(["'\`])${PATH_START}[^\\n]*?\\1`, 'g')
 
 // A bare path only counts at a token start (group 1 is the delimiter kept in the
-// output), so https://host/Users/x, foo~/bar and profile:// stay intact. Bare paths
-// with unescaped spaces are cut at the first space (only quoting disambiguates them).
+// output), so https://host/Users/x, foo~/bar and profile:// stay intact. Bare
+// non-URI paths with unescaped spaces are cut at the first space (only quoting
+// disambiguates them).
 // No lookbehind: older iOS Safari throws a SyntaxError for it, and this module is
 // part of the iOS page load.
 const LOCAL_PATH_PATTERNS: readonly RegExp[] = [
-  new RegExp(`(^|[^\\w])[Ff][Ii][Ll][Ee]://${PATH_BODY}`, 'g'),
+  new RegExp(`(^|[^\\w])[Ff][Ii][Ll][Ee]://${FILE_URI_BODY}`, 'g'),
   new RegExp(`(^|[^\\w:/.~-])/Users/${PATH_BODY}`, 'g'),
   new RegExp(`(^|[^\\w~])~/${PATH_BODY}`, 'g'),
   new RegExp(`(^|[^\\w])[A-Za-z]:\\\\${PATH_BODY}`, 'g')
@@ -183,12 +187,12 @@ function clipAtWord(text: string, max: number): string {
   const budget = max - 1 // one slot for the ellipsis
   let cut = budget
 
-  // A single token longer than half the budget has no useful boundary: hard cut.
-  while (cut > budget / 2 && !canCutAt(text, cut)) {
+  // Hard cut only when the whole budget holds no boundary at all.
+  while (cut > 0 && !canCutAt(text, cut)) {
     cut -= 1
   }
 
-  let clipped = text.slice(0, cut > budget / 2 ? cut : budget)
+  let clipped = text.slice(0, cut > 0 ? cut : budget)
   const last = clipped.charCodeAt(clipped.length - 1)
 
   if (last >= 0xd800 && last <= 0xdbff) {

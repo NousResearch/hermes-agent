@@ -138,14 +138,8 @@ export class SessionAudio {
     this.capture?.stop()
     this.lifecycle?.dispose()
     this.player?.dispose()
+    // The lease follows a replacement context (see replaceContext), so the last owner suspends the right one.
     this.primed?.release()
-
-    const context = this.context
-
-    // The lease only suspends the context it was primed with; a replacement is ours to quiet.
-    if (context && context !== this.primed?.context && context.state !== 'closed') {
-      void context.suspend().catch(() => undefined)
-    }
   }
 
   private createPlayer(context: AudioContext): PcmStreamPlayer {
@@ -162,9 +156,10 @@ export class SessionAudio {
     return stream
   }
 
-  private watch(context: AudioContext): void {
+  private watch(context: AudioContext, initial?: ReturnType<LiveAudioLifecycle['state']>): void {
     const lifecycle = watchLiveAudioLifecycle({
       context,
+      initial,
       onContextClosed: () => this.replaceContext(),
       onNeedsResume: needed => this.host.onNeedsResume(needed),
       onPause: () => this.host.onPause(),
@@ -218,6 +213,10 @@ export class SessionAudio {
       return
     }
 
+    // The session is already paused behind the closed context; the replacement watcher inherits that so
+    // its first healthy check settles it instead of leaving the session stuck.
+    const inherited = this.lifecycle?.state()
+
     this.capture?.stop()
     this.capture = null
     this.lifecycle?.dispose()
@@ -228,6 +227,7 @@ export class SessionAudio {
     try {
       const context = sharedLiveAudioContext()
 
+      primed.rebindContext(context)
       this.context = context
       this.player = this.createPlayer(context)
       const stream = this.adopt(await primed.reacquireMicrophone())
@@ -240,7 +240,7 @@ export class SessionAudio {
       }
 
       this.capture = capture
-      this.watch(context)
+      this.watch(context, inherited)
     } catch {
       this.host.onLost()
     }

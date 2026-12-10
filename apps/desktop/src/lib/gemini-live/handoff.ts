@@ -1,6 +1,9 @@
 import { isSetupFailure } from './socket'
 
 /** Gaps between replacement attempts while the old socket keeps serving. */
+/** The host timer id: `setTimeout`'s return type, so DOM and Node test environments both fit. */
+export type HandoffTimerId = ReturnType<typeof setTimeout>
+
 export const HANDOFF_BACKOFF_MS: readonly number[] = [1_000, 2_000, 4_000]
 
 export interface HandoffHost {
@@ -17,8 +20,8 @@ export interface HandoffHost {
 }
 
 export interface HandoffTimers {
-  setTimer(fn: () => void, ms: number): number
-  clearTimer(id: number): void
+  setTimer(fn: () => void, ms: number): HandoffTimerId
+  clearTimer(id: HandoffTimerId): void
 }
 
 /** The one fresh attempt that follows an expired handle failed; never retried. */
@@ -35,7 +38,7 @@ class TerminalFresh extends Error {}
 export class GeminiHandoff {
   private isRunning = false
   private epoch = 0
-  private sleeper: null | { id: number; wake: () => void } = null
+  private sleeper: null | { id: HandoffTimerId; wake: () => void } = null
 
   constructor(
     private readonly host: HandoffHost,
@@ -144,17 +147,15 @@ export class GeminiHandoff {
 
   private sleep(ms: number): Promise<void> {
     return new Promise(resolve => {
-      let id = 0
-
       const wake = () => {
-        this.timers.clearTimer(id)
+        this.timers.clearTimer(sleeper.id)
         this.sleeper = null
         resolve()
       }
 
-      id = this.timers.setTimer(wake, ms)
+      const sleeper = { id: this.timers.setTimer(wake, ms), wake }
 
-      this.sleeper = { id, wake }
+      this.sleeper = sleeper
     })
   }
 }

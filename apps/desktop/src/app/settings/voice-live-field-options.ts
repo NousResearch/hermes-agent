@@ -1,13 +1,12 @@
-import type { QueryClient } from '@tanstack/react-query'
-
+import type { OwnerScope } from '@/api/client'
 import type { ProfileScope } from '@/hermes'
 import { liveEngineStatus } from '@/lib/voice-live'
-import { refreshVoiceLiveStatus } from '@/store/voice-live'
+import { refreshVoiceLiveOwner } from '@/store/voice-live'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { geminiLiveThinkingOptions, geminiLiveThinkingRejected } from './constants'
 import { enumOptionsFor, getNested } from './helpers'
-import { useScopedVoiceLiveStatus, VOICE_LIVE_STATUS_QUERY_KEY } from './use-scoped-voice-live-status'
+import { useScopedVoiceLiveStatus } from './use-scoped-voice-live-status'
 
 export const VOICE_MODE_KEY = 'voice.voice_chat_mode'
 const MODEL_KEY = 'voice.gemini_live.model'
@@ -66,21 +65,12 @@ export function useGeminiLiveOffered(
 }
 
 /**
- * Mode, model and thinking level decide what the backend can mint: reread the readiness of every
- * settings owner (the active chat's too), not just after a key save.
+ * Mode, model and thinking level decide what the backend can mint: re-read the saved owner's
+ * readiness (fresh, so it never rejoins a pre-save GET). Only the active agent's chat status moves.
+ * `owner` comes from `resolveVoiceLiveOwner(writeScope)` called before the save's first `await`.
  */
-export function refreshVoiceReadinessAfterSave(
-  patch: object,
-  queryClient: QueryClient,
-  editsActiveAgent: boolean
-): void {
-  if (!('voice' in patch)) {
-    return
-  }
-
-  void queryClient.invalidateQueries({ queryKey: VOICE_LIVE_STATUS_QUERY_KEY })
-
-  if (editsActiveAgent) {
-    void refreshVoiceLiveStatus()
+export function refreshVoiceReadinessAfterSave(patch: object, owner: OwnerScope): void {
+  if ('voice' in patch) {
+    void refreshVoiceLiveOwner(owner)
   }
 }

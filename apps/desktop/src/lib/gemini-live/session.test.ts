@@ -310,6 +310,7 @@ function makePrimed(slowMicrophone: boolean) {
     context,
     microphone,
     reacquireMicrophone: vi.fn(async () => stream),
+    rebindContext: vi.fn(),
     release
   } as unknown as PrimedLiveAudio
 
@@ -969,6 +970,40 @@ describe('GeminiLiveSession uplink and audio lifecycle', () => {
     expect(micFrames(ws)).toHaveLength(2)
   })
 
+  it('counts speech shed under backpressure as the user still talking', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const id = await acceptedDelegation(h)
+
+    ws.bufferedAmount = UPLINK_BUFFER_BUDGET + 1
+    h.mic(speech())
+    h.session.deliverResult(id, 'loud room')
+    await advance(RESULT_USER_QUIET_MS - 200)
+
+    expect(micFrames(ws)).toHaveLength(0)
+    expect(textTurns(ws)).toHaveLength(0)
+
+    ws.bufferedAmount = 0
+    await advance(400)
+
+    expect(textTurns(ws)).toHaveLength(1)
+  })
+
+  it('silences the reply locally even when the stop control frame cannot be sent', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    ws.send = () => {
+      throw new Error('wss://example.test/?access_token=secret')
+    }
+
+    const flushes = h.player().flushes
+
+    expect(() => h.session.stopTurn()).toThrow('Could not send to the Gemini Live connection.')
+    expect(h.player().flushes).toBeGreaterThan(flushes)
+  })
+
   it('replaces a socket that stays above the stall line, measured from the first unflushed control frame', async () => {
     const h = await started()
     const ws = h.sockets[0]!
@@ -1069,6 +1104,25 @@ describe('GeminiLiveSession uplink and audio lifecycle', () => {
     expect(h.player().enqueued).toHaveLength(1)
   })
 
+  it('never plays audio that arrived while paused, even if it finishes decoding after the resume', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const lifecycle = mocks.lifecycles[0]!.options
+    const slow = slowBlob(audioContent(pcm(4, 1)))
+
+    lifecycle.onPause('track')
+    ws.deliverRaw(slow.blob)
+    lifecycle.onResumed()
+    slow.release()
+    await settle()
+
+    expect(h.player().enqueued).toHaveLength(0)
+
+    await feed(ws, audioContent(pcm(4, 2)))
+
+    expect(h.player().enqueued).toHaveLength(1)
+  })
+
   it('resumes live audio through the lifecycle watcher on a tap', async () => {
     const h = await started()
 
@@ -1128,6 +1182,28 @@ describe('GeminiLiveSession handoff', () => {
     expect(h.player().flushes).toBe(before)
     expect(old.closes).toEqual([1_000])
     expect(micFrames(h.sockets[1]!)).toHaveLength(1)
+  })
+
+  it('sends no queued result at the swap before the replacement frame\'s audio and transcript are processed', async () => {
+    const h = await started()
+    const old = h.sockets[0]!
+    const id = await acceptedDelegation(h)
+
+    await feed(old, resumption('h1'))
+    await feed(old, GO_AWAY)
+    h.session.deliverResult(id, 'All green')
+    await advance(RESULT_MODEL_QUIET_MS + 200)
+
+    const next = h.sockets[1]!
+
+    next.open()
+    await feed(next, {
+      ...SETUP_COMPLETE,
+      ...audioContent(pcm(4, 1), 24_000, { outputTranscription: { text: 'working on it' } })
+    })
+
+    expect(h.player().enqueued).toHaveLength(1)
+    expect(textTurns(next)).toHaveLength(0)
   })
 
   it('applies a co-framed resumption update before handing off', async () => {

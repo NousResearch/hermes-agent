@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useScopedVoiceLiveStatus } from '@/app/settings/use-scoped-voice-live-status'
 import { type Translations, useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -14,13 +15,7 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import {
-  fetchVoiceLiveStatus,
-  liveEngineStatus,
-  type LiveVoiceEngine,
-  toLiveHistory,
-  type VoiceLiveStatus
-} from '@/lib/voice-live'
+import { liveEngineStatus, type LiveVoiceEngine, toLiveHistory } from '@/lib/voice-live'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -30,7 +25,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
-import { $wakeWord, resumeWakeAfterVoice, stopClientCapture } from '@/store/wake-word'
+import { $wakeWord, reserveVoiceHandoff, resumeWakeAfterVoice } from '@/store/wake-word'
 
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
@@ -110,13 +105,17 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages, connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
-  // A Bot tile's engines are the Bot's own backend's: read them for the scope's
-  // owner, never from the active route's global status.
+  // The same owner-keyed source the engine rows read: a pinned tile's engines are its own backend's,
+  // keyed by owner so a changed owner never reuses the previous one's snapshot; only the unpinned
+  // main composer follows the active route's global status.
   const hasOwner = Boolean(ownerConnectionId || ownerProfile)
   const globalVoiceStatus = useStore($voiceLiveStatus)
 
-  const [ownerVoiceStatus, setOwnerVoiceStatus] = useState<null | VoiceLiveStatus>(null)
-  const voiceLiveStatus = hasOwner ? ownerVoiceStatus : globalVoiceStatus
+  const scopedVoiceStatus = useScopedVoiceLiveStatus(
+    { connectionId: ownerConnectionId, profile: ownerProfile },
+    hasOwner
+  )
+  const voiceLiveStatus = hasOwner ? scopedVoiceStatus.status : globalVoiceStatus
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -361,6 +360,7 @@ export function useComposerVoice({
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory,
+    sessionId,
     takePrimedAudio
   })
 
@@ -378,18 +378,34 @@ export function useComposerVoice({
     cancelPrimedAudio()
 
     const attempt = ++startAttemptRef.current
-    const wakeListening = $wakeWord.get().listening
+    const wake = $wakeWord.get()
+    // An arm still in flight has not flipped `listening` yet; its reply must not open a capture
+    // either. Reserving the handoff BEFORE the pause RPC fences every request issued earlier.
+    const wakeActive = wake.listening || wake.pending
 
-    if (wakeListening) {
-      stopClientCapture()
-    }
+    reserveVoiceHandoff()
 
-    const micReleased = wakeListening ? requireWakePaused(pauseWakeForVoice()) : null
-    let primed: PrimedLiveAudio
+    const micReleased = wakeActive ? requireWakePaused(pauseWakeForVoice()) : null
+    let primed: null | PrimedLiveAudio = null
+
+    // Attached before priming so a refusal is handled even when priming throws first.
+    micReleased?.catch(() => {
+      if (startAttemptRef.current !== attempt) {
+        return
+      }
+
+      primed?.cancel()
+      notify({ id: 'voice-live-wake-pause', kind: 'error', message: t.voiceLive.wakePauseFailed })
+      setAwaitingTap(false)
+      setVoiceConversationActive(false)
+      resumeWakeIfPaused()
+    })
 
     try {
       primed = primeLiveAudio({ micReleased })
     } catch (error) {
+      // Abandon the attempt so the pause verdict cannot surface a second error for it.
+      startAttemptRef.current += 1
       resumeWakeIfPaused()
       notifyError(error, t.voiceLive.engineGeminiShort)
 
@@ -397,18 +413,6 @@ export function useComposerVoice({
     }
 
     primedAudioRef.current = primed
-
-    micReleased?.catch(() => {
-      if (startAttemptRef.current !== attempt) {
-        return
-      }
-
-      primed.cancel()
-      notify({ id: 'voice-live-wake-pause', kind: 'error', message: t.voiceLive.wakePauseFailed })
-      setAwaitingTap(false)
-      setVoiceConversationActive(false)
-      resumeWakeIfPaused()
-    })
 
     return true
   }, [cancelPrimedAudio, pauseWakeForVoice, resumeWakeIfPaused, t])
@@ -503,24 +507,6 @@ export function useComposerVoice({
       void refreshVoiceLiveStatus().catch(() => undefined)
     }
   }, [cancelPrimedAudio, hasOwner, voiceConversationActive])
-
-  useEffect(() => {
-    if (!hasOwner || voiceConversationActive) {
-      return
-    }
-
-    let current = true
-
-    void fetchVoiceLiveStatus({ connectionId: ownerConnectionId, profile: ownerProfile }).then(status => {
-      if (current) {
-        setOwnerVoiceStatus(status)
-      }
-    })
-
-    return () => {
-      current = false
-    }
-  }, [hasOwner, ownerConnectionId, ownerProfile, voiceConversationActive])
 
   useEffect(() => cancelPrimedAudio, [cancelPrimedAudio])
 

@@ -10,8 +10,7 @@ import {
   type VoiceChatMode,
   type VoiceLiveStatus
 } from '@/lib/voice-live'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
+import { activeGatewayConnectionId, activeGatewayProfileKey, requestGatewayForAgent } from '@/store/gateway'
 
 /**
  * `voice.voice_chat_mode` as the backend resolves it, plus whether each live
@@ -22,11 +21,12 @@ import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gate
 export const $voiceLiveStatus = atom<null | VoiceLiveStatus>(null)
 
 /**
- * Counts live-engine credential saves/clears. Views that cache a per-engine
- * answer outside `$voiceLiveStatus` (a scoped status read for another owner)
- * re-read when it changes.
+ * Per-owner counts of live-engine credential saves/clears and voice config
+ * writes, keyed by `voiceLiveOwnerKey`. A view caching an owner's answer
+ * outside `$voiceLiveStatus` (a scoped status read) re-reads when ITS owner's
+ * count moves; a write to another agent never re-keys it.
  */
-export const $voiceLiveCredentialEpoch = atom(0)
+export const $voiceLiveCredentialEpochs = atom<Record<string, number>>({})
 
 /**
  * Whether the user's voice may interrupt a Gemini Live reply while the speaker
@@ -39,17 +39,51 @@ export const $speakerBargeIn = persistentAtom<null | boolean>(
   Codecs.json(value => (typeof value === 'boolean' ? value : null))
 )
 
-// Bumped by every mode write and credential change: a fetch issued before
-// either reads the old state, so it must neither be joined nor allowed to
-// publish afterwards.
-let writeEpoch = 0
+// Per owner: a mode write or credential change makes a fetch issued before it
+// read the old state, so it must neither be joined nor allowed to publish
+// afterwards. An off-owner write must not strand the active owner's fetch.
+const writeEpochs = new Map<string, number>()
 
 let inflight: null | { key: string; promise: Promise<null | VoiceLiveStatus> } = null
+
+/** One owner as one string; missing halves mean "the active route", as for every other request. */
+export function voiceLiveOwnerKey(owner: OwnerScope): string {
+  return backendScopeKey(owner.connectionId || activeGatewayConnectionId(), owner.profile || activeGatewayProfileKey())
+}
+
+/**
+ * Resolve a settings/chat scope into a complete (connection, profile) owner. Call it BEFORE the
+ * first `await` of a write: a gateway switch while the write is in flight must not move its
+ * post-write refresh (and the status it publishes) to the agent the user switched to.
+ */
+export function resolveVoiceLiveOwner(scope?: null | ProfileScope): OwnerScope {
+  const owner: OwnerScope = typeof scope === 'object' && scope ? scope : { profile: scope }
+
+  return {
+    connectionId: owner.connectionId?.trim() || activeGatewayConnectionId(),
+    profile: owner.profile || activeGatewayProfileKey()
+  }
+}
+
+function bumpWriteEpoch(owner: OwnerScope): void {
+  const key = voiceLiveOwnerKey(owner)
+
+  writeEpochs.set(key, (writeEpochs.get(key) ?? 0) + 1)
+}
+
+function bumpCredentialEpoch(owner: OwnerScope): void {
+  const key = voiceLiveOwnerKey(owner)
+  const epochs = $voiceLiveCredentialEpochs.get()
+
+  $voiceLiveCredentialEpochs.set({ ...epochs, [key]: (epochs[key] ?? 0) + 1 })
+}
 
 // The single-flight slot is shared only within one (connection, profile, write)
 // scope; a switch or a write strands the older fetch instead of joining it.
 function voiceLiveScopeKey(): string {
-  return `${backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())}::${writeEpoch}`
+  const key = voiceLiveOwnerKey({})
+
+  return `${key}::${writeEpochs.get(key) ?? 0}`
 }
 
 // `fresh` is for a read that follows a write: the HTTP layer would otherwise
@@ -107,63 +141,57 @@ export function speakerBargeInAllowed(value: null | boolean = $speakerBargeIn.ge
 }
 
 /**
- * Persist `voice.voice_chat_mode` on the live gateway (whichever profile/host
- * the app is talking to) and re-read the resolved status, so the menu shows
- * what the backend will actually mount next. Takes effect on the NEXT
- * conversation; an active one keeps its engine.
+ * Persist `voice.voice_chat_mode` for `owner` (default: the active agent) and
+ * re-read that owner's resolved status, so the menu shows what the backend will
+ * actually mount next. Takes effect on the NEXT conversation; an active one
+ * keeps its engine.
  *
  * Routed by (connection, profile), not by socket: `config.set` is
  * `@_profile_scoped`, so on the shared-primary route an unscoped write lands in
  * the LAUNCH profile's config.yaml, not the viewed one (#125969 class); and a
  * bare profile name would resolve through this machine's pool, missing a
- * profile served only by a remote gateway.
+ * profile served only by a remote gateway. The owner is resolved before the
+ * write so a switch mid-flight cannot redirect the refresh.
  */
-export async function setVoiceChatMode(mode: VoiceChatMode): Promise<null | VoiceLiveStatus> {
+export async function setVoiceChatMode(mode: VoiceChatMode, owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+  const target = resolveVoiceLiveOwner(owner)
+
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
-  const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', { key: 'voice.voice_chat_mode', profile, value: mode })
+  await requestGatewayForAgent(target.connectionId ?? null, target.profile ?? '', 'config.set', {
+    key: 'voice.voice_chat_mode',
+    profile: target.profile,
+    value: mode
+  })
 
-  writeEpoch += 1
-
-  return refreshVoiceLiveStatus({ fresh: true })
+  return refreshVoiceLiveOwner(target)
 }
 
 /**
- * A key was written (saved or cleared) in `owner`'s env. The one post-success
- * handler for every key editor: a live-engine key changes which engines that
- * owner's backend offers, so re-read exactly that owner's status. The active
- * slot's `$voiceLiveStatus` is only touched when the owner IS the active
- * scope; editing another agent must not repaint the chat in front of the user.
- * Views that cache a per-owner answer re-read on the epoch bump, which lands
- * after the fresh read starts so they join it rather than a pre-write GET.
- *
- * Call only once the write reached the backend; other keys are ignored.
+ * Re-read `owner`'s readiness after something that decides it was written (a
+ * live-engine key, the voice mode/model). The active slot's `$voiceLiveStatus`
+ * is only touched when the owner IS the active scope; editing another agent
+ * must not repaint the chat in front of the user. Views that cache a per-owner
+ * answer re-read on the owner's epoch bump, which lands after the fresh read
+ * starts so they join it rather than a pre-write GET. Never rejects.
  */
-export function noteVoiceLiveKeyWritten(key: string, scope: ProfileScope): Promise<null | VoiceLiveStatus> {
-  if (!VOICE_LIVE_KEY_ENV_VARS.includes(key)) {
-    return Promise.resolve(null)
-  }
+export function refreshVoiceLiveOwner(owner: OwnerScope): Promise<null | VoiceLiveStatus> {
+  bumpWriteEpoch(owner)
 
-  const owner: OwnerScope = typeof scope === 'object' && scope ? scope : { profile: scope }
-
-  writeEpoch += 1
-
-  const read = ownerIsActiveScope(owner)
+  const read = voiceLiveOwnerKey(owner) === voiceLiveOwnerKey({})
     ? refreshVoiceLiveStatus({ fresh: true })
     : fetchVoiceLiveStatus(owner, { fresh: true })
 
-  $voiceLiveCredentialEpoch.set($voiceLiveCredentialEpoch.get() + 1)
+  bumpCredentialEpoch(owner)
 
   return read
 }
 
-// Missing halves of an owner mean "the active route", as for every other request.
-function ownerIsActiveScope(owner: OwnerScope): boolean {
-  const active = backendScopeKey(activeGatewayConnectionId(), activeGatewayProfileKey())
-
-  return (
-    backendScopeKey(owner.connectionId ?? activeGatewayConnectionId(), owner.profile ?? activeGatewayProfileKey()) ===
-    active
-  )
+/**
+ * A key was written (saved or cleared) in `owner`'s env: a live-engine key
+ * changes which engines that owner's backend offers. Call only once the write
+ * reached the backend, with an owner captured before it; other keys are ignored.
+ */
+export function noteVoiceLiveKeyWritten(key: string, owner: OwnerScope): Promise<null | VoiceLiveStatus> {
+  return VOICE_LIVE_KEY_ENV_VARS.includes(key) ? refreshVoiceLiveOwner(owner) : Promise.resolve(null)
 }

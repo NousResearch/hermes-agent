@@ -33,6 +33,7 @@ import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
+import { resolveVoiceLiveOwner } from '@/store/voice-live'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
@@ -608,6 +609,9 @@ function ConfigSettingsInner({
           return
         }
 
+        // Resolved before any await: a route switch mid-save must not move the readiness refresh.
+        const voiceOwner = resolveVoiceLiveOwner(pending.writeScope)
+
         try {
           const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
@@ -623,7 +627,7 @@ function ConfigSettingsInner({
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
 
-          refreshVoiceReadinessAfterSave(patch, queryClient, editsActiveAgent)
+          refreshVoiceReadinessAfterSave(patch, voiceOwner)
 
           // The Memory summary's "active" provider is the saved one; reread it.
           if ('memory' in patch) {

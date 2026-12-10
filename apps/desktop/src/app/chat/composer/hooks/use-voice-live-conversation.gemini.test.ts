@@ -139,7 +139,7 @@ async function mountStarted(options: MountOptions = {}) {
   const onInterrupt = options.onInterrupt ?? vi.fn(() => stopRunning())
 
   const hook = renderHook(
-    (props: { busy: boolean }) =>
+    (props: { busy: boolean; sessionId: null | string }) =>
       useVoiceLiveConversation({
         busy: props.busy,
         consumePendingResponse,
@@ -149,12 +149,18 @@ async function mountStarted(options: MountOptions = {}) {
         onSubmit,
         pendingResponse: () => turn.response,
         seedHistory: () => [],
+        sessionId: props.sessionId,
         takePrimedAudio: options.takePrimedAudio
       }),
-    { initialProps: { busy: false } }
+    { initialProps: { busy: false, sessionId: 'chat-a' as null | string } }
   )
 
-  stopRunning = () => hook.rerender({ busy: false })
+  let currentSession: null | string = 'chat-a'
+  let currentBusy = false
+  stopRunning = () => {
+    currentBusy = false
+    hook.rerender({ busy: false, sessionId: currentSession })
+  }
 
   await act(async () => {
     await hook.result.current.start()
@@ -168,7 +174,14 @@ async function mountStarted(options: MountOptions = {}) {
     onInterrupt,
     onSubmit,
     session,
-    setBusy: (busy: boolean) => hook.rerender({ busy }),
+    setBusy: (busy: boolean) => {
+      currentBusy = busy
+      hook.rerender({ busy, sessionId: currentSession })
+    },
+    switchChat: (sessionId: null | string) => {
+      currentSession = sessionId
+      hook.rerender({ busy: currentBusy, sessionId })
+    },
     turn
   }
 }
@@ -363,7 +376,7 @@ describe('Gemini Live conversation: delegation', () => {
     await advance(1_000)
 
     expect(mounted.session.transport.deliverResult).not.toHaveBeenCalledWith('d2', expect.anything())
-    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', expect.anything())
+    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', true)
   })
 
   it('withdraws a call superseded before its submit ever started', async () => {
@@ -385,7 +398,88 @@ describe('Gemini Live conversation: delegation', () => {
     const texts = onSubmit.mock.calls.map(call => call[0])
 
     expect(texts).toEqual([WEATHER, 'third'])
-    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', expect.anything())
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d2', false)
+    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', true)
+  })
+
+  it('does not submit a second turn when the cancel never lands, and reports the new call as not accepted', async () => {
+    const onInterrupt = vi.fn()
+    const mounted = await mountStarted({ onInterrupt })
+
+    await delegate(mounted, 'd1')
+    mounted.setBusy(true)
+    await delegate(mounted, 'd2', 'Actually, check the build status')
+    await advance(6_000)
+
+    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(1)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d2', false)
+    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', true)
+  })
+
+  it('withdraws a queued call, without cancelling anything, once the chat changed', async () => {
+    const first = deferredSubmit()
+    const onSubmit = vi
+      .fn<(text: string, voiceContext: string) => Promise<boolean> | boolean>()
+      .mockImplementationOnce(first.onSubmit)
+      .mockResolvedValue(true)
+
+    const mounted = await mountStarted({ onSubmit })
+
+    await delegate(mounted, 'd1')
+    await delegate(mounted, 'd2', 'second')
+    mounted.setBusy(true)
+    mounted.switchChat('chat-b')
+    first.resolve(true)
+    await settle()
+    await advance(100)
+
+    expect(mounted.onInterrupt).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d1', false)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d2', false)
+    expect(mounted.session.transport.acceptDelegation).not.toHaveBeenCalledWith('d2', true)
+  })
+
+  it("never speaks another chat's reply into the call after the chat changed", async () => {
+    const mounted = await mountStarted()
+
+    await delegate(mounted, 'd1')
+    mounted.setBusy(true)
+    mounted.switchChat('chat-b')
+    mounted.turn.response = { id: 'b1', pending: false, text: 'Reply from chat B.' }
+    mounted.setBusy(false)
+    await advance(2_000)
+
+    const { deliverResult } = mounted.session.transport
+
+    expect(deliverResult).toHaveBeenCalledTimes(1)
+    expect(deliverResult).not.toHaveBeenCalledWith('d1', 'Reply from chat B.')
+    expect(mounted.onInterrupt).not.toHaveBeenCalled()
+  })
+
+  it('treats a request after the switch as a fresh call of the new chat', async () => {
+    const mounted = await mountStarted()
+
+    await delegate(mounted, 'd1')
+    mounted.setBusy(true)
+    mounted.switchChat('chat-b')
+    await delegate(mounted, 'd2', 'Actually, check the build status')
+
+    // d1 (chat A) is already settled and owns nothing; d2 is its own call.
+    expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d2', true)
+  })
+
+  it('interrupts a busy turn of the same chat on the very first call, then submits (GPT-Live)', async () => {
+    const mounted = await mountStarted({ streams: true })
+
+    mounted.setBusy(true)
+    await delegate(mounted, 'd1')
+
+    expect(mounted.onInterrupt).toHaveBeenCalledTimes(1)
+    expect(mounted.onSubmit).toHaveBeenCalledTimes(1)
+    expect(mounted.session.transport.acceptDelegation).toHaveBeenCalledWith('d1', true)
   })
 
   it('does not interrupt on a supersede when no turn is running', async () => {

@@ -52,10 +52,10 @@ export const deVoiceSettings = {
     },
     geminiLive: {
       model:
-        'Gemini-Live-Modell. Eigene Modell-IDs werden akzeptiert, aber nur die aufgelisteten unterstützen Denkstufen.',
+        'Gemini-Live-Modell. Eigene Modell-IDs werden akzeptiert. Nur gemini-4-live akzeptiert eine andere Denkstufe als auto (einschließlich minimal).',
       voice: 'Stimme für den Gemini-Live-Modus. Eigene Stimmnamen werden akzeptiert.',
       thinkingLevel:
-        'auto und minimal antworten am schnellsten. low, medium und high denken im Hintergrund und funktionieren nur mit gemini-4-live.',
+        'Nur gemini-4-live akzeptiert eine andere Denkstufe als auto (einschließlich minimal). Andere Modelle brauchen auto. Auf gemini-4-live antwortet minimal am schnellsten; low, medium und high denken im Hintergrund.',
       instructions:
         'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
     }

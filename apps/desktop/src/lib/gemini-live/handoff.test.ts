@@ -20,8 +20,8 @@ function harness(opts: { handle?: boolean; resumed?: () => Promise<void>; fresh?
   } satisfies HandoffHost
 
   const handoff = new GeminiHandoff(host, {
-    clearTimer: id => window.clearTimeout(id),
-    setTimer: (fn, ms) => window.setTimeout(fn, ms)
+    clearTimer: id => globalThis.clearTimeout(id),
+    setTimer: (fn, ms) => globalThis.setTimeout(fn, ms)
   })
 
   return { handoff, host }

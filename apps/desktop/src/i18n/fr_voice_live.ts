@@ -51,10 +51,10 @@ export const frVoiceSettings = {
     },
     geminiLive: {
       model:
-        'Modèle Gemini Live. Les identifiants de modèle personnalisés sont acceptés, mais seuls les modèles listés prennent en charge les niveaux de réflexion.',
+        'Modèle Gemini Live. Les identifiants de modèle personnalisés sont acceptés. Seul gemini-4-live accepte un niveau de réflexion autre que auto (y compris minimal).',
       voice: 'Voix du mode Gemini Live. Les noms de voix personnalisés sont acceptés.',
       thinkingLevel:
-        'auto et minimal répondent le plus vite. low, medium et high réfléchissent en arrière-plan et ne fonctionnent qu’avec gemini-4-live.',
+        'Seul gemini-4-live accepte un niveau de réflexion autre que auto (y compris minimal) ; les autres modèles doivent utiliser auto. Sur gemini-4-live, minimal répond le plus vite ; low, medium et high réfléchissent en arrière-plan.',
       instructions:
         'Phrases supplémentaires pour la personnalité Gemini Live (ton, rythme, langue). Hermes conserve son propre prompt système.'
     }

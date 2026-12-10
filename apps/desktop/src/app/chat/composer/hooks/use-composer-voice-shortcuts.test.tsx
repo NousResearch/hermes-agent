@@ -39,6 +39,10 @@ vi.mock('./use-voice-live-conversation', () => ({
 
 vi.mock('./use-auto-speak-replies', () => ({ useAutoSpeakReplies: vi.fn() }))
 
+vi.mock('@/app/settings/use-scoped-voice-live-status', () => ({
+  useScopedVoiceLiveStatus: () => ({ owner: { connectionId: null, profile: undefined }, pending: false, status: null })
+}))
+
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {

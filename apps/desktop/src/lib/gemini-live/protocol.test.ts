@@ -182,8 +182,8 @@ describe('fenceHermesResult', () => {
     const body = fenceBody(
       fenceHermesResult(
         [
-          'Saved to file:///Users/me/shot.png and /Users/me/Desktop/a.png,',
-          'also ~/Downloads/b.png and C:\\Users\\me\\c.png (see https://example.com/Users/docs).'
+          '/Users/me/Desktop/a.png, ~/Downloads/b.png and C:\\Users\\me\\c.png',
+          '(see https://example.com/Users/docs). Saved to file:///Users/me/shot.png'
         ].join(' ')
       )
     )
@@ -193,7 +193,7 @@ describe('fenceHermesResult', () => {
     expect(body).not.toContain('~/Downloads')
     expect(body).not.toContain('C:\\')
     expect(body).toContain('https://example.com/Users/docs')
-    expect(body).toContain('Saved to [local file] and [local file], also [local file] and [local file]')
+    expect(body).toContain('[local file], [local file] and [local file] (see https://example.com/Users/docs). Saved to [local file]')
   })
 })
 
@@ -211,6 +211,19 @@ describe('fenceHermesResult path redaction and clipping', () => {
 
     expect(body).toBe(expected)
     expect(body).not.toMatch(/Files|Docs|a\.png|me/)
+  })
+
+  it('redacts an unquoted file url with raw spaces through the end of the line', () => {
+    const body = fenceBody(fenceHermesResult('Saved file:///Users/me/My Files/a.png and more\nnext line'))
+
+    expect(body).toBe('Saved [local file]\nnext line')
+    expect(body).not.toMatch(/My|Files|a\.png/)
+  })
+
+  it('finds a boundary far back in the budget before hard-cutting', () => {
+    const body = fenceBody(fenceHermesResult(`start ${'x'.repeat(7000)}`))
+
+    expect(body).toBe('start…')
   })
 
   it('clips at punctuation when there is no space near the limit', () => {

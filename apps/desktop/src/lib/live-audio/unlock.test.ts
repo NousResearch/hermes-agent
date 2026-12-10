@@ -410,3 +410,44 @@ describe('primeLiveAudio overlapping handles', () => {
     expect(audioSession.type).toBe('auto')
   })
 })
+
+describe('primeLiveAudio lease rebinding', () => {
+  async function closedThenReplaced() {
+    const { primeLiveAudio, sharedLiveAudioContext } = await loadUnlock()
+    const env = makeEnv(userMedia())
+    const old = primeLiveAudio({ env, navigatorLike: {} })
+    const oldCtx = old.context as unknown as FakeAudioContext
+
+    oldCtx.state = 'closed'
+
+    const replacement = sharedLiveAudioContext(env)
+
+    return { env, old, oldCtx, primeLiveAudio, replacement }
+  }
+
+  it('suspends the replacement context when the rebound handle is the last owner', async () => {
+    const { old, oldCtx, replacement } = await closedThenReplaced()
+
+    old.rebindContext(replacement)
+    old.release()
+
+    expect(oldCtx.suspend).not.toHaveBeenCalled()
+    expect((replacement as unknown as FakeAudioContext).suspend).toHaveBeenCalledTimes(1)
+  })
+
+  it('never suspends a replacement context a newer handle still holds', async () => {
+    const { env, old, primeLiveAudio, replacement } = await closedThenReplaced()
+    const newer = primeLiveAudio({ env, navigatorLike: {} })
+
+    expect(newer.context).toBe(replacement)
+
+    old.rebindContext(replacement)
+    old.release()
+
+    expect((replacement as unknown as FakeAudioContext).suspend).not.toHaveBeenCalled()
+
+    newer.release()
+
+    expect((replacement as unknown as FakeAudioContext).suspend).toHaveBeenCalledTimes(1)
+  })
+})

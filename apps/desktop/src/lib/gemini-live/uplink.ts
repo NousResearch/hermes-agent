@@ -26,6 +26,8 @@ export interface UplinkAudioContext {
   outputLatencySec: number
 }
 
+export type UplinkAudioResult = 'congested' | 'dropped' | 'sent'
+
 const isOpen = (socket: null | UplinkSocket): socket is UplinkSocket => socket?.readyState === SOCKET_OPEN
 
 /**
@@ -48,24 +50,25 @@ export class GeminiUplink {
     return this.dropped
   }
 
-  sendAudio(socket: null | UplinkSocket, frame: ArrayBuffer, ctx: UplinkAudioContext): boolean {
+  /** `congested` means the frame was live input the user could have been speaking in, shed only by backpressure. */
+  sendAudio(socket: null | UplinkSocket, frame: ArrayBuffer, ctx: UplinkAudioContext): UplinkAudioResult {
     this.observe(socket)
 
-    if (
-      !isOpen(socket) ||
-      ctx.muted ||
-      ctx.paused ||
-      this.echoGated(ctx) ||
-      socket.bufferedAmount > UPLINK_BUFFER_BUDGET
-    ) {
+    if (!isOpen(socket) || ctx.muted || ctx.paused || this.echoGated(ctx)) {
       this.dropped += 1
 
-      return false
+      return 'dropped'
+    }
+
+    if (socket.bufferedAmount > UPLINK_BUFFER_BUDGET) {
+      this.dropped += 1
+
+      return 'congested'
     }
 
     socket.send(audioMessage(frame))
 
-    return true
+    return 'sent'
   }
 
   sendControl(socket: null | UplinkSocket, message: string): boolean {

@@ -6,7 +6,7 @@ import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
-import { noteVoiceLiveKeyWritten } from '@/store/voice-live'
+import { noteVoiceLiveKeyWritten, resolveVoiceLiveOwner } from '@/store/voice-live'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
@@ -158,6 +158,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
+    const owner = resolveVoiceLiveOwner(profile)
 
     try {
       await setEnvVar(key, value, profile)
@@ -170,7 +171,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
-      void noteVoiceLiveKeyWritten(key, profile)
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -192,6 +193,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
+    const owner = resolveVoiceLiveOwner(profile)
 
     try {
       await setEnvVar(key, trimmed, profile)
@@ -203,7 +205,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
-      void noteVoiceLiveKeyWritten(key, profile)
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -251,6 +253,8 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   }
 
   async function handleClear(key: string, editKey = key) {
+    const owner = resolveVoiceLiveOwner(profile)
+
     if (!(await confirm({ destructive: true, title: toolsets.removeConfirm(key) }))) {
       return
     }
@@ -270,7 +274,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
-      void noteVoiceLiveKeyWritten(key, profile)
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))

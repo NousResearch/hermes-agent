@@ -1,7 +1,5 @@
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 
-import type { LiveTranscriptLine } from './transcript-pacer'
-
 import {
   clientTextTurnMessage,
   fenceHermesResult,
@@ -9,6 +7,7 @@ import {
   type GeminiToolCall,
   toolAckMessage
 } from './protocol'
+import type { LiveTranscriptLine } from './transcript-pacer'
 
 /** Gemini sends the final words of the user's turn AFTER the tool call; this is how long (and how often) we look. */
 export const LATE_TRANSCRIPT_WAIT_MS = 1_200
@@ -37,11 +36,63 @@ type AckOutcome = 'failed' | 'running'
 /** `waiting` for the late transcript, `submitting` while the owner decides, then the owner's verdict. */
 type SubmitState = 'accepted' | 'rejected' | 'submitting' | 'waiting'
 
-/** Chars of one transcript line a delegation took: `before`/`after` are consumed offsets. */
+/** Half-open char range `[start, end)` of one transcript line. */
+type Span = readonly [start: number, end: number]
+
+/** Chars of one transcript line a delegation reserved. */
 interface ConsumedChange {
   id: number
-  before: number
-  after: number
+  spans: Span[]
+}
+
+/** The parts of `[0, length)` not covered by the sorted, disjoint `covered` spans. */
+function gapsOf(length: number, covered: readonly Span[]): Span[] {
+  const gaps: Span[] = []
+  let cursor = 0
+
+  for (const [start, end] of covered) {
+    if (start > cursor) {
+      gaps.push([cursor, Math.min(start, length)])
+    }
+
+    cursor = Math.max(cursor, end)
+  }
+
+  if (cursor < length) {
+    gaps.push([cursor, length])
+  }
+
+  return gaps.filter(([start, end]) => end > start)
+}
+
+function addSpan(covered: readonly Span[], [start, end]: Span): Span[] {
+  const merged: Span[] = []
+  let next: Span = [start, end]
+
+  for (const span of [...covered].sort((a, b) => a[0] - b[0])) {
+    if (span[1] < next[0] || span[0] > next[1]) {
+      merged.push(span)
+    } else {
+      next = [Math.min(span[0], next[0]), Math.max(span[1], next[1])]
+    }
+  }
+
+  merged.push(next)
+
+  return merged.sort((a, b) => a[0] - b[0])
+}
+
+function removeSpan(covered: readonly Span[], [start, end]: Span): Span[] {
+  return covered.flatMap((span): Span[] => {
+    if (span[1] <= start || span[0] >= end) {
+      return [span]
+    }
+
+    return [
+      ...(span[0] < start ? [[span[0], start] as Span] : []),
+      ...(span[1] > end ? [[end, span[1]] as Span] : [])
+    ]
+  })
 }
 
 interface CallRecord {
@@ -55,7 +106,7 @@ interface CallRecord {
   /** Ack the socket refused (not ready); `pump` retries it. */
   pendingAck: AckOutcome | null
   pollTimer: null | number
-  /** What this call's context consumed, so a failed submit can give it back. */
+  /** What this call's context reserved, so a call that never ran can give it back. */
   taken: ConsumedChange[]
 }
 
@@ -89,8 +140,11 @@ export class GeminiDelegationBridge {
   private readonly byWire = new Map<string, string>()
   private readonly queue: QueuedResult[] = []
   private readonly everQueued = new Set<string>()
-  /** Transcript line id to chars already handed to a delegation. */
-  private readonly consumed = new Map<number, number>()
+  /**
+   * Transcript line id to the char spans reserved by a delegation. Spans, not one offset: when an earlier
+   * overlapping delegation fails, only ITS slice is freed, so the next one still gets it.
+   */
+  private readonly consumed = new Map<number, Span[]>()
   private awaiting: AwaitingOutcome | null = null
   private epoch = 0
   private localIds = 0
@@ -154,19 +208,27 @@ export class GeminiDelegationBridge {
       return
     }
 
-    record.submit = ok ? 'accepted' : 'rejected'
-
     if (!ok) {
-      // No Hermes turn exists, so no result may ever be queued under this id.
-      this.everQueued.add(callId)
-      this.restoreTranscript(record)
+      this.refuse(callId, record)
 
-      if (this.activeCallId === callId) {
-        this.activeCallId = null
-      }
+      return
     }
 
-    this.ack(callId, record, ok ? 'running' : 'failed')
+    record.submit = 'accepted'
+    this.ack(callId, record, 'running')
+  }
+
+  /**
+   * The owner dropped a handed-over call without submitting a turn (superseded or ended while queued).
+   * Terminal: never `running`, its text goes back to the next delegation, and it is failed-acked only
+   * when its wire id is still answerable.
+   */
+  skip(callId: string) {
+    const record = this.records.get(callId)
+
+    if (record?.submit === 'submitting') {
+      this.refuse(callId, record)
+    }
   }
 
   /**
@@ -270,6 +332,19 @@ export class GeminiDelegationBridge {
     this.activeCallId = null
   }
 
+  private refuse(callId: string, record: CallRecord) {
+    record.submit = 'rejected'
+    // No Hermes turn exists, so no result may ever be queued under this id.
+    this.everQueued.add(callId)
+    this.restoreTranscript(record)
+
+    if (this.activeCallId === callId) {
+      this.activeCallId = null
+    }
+
+    this.ack(callId, record, 'failed')
+  }
+
   private awaitLateTranscript(callId: string, record: CallRecord, request: string) {
     const startedAt = this.io.now()
     let previous = this.newestUserSignature()
@@ -299,6 +374,13 @@ export class GeminiDelegationBridge {
   }
 
   private submit(callId: string, record: CallRecord, request: string) {
+    if (record.withdrawn || record.socketGeneration !== this.io.socketGeneration()) {
+      // Never handed to the owner: no turn, no ack for a wire id that is gone.
+      this.records.delete(callId)
+
+      return
+    }
+
     record.submit = 'submitting'
     this.activeCallId = callId
 
@@ -326,10 +408,10 @@ export class GeminiDelegationBridge {
   }
 
   /**
-   * Newest unconsumed text within the char budget, oldest first, as WHOLE fragments (a line's unconsumed
-   * remainder counts as one). Only when the newest fragment alone exceeds the budget is it cut: to its
-   * tail, at a word boundary. Everything visible is marked consumed either way, so an older line that
-   * did not fit is not replayed into the next delegation.
+   * Newest unreserved text within the char budget, oldest first, as WHOLE fragments (each unreserved span
+   * of a line counts as one). Only when the newest fragment alone exceeds the budget is it cut: to its
+   * tail, at a word boundary. Everything visible is reserved either way, so an older line that did not
+   * fit is not replayed into the next delegation; the reservation is released if the call never runs.
    */
   private takeContext(record: CallRecord): LiveTranscriptFragment[] {
     const lines = this.io.transcripts()
@@ -347,55 +429,46 @@ export class GeminiDelegationBridge {
 
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const line = lines[index]!
-      const offset = this.consumed.get(line.id) ?? 0
+      const spans = gapsOf(line.text.length, this.consumed.get(line.id) ?? [])
 
-      record.taken.push({ after: line.text.length, before: offset, id: line.id })
-
-      const text = line.text.slice(offset)
-
-      if (full || !text) {
-        continue
+      if (spans.length) {
+        record.taken.push({ id: line.id, spans })
+        this.consumed.set(line.id, spans.reduce(addSpan, this.consumed.get(line.id) ?? []))
       }
 
-      if (text.length > budget) {
-        if (context.length === 0) {
-          context.unshift({
-            endMs: line.endMs,
-            speaker: line.speaker,
-            startMs: line.startMs,
-            text: tailAtWord(text, budget)
-          })
+      for (let at = spans.length - 1; at >= 0 && !full; at -= 1) {
+        const text = line.text.slice(spans[at]![0], spans[at]![1])
+
+        if (text.length > budget) {
+          if (context.length === 0) {
+            context.unshift({
+              endMs: line.endMs,
+              speaker: line.speaker,
+              startMs: line.startMs,
+              text: tailAtWord(text, budget)
+            })
+          }
+
+          full = true
+        } else {
+          context.unshift({ endMs: line.endMs, speaker: line.speaker, startMs: line.startMs, text })
+          budget -= text.length
         }
-
-        full = true
-
-        continue
       }
-
-      context.unshift({ endMs: line.endMs, speaker: line.speaker, startMs: line.startMs, text })
-      budget -= text.length
-    }
-
-    record.taken = record.taken.filter(change => change.before !== change.after)
-
-    for (const change of record.taken) {
-      this.consumed.set(change.id, change.after)
     }
 
     return context
   }
 
-  /** Give a failed submit's text back, except where a later delegation already moved past it. */
+  /** Free exactly what this call reserved; a later overlapping delegation keeps its own slice. */
   private restoreTranscript(record: CallRecord) {
-    for (const { after, before, id } of record.taken) {
-      if (this.consumed.get(id) !== after) {
-        continue
-      }
+    for (const { id, spans } of record.taken) {
+      const left = spans.reduce(removeSpan, this.consumed.get(id) ?? [])
 
-      if (before === 0) {
-        this.consumed.delete(id)
+      if (left.length) {
+        this.consumed.set(id, left)
       } else {
-        this.consumed.set(id, before)
+        this.consumed.delete(id)
       }
     }
 

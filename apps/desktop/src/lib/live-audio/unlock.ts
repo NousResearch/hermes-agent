@@ -46,6 +46,8 @@ export interface PrimedLiveAudio {
   cancel(): void
   /** End the session: stops every microphone track, and drops its lease; the audio session is restored and the shared context suspended only when the last lease goes. */
   release(): void
+  /** The browser closed the context and the owner built a replacement: the lease follows it, so the final release suspends the context actually in use and never one a newer handle shares. */
+  rebindContext(next: AudioContext): void
   /** A fresh getUserMedia after the track ended (iOS revokes it on interruption); the old tracks are stopped first. */
   reacquireMicrophone(): Promise<MediaStream>
 }
@@ -70,14 +72,32 @@ export function sharedLiveAudioContext(env: LiveAudioEnvironment = liveAudioEnvi
 
 // Handles overlap (a new tap can start before the old session finishes tearing down), but the
 // context and the audio session are page-level. Each handle holds a lease; only the last release
-// may restore the session type or suspend the context, and the type restored is the one seen
-// before the first lease, not whatever an earlier handle left behind.
-let activeLeases = 0
+// may restore the session type, and the type restored is the one seen before the first lease, not
+// whatever an earlier handle left behind. The context is suspended by whichever release is last
+// on that context, so a lease is always tied to the context it covers.
 const sessionLeases = new Map<AudioSessionLike, { count: number; original: string }>()
+const contextLeases = new Map<AudioContext, number>()
 
-function takeLease(audioSession: AudioSessionLike | undefined): () => boolean {
-  activeLeases += 1
+function holdContext(context: AudioContext): void {
+  contextLeases.set(context, (contextLeases.get(context) ?? 0) + 1)
+}
 
+// True when no other handle still holds this context.
+function dropContext(context: AudioContext): boolean {
+  const remaining = (contextLeases.get(context) ?? 0) - 1
+
+  if (remaining > 0) {
+    contextLeases.set(context, remaining)
+
+    return false
+  }
+
+  contextLeases.delete(context)
+
+  return true
+}
+
+function takeLease(audioSession: AudioSessionLike | undefined): () => void {
   if (audioSession) {
     const entry = sessionLeases.get(audioSession) ?? { count: 0, original: audioSession.type ?? 'auto' }
 
@@ -90,14 +110,12 @@ function takeLease(audioSession: AudioSessionLike | undefined): () => boolean {
 
   let held = true
 
-  // Returns true when this was the last lease on the page.
   return () => {
     if (!held) {
-      return activeLeases === 0
+      return
     }
 
     held = false
-    activeLeases -= 1
 
     const entry = audioSession && sessionLeases.get(audioSession)
 
@@ -109,8 +127,6 @@ function takeLease(audioSession: AudioSessionLike | undefined): () => boolean {
         sessionLeases.delete(audioSession)
       }
     }
-
-    return activeLeases === 0
   }
 }
 
@@ -144,6 +160,9 @@ export function primeLiveAudio(options: PrimeLiveAudioOptions = {}): PrimedLiveA
 
   const audioSession = session?.audioSession
   const releaseLease = takeLease(audioSession)
+  let leased = context
+
+  holdContext(leased)
 
   const streams = new Set<MediaStream>()
   let claimed = false
@@ -206,6 +225,16 @@ export function primeLiveAudio(options: PrimeLiveAudioOptions = {}): PrimedLiveA
       finished = true
       stopAll()
       releaseLease()
+      dropContext(leased)
+    },
+    rebindContext(next) {
+      if (finished || next === leased) {
+        return
+      }
+
+      dropContext(leased)
+      leased = next
+      holdContext(next)
     },
     release() {
       if (released) {
@@ -216,11 +245,11 @@ export function primeLiveAudio(options: PrimeLiveAudioOptions = {}): PrimedLiveA
       finished = true
       stopAll()
 
-      const last = releaseLease()
+      releaseLease()
 
-      if (last && context.state !== 'closed') {
+      if (dropContext(leased) && leased.state !== 'closed') {
         // Best effort: a context that refuses to suspend only keeps the audio session warm.
-        void context.suspend().catch(() => undefined)
+        void leased.suspend().catch(() => undefined)
       }
     },
     reacquireMicrophone() {

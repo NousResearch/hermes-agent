@@ -217,9 +217,109 @@ describe('watchLiveAudioLifecycle', () => {
 
       expect(h.ctx.resume).toHaveBeenCalledTimes(2)
       expect(h.onPause).toHaveBeenCalledWith('context')
-      expect(h.onNeedsResume).toHaveBeenCalledWith(false)
-      expect(h.onNeedsResume).not.toHaveBeenCalledWith(true)
+      // No tap was ever requested, so there is no needs-resume state to clear.
+      expect(h.onNeedsResume).not.toHaveBeenCalled()
       expect(h.onResumed).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears a requested tap exactly once when a later foreground validates the recovery', async () => {
+      const h = setup({ state: 'suspended' })
+
+      h.ctx.resume.mockImplementation(NEVER)
+      h.doc.show()
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(h.onNeedsResume.mock.calls).toEqual([[true]])
+
+      h.ctx.resume.mockImplementation(() => {
+        h.ctx.state = 'running'
+
+        return Promise.resolve()
+      })
+      h.doc.hide()
+      h.doc.show()
+      await flush()
+      await flush()
+
+      expect(h.onNeedsResume.mock.calls).toEqual([[true], [false]])
+      expect(h.onResumed).toHaveBeenCalledTimes(1)
+    })
+
+    it('queues one follow-up check when the context goes down while a check is in flight', async () => {
+      const h = setup()
+      const replacement = new FakeTrack()
+      let finish: (ok: boolean) => void = () => undefined
+
+      h.onRebuildCapture.mockImplementation(
+        () =>
+          new Promise<boolean>(resolve => {
+            finish = resolve
+          })
+      )
+      h.track.fire('ended')
+      await flush()
+
+      h.ctx.moveTo('suspended')
+      h.ctx.moveTo('suspended')
+      h.ctx.resume.mockImplementation(() => {
+        h.ctx.state = 'running'
+
+        return Promise.resolve()
+      })
+      h.setTracks([replacement])
+      finish(true)
+      await flush()
+      await flush()
+
+      expect(h.ctx.resume).toHaveBeenCalledTimes(1)
+      expect(h.onResumed).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands a context closed during an ended-track rebuild to onContextClosed', async () => {
+      const h = setup()
+
+      h.onRebuildCapture.mockImplementation(() => {
+        h.ctx.state = 'closed'
+
+        return Promise.resolve(true)
+      })
+      h.track.fire('ended')
+      await flush()
+      await flush()
+
+      expect(h.onContextClosed).toHaveBeenCalledTimes(1)
+      expect(h.onResumed).not.toHaveBeenCalled()
+    })
+
+    it('settles inherited pause state on the first healthy check of a replacement watcher', async () => {
+      const ctx = new FakeContext()
+      const onNeedsResume = vi.fn()
+      const onPause = vi.fn()
+      const onResumed = vi.fn()
+
+      const life = watchLiveAudioLifecycle({
+        context: ctx as unknown as AudioContext,
+        doc: new FakeDocument() as unknown as Document,
+        initial: { needsResume: true, paused: true },
+        nav: {} as unknown as Navigator,
+        onContextClosed: vi.fn(),
+        onNeedsResume,
+        onPause,
+        onRebuildCapture: () => true,
+        onReconnect: vi.fn(),
+        onResumed,
+        socketOpen: () => true,
+        tracks: () => [new FakeTrack()] as unknown as MediaStreamTrack[],
+        win: new EventTarget() as unknown as Window
+      })
+
+      lives.push(life)
+      await life.check()
+
+      expect(onPause).not.toHaveBeenCalled()
+      expect(onNeedsResume.mock.calls).toEqual([[false]])
+      expect(onResumed).toHaveBeenCalledTimes(1)
+      expect(life.state()).toEqual({ needsResume: false, paused: false })
     })
 
     it('asks for a tap after the ladder is exhausted without tearing the session down', async () => {
@@ -665,6 +765,42 @@ describe('watchLiveAudioLifecycle', () => {
       await flush()
 
       expect(request).toHaveBeenCalledTimes(2)
+    })
+
+    it('retries once when a foreground pageshow lands while a request is in flight', async () => {
+      const sentinels: FakeSentinel[] = []
+      const grants: (() => void)[] = []
+
+      const request = vi.fn(
+        () =>
+          new Promise<FakeSentinel>(resolve => {
+            const sentinel = new FakeSentinel()
+
+            sentinels.push(sentinel)
+            grants.push(() => resolve(sentinel))
+          })
+      )
+
+      const h = setup({ nav: { wakeLock: { request } } })
+
+      pageShow(h.win, false)
+      pageShow(h.win, false)
+      await flush()
+
+      expect(request).toHaveBeenCalledTimes(1)
+
+      // The first grant arrives already revoked, so the foreground retry is what restores the lock.
+      Object.assign(sentinels[0]!, { released: true })
+      grants[0]!()
+      await flush()
+
+      expect(request).toHaveBeenCalledTimes(2)
+
+      grants[1]!()
+      await flush()
+
+      expect(request).toHaveBeenCalledTimes(2)
+      expect(sentinels[1]!.release).not.toHaveBeenCalled()
     })
 
     it('releases a lock that resolves after dispose', async () => {

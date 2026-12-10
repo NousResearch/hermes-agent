@@ -32,7 +32,7 @@ export const enVoiceNotices: VoiceNoticeCopy = {
     microphoneFailed: 'Microphone failed',
     microphoneInUse: 'Microphone is already in use by another app.',
     microphoneNeedsHttps:
-      'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
+      'The microphone needs a secure connection. Open this page over HTTPS or through an SSH tunnel to 127.0.0.1 to use it.',
     microphonePermissionDenied: 'Microphone permission was denied.',
     microphoneStartFailed: 'Could not start microphone recording.',
     microphoneUnsupported: 'This runtime does not support microphone recording.',

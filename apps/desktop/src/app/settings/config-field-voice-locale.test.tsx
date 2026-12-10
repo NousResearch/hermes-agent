@@ -76,3 +76,31 @@ it('preserves distinct Unicode descriptions but suppresses label and schema-key 
   expect(screen.getByText('Extra help')).toBeTruthy()
   unmount()
 })
+
+it('disables only the unsupported segment of the compact segmented picker', () => {
+  const onChange = vi.fn()
+
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <ConfigField
+        disabledOptions={['gemini-live']}
+        enumOptions={['chained', 'gemini-live']}
+        onChange={onChange}
+        optionLabels={{ chained: 'Chained', 'gemini-live': 'Gemini' }}
+        schema={{ type: 'select' }}
+        schemaKey="voice.voice_chat_mode"
+        segmented
+        value="gemini-live"
+      />
+    </I18nProvider>
+  )
+
+  const gemini = screen.getByRole('button', { name: 'Gemini' })
+  const chained = screen.getByRole('button', { name: 'Chained' })
+
+  expect(gemini.hasAttribute('disabled')).toBe(true)
+  expect(chained.hasAttribute('disabled')).toBe(false)
+
+  fireEvent.click(chained)
+  expect(onChange).toHaveBeenCalledWith('chained')
+})

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { fetchVoiceLiveStatus, type VoiceLiveEngineStatus, type VoiceLiveStatus } from '@/lib/voice-live'
-import { $voiceLiveCredentialEpoch } from '@/store/voice-live'
+import { $voiceLiveCredentialEpochs, voiceLiveOwnerKey } from '@/store/voice-live'
 
 import { VoiceLiveKeyStatus } from './voice-live-key-status'
 
@@ -52,7 +52,7 @@ function renderStatus(props: Parameters<typeof VoiceLiveKeyStatus>[0]) {
 }
 
 beforeEach(() => {
-  $voiceLiveCredentialEpoch.set(0)
+  $voiceLiveCredentialEpochs.set({})
 })
 
 afterEach(() => {
@@ -174,7 +174,10 @@ describe('VoiceLiveKeyStatus', () => {
     expect(fetchVoiceLiveStatus).toHaveBeenCalledTimes(1)
 
     act(() => {
-      $voiceLiveCredentialEpoch.set($voiceLiveCredentialEpoch.get() + 1)
+      const key = voiceLiveOwnerKey({ profile: 'ops' })
+      const epochs = $voiceLiveCredentialEpochs.get()
+
+      $voiceLiveCredentialEpochs.set({ ...epochs, [key]: (epochs[key] ?? 0) + 1 })
     })
 
     await waitFor(() => expect(screen.getByText(/Gemini key found/)).toBeTruthy())

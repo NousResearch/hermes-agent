@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
-import { noteVoiceLiveKeyWritten } from '@/store/voice-live'
+import { noteVoiceLiveKeyWritten, resolveVoiceLiveOwner } from '@/store/voice-live'
 import type {
   ActionStatusResponse,
   ToolEnvVar,
@@ -145,13 +145,14 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
     }
 
     setBusy(true)
+    const written = resolveVoiceLiveOwner(profile)
 
     try {
       await setEnvVar(envVar.key, value, profile)
       setEditing(false)
       setValue('')
       onSaved(envVar.key)
-      void noteVoiceLiveKeyWritten(envVar.key, profile)
+      void noteVoiceLiveKeyWritten(envVar.key, written)
       notify({ kind: 'success', title: copy.savedTitle, message: copy.savedMessage(envVar.key) })
     } catch (err) {
       notifyError(err, copy.failedSave(envVar.key))
@@ -161,6 +162,8 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
   }
 
   async function handleClear() {
+    const written = resolveVoiceLiveOwner(profile)
+
     if (!(await confirm({ destructive: true, title: copy.removeConfirm(envVar.key) }))) {
       return
     }
@@ -171,7 +174,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
       await deleteEnvVar(envVar.key, profile)
       setRevealed(null)
       onCleared(envVar.key)
-      void noteVoiceLiveKeyWritten(envVar.key, profile)
+      void noteVoiceLiveKeyWritten(envVar.key, written)
       notify({ kind: 'success', title: copy.removedTitle, message: copy.removedMessage(envVar.key) })
     } catch (err) {
       notifyError(err, copy.failedRemove(envVar.key))

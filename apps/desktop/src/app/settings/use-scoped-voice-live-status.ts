@@ -1,11 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query'
+import { useContext } from 'react'
 
 import type { OwnerScope } from '@/api/client'
 import type { ProfileScope } from '@/hermes'
 import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
 import { $activeConnectionId } from '@/store/connections'
-import { $voiceLiveCredentialEpoch } from '@/store/voice-live'
+import { $voiceLiveCredentialEpochs, voiceLiveOwnerKey } from '@/store/voice-live'
 
 /** Prefix of every scoped status query; invalidating it re-reads all owners after a voice config write. */
 export const VOICE_LIVE_STATUS_QUERY_KEY = ['voice-live-status'] as const
@@ -18,6 +19,10 @@ export interface ScopedVoiceLiveStatus {
   /** `null` until the editor's backend answers, and when it predates the status endpoint. */
   status: null | VoiceLiveStatus
 }
+
+// Rendered without a provider (a bare composer in a unit test or an embed), the hook stays inert
+// instead of throwing: this client is never enabled, so it never fetches.
+const INERT_QUERY_CLIENT = new QueryClient()
 
 /** The editor's scope as one explicit (connection, profile) owner. The connection is resolved here, at
  *  render time, so the answer can only land in the cache slot named by the key it was fetched for. */
@@ -37,15 +42,19 @@ function ownerForScope(scope: ProfileScope | undefined, activeConnectionId: null
  */
 export function useScopedVoiceLiveStatus(scope: ProfileScope | undefined, enabled = true): ScopedVoiceLiveStatus {
   const activeConnectionId = useStore($activeConnectionId)
-  const epoch = useStore($voiceLiveCredentialEpoch)
   const owner = ownerForScope(scope, activeConnectionId)
+  const epoch = useStore($voiceLiveCredentialEpochs)[voiceLiveOwnerKey(owner)] ?? 0
+  const provided = useContext(QueryClientContext)
 
-  const { data, isPending } = useQuery({
-    enabled,
-    queryFn: () => fetchVoiceLiveStatus(owner),
-    queryKey: [...VOICE_LIVE_STATUS_QUERY_KEY, owner.connectionId ?? '', owner.profile ?? '', epoch],
-    staleTime: 30_000
-  })
+  const { data, isPending } = useQuery(
+    {
+      enabled: enabled && provided !== undefined,
+      queryFn: () => fetchVoiceLiveStatus(owner),
+      queryKey: [...VOICE_LIVE_STATUS_QUERY_KEY, owner.connectionId ?? '', owner.profile ?? '', epoch],
+      staleTime: 30_000
+    },
+    provided ?? INERT_QUERY_CLIENT
+  )
 
-  return { owner, pending: isPending, status: data ?? null }
+  return provided ? { owner, pending: isPending, status: data ?? null } : { owner, pending: false, status: null }
 }

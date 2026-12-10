@@ -127,7 +127,13 @@ export class PcmStreamPlayer {
 
     const now = this.context.currentTime
 
-    this.audibleEndSec = this.sources.size > 0 ? now : Math.min(this.playheadEnd, now)
+    // A flush with nothing scheduled since the last one (local Interrupt, then the server's
+    // `interrupted`) must keep the earlier stop time, or the echo tail would be zeroed early.
+    if (this.sources.size > 0) {
+      this.audibleEndSec = now
+    } else if (this.playheadEnd !== 0) {
+      this.audibleEndSec = Math.min(this.playheadEnd, now)
+    }
 
     for (const source of this.sources) {
       // Detach first: a stopped source still fires `onended`, which must not touch the new generation's count.
@@ -152,7 +158,10 @@ export class PcmStreamPlayer {
     this.clearPumpTimer()
 
     while (this.pending.length > 0) {
-      const room = this.context.currentTime + this.maxAheadSec - this.projectedStart()
+      // One start timestamp feeds both the cap check and the schedule, so a re-prime after an
+      // underrun can never push a fitted run past the cap.
+      const start = this.projectedStart()
+      const room = this.context.currentTime + this.maxAheadSec - start
 
       if (room < MIN_BUFFER_SEC) {
         this.armPump(Math.max(AHEAD_POLL_MIN_MS, (MIN_BUFFER_SEC - room) * 1000), false)
@@ -170,7 +179,7 @@ export class PcmStreamPlayer {
 
       const run = this.fitRun(taken, room)
 
-      this.schedule(run)
+      this.schedule(run, start)
     }
   }
 
@@ -221,7 +230,7 @@ export class PcmStreamPlayer {
     return { pcm: run.pcm.subarray(0, keepBytes), rate: run.rate }
   }
 
-  private schedule(run: PendingChunk): void {
+  private schedule(run: PendingChunk, startAt: number): void {
     const samples = pcm16leToFloat(run.pcm)
     const buffer = this.context.createBuffer(1, samples.length, run.rate)
 
@@ -233,7 +242,9 @@ export class PcmStreamPlayer {
     source.connect(this.destination)
     source.onended = () => this.handleEnded(source)
 
-    const startAt = this.nextStart()
+    if (this.playheadEnd !== 0 && this.playheadEnd < this.context.currentTime) {
+      this.underrunCount += 1
+    }
 
     source.start(startAt)
     this.sources.add(source)
@@ -248,14 +259,6 @@ export class PcmStreamPlayer {
     const now = this.context.currentTime
 
     return this.playheadEnd === 0 || this.playheadEnd < now ? now + this.primeSec : this.playheadEnd
-  }
-
-  private nextStart(): number {
-    if (this.playheadEnd !== 0 && this.playheadEnd < this.context.currentTime) {
-      this.underrunCount += 1
-    }
-
-    return this.projectedStart()
   }
 
   // Set membership is the guard: a source dropped by flush() or the watchdog is no longer

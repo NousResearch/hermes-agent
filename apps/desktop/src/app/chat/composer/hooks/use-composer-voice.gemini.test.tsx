@@ -36,10 +36,12 @@ const mocks = vi.hoisted(() => ({
   liveAudioSupport: vi.fn(),
   primeLiveAudio: vi.fn(),
   resumeWakeAfterVoice: vi.fn(async () => undefined),
-  ownerStatus: vi.fn(async (_owner: unknown) => null as null | VoiceLiveStatus),
+  scopedStatus: vi.fn((_scope: unknown, _enabled?: boolean) => ({
+    status: null as null | VoiceLiveStatus
+  })),
   scope: {} as { connectionId?: string; profile?: string },
-  stopClientCapture: vi.fn(),
-  wake: { listening: false },
+  reserveVoiceHandoff: vi.fn(),
+  wake: { listening: false, pending: false },
   wakeStartPending: false,
   wakeRequest: vi.fn()
 }))
@@ -84,6 +86,10 @@ vi.mock('@/i18n', () => {
   return { useI18n: () => ({ t }) }
 })
 
+vi.mock('@/app/settings/use-scoped-voice-live-status', () => ({
+  useScopedVoiceLiveStatus: (scope: unknown, enabled?: boolean) => mocks.scopedStatus(scope, enabled)
+}))
+
 vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
 
 // The composer imports these two modules directly (not the facade) so the
@@ -108,7 +114,6 @@ vi.mock('@/lib/tts-lease', () => ({
 }))
 
 vi.mock('@/lib/voice-live', () => ({
-  fetchVoiceLiveStatus: mocks.ownerStatus,
   liveEngineStatus: (status: null | VoiceLiveStatus, engine: string) =>
     status?.engines[engine as keyof VoiceLiveStatus['engines']] ?? null,
   toLiveHistory: vi.fn(() => [])
@@ -152,7 +157,7 @@ vi.mock('@/store/voice-prefs', () => ({
 vi.mock('@/store/wake-word', () => ({
   $wakeWord: { get: () => mocks.wake },
   resumeWakeAfterVoice: mocks.resumeWakeAfterVoice,
-  stopClientCapture: mocks.stopClientCapture
+  reserveVoiceHandoff: mocks.reserveVoiceHandoff
 }))
 
 vi.mock('../floating-target', () => ({ pinFloatingComposerCapture: vi.fn(() => undefined) }))
@@ -271,7 +276,9 @@ beforeEach(() => {
   mocks.enabledSeenAtPrime.length = 0
   mocks.liveOptions.length = 0
   mocks.wake.listening = false
+  mocks.wake.pending = false
   mocks.scope = {}
+  mocks.scopedStatus.mockImplementation(() => ({ status: null }))
   mocks.wakeStartPending = false
   mocks.isTouch.mockReturnValue(false)
   mocks.primeLiveAudio.mockReset()
@@ -554,21 +561,15 @@ describe('useComposerVoice with the other engines', () => {
   it("a Bot tile's composer decides the engine from its own backend's status, not the active route's", async () => {
     mocks.scope = { connectionId: 'bot-host', profile: 'bot' }
     setStatus('gemini-live', { 'gemini-live': engine(true) })
-    mocks.ownerStatus.mockResolvedValue({
-      available: false,
-      engines: {},
-      model: '',
-      mode: 'chained',
-      reason: null,
-      voice: ''
-    })
+    mocks.scopedStatus.mockImplementation(() => ({
+      status: { available: false, engines: {}, model: '', mode: 'chained', reason: null, voice: '' }
+    }))
     primedHandle()
     render(<Harness />)
-    await act(async () => void (await Promise.resolve()))
 
     click()
 
-    expect(mocks.ownerStatus).toHaveBeenCalledWith({ connectionId: 'bot-host', profile: 'bot' })
+    expect(mocks.scopedStatus).toHaveBeenCalledWith({ connectionId: 'bot-host', profile: 'bot' }, true)
     expect(mocks.primeLiveAudio).not.toHaveBeenCalled()
     expect(mocks.liveOptions.at(-1)?.engine).not.toBe('gemini-live')
   })
@@ -591,7 +592,10 @@ describe('useComposerVoice with the other engines', () => {
       const handle = { cancel: vi.fn(), claim: vi.fn(() => true), release: vi.fn() }
 
       mocks.primeLiveAudio.mockImplementation(({ micReleased }: { micReleased: null | Promise<void> }) => {
-        void micReleased?.then(() => mocks.calls.push('getUserMedia'))
+        void micReleased?.then(
+          () => mocks.calls.push('getUserMedia'),
+          () => undefined
+        )
 
         return handle
       })
@@ -605,7 +609,7 @@ describe('useComposerVoice with the other engines', () => {
       render(<Harness />)
 
       click()
-      expect(mocks.stopClientCapture).toHaveBeenCalledTimes(1)
+      expect(mocks.reserveVoiceHandoff).toHaveBeenCalledTimes(1)
       await settle()
       await settle()
 
@@ -634,6 +638,27 @@ describe('useComposerVoice with the other engines', () => {
       expect(handle.cancel).toHaveBeenCalled()
       expect(voice.voiceConversationActive).toBe(false)
       expect(mocks.resumeWakeAfterVoice).toHaveBeenCalled()
+    })
+
+    it('an arm still in flight (cached listening false) is fenced and paused before Gemini opens its microphone', async () => {
+      startWithWakeListening(() => Promise.resolve({ paused: true }))
+      mocks.wake.listening = false
+      mocks.wake.pending = true
+      primeLikeReal()
+      render(<Harness />)
+
+      click()
+      await settle()
+      await settle()
+
+      expect(mocks.reserveVoiceHandoff).toHaveBeenCalledTimes(1)
+      expect(mocks.calls.indexOf('wake.pause')).toBeLessThan(mocks.calls.indexOf('getUserMedia'))
+    })
+
+    it('a pinned composer reads its owner-keyed status, the unpinned one the global status', () => {
+      setStatus('chained', {})
+      render(<Harness />)
+      expect(mocks.scopedStatus).toHaveBeenLastCalledWith({ connectionId: undefined, profile: undefined }, false)
     })
 
     it('a wake start on a touch browser waits for a Start tap instead of unlocking audio without a gesture', async () => {

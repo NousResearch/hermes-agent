@@ -48,9 +48,9 @@ export const zhVoiceSettings = {
       instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
     },
     geminiLive: {
-      model: 'Gemini Live 模型。可填写自定义模型 ID，但只有列出的模型支持思考强度。',
+      model: 'Gemini Live 模型。可填写自定义模型 ID。只有 gemini-4-live 支持 auto 以外的思考强度（包括 minimal）。',
       voice: 'Gemini Live 模式使用的音色。可填写自定义音色名称。',
-      thinkingLevel: 'auto 和 minimal 响应最快。low、medium 和 high 会在后台推理，且仅适用于 gemini-4-live。',
+      thinkingLevel: '只有 gemini-4-live 支持 auto 以外的思考强度（包括 minimal），其他模型请使用 auto。在 gemini-4-live 上 minimal 响应最快；low、medium 和 high 会在后台推理。',
       instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
     }
   }

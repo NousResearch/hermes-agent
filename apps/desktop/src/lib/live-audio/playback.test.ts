@@ -71,6 +71,18 @@ function chunk(ms: number, rate = 24_000, value = 1_000): Uint8Array {
   return new Uint8Array(samples.buffer)
 }
 
+// Inverse of pcm16leToFloat (asymmetric: negatives / 32768, positives / 32767).
+function toInt16(value: number): number {
+  return Math.round(value < 0 ? value * 0x8000 : value * 0x7fff)
+}
+
+function advanceClock(context: FakeContext, steps: number, stepSec = 0.1): void {
+  for (let step = 0; step < steps; step += 1) {
+    context.currentTime += stepSec
+    vi.advanceTimersByTime(stepSec * 1000)
+  }
+}
+
 function setup(options?: PcmStreamPlayerOptions) {
   const context = new FakeContext()
   const player = new PcmStreamPlayer(context as unknown as AudioContext, options)
@@ -198,7 +210,7 @@ describe('PcmStreamPlayer', () => {
       }
 
       context.currentTime = 5
-      vi.advanceTimersByTime(1_000)
+      advanceClock(context, 20)
 
       expect(context.buffers.reduce((sum, buffer) => sum + buffer.duration, 0)).toBeCloseTo(0.8, 6)
 
@@ -225,6 +237,27 @@ describe('PcmStreamPlayer', () => {
       }
     })
 
+    it('re-validates against the cap when an underrun re-prime shifts the start', () => {
+      const { context, player } = setup({ maxAheadMs: 300 })
+
+      player.enqueue(chunk(100), 24_000, 0)
+      context.currentTime = 10
+      player.enqueue(chunk(1_000), 24_000, 0)
+
+      const ends = () => context.sources.map((source, i) => source.startedAt! + context.buffers[i]!.duration)
+
+      expect(player.underruns).toBe(1)
+      expect(context.sources[1]!.startedAt).toBeCloseTo(10.06, 6)
+      expect(Math.max(...ends())).toBeLessThanOrEqual(10.3 + 1e-9)
+
+      for (let step = 0; step < 20; step += 1) {
+        advanceClock(context, 1)
+        expect(Math.max(...ends())).toBeLessThanOrEqual(context.currentTime + 0.3 + 1e-9)
+      }
+
+      expect(context.buffers.reduce((sum, buffer) => sum + buffer.length, 0)).toBe(24_000 * 1.1)
+    })
+
     it('keeps every sample, in order, and the schedule contiguous across splits and mixed rates', () => {
       const { context, player } = setup({ maxAheadMs: 400 })
       const rates = [24_000, 16_000, 24_000, 16_000]
@@ -242,7 +275,7 @@ describe('PcmStreamPlayer', () => {
 
       expect(context.buffers.reduce((sum, buffer) => sum + buffer.length, 0)).toBe(enqueued)
 
-      const values = context.buffers.map(buffer => Math.round(buffer.data[0]! * 32768))
+      const values = context.buffers.map(buffer => toInt16(buffer.data[0]!))
       const sorted = [...values].sort((a, b) => a - b)
 
       expect(values).toEqual(sorted)
@@ -266,7 +299,7 @@ describe('PcmStreamPlayer', () => {
         vi.advanceTimersByTime(100)
       }
 
-      const joined = context.buffers.flatMap(buffer => [...buffer.data].map(value => Math.round(value * 32768)))
+      const joined = context.buffers.flatMap(buffer => [...buffer.data].map(value => toInt16(value)))
 
       expect(context.buffers.length).toBeGreaterThan(1)
       expect(joined).toEqual([...samples])
@@ -362,6 +395,24 @@ describe('PcmStreamPlayer', () => {
       player.flush()
 
       expect(player.audibleEnd).toBeCloseTo(0.16, 6)
+    })
+
+    it('keeps the first audibleEnd when a second flush finds nothing scheduled', () => {
+      const { context, player } = setup()
+
+      player.enqueue(chunk(500), 24_000, 0)
+      context.currentTime = 0.2
+      player.flush()
+      context.currentTime = 0.4
+      player.flush()
+
+      expect(player.audibleEnd).toBeCloseTo(0.2, 6)
+
+      player.enqueue(chunk(100), 24_000, player.generation)
+      context.currentTime = 0.5
+      player.flush()
+
+      expect(player.audibleEnd).toBeCloseTo(0.5, 6)
     })
 
     it('discards audio still held back by maxAheadMs', () => {

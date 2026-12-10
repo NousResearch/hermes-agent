@@ -18,14 +18,21 @@ vi.mock('@/hermes', async importOriginal => ({
 
 vi.mock('@/store/confirm', () => ({ confirm: async () => true }))
 
+const route = { connectionId: 'conn-active', profile: 'active' }
+
 vi.mock('@/store/voice-live', () => ({
-  noteVoiceLiveKeyWritten: (...args: unknown[]) => noteVoiceLiveKeyWritten(...args)
+  noteVoiceLiveKeyWritten: (...args: unknown[]) => noteVoiceLiveKeyWritten(...args),
+  // The real resolver fills missing halves from the active route at call time.
+  resolveVoiceLiveOwner: (scope?: { connectionId?: string; profile?: string } | string) =>
+    typeof scope === 'object' ? scope : { connectionId: route.connectionId, profile: scope ?? route.profile }
 }))
 
 import { useEnvCredentials } from './env-credentials'
 import { SettingsOwnerContext } from './profile-scope'
 
 afterEach(() => {
+  route.connectionId = 'conn-active'
+  route.profile = 'active'
   cleanup()
   vi.clearAllMocks()
 })
@@ -48,7 +55,7 @@ describe('useEnvCredentials live-voice credential refresh', () => {
 
     expect(setEnvVar).toHaveBeenCalledOnce()
     expect(noteVoiceLiveKeyWritten).toHaveBeenCalledOnce()
-    expect(noteVoiceLiveKeyWritten).toHaveBeenCalledWith('GEMINI_LIVE_API_KEY', undefined)
+    expect(noteVoiceLiveKeyWritten).toHaveBeenCalledWith('GEMINI_LIVE_API_KEY', { connectionId: 'conn-active', profile: 'active' })
   })
 
   it('carries the exact written owner when editing another agent', async () => {
@@ -64,6 +71,29 @@ describe('useEnvCredentials live-voice credential refresh', () => {
 
     expect(setEnvVar).toHaveBeenCalledWith('GEMINI_API_KEY', 'key', owner)
     expect(noteVoiceLiveKeyWritten).toHaveBeenCalledWith('GEMINI_API_KEY', owner)
+  })
+
+  it('refreshes the owner the write was issued for, not the route it ends on', async () => {
+    let release: () => void = () => {}
+
+    setEnvVar.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ ok: true }))))
+    const { result } = await renderLoaded()
+    let saved: Promise<unknown> = Promise.resolve()
+
+    act(() => {
+      saved = result.current.saveValue('GEMINI_LIVE_API_KEY', 'live-secret')
+    })
+
+    route.profile = 'switched'
+    await act(async () => {
+      release()
+      await saved
+    })
+
+    expect(noteVoiceLiveKeyWritten).toHaveBeenCalledWith('GEMINI_LIVE_API_KEY', {
+      connectionId: 'conn-active',
+      profile: 'active'
+    })
   })
 
   it('refreshes the voice status when a Gemini key is cleared', async () => {

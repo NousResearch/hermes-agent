@@ -249,6 +249,18 @@ it('sends the classic shell from an agent-only route to the Profiles page', asyn
   expect(api.mock.calls.some(([request]) => request.path.endsWith('/soul'))).toBe(false)
 })
 
+it('opens the named agent\'s keys in the classic shell instead of the active agent\'s', async () => {
+  $shellChoice.set(false)
+  mount('/settings?tab=keys&key=GEMINI_LIVE_API_KEY&agentProfile=ops&connection=beta&panel=settings')
+
+  await waitFor(() => {
+    const read = api.mock.calls.find(([request]) => request.path.startsWith('/api/env'))?.[0]
+
+    expect(read?.profile).toBe('ops')
+    expect(read?.connectionId).toBe('beta')
+  })
+})
+
 it.each([false, true])('opens and saves the existing plugin route with redesign=%s', async redesigned => {
   $shellChoice.set(redesigned)
   mount(pluginSettingsRouteHref({ agent: plugin.key }, 'default'))

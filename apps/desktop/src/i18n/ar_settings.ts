@@ -614,10 +614,10 @@ export const arSettings = {
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
       'voice.geminiLive.model':
-        'نموذج Gemini Live. تُقبل معرّفات نماذج مخصصة، لكن النماذج المدرجة فقط تدعم مستويات التفكير.',
+        'نموذج Gemini Live. تُقبل معرّفات نماذج مخصصة. لا يقبل مستوى تفكير غير auto (بما في ذلك minimal) إلا gemini-4-live.',
       'voice.geminiLive.voice': 'الصوت المستخدم في وضع Gemini Live. تُقبل أسماء أصوات مخصصة.',
       'voice.geminiLive.thinkingLevel':
-        'auto وminimal أسرع في الرد. أما low وmedium وhigh فتفكر في الخلفية ولا تعمل إلا مع gemini-4-live.',
+        'لا يقبل مستوى تفكير غير auto (بما في ذلك minimal) إلا gemini-4-live، وتحتاج النماذج الأخرى إلى auto. على gemini-4-live يكون minimal الأسرع، بينما تفكر low وmedium وhigh في الخلفية.',
       'voice.geminiLive.instructions':
         'جمل إضافية لشخصية الصوت المباشر (النبرة والإيقاع واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'tts.xai.voiceId': 'معرف صوت xAI مثل eve أو معرف صوت مخصص.',

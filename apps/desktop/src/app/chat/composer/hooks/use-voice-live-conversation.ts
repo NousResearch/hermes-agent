@@ -36,6 +36,7 @@ const CANCEL_POLL_MS = 50
 const DELEGATION_TIMEOUT_RESULT = 'Hermes is still working on that; the answer will appear in the chat.'
 const NO_SPOKEN_RESULT = 'Hermes finished that request without a spoken result.'
 const SUPERSEDED_RESULT = 'Superseded by a newer request.'
+const CHAT_SWITCHED_RESULT = 'The user moved to another chat before Hermes answered.'
 const DELEGATION_FAILED_SPEECH = 'Sorry, I could not reach Hermes for that request.'
 
 /** The copy key naming what is missing. A secure page without `mediaDevices` is not an HTTPS problem. */
@@ -61,6 +62,10 @@ interface VoiceLiveConversationOptions {
    *  owns; never for a turn it cannot identify (closed session, other chat). */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** The chat the composer is on. Voice-owned turns belong to one
+   *  (connection, profile, chat): leaving it ends their ownership, so another
+   *  chat's reply is never spoken into this call and Stop never reaches it. */
+  sessionId?: null | string
   /** Submit a Hermes turn: `text` is the user's last words (the bubble and the
    *  persisted row), `voiceContext` the recent spoken exchange for the model.
    *  Resolves `false` when no turn was started. */
@@ -162,6 +167,7 @@ export function useVoiceLiveConversation({
   pendingResponse,
   consumePendingResponse,
   seedHistory,
+  sessionId,
   activeToolLabel,
   beforeMicOpen,
   takePrimedAudio
@@ -196,6 +202,10 @@ export function useVoiceLiveConversation({
   // (StrictMode double-effect, quick toggle) closes its session instead of
   // leaving a second billed one running.
   const startEpochRef = useRef(0)
+  // Bumped whenever the voice call's chat changes: every delegation captures it
+  // and is withdrawn (never cancelled, never replied into) once it moved on.
+  const chatEpochRef = useRef(0)
+  const chatRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile, sessionId })
   const startingRef = useRef(false)
   // Set at delegation submit; a turn is only "settled" once it has been seen
   // running (busy) or produced a reply — the gateway ack lags the submit.
@@ -346,17 +356,25 @@ export function useVoiceLiveConversation({
   const waitUntilIdle = useCallback(async (session: LiveVoiceTransport) => {
     for (let waited = 0; busyRef.current && waited < CANCEL_SETTLE_MS; waited += CANCEL_POLL_MS) {
       if (sessionRef.current !== session) {
-        return
+        return false
       }
 
       await new Promise<void>(resolve => window.setTimeout(resolve, CANCEL_POLL_MS))
     }
+
+    return !busyRef.current
   }, [])
 
   /** Hand a delegation to Hermes, then ack it. The ack follows the submit so a
    *  turn that never started is reported as failed, not as running. */
   const submitDelegation = useCallback(
-    async (session: LiveVoiceTransport, delegationId: string, prompt: string, voiceContext: string) => {
+    async (
+      session: LiveVoiceTransport,
+      delegationId: string,
+      prompt: string,
+      voiceContext: string,
+      chatEpoch: number
+    ) => {
       const epoch = startEpochRef.current
       let accepted = false
       submittingRef.current = delegationId
@@ -377,6 +395,8 @@ export function useVoiceLiveConversation({
         return
       }
 
+      // The turn landed in a chat the call has since left: it is not this call's.
+      accepted &&= chatEpochRef.current === chatEpoch
       session.acceptDelegation(delegationId, accepted)
 
       if (supersededUnackedRef.current === delegationId) {
@@ -406,37 +426,78 @@ export function useVoiceLiveConversation({
     [deliverOnce, refreshStatus, setDelegation, voiceCopy]
   )
 
-  /** One queued delegation: cancel the owned prior turn and await it stopping, then submit. */
+  /** One queued delegation: cancel the running turn and await it stopping, then submit. */
   const runDelegation = useCallback(
-    async (session: LiveVoiceTransport, delegationId: string, prompt: string, voiceContext: string) => {
+    async (
+      session: LiveVoiceTransport,
+      delegationId: string,
+      prompt: string,
+      voiceContext: string,
+      chatEpoch: number
+    ) => {
       const epoch = startEpochRef.current
       const live = () => sessionRef.current === session && startEpochRef.current === epoch
 
-      if (ownedTurnRef.current && busyRef.current) {
-        // A failed cancel must not wedge the queue: the new turn still goes out.
+      // Never submitted: the transport is told this call did not run (not even
+      // as running) and a still-current call is cleared.
+      const withdraw = () => {
+        if (!live()) {
+          return
+        }
+
+        session.acceptDelegation(delegationId, false)
+
+        if (delegationRef.current === delegationId) {
+          setDelegation(null)
+          refreshStatus()
+        }
+      }
+
+      const skipped = () =>
+        !live() || chatEpochRef.current !== chatEpoch || delegationRef.current !== delegationId
+
+      if (skipped()) {
+        withdraw()
+
+        return
+      }
+
+      if (busyRef.current) {
+        // The new request supersedes the running turn of this chat. Cancelling
+        // it must be confirmed: a turn that may still run is never joined by a
+        // second one.
+        let cancelled = true
+
         try {
           await latest.current.onInterrupt?.()
         } catch (error) {
+          cancelled = false
           notifyError(error, voiceCopy.liveDelegationFailed)
         }
 
-        await waitUntilIdle(session)
+        cancelled &&= await waitUntilIdle(session)
+
+        if (!cancelled || skipped()) {
+          withdraw()
+
+          return
+        }
       }
 
       ownedTurnRef.current = null
 
-      // Superseded again, or the session ended, while waiting: this call is
-      // withdrawn and never submits a turn.
-      if (!live() || delegationRef.current !== delegationId) {
+      if (skipped()) {
+        withdraw()
+
         return
       }
 
       turnObservedRef.current = false
       submittedAtRef.current = Date.now()
       latest.current.consumePendingResponse()
-      await submitDelegation(session, delegationId, prompt, voiceContext)
+      await submitDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
     },
-    [submitDelegation, voiceCopy, waitUntilIdle]
+    [refreshStatus, setDelegation, submitDelegation, voiceCopy, waitUntilIdle]
   )
 
   const start = useCallback(async () => {
@@ -546,8 +607,9 @@ export function useVoiceLiveConversation({
           // A newer request supersedes the owned in-flight turn: the queue stops
           // it before submitting, so the answer the voice speaks is for what the
           // user asked last.
+          const chatEpoch = chatEpochRef.current
           submitQueueRef.current = submitQueueRef.current.then(() =>
-            runDelegation(session, delegationId, prompt, voiceContext)
+            runDelegation(session, delegationId, prompt, voiceContext, chatEpoch)
           )
         },
         onError: (message, fatal) => {
@@ -744,6 +806,44 @@ export function useVoiceLiveConversation({
 
     return () => window.clearInterval(timer)
   }, [activeDelegation, busy, deliverOnce, refreshStatus, setDelegation, status])
+
+  // Leaving the chat the call was serving ends its ownership of the turns it
+  // submitted. A brand-new chat getting its first id is the same chat.
+  useEffect(() => {
+    const previous = chatRef.current
+    const next = { connectionId: ownerConnectionId, profile: ownerProfile, sessionId }
+    chatRef.current = next
+
+    const sameChat =
+      previous.connectionId === next.connectionId &&
+      previous.profile === next.profile &&
+      (previous.sessionId === next.sessionId ||
+        (previous.sessionId == null && (submittingRef.current !== null || ownedTurnRef.current !== null)))
+
+    if (sameChat) {
+      return
+    }
+
+    chatEpochRef.current += 1
+    const session = sessionRef.current
+    const delegationId = delegationRef.current
+    const answered = delegationId !== null && ackedDelegationRef.current === delegationId
+    ownedTurnRef.current = null
+    ackedDelegationRef.current = null
+
+    // An accepted call can no longer be answered from the chat it left; calls
+    // still queued or submitting withdraw themselves on the epoch.
+    if (session && delegationId && answered) {
+      if (session.streamsReplies) {
+        session.think(delegationId, NO_SPOKEN_RESULT)
+      } else {
+        deliverOnce(session, delegationId, CHAT_SWITCHED_RESULT)
+      }
+
+      setDelegation(null)
+      refreshStatus()
+    }
+  }, [deliverOnce, ownerConnectionId, ownerProfile, refreshStatus, sessionId, setDelegation])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

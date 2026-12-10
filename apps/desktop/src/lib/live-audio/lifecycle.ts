@@ -30,13 +30,28 @@ export interface LiveAudioLifecycleOptions {
   onContextClosed: () => Promise<void> | void
   /** Foreground found the socket not open. */
   onReconnect: () => Promise<void> | void
-  /** The resume ladder was exhausted (true) or audio came back (false). */
+  /**
+   * `true` once when the ladder is exhausted or a rebuild fails and the owner should
+   * show "Tap to resume". `false` once when that state clears after validated
+   * recovery (ladder, foreground or gesture). Never `false` without a prior `true`.
+   */
   onNeedsResume: (needed: boolean) => void
+  /**
+   * Pause state inherited from the watcher this one replaces after a closed-context
+   * rebuild, so the first healthy check settles it (`onNeedsResume(false)`, `onResumed`)
+   * instead of leaving the session paused.
+   */
+  initial?: LiveAudioLifecycleState
   resumeLadderMs?: readonly number[]
   resumeAttemptTimeoutMs?: number
   doc?: Document
   win?: Window
   nav?: Navigator
+}
+
+export interface LiveAudioLifecycleState {
+  needsResume: boolean
+  paused: boolean
 }
 
 export interface LiveAudioLifecycle {
@@ -53,6 +68,8 @@ export interface LiveAudioLifecycle {
    * silently "listening".
    */
   check(): Promise<void>
+  /** Current pause state, for handing to a replacement watcher. */
+  state(): LiveAudioLifecycleState
   dispose(): void
 }
 
@@ -76,9 +93,12 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   const attemptTimeoutMs = options.resumeAttemptTimeoutMs ?? DEFAULT_RESUME_ATTEMPT_TIMEOUT_MS
 
   let disposed = false
-  let paused = false
-  let needsResume = false
+  let paused = options.initial?.paused ?? false
+  let needsResume = options.initial?.needsResume ?? false
+  let closedHandled = false
   let checking: Promise<void> | null = null
+  // A lifecycle event that lands while a check is running; one follow-up covers any number of them.
+  let recheck = false
   let rebuilding: Promise<boolean> | null = null
   let gesture: Promise<boolean> | null = null
   // Bumped by a gesture so an automatic ladder pass that is mid-flight stands down.
@@ -86,6 +106,8 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   let reconnecting: Promise<void> | null = null
   let sentinel: WakeLockSentinel | null = null
   let wakeRequesting = false
+  // A foreground (visible pageshow/visibilitychange) arrived while a wake-lock request was pending.
+  let wakeRetry = false
 
   const attachedTracks = new Set<MediaStreamTrack>()
   const cancelTimers = new Set<() => void>()
@@ -212,6 +234,13 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
         return
       }
 
+      // The context can be closed by the browser while the rebuild awaited.
+      if (contextState() === 'closed') {
+        await handleClosed()
+
+        return
+      }
+
       if (!rebuilt) {
         askForTap()
 
@@ -241,6 +270,12 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   }
 
   async function handleClosed() {
+    // The statechange, the ladder and an in-flight rebuild can all see the same closure; the owner is told once.
+    if (closedHandled) {
+      return
+    }
+
+    closedHandled = true
     pause('context')
     await onContextClosed()
   }
@@ -289,6 +324,13 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
     await settle()
   }
 
+  async function runChecks() {
+    do {
+      recheck = false
+      await runCheck()
+    } while (recheck && !disposed)
+  }
+
   function check(): Promise<void> {
     if (disposed) {
       return Promise.resolve()
@@ -298,7 +340,13 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
       return gesture.then(() => undefined)
     }
 
-    checking ??= runCheck().finally(() => {
+    if (checking) {
+      recheck = true
+
+      return checking
+    }
+
+    checking = runChecks().finally(() => {
       checking = null
     })
 
@@ -391,11 +439,18 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
       sentinel = null
     }
 
-    if (!wakeLock || sentinel || wakeRequesting || disposed || !isForeground()) {
+    if (!wakeLock || sentinel || disposed || !isForeground()) {
+      return
+    }
+
+    if (wakeRequesting) {
+      wakeRetry = true
+
       return
     }
 
     wakeRequesting = true
+    wakeRetry = false
 
     try {
       const next = await wakeLock.request('screen')
@@ -403,16 +458,20 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
       // The page can hide or the sentinel be revoked while the request was pending.
       if (disposed || !isForeground() || next.released) {
         releaseSentinel(next)
-
-        return
+      } else {
+        next.addEventListener('release', onWakeRelease)
+        sentinel = next
       }
-
-      next.addEventListener('release', onWakeRelease)
-      sentinel = next
     } catch {
       // Best effort: low battery, a denied policy or no support must not affect the voice session.
     } finally {
       wakeRequesting = false
+    }
+
+    // A foreground landed mid-request, possibly after the grant was discarded as hidden.
+    if (wakeRetry) {
+      wakeRetry = false
+      await acquireWakeLock()
     }
   }
 
@@ -538,5 +597,5 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   syncTracks()
   acquireWakeLock().catch(reportFailure)
 
-  return { check, dispose, resumeFromGesture }
+  return { check, dispose, resumeFromGesture, state: () => ({ needsResume, paused }) }
 }

@@ -371,7 +371,7 @@ describe('GeminiDelegationBridge', () => {
       expect(h.delegations.at(-1)!.context.map(f => f.text)).toEqual([' and more', 'reply'])
     })
 
-    it('does not move offsets back over a later delegation that already took them', () => {
+    it('keeps the first slice of an open line when an overlapping first delegation is refused', () => {
       const h = harness()
 
       h.state.transcripts = [fragment('user', 'one', 1)]
@@ -379,10 +379,27 @@ describe('GeminiDelegationBridge', () => {
       h.state.transcripts = [fragment('user', 'one two', 1)]
       fire(h, 'c2')
       h.bridge.accept(h.delegations[0]!.callId, false)
+      h.bridge.accept(h.delegations[1]!.callId, true)
       h.state.transcripts = [fragment('user', 'one two three', 1)]
       fire(h, 'c3')
 
-      expect(h.delegations.at(-1)!.context.map(f => f.text)).toEqual([' three'])
+      // c2 owns " two"; the refused c1's "one" is available again, and nothing is handed out twice.
+      expect(h.delegations.at(-1)!.context.map(f => f.text)).toEqual(['one', ' three'])
+    })
+
+    it('does not give a slice back when the overlapping delegation that took it is accepted', () => {
+      const h = harness()
+
+      h.state.transcripts = [fragment('user', 'one', 1)]
+      fire(h, 'c1')
+      h.state.transcripts = [fragment('user', 'one two', 1)]
+      fire(h, 'c2')
+      h.bridge.accept(h.delegations[0]!.callId, true)
+      h.bridge.accept(h.delegations[1]!.callId, false)
+      h.state.transcripts = [fragment('user', 'one two three', 1)]
+      fire(h, 'c3')
+
+      expect(h.delegations.at(-1)!.context.map(f => f.text)).toEqual([' two three'])
     })
   })
 
@@ -451,6 +468,49 @@ describe('GeminiDelegationBridge', () => {
 
       expect(h.sends).toHaveLength(1)
       expect(h.sends[0]).toContain('clientContent')
+    })
+
+    it('fails a call the owner skipped without ever promoting it to running', () => {
+      const h = harness()
+
+      h.state.transcripts = [fragment('user', 'hello there', 1)]
+
+      const id = start(h, 'c1')
+
+      h.bridge.skip(id)
+      h.bridge.accept(id, true)
+      h.bridge.deliver(id, 'Late.')
+      h.bridge.pump()
+
+      expect(h.sends.map(ackStatus)).toEqual(['failed'])
+      expect(h.bridge.activeCallId).toBeNull()
+
+      h.bridge.onToolCall([delegate('c2')])
+      vi.advanceTimersByTime(250)
+
+      expect(h.delegations.at(-1)!.context.map(f => f.text)).toEqual(['hello there'])
+    })
+
+    it('sends nothing for a skipped call whose wire id was withdrawn', () => {
+      const h = harness()
+      const id = start(h, 'c1')
+
+      h.bridge.withdraw(['c1'])
+      h.bridge.skip(id)
+      h.bridge.pump()
+
+      expect(h.sends).toHaveLength(0)
+    })
+
+    it('never submits a call whose socket changed before the late-transcript wait ended', () => {
+      const h = harness()
+
+      h.bridge.onToolCall([delegate('c1')])
+      h.state.generation += 1
+      vi.advanceTimersByTime(LATE_TRANSCRIPT_WAIT_MS)
+
+      expect(h.delegations).toHaveLength(0)
+      expect(h.sends).toHaveLength(0)
     })
 
     it('sends the ack before a result that arrived while the ack was still refused', () => {

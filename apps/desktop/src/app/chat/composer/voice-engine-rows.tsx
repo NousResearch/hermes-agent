@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 
+import type { OwnerScope } from '@/api/client'
 import { apiKeysTarget, isMissingKeyReason, settingsOwnerFor, voiceSettingsTarget } from '@/app/settings/helpers'
-import type { SettingsOwner } from '@/app/settings/profile-scope'
 import { useScopedVoiceLiveStatus } from '@/app/settings/use-scoped-voice-live-status'
 import {
   DropdownMenuCheckboxItem,
@@ -14,6 +14,8 @@ import {
 import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { liveEngineStatus, type LiveVoiceEngine, type VoiceChatMode, type VoiceLiveStatus } from '@/lib/voice-live'
+import { $activeConnectionId } from '@/store/connections'
+import { $activeGatewayRoute } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import {
@@ -83,19 +85,24 @@ function isEngineAvailable(status: VoiceLiveStatus, mode: VoiceChatMode): boolea
  * and reads that backend's status; only the main composer, which has no pin, reads the shared status
  * of the active agent.
  */
-function useOwnerVoiceStatus(): { owner: SettingsOwner | undefined; status: null | VoiceLiveStatus } {
+function useOwnerVoiceStatus(): { owner: OwnerScope; status: null | VoiceLiveStatus } {
   const { connectionId, profile } = useComposerScope()
   const active = useStore($voiceLiveStatus)
+  const activeConnectionId = useStore($activeConnectionId)
+  const activeProfile = useStore($activeGatewayRoute)
   const pinned = Boolean(connectionId || profile)
   const scoped = useScopedVoiceLiveStatus({ connectionId, profile }, pinned)
 
+  // The unpinned composer is the active agent's: name that owner so links and writes never fall back
+  // to whichever agent happens to be active by the time they land.
   return pinned
-    ? { owner: settingsOwnerFor(scoped.owner), status: scoped.status }
-    : { owner: undefined, status: active }
+    ? { owner: scoped.owner, status: scoped.status }
+    : { owner: { connectionId: activeConnectionId, profile: activeProfile }, status: active }
 }
 
 // A missing Gemini key is fixed on the owner's keys page; every other reason is a Voice setting.
-function settingsTargetFor(row: LiveEngineRow, status: VoiceLiveStatus, owner: SettingsOwner | undefined): string {
+function settingsTargetFor(row: LiveEngineRow, status: VoiceLiveStatus, scope: OwnerScope): string {
+  const owner = settingsOwnerFor(scope)
   const reason = liveEngineStatus(status, row.mode)?.reason
 
   return row.mode === 'gemini-live' && isMissingKeyReason(reason)
@@ -141,7 +148,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           }
 
           triggerHaptic('open')
-          setVoiceChatMode(row.mode).catch(error => notifyError(error, c.voiceEngineChangeFailed))
+          setVoiceChatMode(row.mode, owner).catch(error => notifyError(error, c.voiceEngineChangeFailed))
         }}
         value={selected}
       >

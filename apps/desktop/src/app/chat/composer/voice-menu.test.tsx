@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { I18nProvider } from '@/i18n'
 import { fetchVoiceLiveStatus, type VoiceChatMode, type VoiceLiveEngineStatus, type VoiceLiveStatus } from '@/lib/voice-live'
+import { $activeGatewayRoute } from '@/store/gateway'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $speakerBargeIn, $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
@@ -65,6 +66,11 @@ const GEMINI_ENGINE: VoiceLiveEngineStatus = {
 
 function liveStatus(mode: VoiceChatMode, engines: VoiceLiveStatus['engines']): VoiceLiveStatus {
   return { available: true, engines, mode, model: 'gpt-realtime', reason: null, voice: 'alloy' }
+}
+
+/** The requested settings route's query, decoded (URLSearchParams encodes the `config:voice` colon). */
+function routeParams(): Record<string, string> {
+  return Object.fromEntries(new URL($routeRequest.get()?.path ?? '', 'http://hermes.test').searchParams)
 }
 
 function Providers({ children }: { children: ReactNode }) {
@@ -158,7 +164,7 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')
 
     fireEvent.click(actionItem!)
-    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
+    expect(routeParams()).toMatchObject({ full: '1', tab: 'config:voice' })
   })
 })
 
@@ -180,7 +186,7 @@ describe('VoiceEngineRows Gemini Live', () => {
     fireEvent.click(geminiRadio())
 
     expect(setMode).toHaveBeenCalledTimes(1)
-    expect(setMode).toHaveBeenCalledWith('gemini-live')
+    expect(setMode).toHaveBeenCalledWith('gemini-live', expect.objectContaining({ profile: $activeGatewayRoute.get() }))
   })
 
   it('checks the radio of the mode the backend resolved', () => {
@@ -210,7 +216,7 @@ describe('VoiceEngineRows Gemini Live', () => {
     expect(row?.getAttribute('aria-disabled')).not.toBe('true')
 
     fireEvent.click(row!)
-    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
+    expect(routeParams()).toMatchObject({ full: '1', tab: 'config:voice' })
   })
 
   it('falls back to the needs-key copy when an unavailable engine gives no reason', () => {
@@ -250,7 +256,7 @@ describe('VoiceEngineRows Gemini Live', () => {
 
     fireEvent.click(screen.getByRole('menuitemradio', { name: /^Speech-to-text/ }))
 
-    expect(setMode).toHaveBeenCalledWith('chained')
+    expect(setMode).toHaveBeenCalledWith('chained', expect.objectContaining({ profile: $activeGatewayRoute.get() }))
   })
 })
 
@@ -294,9 +300,7 @@ describe('VoiceEngineRows owner scope', () => {
 
     fireEvent.click((await screen.findByText(/no Gemini API key/)).closest('[role="menuitem"]')!)
 
-    const target = new URL($routeRequest.get()?.path ?? '', 'http://hermes.test')
-
-    expect(Object.fromEntries(target.searchParams)).toEqual({
+    expect(routeParams()).toEqual({
       agentProfile: 'ops',
       connection: 'beta',
       key: 'GEMINI_LIVE_API_KEY',
@@ -305,15 +309,30 @@ describe('VoiceEngineRows owner scope', () => {
     })
   })
 
-  it('opens the active agent keys page when the composer has no pinned owner', () => {
+  it("writes a Bot tile's mode to that tile's owner", async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValue(
+      liveStatus('chained', { 'gpt-live': GPT_ENGINE, 'gemini-live': GEMINI_ENGINE })
+    )
+    renderBotRows()
+
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /^Gemini Live/ }))
+
+    expect(setMode).toHaveBeenCalledWith('gemini-live', { connectionId: 'beta', profile: 'ops' })
+  })
+
+  it("opens the active agent's keys page when the composer has no pinned owner", () => {
     $voiceLiveStatus.set(liveStatus('chained', { 'gemini-live': noGeminiKey }))
     renderRows()
 
     fireEvent.click(screen.getByText(/no Gemini API key/).closest('[role="menuitem"]')!)
 
-    const target = new URL($routeRequest.get()?.path ?? '', 'http://hermes.test')
-
-    expect(Object.fromEntries(target.searchParams)).toEqual({ key: 'GEMINI_LIVE_API_KEY', tab: 'keys' })
+    // The link names the active owner even though the composer has no pin.
+    expect(routeParams()).toMatchObject({
+      agentProfile: $activeGatewayRoute.get(),
+      key: 'GEMINI_LIVE_API_KEY',
+      panel: 'settings',
+      tab: 'keys'
+    })
   })
 })
 

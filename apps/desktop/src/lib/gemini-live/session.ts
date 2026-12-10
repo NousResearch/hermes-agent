@@ -20,7 +20,7 @@ import {
 } from './protocol'
 import { ReplyOutput } from './reply-output'
 import { pcm16Rms, SessionAudio, SPEECH_RMS_THRESHOLD } from './session-audio'
-import { GeminiSocket } from './socket'
+import type { GeminiSocket } from './socket'
 import { LiveTranscriptPublishPacer } from './transcript-pacer'
 import { GeminiTurnState, RESULT_USER_QUIET_MS } from './turn-state'
 import { GeminiUplink, type UplinkAudioContext } from './uplink'
@@ -44,7 +44,7 @@ import { GeminiUplink, type UplinkAudioContext } from './uplink'
  * silently listening) and `start()` resolve. Nothing is sent from the microphone or delegated before that.
  *
  * Turn generations. A server `interrupted` drops the rest of its own frame. A manual Interrupt or a pause is
- * local: it bumps `localEpoch`, and every frame carries the epoch it arrived under (stamped before its async
+ * local: it bumps `localEpoch` (as does leaving a pause), and every frame carries the epoch it arrived under (stamped before its async
  * decode), so audio decoded for the old turn never plays. The player's generation (bumped by `flush()`) is
  * read at the synchronous enqueue, after that check.
  *
@@ -166,10 +166,8 @@ export class GeminiLiveSession implements LiveVoiceTransport {
 
     this.turnState = new GeminiTurnState({
       now: this.now,
-      // Only a thinking connection reports `interactionStatus`, so working already implies one.
       thinkingConnection: true,
       onActiveChange: () => this.reply.refresh(),
-      // Queued results are pumped at the end of a frame (and on tick), never from inside an event.
       onWorkingChange: working => this.handlers.onModelBusy?.(working)
     })
 
@@ -262,13 +260,9 @@ export class GeminiLiveSession implements LiveVoiceTransport {
   }
 
   /** Progress stays in the app's UI; streaming it into the model would make it talk over the answer. */
-  think(): void {
-    // Intentionally empty: Gemini gets one fenced result, not partial progress.
-  }
+  think(): void {}
 
-  speak(): void {
-    // Intentionally empty: see `think`.
-  }
+  speak(): void {}
 
   acceptDelegation(delegationId: string, accepted: boolean): void {
     this.bridge.accept(delegationId, accepted)
@@ -280,8 +274,12 @@ export class GeminiLiveSession implements LiveVoiceTransport {
 
   /** The user is done: close the utterance for the server and silence whatever is still playing. */
   stopTurn(): void {
-    this.sendControl(audioStreamEndMessage())
-    this.interrupt()
+    try {
+      this.sendControl(audioStreamEndMessage())
+    } finally {
+      // Local silence must not depend on the control send succeeding.
+      this.interrupt()
+    }
   }
 
   /** Manual Interrupt: stop the local reply now; only an active turn is suppressed (see `turn-state.ts`). */
@@ -346,13 +344,10 @@ export class GeminiLiveSession implements LiveVoiceTransport {
       freshHistory: () => this.freshHistory(),
       mint: body => this.mintToken(body),
       onMessage: (socket, data) => this.frames.enqueue(socket, data),
-      onServing: swapped => {
+      // No pump here: the frame's co-framed audio and transcripts still have to run (`frameDone` pumps).
+      onServing: () => {
         this.turnState.onSetupComplete()
         this.reply.endSegment()
-
-        if (swapped) {
-          this.bridge.pump()
-        }
       }
     }
   }
@@ -381,8 +376,11 @@ export class GeminiLiveSession implements LiveVoiceTransport {
       speakerBargeIn: this.speakerBargeIn
     }
 
-    // Only a frame that actually went out (not muted, paused, echo-gated or shed) can be the user speaking.
-    if (this.uplink.sendAudio(this.conn.readyWire(), frame, ctx) && pcm16Rms(frame) > SPEECH_RMS_THRESHOLD) {
+    // Live input outside the echo gate counts as speech even when backpressure shed it: the user is still
+    // talking, so a result must not interrupt them.
+    const sent = this.uplink.sendAudio(this.conn.readyWire(), frame, ctx)
+
+    if (sent !== 'dropped' && pcm16Rms(frame) > SPEECH_RMS_THRESHOLD) {
       this.lastMicSpeechAt = this.now()
     }
   }
@@ -408,6 +406,8 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     }
 
     this.paused = false
+    // A frame received while paused may still be decoding: it must not play now that playback is back.
+    this.localEpoch += 1
     this.handlers.onPausedChange?.(false)
     this.bridge.pump()
   }

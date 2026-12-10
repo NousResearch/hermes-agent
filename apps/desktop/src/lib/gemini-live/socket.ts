@@ -1,4 +1,5 @@
 import { classifyClose, type GeminiCloseClass, setupMessage } from './protocol'
+import type { UplinkSocket } from './uplink'
 
 /** WebSocket.OPEN, spelled out so the socket stays testable without a DOM. */
 const SOCKET_OPEN = 1
@@ -29,6 +30,7 @@ const SETUP_FAILURE_MESSAGES: Record<SetupFailureKind, string> = {
 }
 
 const OPEN_FAILED = 'Could not open the Gemini Live connection.'
+const SEND_FAILED = 'Could not send to the Gemini Live connection.'
 const SETUP_SEND_FAILED = 'Could not start the Gemini Live setup.'
 
 /** The constructor's error can embed the tokenized URL, so it is replaced here, at the credential boundary,
@@ -64,9 +66,12 @@ export class GeminiSocket {
   readonly ws: WebSocket
   readonly sentResumeHandle: boolean
   readonly whenReady: Promise<void>
+  /** The send surface the uplink uses: a failed `send` is replaced by fixed text with no cause, because the
+   *  platform's error can describe the endpoint. */
+  readonly wire: UplinkSocket
   private isReady = false
   private isDead = false
-  private timer: null | number = null
+  private timer: null | ReturnType<typeof setTimeout> = null
   private resolveReady: () => void = () => undefined
   private rejectReady: (error: SocketSetupError) => void = () => undefined
 
@@ -81,11 +86,28 @@ export class GeminiSocket {
     this.whenReady.catch(() => undefined)
 
     this.ws = openWebSocket(options)
+    const ws = this.ws
+
+    this.wire = {
+      get bufferedAmount() {
+        return ws.bufferedAmount
+      },
+      get readyState() {
+        return ws.readyState
+      },
+      send: data => {
+        try {
+          ws.send(data)
+        } catch {
+          throw new Error(SEND_FAILED)
+        }
+      }
+    }
     this.ws.binaryType = 'arraybuffer'
     this.ws.onopen = () => this.sendSetup()
     this.ws.onmessage = event => options.onMessage(this, event.data)
     this.ws.onclose = event => this.handleClose(event.code, event.reason)
-    this.timer = window.setTimeout(() => this.handleTimeout(), options.setupTimeoutMs)
+    this.timer = globalThis.setTimeout(() => this.handleTimeout(), options.setupTimeoutMs)
   }
 
   get ready(): boolean {
@@ -174,7 +196,7 @@ export class GeminiSocket {
 
   private clearTimer(): void {
     if (this.timer !== null) {
-      window.clearTimeout(this.timer)
+      globalThis.clearTimeout(this.timer)
       this.timer = null
     }
   }

@@ -694,10 +694,10 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     },
     geminiLive: {
       model:
-        'Gemini Live model. Custom model IDs are accepted, but only the listed ones support thinking levels.',
+        'The Gemini Live model. Custom model ids are accepted. Only gemini-4-live accepts a thinking level other than auto (including minimal).',
       voice: 'Voice for Gemini Live mode. Custom voice names are accepted.',
       thinkingLevel:
-        'auto and minimal answer fastest. low, medium and high reason in the background and only work with gemini-4-live.',
+        'Only gemini-4-live accepts a thinking level other than auto (including minimal); other models need auto. On gemini-4-live, minimal answers fastest and low, medium and high reason in the background.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     }

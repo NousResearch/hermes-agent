@@ -340,7 +340,11 @@ function EnumControl({
     return (
       <SegmentedControl
         onChange={change}
-        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: label(option) }))}
+        options={options.map(option => ({
+          disabled: disabledOptions?.includes(option),
+          id: option || EMPTY_SELECT_VALUE,
+          label: label(option)
+        }))}
         sizing="content"
         value={selected}
       />

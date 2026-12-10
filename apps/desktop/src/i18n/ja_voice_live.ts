@@ -39,10 +39,10 @@ export const jaVoiceSettings = {
     autoTts: 'アシスタントの応答を自動で読み上げます。',
     geminiLive: {
       model:
-        'Gemini Live のモデルです。カスタムのモデル ID も使えますが、思考レベルに対応するのは一覧にあるモデルだけです。',
+        'Gemini Live のモデルです。カスタムのモデル ID も使えます。思考レベルで auto 以外（minimal を含む）を使えるのは gemini-4-live だけです。',
       voice: 'Gemini Live モードで使う音声です。カスタムの音声名も使えます。',
       thinkingLevel:
-        'auto と minimal が最も速く応答します。low、medium、high はバックグラウンドで推論し、gemini-4-live でのみ動作します。',
+        'auto 以外の思考レベル（minimal を含む）を使えるのは gemini-4-live だけです。他のモデルでは auto を使ってください。gemini-4-live では minimal が最も速く応答し、low、medium、high はバックグラウンドで推論します。',
       instructions:
         'ライブ音声のペルソナに追加する文章です（口調、話す速さ、言語など）。Hermes 自身のシステムプロンプトはそのまま残ります。'
     }

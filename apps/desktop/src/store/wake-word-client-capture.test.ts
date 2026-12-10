@@ -18,11 +18,14 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-import { $wakeWord, applyWakeStartResult, resetWakeWordState } from './wake-word'
+import { startClientWakeCapture } from '@/lib/wake-client-capture'
+
+import { $wakeWord, applyWakeStartResult, armWakeWord, reserveVoiceHandoff, resetWakeWordState } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
 beforeEach(() => {
+  vi.mocked(startClientWakeCapture).mockClear()
   capture.options = null
   capture.stop.mockClear()
   resetWakeWordState()
@@ -43,5 +46,39 @@ describe('client capture failure surfacing (issue #119089)', () => {
       listening: false,
       notice: 'client wake capture hears only silence'
     })
+  })
+})
+
+describe('voice handoff fence', () => {
+  const startReply = { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+
+  it('an arm still in flight when voice reserves the microphone never opens a browser capture', async () => {
+    let reply: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((method: string) =>
+      method === 'wake.status'
+        ? Promise.resolve({ available: true, listening: false })
+        : new Promise(resolve => {
+            reply = resolve
+          })
+    )
+
+    const arming = armWakeWord(request as never)
+
+    await flush()
+    reserveVoiceHandoff()
+    reply(startReply)
+    await arming
+    await flush()
+
+    expect(startClientWakeCapture).not.toHaveBeenCalled()
+  })
+
+  it('a start issued after the reservation opens its capture normally', async () => {
+    reserveVoiceHandoff()
+    applyWakeStartResult(startReply)
+    await flush()
+
+    expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
   })
 })

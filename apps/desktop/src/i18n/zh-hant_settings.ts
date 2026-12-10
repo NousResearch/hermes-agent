@@ -739,9 +739,10 @@ export const zhHantSettings = {
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         },
         geminiLive: {
-          model: 'Gemini Live 模型。可填入自訂模型 ID，但只有列出的模型支援思考強度。',
+          model: 'Gemini Live 模型。可填入自訂模型 ID。只有 gemini-4-live 接受 auto 以外的思考強度（包括 minimal）。',
           voice: 'Gemini Live 模式使用的音色。可填入自訂音色名稱。',
-          thinkingLevel: 'auto 和 minimal 回應最快。low、medium 和 high 會在背景推理，且僅適用於 gemini-4-live。',
+          thinkingLevel:
+            '只有 gemini-4-live 接受 auto 以外的思考強度（包括 minimal），其他模型需使用 auto。在 gemini-4-live 上，minimal 回應最快，low、medium 和 high 會在背景推理。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         }
       },

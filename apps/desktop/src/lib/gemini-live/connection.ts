@@ -23,7 +23,7 @@ export interface ConnectionHost {
   /** The replacement completed setup and is about to serve: invalidate everything tied to the old socket. */
   beforeSwap(): void
   /** A socket started serving (first one or a swapped-in replacement): reset per-socket turn state. */
-  onServing(swapped: boolean): void
+  onServing(): void
   fail(message: string, reason: string): void
   finish(reason: string): void
 }
@@ -69,7 +69,7 @@ export class SessionConnection {
         refused: afterExpiredHandle =>
           this.host.fail(afterExpiredHandle ? SESSION_LOST : CONNECTION_REFUSED, 'refused')
       },
-      { clearTimer: id => window.clearTimeout(id), setTimer: (fn, ms) => window.setTimeout(fn, ms) }
+      { clearTimer: id => globalThis.clearTimeout(id), setTimer: (fn, ms) => globalThis.setTimeout(fn, ms) }
     )
   }
 
@@ -83,7 +83,7 @@ export class SessionConnection {
 
   /** The serving socket's wire, or null until it has completed setup. */
   readyWire(): null | UplinkSocket {
-    return this.serving?.ready ? this.serving.ws : null
+    return this.serving?.ready ? this.serving.wire : null
   }
 
   /** Only the serving, ready socket may drive the session; setup and resumption frames are the exception. */
@@ -109,7 +109,7 @@ export class SessionConnection {
     if (socket === this.pending) {
       this.swapTo(socket)
     } else if (socket === this.serving) {
-      this.host.onServing(false)
+      this.host.onServing()
     }
   }
 
@@ -197,7 +197,7 @@ export class SessionConnection {
     // A resumed replacement without a newer handle keeps the committed one; a fresh one has none until reported.
     this.committedHandle = this.candidateHandle ?? (socket.sentResumeHandle ? this.committedHandle : null)
     this.candidateHandle = null
-    this.host.onServing(true)
+    this.host.onServing()
   }
 
   private async openResumed(): Promise<void> {

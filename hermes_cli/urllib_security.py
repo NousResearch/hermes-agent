@@ -137,11 +137,27 @@ def _resolved_https_context() -> ssl.SSLContext | None:
     return None
 
 
+def _with_loopback_bypass(handler):
+    cloned = copy.copy(handler)
+    if isinstance(cloned, urllib.request.ProxyHandler) and hasattr(cloned, "http_open"):
+        proxy_http_open = cloned.http_open
+
+        def http_open(request):
+            if is_loopback_host(urllib.parse.urlsplit(request.full_url).hostname):
+                return None
+            return proxy_http_open(request)
+
+        cloned.http_open = http_open
+    return cloned
+
+
 def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None, redirect_handler=None):
     """Clone the installed opener's handlers, replacing redirect policy only.
 
-    A plaintext ``http://`` loopback URL is opened without a proxy: its headers travel in
-    clear text, so they go to the local server itself, never to a proxy on the way.
+    Each plaintext ``http://`` hop to a loopback host is opened without a proxy: its headers
+    travel in clear text, so they go to the local server itself, never to a proxy on the way.
+    Every other hop, including a redirect from loopback to a remote host, keeps the
+    installed proxy policy.
 
     When ``ssl_context`` is provided, the cloned HTTPS handler is replaced with
     one bound to that context so per-provider TLS settings (``ssl_ca_cert`` /
@@ -156,17 +172,14 @@ def _secure_opener_from_installed_policy(original_url: str, *, ssl_context=None,
 
     _https_handler_cls = getattr(urllib.request, "HTTPSHandler", None)
     replace_https = ssl_context is not None and _https_handler_cls is not None
-    parsed = urllib.parse.urlsplit(original_url)
-    direct = parsed.scheme.lower() == "http" and is_loopback_host(parsed.hostname)
     handlers = [
-        copy.copy(handler)
+        _with_loopback_bypass(handler)
         for handler in getattr(installed, "handlers", ())
         if not isinstance(handler, urllib.request.HTTPRedirectHandler)
         and not (replace_https and isinstance(handler, _https_handler_cls))
-        and not (direct and isinstance(handler, urllib.request.ProxyHandler))
     ]
-    if direct:
-        handlers.append(urllib.request.ProxyHandler({}))
+    if not any(isinstance(handler, urllib.request.ProxyHandler) for handler in handlers):
+        handlers.append(_with_loopback_bypass(urllib.request.ProxyHandler()))
     if replace_https:
         handlers.append(_https_handler_cls(context=ssl_context))
     handlers.append(redirect_handler or SafeCredentialRedirectHandler(original_url))

@@ -511,3 +511,25 @@ def test_tls_or_loopback_opener_refuses_a_plaintext_remote_url_before_opening_it
     with pytest.raises(urllib.error.URLError, match="https://"):
         open_tls_or_loopback_url(request, timeout=3)
     assert opened == []
+
+
+def test_loopback_redirect_keeps_remote_https_proxy(monkeypatch):
+    class StopBeforeTLS(urllib.request.BaseHandler):
+        handler_order = 490
+
+        def https_open(self, req):
+            raise urllib.error.URLError(f"dial target: {req.host}")
+
+    source = _server()
+    monkeypatch.setattr(_RecordingHandler, "redirect_to", "https://relay.example.test/enroll")
+    monkeypatch.setattr(_RecordingHandler, "redirect_status", 302)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+    proxy = urllib.request.ProxyHandler({"https": "http://proxy.example.test:8080"})
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(proxy, StopBeforeTLS()))
+    try:
+        request = urllib.request.Request(f"http://127.0.0.1:{source.server_port}/redirect")
+        with pytest.raises(urllib.error.URLError, match="dial target: proxy.example.test:8080"):
+            open_tls_or_loopback_url(request, timeout=3)
+    finally:
+        source.shutdown()
+        source.server_close()

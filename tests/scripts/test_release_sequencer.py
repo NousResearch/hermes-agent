@@ -124,7 +124,17 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
         "updated_at": datetime.now(UTC).isoformat(),
         "head_branch": "rc.1-v0.21.5", "head_sha": commit,
     }
-    discover_run = _discover_run(tags, workflow_runs=[failed])
+    # Attempt 1 inspects jobs and reruns a flaky E2E failure; attempt 3 is already exhausted
+    # and must not even query the jobs API (run_jobs=None keeps _discover_run strict).
+    flaky_jobs = (
+        [{"id": 9001, "name": "Full CI pipeline / Python tests / e2e", "conclusion": "failure",
+          "steps": [{"name": "Run e2e", "conclusion": "failure"}]},
+         {"id": 9002, "name": "Full CI pipeline / All required checks pass (v2)", "conclusion": "failure"},
+         {"id": 9003, "name": "All release acceptance checks pass", "conclusion": "failure"},
+         {"id": 9004, "name": "Stable release is green", "conclusion": "failure"}]
+        if reruns else None
+    )
+    discover_run = _discover_run(tags, workflow_runs=[failed], run_jobs=flaky_jobs)
     posted = []
 
     def run(argv):
@@ -236,7 +246,9 @@ def _final_message(version, attempt, commit, *, release_id, epoch=1_790_000_000)
     }
 
 
-def _discover_run(tags, releases=(), workflow_runs=()):
+def _discover_run(tags, releases=(), workflow_runs=(), *, run_jobs=None, job_logs=None):
+    from urllib.parse import parse_qs, urlsplit
+
     def run(argv):
         if argv[:2] == ["git", "fetch"]:
             return ""
@@ -259,6 +271,24 @@ def _discover_run(tags, releases=(), workflow_runs=()):
             if "/releases?" in argv[-1]:
                 return json.dumps([list(releases)])
             return json.dumps([{"workflow_runs": list(workflow_runs)}])
+        if len(argv) == 3 and argv[:2] == ["gh", "api"]:
+            endpoint = argv[2]
+            if run_jobs is not None and "/actions/runs/" in endpoint and "/jobs?" in endpoint:
+                parsed = urlsplit(endpoint)
+                run_id = int(parsed.path.split("/actions/runs/")[1].split("/")[0])
+                items = run_jobs[run_id] if isinstance(run_jobs, dict) else list(run_jobs)
+                qs = parse_qs(parsed.query)
+                per_page = int(qs.get("per_page", ["25"])[0])
+                page = int(qs.get("page", ["1"])[0])
+                start = (page - 1) * per_page
+                return json.dumps({"total_count": len(items), "jobs": items[start:start + per_page]})
+            if job_logs is not None and "/actions/jobs/" in endpoint and endpoint.endswith("/logs"):
+                job_id = int(endpoint.split("/actions/jobs/")[1].split("/")[0])
+                if job_id in job_logs:
+                    value = job_logs[job_id]
+                    if isinstance(value, BaseException):
+                        raise value
+                    return value
         raise AssertionError(argv)
 
     return run
@@ -1383,3 +1413,479 @@ def test_reconcile_store_walks_older_published_when_pending_claim_is_also_publis
     assert api.mode == "Immediate" and api.commits == 1
     assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
     assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
+
+
+def _failed_job(name, *, job_id=100, conclusion="failure", step_name="Run checks", steps=None):
+    if steps is None:
+        steps = [
+            {"name": "Set up job", "status": "completed", "conclusion": "success",
+             "started_at": "2026-10-21T10:00:00Z", "completed_at": "2026-10-21T10:00:05Z"},
+            {"name": step_name, "status": "completed", "conclusion": "failure",
+             "started_at": "2026-10-21T10:01:00Z", "completed_at": "2026-10-21T10:05:00Z"},
+            {"name": "Complete job", "status": "completed", "conclusion": "success",
+             "started_at": "2026-10-21T10:05:01Z", "completed_at": "2026-10-21T10:05:03Z"},
+        ]
+    return {"id": job_id, "name": name, "status": "completed", "conclusion": conclusion, "steps": steps}
+
+
+def _summary_gates_failed():
+    return [
+        _failed_job("All release acceptance checks pass", job_id=9901, step_name="Run gate"),
+        _failed_job("All artifact publication succeeded", job_id=9902, step_name="Run gate"),
+        _failed_job("Stable release is green", job_id=9903, step_name="Run gate"),
+    ]
+
+
+def test_flaky_retry_table_only_names_real_e2e_jobs_and_excludes_deterministic_checks():
+    from scripts.releases import retry_policy, workflow_jobs
+
+    reachable = workflow_jobs.reachable_jobs()
+    assert retry_policy.FLAKY_RETRY_JOBS <= reachable
+    deterministic_samples = {
+        ("js-tests.yml", "check"),
+        ("lint.yml", "lint"),
+        ("repo-guards.yml", "guards"),
+        ("tests.yml", "test"),
+        ("tests.yml", "e2e-upgrade-plan"),
+        ("tests-os.yml", "os-tests"),
+        ("tests-os.yml", "os-tests-win-arm64"),
+        ("rust-tests.yml", "bootstrap-installer"),
+        ("catalog-tests.yml", "catalog-tests"),
+        ("docs-site-checks.yml", "docs-site-checks"),
+        ("remote-backends.yml", "real-backends"),
+        ("bootstrap-installer.yml", "posix"),
+        ("bootstrap-installer.yml", "windows"),
+        ("nix.yml", "flake-check"),
+        ("nix.yml", "pnpm-deps-hash"),
+        ("pm-bundle.yml", "bundle"),
+        ("termux-verify.yml", "contracts"),
+        ("docker.yml", "build"),
+        ("desktop-bundled-release.yml", "build-win32-x64-release"),
+        ("desktop-release-win32-bundle.yml", "assemble-win32-bundle"),
+        ("desktop-release-publish.yml", "stable-publish"),
+        ("install-e2e.yml", "generate-matrix"),
+        ("stable-release.yml", "bootstrap-version"),
+        ("stable-release.yml", "admit"),
+        ("ci.yaml", "detect"),
+    }
+    assert deterministic_samples <= reachable
+    assert retry_policy.FLAKY_RETRY_JOBS.isdisjoint(deterministic_samples)
+
+
+def test_deterministic_ci_failure_burns_immediately_without_calling_rerun(capsys):
+    """Regression for rc.2-v1.0.1: a Vitest TypeError in JS & TS checks (2/2) burns on attempt 1
+    instead of wasting attempts 2 and 3, even when an earlier succeeded setup step or a passing
+    check group in the same step mentioned transient network strings."""
+    from scripts.releases.sequencer import reconcile
+
+    commit = "c" * 40
+    tags = {"rc.2-v1.0.1": ("2" * 40, commit, _claim_message("1.0.1", 2, commit))}
+    failed_run = {
+        "id": 48634454811, "status": "completed", "conclusion": "failure", "run_attempt": 1,
+        "display_title": "Stable release rc.2-v1.0.1", "head_branch": "main", "head_sha": "0" * 40,
+    }
+    js_job_name = "Full CI pipeline / JS & TS checks / JS & TS checks (2/2)"
+    run_jobs = {
+        48634454811: [
+            _failed_job(
+                js_job_name,
+                job_id=501,
+                steps=[
+                    {"name": "Set up job", "status": "completed", "conclusion": "success",
+                     "started_at": "2026-10-21T10:00:00Z", "completed_at": "2026-10-21T10:00:05Z"},
+                    {"name": "Restore node_modules", "status": "completed", "conclusion": "success",
+                     "started_at": "2026-10-21T10:00:06Z", "completed_at": "2026-10-21T10:00:30Z"},
+                    {"name": "Run all workspace checks", "status": "completed", "conclusion": "failure",
+                     "started_at": "2026-10-21T10:01:00Z", "completed_at": "2026-10-21T10:06:00Z"},
+                ],
+            ),
+            _failed_job("Full CI pipeline / All required checks pass (v2)", job_id=502),
+            *_summary_gates_failed(),
+        ]
+    }
+    vitest_log = "\n".join([
+        "\ufeff2026-10-21T10:00:15.1234567Z Warning: 502 Bad Gateway while restoring cache",
+        "2026-10-21T10:01:30.0000000Z ##[group]PASS tests-js :: check (12.0s)",
+        "2026-10-21T10:01:31.0000000Z stderr | transient-failures.test.mjs: simulated ECONNRESET 502 Bad Gateway",
+        "2026-10-21T10:01:32.0000000Z ##[endgroup]",
+        "2026-10-21T10:02:10.0000000Z ##[group]FAIL apps/desktop :: check:test:desktop:all (42.1s)",
+        "2026-10-21T10:02:11.0000000Z FAIL electron/preview-file-scope.test.ts",
+        "2026-10-21T10:02:11.1000000Z TypeError: Cannot read properties of undefined (reading 'scope')",
+        "2026-10-21T10:02:12.0000000Z ##[endgroup]",
+        "2026-10-21T10:05:59.0000000Z ::error::1 of 6 checks failed",
+    ])
+    discover_run = _discover_run(tags, workflow_runs=[failed_run], run_jobs=run_jobs, job_logs={501: vitest_log})
+    posted = []
+
+    def run(argv):
+        if argv[:4] == ["gh", "api", "--method", "POST"]:
+            posted.append(argv[-1])
+            return ""
+        return discover_run(argv)
+
+    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run,
+                      read_head=lambda: None, advance_head=lambda _record: None)
+    assert posted == []
+    assert steps == []
+    err = capsys.readouterr().err
+    assert "rc.2-v1.0.1 @ cccccccccc: BURNED — run 48634454811 attempt 1 completed/failure" in err
+    assert "burned without retry" in err
+    assert js_job_name in err
+    notice_line = (f"::notice title=Stable sequencer::rc.2-v1.0.1 burned without retry: "
+                   f"deterministic failure in {js_job_name}")
+    assert err.count(notice_line) == 1
+
+
+@pytest.mark.parametrize("job_name,aggregator", [
+    ("Full CI pipeline / JS & TS checks / JS & TS checks (2/2)", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Python lints / Python lints", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Repository guards / Repository guards", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Python tests / Run tests (3/6)", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / OS-specific tests / macOS-only tests", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / OS-specific tests / Windows-only tests (arm64)", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Rust tests / cargo test (bootstrap installer)", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Catalog tests / Catalog tests", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Docs Site / docs-site-checks", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Python tests / e2e-upgrade-plan", "Full CI pipeline / All required checks pass (v2)"),
+    ("Install and update E2E / Expand combinations", "Install and update E2E / Source matrix gate"),
+    ("Build signed release candidates (win32-x64) / bundled win32-x64",
+     "Build signed release candidates (win32-x64) / Stable bundle phase completed"),
+    ("Docker build and tests / Build and test image (slim/amd64)",
+     "Docker build and tests / Docker phase requirements met"),
+    ("nix / nix flake check", None),
+    ("pm-bundle / bundle linux-x64", None),
+    ("Bootstrap installer release identity", None),
+    ("Unrecognized custom check job", None),
+])
+def test_deterministic_checks_and_builds_burn_immediately_without_transient_evidence(job_name, aggregator):
+    from scripts.releases import retry_policy
+
+    jobs = [_failed_job(job_name, job_id=10), *_summary_gates_failed()]
+    if aggregator is not None:
+        jobs.append(_failed_job(aggregator, job_id=11))
+    decision = retry_policy.classify_attempt(
+        jobs,
+        run_conclusion="failure",
+        read_log=lambda _job_id: "AssertionError: deterministic regression\n",
+    )
+    assert not decision.retryable
+    assert [item.name for item in decision.non_retryable] == [job_name]
+    assert decision.non_retryable[0].kind is retry_policy.FailureKind.DETERMINISTIC
+    assert job_name in decision.reason
+
+
+@pytest.mark.parametrize("job_name,extra_aggregator", [
+    ("Full CI pipeline / Python tests / e2e", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Python tests / e2e-upgrade (core)", "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / OS-specific tests / Windows E2E (real processes)",
+     "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / OS-specific tests / Windows install + update E2E / "
+     "Windows install.ps1 + hermes update E2E (01-install)",
+     "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Desktop core E2E / Desktop core E2E (Linux, 2/4)",
+     "Full CI pipeline / All required checks pass (v2)"),
+    ("Full CI pipeline / Desktop update E2E / Desktop install/update E2E (Linux, source)",
+     "Full CI pipeline / All required checks pass (v2)"),
+    ("windows-live / venv-holder live E2E (windows-latest)", None),
+    ("Install and update E2E / linux: installer-script -> hermes-update (v1.0.0 -> HEAD) / install & update",
+     "Install and update E2E / Source matrix gate"),
+    ("Install and update E2E / windows: installer-script -> hermes-update (v1.0.0 -> HEAD) / e2e",
+     "Install and update E2E / Source matrix gate"),
+    ("Install and update E2E / macos: dmg -> open-app-update (v1.0.0 -> HEAD) / Hermes-Setup.dmg",
+     "Install and update E2E / Source matrix gate"),
+    ("Windows signed-package acceptance (x64, https://hermes-assets.nousresearch.com/releases/tag/rc.2-... / "
+     "Windows packaged bundle (open-app-update)", None),
+    ("macOS arm64 signed-package acceptance (arm64, https://hermes-assets.nousresearch.com/releases/tag/rc.2-... / "
+     "macOS packaged bundle (open-app-update)", None),
+    ("Smoke Windows arm64 MSIX / Windows install and chat", "Stage verified stable candidate artifacts"),
+    ("Smoke macOS arm64 dmg/zip (dmg) / macOS install and chat", "Stage verified stable candidate artifacts"),
+])
+def test_flaky_e2e_and_smoke_jobs_retry_without_reading_logs(job_name, extra_aggregator):
+    from scripts.releases import retry_policy
+
+    jobs = [_failed_job(job_name, job_id=20), *_summary_gates_failed()]
+    if extra_aggregator is not None:
+        jobs.append(_failed_job(extra_aggregator, job_id=21))
+
+    def forbid_log(_job_id):
+        raise AssertionError("flaky E2E jobs do not need a log fetch")
+
+    decision = retry_policy.classify_attempt(jobs, run_conclusion="failure", read_log=forbid_log)
+    assert decision.retryable
+    assert len(decision.failures) == 1
+    assert decision.failures[0].name == job_name
+    assert decision.failures[0].kind is retry_policy.FailureKind.FLAKY_E2E
+
+
+def test_infra_and_transient_faults_make_deterministic_jobs_retryable(capsys):
+    from scripts.releases import retry_policy
+
+    js_name = "Full CI pipeline / JS & TS checks / JS & TS checks (2/2)"
+    no_log = lambda _job_id: (_ for _ in ()).throw(AssertionError("unexpected log read"))
+
+    # 1. Job timed_out or cancelled -> retryable without reading logs.
+    for conclusion in ("timed_out", "cancelled"):
+        decision = retry_policy.classify_attempt(
+            [_failed_job(js_name, conclusion=conclusion), *_summary_gates_failed()],
+            read_log=no_log,
+        )
+        assert decision.retryable and decision.failures[0].kind is retry_policy.FailureKind.INFRA_TIMEOUT
+
+    # 2. Runner crash: empty steps, no failed step, or only runner lifecycle step failed.
+    for steps in (
+        [],
+        [{"name": "Set up job", "conclusion": "success"}, {"name": "Run all workspace checks", "conclusion": None}],
+        [{"name": "Set up job", "conclusion": "failure"}],
+    ):
+        decision = retry_policy.classify_attempt(
+            [_failed_job(js_name, steps=steps), *_summary_gates_failed()],
+            read_log=no_log,
+        )
+        assert decision.retryable and decision.failures[0].kind is retry_policy.FailureKind.INFRA_RUNNER
+
+    # 3. Transient network/service fault or runner shutdown in failed step's log -> retryable.
+    for sample in (
+        "ERR_PNPM_META_FETCH_FAIL GET https://registry.npmjs.org/foo: 502 Bad Gateway",
+        "fatal: RPC failed; curl 56 Recv failure: Connection reset by peer",
+        "##[error]The runner has received a shutdown signal.",
+    ):
+        decision = retry_policy.classify_attempt(
+            [_failed_job(js_name, job_id=77), *_summary_gates_failed()],
+            read_log=lambda _id, text=sample: f"2026-10-21T10:02:00.0000000Z {text}\n",
+        )
+        assert decision.retryable and decision.failures[0].kind is retry_policy.FailureKind.TRANSIENT_LOG, sample
+
+    # 4. A line announcing a retry does not turn a deterministic failure into a transient one.
+    decision = retry_policy.classify_attempt(
+        [_failed_job(js_name, job_id=78), *_summary_gates_failed()],
+        read_log=lambda _id: (
+            "2026-10-21T10:02:00.0000000Z Warning: 502 Bad Gateway, retrying in 5s\n"
+            "2026-10-21T10:03:00.0000000Z TypeError: broken assertion\n"
+        ),
+    )
+    assert not decision.retryable
+
+    # 5. Unavailable log warns and fails closed to deterministic instead of crashing.
+    def fail_log(_argv):
+        raise subprocess.CalledProcessError(1, ["gh", "api"])
+
+    assert retry_policy.read_job_log("example/project", 79, fail_log, sleep=lambda _: None) is None
+    assert "::warning::could not read log for job 79" in capsys.readouterr().err
+
+
+def test_mixed_flaky_and_deterministic_failures_burn_immediately_while_advisory_jobs_do_not():
+    from scripts.releases import retry_policy
+
+    e2e_job = _failed_job("Full CI pipeline / Python tests / e2e", job_id=1)
+    lint_job = _failed_job("Full CI pipeline / Python lints / Python lints", job_id=2)
+    build_job = _failed_job("Build signed release candidates (win32-x64) / bundled win32-x64", job_id=3)
+    advisory_job = _failed_job("Purge CDN77 for the files this release updated", job_id=4)
+
+    mixed = retry_policy.classify_attempt(
+        [e2e_job, lint_job, *_summary_gates_failed()],
+        read_log=lambda _id: "ruff check failed: F841 unused variable\n",
+    )
+    assert not mixed.retryable
+    assert [item.name for item in mixed.non_retryable] == [lint_job["name"]]
+    assert lint_job["name"] in mixed.reason and e2e_job["name"] not in mixed.reason
+
+    transient_build = retry_policy.classify_attempt(
+        [e2e_job, build_job, *_summary_gates_failed()],
+        read_log=lambda _id: "2026-10-21T10:02:00Z HTTP 503 Service Unavailable from R2\n",
+    )
+    assert transient_build.retryable
+
+    with_advisory = retry_policy.classify_attempt(
+        [e2e_job, advisory_job, *_summary_gates_failed()],
+        read_log=lambda _id: (_ for _ in ()).throw(AssertionError("advisory job should not read logs")),
+    )
+    assert with_advisory.retryable
+
+
+def test_standalone_aggregator_and_gate_failures_are_judged_directly():
+    from scripts.releases import retry_policy
+
+    install_e2e = _failed_job(
+        "Install and update E2E / windows: installer-script -> hermes-update (v1.0.0 -> HEAD) / e2e", job_id=10,
+    )
+    manifest = _failed_job("Stage verified stable candidate artifacts", job_id=11)
+    burned = retry_policy.classify_attempt(
+        [install_e2e, manifest, *_summary_gates_failed()],
+        read_log=lambda _id: "ValueError: Candidate manifest targets differ from claim\n",
+    )
+    assert not burned.retryable
+    assert [item.name for item in burned.non_retryable] == ["Stage verified stable candidate artifacts"]
+
+    transient_manifest = retry_policy.classify_attempt(
+        [install_e2e, manifest, *_summary_gates_failed()],
+        read_log=lambda _id: "2026-10-21T10:02:00Z HTTP error 502 Bad Gateway\n",
+    )
+    assert transient_manifest.retryable
+
+    only_complete = [_failed_job("Stable release is green", job_id=12)]
+    assert not retry_policy.classify_attempt(
+        only_complete, read_log=lambda _id: "ValueError: Candidate manifest digest mismatch\n",
+    ).retryable
+    assert retry_policy.classify_attempt(
+        only_complete, read_log=lambda _id: "2026-10-21T10:02:00Z 504 Gateway Timeout\n",
+    ).retryable
+
+
+def test_waived_deterministic_leg_does_not_burn_attempt_when_green_or_alongside_e2e_flake():
+    from scripts.releases import retry_policy, sequencer
+
+    commit = "a" * 40
+    waiver_record = {
+        "schema": 1, "version": "0.22.1", "attempt": 1, "attemptRef": "rc.1-v0.22.1",
+        "runId": 77, "runAttempt": 1, "jobs": {"nix": ["nix / nix flake check"]},
+        "reason": "nix cache blip", "waivedBy": "maint",
+    }
+    tags = {
+        "rc.1-v0.22.1": ("1" * 40, commit, _claim_message("0.22.1", 1, commit)),
+        "waived-rc.1-v0.22.1-1": ("2" * 40, commit, waiver_record),
+    }
+    draft = {"id": 9, "tag_name": "rc.1-v0.22.1", "draft": True, "prerelease": False}
+    red_attempt_2 = {
+        "id": 77, "run_attempt": 2, "status": "completed", "conclusion": "failure",
+        "head_branch": "rc.1-v0.22.1", "head_sha": commit,
+    }
+    green_jobs = {
+        77: [
+            _failed_job("nix / nix flake check", job_id=1),
+            {"id": 2, "name": "All release acceptance checks pass", "conclusion": "success"},
+            {"id": 3, "name": "Stable release is green", "conclusion": "success"},
+        ]
+    }
+    (record,) = sequencer.discover(
+        "example/project",
+        _discover_run(tags, releases=[draft], workflow_runs=[red_attempt_2], run_jobs=green_jobs),
+    )
+    assert record["state"] == "green" and record["retry"] is None and record["burn_reason"] is None
+
+    waived_plus_e2e = retry_policy.classify_attempt(
+        [_failed_job("nix / nix flake check", job_id=1),
+         _failed_job("Full CI pipeline / Python tests / e2e", job_id=2),
+         *_summary_gates_failed()],
+        waivers=[waiver_record],
+        run_id=77,
+        read_log=lambda _id: (_ for _ in ()).throw(AssertionError("waived and E2E jobs need no log read")),
+    )
+    assert waived_plus_e2e.retryable
+
+    waived_but_complete_red = retry_policy.classify_attempt(
+        [_failed_job("nix / nix flake check", job_id=1),
+         _failed_job("Stable release is green", job_id=2)],
+        waivers=[waiver_record],
+        run_id=77,
+        read_log=lambda _id: "ValueError: archive digest mismatch\n",
+    )
+    assert not waived_but_complete_red.retryable
+    assert [item.name for item in waived_but_complete_red.non_retryable] == ["Stable release is green"]
+
+
+def test_latest_job_details_paginates_retries_502_and_steps_down_page_size():
+    from urllib.parse import parse_qs, urlsplit
+
+    from scripts.releases import waiver
+
+    total_jobs = [{"id": i, "name": f"job-{i}", "conclusion": "success"} for i in range(1, 121)]
+    calls = []
+    page2_failures_left = [1]
+
+    def run_transient_502(argv):
+        calls.append(argv[-1])
+        qs = parse_qs(urlsplit(argv[-1]).query)
+        per_page, page = int(qs["per_page"][0]), int(qs["page"][0])
+        if per_page == 50 and page == 2 and page2_failures_left[0] > 0:
+            page2_failures_left[0] -= 1
+            raise subprocess.CalledProcessError(1, argv)
+        start = (page - 1) * per_page
+        return json.dumps({"total_count": len(total_jobs), "jobs": total_jobs[start:start + per_page]})
+
+    fetched = waiver.latest_job_details("example/project", 48634454811, run_transient_502, sleep=lambda _: None)
+    assert len(fetched) == 120
+    assert calls == [
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=1",
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=2",
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=2",
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=3",
+    ]
+
+    fallback_calls = []
+
+    def run_persistent_large_page_502(argv):
+        fallback_calls.append(argv[-1])
+        qs = parse_qs(urlsplit(argv[-1]).query)
+        per_page, page = int(qs["per_page"][0]), int(qs["page"][0])
+        if per_page >= 25 and page == 2:
+            raise subprocess.CalledProcessError(1, argv)
+        start = (page - 1) * per_page
+        return json.dumps({"total_count": len(total_jobs), "jobs": total_jobs[start:start + per_page]})
+
+    fetched_fallback = waiver.latest_job_details(
+        "example/project", 48634454811, run_persistent_large_page_502, sleep=lambda _: None,
+    )
+    assert [job["id"] for job in fetched_fallback] == list(range(1, 121))
+    assert any("per_page=25&page=1" in endpoint for endpoint in fallback_calls)
+    assert any("per_page=10&page=1" in endpoint for endpoint in fallback_calls)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        waiver.latest_job_details(
+            "example/project", 48634454811,
+            lambda argv: (_ for _ in ()).throw(subprocess.CalledProcessError(1, argv)),
+            sleep=lambda _: None,
+        )
+
+
+def test_latest_jobs_steps_down_from_50_to_25_and_10_on_502():
+    from scripts.releases import waiver
+
+    seen = []
+
+    def run(argv):
+        seen.append(argv[3])
+        if "per_page=10" not in argv[3]:
+            raise subprocess.CalledProcessError(1, argv)
+        return json.dumps(["Stable release is green", "success"]) + "\n"
+
+    result = waiver.latest_jobs("example/project", 48634454811, run, sleep=lambda _: None)
+    assert result == {"Stable release is green": "success"}
+    assert seen == [
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50",
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=25",
+        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=10",
+    ]
+
+
+def test_no_jobs_api_calls_for_abandoned_published_green_in_progress_or_exhausted_runs():
+    from scripts.releases import retry_policy
+    from scripts.releases.sequencer import classify_runs, discover
+
+    commit = "a" * 40
+    tags_live = {
+        "rc.1-v0.21.5": ("1" * 40, commit, _claim_message("0.21.5", 1, commit, epoch=1_790_000_001)),
+        "v0.21.5": ("2" * 40, commit, _final_message("0.21.5", 1, commit, release_id=1, epoch=1_790_000_001)),
+        "rc.1-v0.21.6": ("3" * 40, commit, _claim_message("0.21.6", 1, commit, epoch=1_790_000_002)),
+        "abandoned-rc.1-v0.21.6": ("4" * 40, commit, {}),
+        "rc.2-v0.21.6": ("5" * 40, commit, _claim_message("0.21.6", 2, commit, epoch=1_790_000_003)),
+    }
+    releases = [{"id": 1, "tag_name": "v0.21.5", "draft": False, "prerelease": False,
+                 "published_at": "2026-09-22T01:00:00Z"}]
+    in_progress = {"id": 99, "status": "in_progress", "conclusion": None, "run_attempt": 1,
+                   "head_branch": "rc.2-v0.21.6", "head_sha": commit}
+    abandoned_failed = {"id": 88, "status": "completed", "conclusion": "failure", "run_attempt": 1,
+                        "head_branch": "rc.1-v0.21.6", "head_sha": commit}
+    records = discover("example/project", _discover_run(
+        tags_live, releases=releases, workflow_runs=[abandoned_failed, in_progress],
+    ))
+    assert [(r["claim_tag"], r["state"]) for r in records] == [
+        ("rc.1-v0.21.5", "published"),
+        ("rc.1-v0.21.6", "burned"),
+        ("rc.2-v0.21.6", "running"),
+    ]
+
+    failed_attempt_1 = {"id": 55, "status": "completed", "conclusion": "failure", "run_attempt": 1}
+    assert classify_runs([failed_attempt_1], retry_decision=retry_policy.RetryDecision(False, "lint")) == ("burned", None)
+    assert classify_runs([failed_attempt_1], retry_decision=retry_policy.RetryDecision(True, "e2e")) == (
+        "running", {"run_id": 55, "attempt": 1},
+    )

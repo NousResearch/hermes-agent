@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import time
 from dataclasses import dataclass
 
 from scripts.releases import workflow_jobs
@@ -81,7 +83,11 @@ GATES = frozenset({"All release acceptance checks pass", "All artifact publicati
 COMPLETE = "Stable release is green"
 # A release run lists ~300-700 jobs. GitHub answered 100-job pages of one such run with
 # HTTP 502 on every read while 50-job pages of the same listing came back whole.
+# On repeated page failures we step down to smaller page sizes (25, then 10).
 JOBS_PAGE_SIZE = 50
+_JOBS_FALLBACK_PAGE_SIZES = (25, 10)
+_JOBS_PAGE_RETRIES = 3
+_JOBS_RETRY_DELAY_S = 2.0
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
 FAILED = frozenset({"failure", "timed_out", "cancelled"})
 _PASSED = frozenset({"success", "skipped", "neutral"})
@@ -279,11 +285,77 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
     return excused, notes
 
 
-def latest_jobs(repository: str, run_id: int | str, run) -> dict[str, str | None]:
-    """``{job name: conclusion}`` for every job of the run's latest attempt."""
-    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={JOBS_PAGE_SIZE}",
-                "--jq", ".jobs[] | [.name, .conclusion] | @json"])
-    return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
+def latest_jobs(repository: str, run_id: int | str, run, *, sleep=time.sleep) -> dict[str, str | None]:
+    """``{job name: conclusion}`` for every job of the run's latest attempt.
+
+    Starts at ``JOBS_PAGE_SIZE`` (50) and steps down through smaller page sizes
+    (25, then 10) on transient GitHub HTTP 502/5xx failures.
+    """
+    page_sizes = (JOBS_PAGE_SIZE, *(size for size in _JOBS_FALLBACK_PAGE_SIZES if size < JOBS_PAGE_SIZE))
+    for attempt, page_size in enumerate(page_sizes, start=1):
+        try:
+            rows = run([
+                "gh", "api", "--paginate",
+                f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={page_size}",
+                "--jq", ".jobs[] | [.name, .conclusion] | @json",
+            ])
+            return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
+        except subprocess.CalledProcessError:
+            if attempt >= len(page_sizes):
+                raise
+            sleep(_JOBS_RETRY_DELAY_S * attempt)
+    raise AssertionError("unreachable")
+
+
+def _fetch_jobs_page(repository: str, run_id: int | str, page: int, per_page: int, run, sleep) -> list[dict]:
+    endpoint = f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={per_page}&page={page}"
+    for attempt in range(1, _JOBS_PAGE_RETRIES + 1):
+        try:
+            payload = json.loads(run(["gh", "api", endpoint]))
+        except subprocess.CalledProcessError:
+            if attempt >= _JOBS_PAGE_RETRIES:
+                raise
+            sleep(_JOBS_RETRY_DELAY_S * attempt)
+            continue
+        if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+            raise ValueError("GitHub workflow run jobs response is invalid")
+        return payload["jobs"]
+    raise AssertionError("unreachable")
+
+
+def latest_job_details(repository: str, run_id: int | str, run, *,
+                       per_page: int = JOBS_PAGE_SIZE, sleep=time.sleep) -> list[dict]:
+    """Full job records for every job of the run's latest attempt, fetched page by page.
+
+    Explicit pagination retries individual pages on transient GitHub HTTP 502/5xx errors
+    without restarting earlier pages; if one page exhausts retries at ``per_page``, pagination
+    restarts at smaller page sizes (25, then 10) so giant step-heavy pages stay under
+    GitHub's backend gateway timeout.
+    """
+    sizes = (per_page, *(size for size in _JOBS_FALLBACK_PAGE_SIZES if size < per_page))
+    for index, size in enumerate(sizes):
+        jobs: list[dict] = []
+        seen_ids: set[int] = set()
+        page = 1
+        try:
+            while True:
+                batch = _fetch_jobs_page(repository, run_id, page, size, run, sleep)
+                for row in batch:
+                    if not isinstance(row, dict):
+                        raise ValueError("GitHub workflow run job entry is invalid")
+                    job_id = row.get("id")
+                    if isinstance(job_id, int):
+                        if job_id in seen_ids:
+                            continue
+                        seen_ids.add(job_id)
+                    jobs.append(row)
+                if len(batch) < size:
+                    return jobs
+                page += 1
+        except subprocess.CalledProcessError:
+            if index + 1 >= len(sizes):
+                raise
+    raise AssertionError("unreachable")
 
 
 def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> bool:

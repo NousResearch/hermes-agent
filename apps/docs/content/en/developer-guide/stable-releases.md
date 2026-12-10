@@ -243,14 +243,25 @@ and skip flags.
 ## Failure and recovery
 
 When a stable run fails, its completion event starts `Stable Release
-Publication`, which at once reruns only the failed jobs in the same GitHub
-Actions run. There is no backoff and no schedule. The pass applies only the
-oldest unresolved retry, because GitHub keeps only one pending run in the shared
-stable-release concurrency group. The rerun waits in that group until the pass
-ends. At most two retries are admitted (run attempts 2 and 3). After attempt 3
-fails, the claim is burned and the sequencer may resolve later claims. A lost
-retry request, or a crash between publication mutations, is recovered by the
-next failure event or by dispatching `Stable Release Publication` by hand.
+Publication`, which inspects the latest attempt's root-cause failed jobs
+(`scripts/releases/retry_policy.py`, ignoring summary gates and cascading
+aggregators) before rerunning `/rerun-failed-jobs` in the same GitHub Actions
+run. Genuine E2E / native-smoke flakes (`FLAKY_RETRY_JOBS`) and infrastructure
+failures (job timeouts/cancellations, runner crashes or missing steps, and
+failing-step logs matching `scripts/build/transient-failures.json` or GitHub
+runner-shutdown messages) are retried at once, with no backoff and no schedule.
+If any failed leaf job is a deterministic check or build failure (such as
+`JS & TS checks`, `Python lints`, `Repository guards`, non-E2E Python test
+slices, or deterministic packaging/signing errors) without infra or transient
+evidence, the claim is marked burned immediately with a GitHub notice naming
+the non-retryable job(s) instead of burning attempts 2 and 3. The pass applies
+only the oldest unresolved retry, because GitHub keeps only one pending run in
+the shared stable-release concurrency group. The rerun waits in that group
+until the pass ends. At most two retries are admitted (run attempts 2 and 3).
+After attempt 3 fails, the claim is burned and the sequencer may resolve later
+claims. A lost retry request, or a crash between publication mutations, is
+recovered by the next failure event or by dispatching `Stable Release
+Publication` by hand.
 
 Every source install/update E2E leg also retries itself once inside its own job
 (`tests/install/e2e-assets/leg_retry.py`) when a network or service fault failed

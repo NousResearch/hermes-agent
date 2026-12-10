@@ -492,9 +492,17 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
   dispatch (`version`).
 - **Skipped:** on `workflow_run`, the `reconcile` job runs only when the
   stable run **did not succeed**, was itself a `workflow_dispatch`, and came
-  from this repo. A green run publishes from its own final job. A failed run
-  gets its failed jobs rerun at once, at most twice (attempts 2 and 3). After
-  that the claim is burned.
+  from this repo. A green run publishes from its own final job. For a failed
+  run under `MAX_ATTEMPTS` (3), the sequencer inspects the latest attempt's
+  root-cause failed jobs (`scripts/releases/retry_policy.py`, ignoring summary
+  gates and cascading aggregators): genuinely flaky E2E / native-smoke jobs and
+  infra, timeout, runner-crash, or `scripts/build/transient-failures.json`
+  faults get their failed jobs rerun at once, at most twice (attempts 2 and 3),
+  after which the claim is burned. If any failed leaf job is a deterministic
+  check or build failure (for example `JS & TS checks`, `Python lints`,
+  `Repository guards`, non-E2E Python suites, or deterministic packaging/signing
+  errors) with no infra or transient-log evidence, the claim is marked burned
+  immediately without wasting attempts 2 and 3.
 - **Manual:** `gh workflow run stable-release-publication.yml -f version=X.Y.Z`
   (this is what `release.py publish` does). It is idempotent, so you can run
   it again after a partial failure.

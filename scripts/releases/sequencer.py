@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, waiver
+from scripts.releases import lanes as lane_set, retry_policy, waiver
 from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
@@ -136,8 +136,9 @@ def _workflow_runs(repository: str, run=output) -> list[dict]:
 
 def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
                   now: datetime | None = None, has_draft: bool = False,
-                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = ()) -> tuple[str, dict | None]:
-    """Keep failed claims live until two failed-job retries are exhausted.
+                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = (),
+                  retry_decision: retry_policy.RetryDecision | None = None) -> tuple[str, dict | None]:
+    """Keep failed claims live only while retries are eligible and under MAX_ATTEMPTS.
 
     Success with a draft on the attempt ref is green: the final tag moves to
     publish. A missing draft after success is an error, because the tool is
@@ -145,6 +146,10 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
     finished red run whose latest-attempt ``jobs`` are red only where this
     run's ``waivers`` name them, with the final gate green, is green too
     (waiver.waived_green): a waived job that fails its rerun leaves the run red.
+    When ``retry_decision`` classifies a non-green completed attempt as
+    non-retryable (e.g. a deterministic check/build failure without an infra or
+    transient fault), the claim is burned immediately instead of burning
+    attempts 2 and 3.
     """
     if not runs:
         if claimed_at is None:
@@ -166,6 +171,8 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
             raise ValueError("Stable workflow succeeded without a draft release")
         return "green", None
     if attempt >= MAX_ATTEMPTS:
+        return "burned", None
+    if retry_decision is not None and not retry_decision.retryable:
         return "burned", None
     return "running", {"run_id": latest["id"], "attempt": attempt}
 
@@ -260,12 +267,89 @@ def _waivers(refs: dict[str, dict[str, str]], claim_tag: str, commit: str, run=o
     return records
 
 
-def _waived_run_jobs(repository: str, latest: dict | None, waivers: list[dict], run=output) -> dict | None:
-    """The latest attempt's jobs of a finished red run a waiver names, else None (nothing read)."""
-    if (latest is None or latest.get("status") != "completed" or latest.get("conclusion") == "success"
-            or not any(entry["runId"] == latest.get("id") for entry in waivers)):
-        return None
-    return waiver.latest_jobs(repository, latest["id"], run)
+def _inspect_failed_run(
+    repository: str,
+    matching_runs: list[dict],
+    waivers: list[dict],
+    run=output,
+) -> tuple[dict[str, str | None] | None, retry_policy.RetryDecision | None]:
+    """Read latest-attempt jobs only when needed for waivers or retry classification.
+
+    Makes zero GitHub API calls for unstarted, in-progress, green, or un-waived
+    exhausted runs, and leaves malformed run lists untouched so ``classify_runs``
+    raises its normal fail-closed error.
+    """
+    if not matching_runs:
+        return None, None
+    run_ids = {row.get("id") for row in matching_runs}
+    if len(run_ids) != 1 or None in run_ids:
+        return None, None
+    latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0))
+    attempt = latest.get("run_attempt")
+    if (latest.get("status") != "completed" or latest.get("conclusion") == "success"
+            or not isinstance(attempt, int) or attempt < 1):
+        return None, None
+    run_id = latest["id"]
+    has_waiver = any(entry["runId"] == run_id for entry in waivers)
+    if attempt >= MAX_ATTEMPTS:
+        return (waiver.latest_jobs(repository, run_id, run) if has_waiver else None), None
+    details = waiver.latest_job_details(repository, run_id, run)
+    jobs = {str(job["name"]): job.get("conclusion") for job in details if job.get("name")}
+    if has_waiver and waiver.waived_green(jobs, waivers, run_id):
+        return jobs, None
+    decision = retry_policy.classify_attempt(
+        details,
+        run_conclusion=latest.get("conclusion"),
+        read_log=lambda job_id: retry_policy.read_job_log(repository, job_id, run),
+        waivers=waivers,
+        run_id=run_id,
+    )
+    return (jobs if has_waiver else None), decision
+
+
+def _describe_attempt_run(
+    claim_tag: str,
+    latest: dict | None,
+    release: dict | None,
+    jobs: dict[str, str | None] | None,
+    state: str,
+    retry: dict | None,
+    retry_decision: retry_policy.RetryDecision | None,
+) -> str:
+    why = ("no Stable Release run yet" if latest is None else
+           f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
+           f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
+    if jobs is not None and state == "green":
+        why += "; every red job is waived"
+    why += f"; draft {'on ' + claim_tag if release is not None else 'missing'}"
+    if retry_decision is not None and not retry_decision.retryable:
+        why += f"; non-retryable failure ({retry_decision.reason}) — burned without retry"
+    elif retry:
+        if retry_decision is not None:
+            why += f"; {retry_decision.reason}"
+        why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
+    return why
+
+
+def _log_retry_classification(retry_decision: retry_policy.RetryDecision | None) -> None:
+    if retry_decision is None:
+        return
+    for failure in retry_decision.failures:
+        verdict = "retryable" if failure.retryable else "non-retryable"
+        log(f"    {verdict}: {failure.name} [{failure.kind.name.lower()}] — {failure.detail}")
+
+
+def _burn_reason(retry_decision: retry_policy.RetryDecision | None) -> str | None:
+    if retry_decision is not None and not retry_decision.retryable:
+        return retry_decision.reason
+    return None
+
+
+def _announce_burned_claims(records: list[dict]) -> None:
+    for record in records:
+        if record.get("burn_reason"):
+            notice(f"{record['claim_tag']} burned without retry: {record['burn_reason']}",
+                   title="Stable sequencer")
 
 
 def discover(repository: str, run=output) -> list[dict]:
@@ -325,6 +409,7 @@ def discover(repository: str, run=output) -> list[dict]:
         needs_retarget = False
         final = None
         retry = None
+        retry_decision = None
 
         if marker_ref(version, attempt) in refs:
             # An abandoned attempt is spent whatever its version became: a later attempt
@@ -360,24 +445,19 @@ def discover(repository: str, run=output) -> list[dict]:
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
                 head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
             latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
-            jobs = _waived_run_jobs(repository, latest, waivers, run)
+            jobs, retry_decision = _inspect_failed_run(repository, matching_runs, waivers, run)
             state, retry = classify_runs(
                 matching_runs,
                 claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
                 has_draft=release is not None, jobs=jobs, waivers=waivers,
+                retry_decision=retry_decision,
             )
-            why = ("no Stable Release run yet" if latest is None else
-                   f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
-                   f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
-            if jobs is not None and state == "green":
-                why += "; every red job is waived"
-            why += f"; draft {'on ' + claim_tag if release is not None else 'missing'}"
-            if retry:
-                why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
+            why = _describe_attempt_run(claim_tag, latest, release, jobs, state, retry, retry_decision)
 
         log(f"  {claim_tag} @ {commit[:10]}: {state.upper()} — {why}"
             + (" [autopublish]" if claim["autopublish"] else "")
             + f" [{lane_set.describe(claim['lanes'])}]")
+        _log_retry_classification(retry_decision)
         records.append({
             "version": version,
             "attempt": attempt,
@@ -394,6 +474,7 @@ def discover(repository: str, run=output) -> list[dict]:
             "candidate_manifest_sha256": final["candidateManifestSha256"] if final else None,
             "docker_manifest_digest": final["dockerManifestDigest"] if final else None,
             "retry": retry if final_ref is None else None,
+            "burn_reason": _burn_reason(retry_decision),
             "waivers": waivers,
         })
 
@@ -563,6 +644,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
     read_archive = read_archive or channel_releases.read_archive_bytes
     with group("Discover stable claims"):
         records = discover(repository, run)
+    _announce_burned_claims(records)
     retries = retry_due(records)
     if retries:
         for retry in retries:

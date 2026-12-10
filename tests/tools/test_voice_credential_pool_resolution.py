@@ -243,8 +243,8 @@ class TestNamedProviderKeyEnv:
 
     KEY_ENV = "HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY"
 
-    def _resolve(self, field="key_env", env_var="GROQ_API_KEY", provider_id="groq"):
-        entry = ("groq", {"name": "groq", field: self.KEY_ENV})
+    def _resolve(self, field="key_env", env_var="GROQ_API_KEY", provider_id="groq", extra=None):
+        entry = ("groq", {"name": "groq", field: self.KEY_ENV, **(extra or {})})
         with patch("agent.credential_pool.load_pool", return_value=_fake_pool("")), \
                 patch("agent.credential_pool._load_auth_store", return_value={}), \
                 patch("agent.credential_pool._iter_custom_providers", side_effect=lambda *_: iter([entry])):
@@ -255,6 +255,16 @@ class TestNamedProviderKeyEnv:
         monkeypatch.setenv(self.KEY_ENV, "gsk-named")
         assert self._resolve(field) == "gsk-named"
         assert self._resolve(field, "MISTRAL_API_KEY", "mistral") == ""
+
+    def test_removed_key_env_source_stays_suppressed(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-removed")
+        with patch("tools.tool_backend_helpers._env_source_suppressed", side_effect=lambda pid, var: (pid, var) == ("groq", self.KEY_ENV)):
+            assert self._resolve() == ""
+
+    def test_proxy_base_url_key_is_never_sent_to_builtin_host(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-proxy-only")
+        assert self._resolve(extra={"base_url": "https://proxy.internal/v1"}) == ""
+        assert self._resolve(extra={"base_url": "https://api.groq.com/openai/v1"}) == "gsk-proxy-only"
 
     @pytest.mark.parametrize("scope,expected", [({"HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY": "mine"}, "mine"), ({}, "")])
     def test_multiplexed_reads_only_the_active_profile_scope(self, monkeypatch, tmp_path, scope, expected):

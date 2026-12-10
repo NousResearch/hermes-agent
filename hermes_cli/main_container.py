@@ -125,9 +125,11 @@ def _reaches(path: str, real_scope: str) -> bool:
         if _real_entry(path) == real_scope:
             return True
         try:
-            path = os.path.join(os.path.dirname(path), os.readlink(path)).rstrip(os.sep) or os.sep
+            path = os.path.join(os.path.dirname(path), os.readlink(path))
         except OSError:  # not a link: the chain ends here
             return False
+        while os.path.basename(path) in ("", ".") and os.path.dirname(path) != path:  # "x/", "x/." name x
+            path = os.path.dirname(path)
     return False
 
 

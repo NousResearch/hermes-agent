@@ -620,7 +620,7 @@ def test_a_link_left_at_the_module_home_does_not_pull_another_home_into_scope(en
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("home", ["a path through a linked folder", "a chain of links", "a link ending in a slash",
-                                  "a chain of 40 links"])
+                                  "a link ending in /.", "a chain of 40 links"])
 def test_a_link_left_at_the_module_home_keeps_its_aliases_in_scope(entry, tmp_path, monkeypatch, capsys, home):
     """A home naming ``<stateDir>/.hermes`` through a linked folder or a chain of links stays in scope while the
     container leaves a link there: every link up to that entry is followed, the entry itself is not."""
@@ -635,9 +635,10 @@ def test_a_link_left_at_the_module_home_keeps_its_aliases_in_scope(entry, tmp_pa
         (tmp_path / "user").mkdir()
         (tmp_path / "user" / ".hermes").symlink_to(module_home)
         command_home = tmp_path / "user" / ".hermes"
-        for hop in range({"a chain of links": 1, "a link ending in a slash": 1, "a chain of 40 links": 39}[home]):
+        ending = {"a link ending in a slash": "/", "a link ending in /.": "/."}.get(home, "")
+        for hop in range(39 if home == "a chain of 40 links" else 1):
             link = tmp_path / "user" / f"hermes-home-{hop}"
-            os.symlink(f"{command_home}/" if home == "a link ending in a slash" else command_home, link)
+            os.symlink(f"{command_home}{ending}", link)
             command_home = link
     monkeypatch.setenv("HERMES_HOME", str(command_home))
     _root_copy(tmp_path, monkeypatch)

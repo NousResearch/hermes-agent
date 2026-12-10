@@ -201,7 +201,7 @@ def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
     while the loop keeps serving callbacks; the body still sees the launch profile's terminal policy."""
     import types
 
-    from agent import secret_scope
+    from hermes_cli import profile_env
     from gateway import run
     from hermes_constants import get_process_hermes_home
     from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
@@ -211,7 +211,7 @@ def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
     launch_env.write_text("LAUNCH_TOKEN=x\n", encoding="utf-8")
     (launch_env.parent / "config.yaml").write_text("terminal:\n  timeout: 77\n", encoding="utf-8")
     activate_multi_profile_hosting()
-    real_load = secret_scope.load_env_file
+    real_load = profile_env.load_env_file
     reads: list[tuple[bool, bool]] = []
     seen: list[object] = []
     loop_holder: dict[str, asyncio.AbstractEventLoop] = {}
@@ -223,7 +223,7 @@ def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
             reads.append((threading.current_thread() is threading.main_thread(), ran.wait(2.0)))
         return real_load(path, *args, **kwargs)
 
-    monkeypatch.setattr(secret_scope, "load_env_file", stalled_load)
+    monkeypatch.setattr(profile_env, "load_env_file", stalled_load)
     monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _runner: [(None, None)])
 
     real_sleep = asyncio.sleep

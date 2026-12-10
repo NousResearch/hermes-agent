@@ -7,6 +7,8 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from typing import Any
 import contextlib
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -923,6 +925,7 @@ def _(rid, params: dict) -> dict:
             return refusal
         if (t := current_transport()) is not None:
             _rebind_live_transport(sid, session, t)
+            user_device_sidecar.note(sid, t)  # the submitting socket's computer is the chat's device
     # Claim the turn against a possibly-running session (busy/queued reply, else fall
     # through once ``running`` is observed False).  The provider interrupt happens after
     # history_lock is released (a non-interruptible tool may hold it); if the old turn
@@ -1349,9 +1352,14 @@ def _(rid, params: dict) -> dict:
 
 @method("approval.pending")
 def _(rid, params: dict) -> dict:
-    session, err = _sess(params, rid)
+    session, err = _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if err:
-        return err
+        return _owner_approvals(rid, "approval.pending", params, err)
+    # No built agent yet means nothing can be awaiting approval; never park the WS serial lane
+    # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
+    if (session.get("agent") is None and session.get("agent_ready") is not None
+            and not session.get("_compute_host_active")):
+        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1360,7 +1368,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     session, err = _sess(params, rid)
     if err:
-        return err
+        return _owner_approvals(rid, "approval.received", params, err)
     if not isinstance(request_id := params.get("request_id"), str) or not request_id:
         return _err(rid, 4006, "request_id required")
     return _approval_reply(
@@ -1552,6 +1560,24 @@ def _approval_reply(rid, result_key, call):
         return _ok(rid, {result_key: call(approval)})
     except Exception as e:
         return _err(rid, 5004, str(e))
+
+
+def _owner_approvals(rid, method: str, params: dict, err: dict) -> dict:
+    """A gateway-owned chat's ``approval.pending``/``approval.received``, answered by its owner
+    (``gateway.session_ancillary.approvals``). This sidecar's ``session not found`` reads as "no
+    approval pending", so the client dropped a live card while the gateway waited (#166233).
+    ``err`` when no owner serves the profile or it refuses too."""
+    if (err.get("error") or {}).get("code") != 4001:
+        return err
+    from tui_gateway import owner_forward, server
+    from tui_gateway.methods_groups_forward import _home
+    try:  # the contract's params are exactly the owner's: forwarded as they are
+        home = _home(server, params)
+        result = owner_forward.forward_rpc(home, owner_forward.discover_owner(home), method, params)
+    except Exception:  # health: allow BLE001 -- no owner, or it refused: keep this sidecar's answer
+        server.logger.debug("%s: owner fallback unavailable", method, exc_info=True)
+        return err
+    return server._ok(rid, result)
 
 
 def _approval_respond_session_fallback(params: dict):

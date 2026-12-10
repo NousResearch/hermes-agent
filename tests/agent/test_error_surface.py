@@ -131,6 +131,14 @@ def test_result_prefers_classifier_retry_verdict():
     assert surface["retryable"] is True
 
 
+def test_data_policy_denied_marks_only_a_free_model():
+    refused = _failed_result("data_policy_denied", failure_retryable=False)
+    free = build_error_surface_from_result(refused, provider="nous", model="stepfun/step-3.7-flash:free")
+    paid = build_error_surface_from_result(refused, provider="nous", model="moonshotai/kimi-k3")
+    assert (free["code"], free["retryable"], free.get("free_model")) == ("data_policy_denied", False, True)
+    assert "free_model" not in paid
+
+
 def test_result_stamps_failing_session_identity():
     surface = build_error_surface_from_result(
         _failed_result("rate_limit"), provider="openrouter", model="test/m1"

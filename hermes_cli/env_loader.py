@@ -14,12 +14,21 @@ from pathlib import Path
 
 # Kept at module level on purpose: importing this module must fail when the dotenv install is
 # wiped (#57828) so early recovery provably runs before third-party imports (test_early_recovery).
-# The parser internals are imported lazily below because gateway tests stub ``sys.modules["dotenv"]``.
-import dotenv
+# The parser internals live in ``hermes_cli.dotenv_parser`` because gateway tests stub ``sys.modules["dotenv"]``.
+import dotenv  # dotenv-reader: ok — #57828 early-recovery import sentinel
+from hermes_cli.dotenv_parser import (
+    dotenv_assigned,
+    dotenv_has_quoted_name as _quoted_name,
+    dotenv_multiline,
+    parse_dotenv_bindings_text,
+    parse_dotenv_file as _parse_dotenv_file,
+    resolve_dotenv_assignments as _resolve_dotenv_assignments,
+)
 from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +123,6 @@ _PROFILE_MANAGED_ENV_KEYS: frozenset[str] = frozenset({
 def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     """KEY names assigned in a dotenv file (including empty ``KEY=``), via the same tokenizer that installs
     profile scopes — a key the installer sees is a key the dashboard scrub sees (BOM'd first line included)."""
-    from agent.secret_scope import load_env_file
-
     return set(load_env_file(path))
 
 
@@ -262,10 +269,9 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import _is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
-        local_env = {name: value for name, value in os.environ.items() if _is_global_env(name)}
+        local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
         local_env.update(load_env_file(home / ".env"))
         # Mirror load_hermes_dotenv()'s .op.env bootstrap (1Password token lives in gitignored .op.env)
         # or cold profiles fail 1Password hydration. .env wins.
@@ -412,30 +418,6 @@ def _sanitize_loaded_credentials() -> None:
         )
 
 
-def parse_dotenv_text(text: str) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv document, uninterpolated, in file order: the
-    tokenizer behind ``os.environ`` and behind ``agent.secret_scope.load_env_file``, so both read a
-    file alike, a quoted multi-line value included."""
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
-
-
-def _parse_dotenv_file(path: Path) -> list[tuple[str, str | None]]:
-    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order."""
-    raw = path.read_bytes()
-    try:
-        # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-        # first key name and silently drop it from os.environ under its canonical name.
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        raw = raw.removeprefix(codecs.BOM_UTF8)
-        text = raw.decode("latin-1")
-    return parse_dotenv_text(text)
-
-
 def _dotenv_lookup_env(load_pass: int | None) -> dict[str, str]:
     """``os.environ`` with every value an earlier pass (any pass, for ``None``) published peeled back to
     its baseline — what ``${VAR}`` resolves against (see ``_DOTENV_PUBLISHED``). Caller holds the lock."""
@@ -474,37 +456,6 @@ def dotenv_lookup_from(env: dict[str, str], record: dict[str, tuple[str | None, 
     return _peel_dotenv_output(dict(env), record, None)
 
 
-def _resolve_dotenv_assignments(
-    assignments: list[tuple[str, str | None]], lookup_env: dict[str, str], *, override: bool,
-    live_env: dict[str, str] | None = None, live_names: Callable[[str], bool] | None = None,
-) -> dict[str, str | None]:
-    """Expand ``${VAR}`` / ``${VAR:-default}`` like ``dotenv.main.resolve_variables``, minus the live
-    ``os.environ``: a line sees *lookup_env* and the file's earlier lines (earlier lines win under
-    *override*, the environment otherwise). With *live_env* (and *override*), each line is also expanded as
-    a load against *live_env* would expand it, a name *live_names* marks takes that value, which later lines
-    then see, and *live_env* takes the file's live values, as the caller does with *lookup_env*."""
-    from dotenv.variables import parse_variables
-
-    def expand(value: str, lookup: dict[str, str | None]) -> str:
-        return "".join(atom.resolve(lookup) for atom in parse_variables(value))
-
-    resolved: dict[str, str | None] = {}
-    live: dict[str, str | None] = {}
-    for name, value in assignments:
-        if value is None:  # a bare key: nothing to expand
-            live[name] = resolved[name] = None
-            continue
-        if live_env is not None:
-            live[name] = expand(value, {**live_env, **live})
-        if live_env is not None and live_names is not None and live_names(name):
-            resolved[name] = live[name]
-        else:
-            resolved[name] = expand(value, {**lookup_env, **resolved} if override else {**resolved, **lookup_env})
-    if live_env is not None:
-        live_env.update((k, v) for k, v in live.items() if v is not None)
-    return resolved
-
-
 def _capture_launch_environ() -> None:
     global _LAUNCH_ENVIRON
     with _DOTENV_LOCK:
@@ -541,6 +492,12 @@ def environ_before_dotenv(name: str) -> str | None:
         return _dotenv_lookup_env(None).get(name)
 
 
+def environ_before_dotenv_all() -> dict[str, str]:
+    """:func:`environ_before_dotenv` for every name at once, as a copy."""
+    with _DOTENV_LOCK:
+        return _dotenv_lookup_env(None)
+
+
 def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[str] = frozenset()) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from the checkout's *project_env* in a process started
     for *home* now, read-only, with the names in *removed* gone from *home*'s ``.env``: the process's own
@@ -567,21 +524,45 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
             if value is not None and (override or name not in lookup_env)}
 
 
-def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
+def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                        lookup_env: dict[str, str] | None = None,
                         live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
-    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the home's
-    ``.env`` then the administrator-managed ``.env``, both with override and ``${VAR}`` expanded by the
-    same rules against the process's own environment (this process's dotenv output peeled back), each
-    layer seeing the one before. External secret sources and the project ``.env`` are not included.
-    *lookup_env* replaces that environment: another profile's file must not resolve against this one's.
-    With it, *live_names* marks the names that read the process's own environment instead: a line naming one
-    sees its live value, set or unset, and one a line assigns takes what the live resolution gives it (what a
-    load published), which later lines then see. ``HERMES_HOME`` reads *home* in both, as the load of *home*
-    saw it: an embedding host mirrors the active turn's profile into the live env's."""
+    """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the layers of
+    :func:`resolve_home_dotenv_layers`, the managed one over the home's."""
+    own, managed = resolve_home_dotenv_layers(home, include_managed=include_managed, process_home=process_home,
+                                              lookup_env=lookup_env, live_names=live_names)
+    return {**own, **managed}
+
+
+def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
+                               lookup_env: dict[str, str] | None = None,
+                               live_names: Callable[[str], bool] | None = None,
+                               ) -> tuple[dict[str, str], dict[str, str]]:
+    """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
+    read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
+    layer seeing the home's. External secret sources and the project ``.env`` are not included.
+
+    A home whose profile a plugin runs elsewhere has no layer of its own (its ``.env`` is that backend's), as in
+    the load. *include_managed=False* leaves the managed layer out, for a check about the profile's own file.
+
+    ``${VAR}`` falls back to *lookup_env* when given (*process_home* is then not asked). Otherwise, for this
+    process's own home (*process_home*, by default ``is_process_home``) it falls back to the process environment
+    with this process's dotenv output peeled back; for any other home only to the process-global names
+    (``is_global_env``) and ``HERMES_HOME=home``, never the launch profile's secrets.
+
+    *live_names* applies only with *lookup_env*: it marks the names that read the process's own environment
+    instead. A line naming one sees its live value, set or unset, and one a line assigns takes what the live
+    resolution gives it (what a load published), which later lines then see. ``HERMES_HOME`` then reads *home*
+    in the lookup and in the live expansion alike, as the load of *home* saw it: an embedding host mirrors the
+    active turn's profile into the live env's."""
     from hermes_cli import managed_scope
 
-    managed_dir = managed_scope.get_managed_dir()
-    layers = [home / ".env", *([managed_dir / ".env"] if managed_dir is not None else [])]
+    home = Path(home)
+    managed_dir = managed_scope.get_managed_dir() if include_managed else None
+    own_path = None if _home_runs_elsewhere(home) else home / ".env"
+    managed_path = managed_dir / ".env" if managed_dir is not None else None
+    if own_path is None and managed_path is None:
+        return {}, {}
     live_env = None
     if lookup_env is not None:
         lookup_env = dict(lookup_env)
@@ -591,21 +572,29 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
             lookup_env = {k: v for k, v in lookup_env.items() if not live_names(k)}
             lookup_env.update((k, v) for k, v in live_env.items() if live_names(k))
             live_env["HERMES_HOME"] = lookup_env["HERMES_HOME"] = str(home)
-    else:
+    elif (is_process_home(home) if process_home is None else process_home):
         with _DOTENV_LOCK:
             lookup_env = _dotenv_lookup_env(None)
-    out: dict[str, str] = {}
-    for path in layers:
+    else:
+        lookup_env = global_env_snapshot(home)
+
+    def layer(path: Path | None) -> dict[str, str]:
+        if path is None:
+            return {}
         try:
             assignments = _parse_dotenv_file(path)
         except OSError:
-            continue
+            return {}
+        values: dict[str, str] = {}
         resolved = _resolve_dotenv_assignments(assignments, lookup_env, override=True, live_env=live_env,
                                                live_names=live_names)
         for name, value in resolved.items():
             if value is not None:
-                lookup_env[name] = out[name] = value
-    return out
+                lookup_env[name] = values[name] = value
+        return values
+
+    own = layer(own_path)
+    return own, layer(managed_path)
 
 
 def _release_bridge_claim(name: str) -> None:
@@ -691,30 +680,7 @@ def _dotenv_assignments(path: Path) -> list:
     """``(name, raw value)`` pairs of one dotenv file as the loader will see it once
     ``_sanitize_env_file_if_needed`` has run: :func:`_parse_dotenv_file` plus the sanitizer's UTF-16
     rewrite and NUL strip, for the pre-boot bootstrap reads that run before the sanitizer."""
-    raw = path.read_bytes()
-    if raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE):
-        # Notepad "Unicode": ``_sanitize_env_file_if_needed`` rewrites it as UTF-8 before the loader
-        # reads it, so parse it as that rewrite will -- bootstrap / stage2 run before the sanitizer
-        # and must select the same backend the runtime then boots.
-        try:
-            with io.TextIOWrapper(io.BytesIO(raw), encoding="utf-16", newline=None) as f:
-                text = f.read()
-        except UnicodeDecodeError:
-            text = raw.decode("latin-1")
-    else:
-        try:
-            # utf-8-sig strips a leading BOM (PowerShell 5.1 / Notepad); plain utf-8 would keep U+FEFF on the
-            # first key name and silently drop it from os.environ under its canonical name.
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raw = raw.removeprefix(codecs.BOM_UTF8)
-            text = raw.decode("latin-1")
-    text = text.replace("\x00", "")  # the sanitizer strips NULs too (BOM-less UTF-16 / NUL-padded ASCII)
-    # Imported here, not at module level: gateway tests stub ``sys.modules["dotenv"]`` with a bare module
-    # exposing only ``load_dotenv``, and ``gateway.run`` imports this module at import time.
-    from dotenv.main import DotEnv
-
-    return list(DotEnv(dotenv_path=None, stream=io.StringIO(text), interpolate=False).parse())
+    return _parse_dotenv_file(path, decode_utf16=True, strip_nul=True)
 
 
 def _home_runs_elsewhere(home: Path) -> bool:
@@ -905,33 +871,6 @@ class DotenvNotUtf8(OSError):
     re-encode every other byte, so it is refused."""
 
 
-def _dotenv_bindings(raw: bytes) -> list:
-    """*raw*'s assignments, comments and errors as python-dotenv (this loader's parser) reads them, in file
-    order, decoded as latin-1 like a file that is not UTF-8 (every line break and quote is ASCII); their
-    ``original.string`` values joined give the text back."""
-    from dotenv.parser import parse_stream
-    return list(parse_stream(io.StringIO(raw.decode("latin-1").removeprefix("\u00ef\u00bb\u00bf"))))
-
-
-def dotenv_multiline(raw: bytes) -> bool:
-    """Whether the ``.env`` *raw* holds a quoted value over several lines, which a line-by-line edit would cut
-    after its first line (or remove a look-alike line from)."""
-    return any(b.key is not None and not b.error and "\n" in b.original.string.strip() for b in _dotenv_bindings(raw))
-
-
-def dotenv_assigned(raw: bytes) -> list[str]:
-    """The names python-dotenv reads as assignments in the ``.env`` *raw* (a look-alike line inside another
-    quoted value is not one)."""
-    return [b.key for b in _dotenv_bindings(raw) if b.key is not None and not b.error]
-
-
-def _quoted_name(raw: bytes, key: str) -> bool:
-    """Whether *raw* assigns *key* under a quoted name (``'KEY'=value``), which python-dotenv reads as *key* and
-    the line-by-line reader does not see."""
-    return any(b.key == key and not b.error and b.original.string.strip().removeprefix("export").lstrip()[:1] == "'"
-               for b in _dotenv_bindings(raw))
-
-
 def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | None:
     """Remove every assignment of *key* from the ``.env`` at *env_path* whole, as python-dotenv reads it, when the
     file holds a quoted value over several lines or assigns *key* under a quoted name; every other byte stays
@@ -950,8 +889,7 @@ def remove_whole_dotenv_assignments(env_path: Path, key: str, write) -> bool | N
         return False
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     kept, found = [bom], False
-    from dotenv.parser import parse_stream
-    for binding in parse_stream(io.StringIO(text[len(bom):])):
+    for binding in parse_dotenv_bindings_text(text[len(bom):]):
         if binding.key == key and not binding.error:
             lead = binding.original.string[:len(binding.original.string) - len(binding.original.string.lstrip())]
             kept.append(lead[:lead.rfind("\n") + 1])
@@ -1182,8 +1120,6 @@ def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:
     if not writes and not claims:
         return
     try:
-        from agent.secret_scope import load_env_file
-
         owned_by_dotenv = set(load_env_file(Path(home_path) / ".env")) | _MANAGED_DOTENV_KEYS
     except Exception:
         owned_by_dotenv = set(_MANAGED_DOTENV_KEYS)

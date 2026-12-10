@@ -385,7 +385,7 @@ async def test_non_refusal_provision_error_uses_generic_label_and_replaces_stale
         def __exit__(self, *_a):
             return False
 
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None, **kw: _Html200())
+    monkeypatch.setattr("gateway.relay.open_credentialed_url", lambda req, timeout=None, **kw: _Html200())
     assert relay.self_provision_relay() is False
     problem = relay.relay_provision_problem()
     assert problem is not None and "non-JSON" in problem

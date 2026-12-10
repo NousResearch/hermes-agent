@@ -374,7 +374,7 @@ class TestSlackDownloadSlackFile:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 return await adapter._download_slack_file(
-                    "https://files.slack.com/img.jpg", ext=".jpg"
+                    "https://files.slack.com/files-pri/T1-F1/img.jpg", ext=".jpg"
                 )
 
         path = asyncio.run(run())
@@ -394,7 +394,7 @@ class TestSlackDownloadSlackFile:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 await adapter._download_slack_file(
-                    "https://files.slack.com/img.jpg", ext=".jpg"
+                    "https://files.slack.com/files-pri/T1-F1/img.jpg", ext=".jpg"
                 )
 
         with pytest.raises(ValueError, match="HTML instead of media"):
@@ -426,7 +426,7 @@ class TestSlackDownloadSlackFileBytes:
         async def run():
             with patch("httpx.AsyncClient", return_value=mock_client):
                 return await adapter._download_slack_file_bytes(
-                    "https://files.slack.com/file.bin"
+                    "https://files.slack.com/files-pri/T1-F1/file.bin"
                 )
 
         result = asyncio.run(run())

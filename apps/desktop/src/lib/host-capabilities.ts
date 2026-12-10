@@ -51,6 +51,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   profileRailSquares: 'native',
   /** A failed terminal spawn arms a retry (the shell runs on the server). */
   retryTerminalSpawn: 'browser',
+  /** Preview file watches poll the gateway host instead of the local OS filesystem. */
+  serverBackedPreviewWatch: 'browser',
   /** The roster names profiles this one gateway does not serve. */
   servedProfileRoster: 'browser',
   /** The connection is the serving origin's, and its primary is the profile it launched as. */
@@ -67,6 +69,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   touchSizedControls: 'browser',
   /** A session token may ride a URL (plugin socket, file download link). */
   urlTokenAuth: 'native',
+  /** A remote agent may run commands on this computer (Settings ▸ Your computer); Electron main is its authority. */
+  userDeviceExecution: 'native',
   /** This machine can serve the Webapp (Settings → Web access). */
   webAccessHost: 'native',
   /** User-facing copy names the Webapp. */

@@ -463,19 +463,19 @@ class MessageReadsMixin(MessageBase):
         record = self._ns(scope)["cooldowns"].get(str(session_id))
         return CooldownSnapshot(present=True, until=None if record is None else record.until, error=None if record is None else record.error)
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
         scope = self._backend.scope
-        rows = sorted((row for transcript in self._ns(scope)["transcripts"].values() for row in transcript.rows
-                       if row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda row: row.id)
-        payloads = [json.dumps(list(row.message.tool_calls)) for row in rows]
+        rows = sorted(((session_id, row) for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
+                       if row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda pair: pair[1].id)
+        payloads = [(session_id, json.dumps(list(row.message.tool_calls))) for session_id, row in rows]
         # The store's ``tool_calls LIKE '%terminal%'``: ASCII-case-insensitive, over the whole stored payload.
-        return iter([payload for payload in payloads if "terminal" in payload.lower()])
+        return iter([(session_id, payload) for session_id, payload in payloads if "terminal" in payload.lower()])
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         scope = self._backend.scope
         # Only text content: the store keeps structured content behind a NUL sentinel, where its LIKE stops.
-        hits = [(row.message.tool_call_id, row.message.content)
-                for transcript in self._ns(scope)["transcripts"].values() for row in transcript.rows
+        hits = [(session_id, row.message.tool_call_id, row.message.tool_name, row.message.content)
+                for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
                 if row.message.role == "tool" and row.message.tool_call_id is not None and row.epoch >= since_ts
                 and isinstance(row.message.content, str)
                 and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())]

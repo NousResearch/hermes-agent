@@ -14,6 +14,7 @@ from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
+from terminal_backends.local_env_policy import _plugin_terminal_env_strip_folded
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
 
@@ -80,10 +81,15 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     if is_windows is None:
         is_windows = _IS_WINDOWS
     scrubbed = {}
+    # Plugin-declared credential names (``strip_env_keys``, provider ``secret_env_vars``) never reach
+    # the child, passthrough included — the terminal scrub applies the same rule, in any case.
+    strip = _plugin_terminal_env_strip_folded()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
     for k, v in source_env.items():
+        if k.upper() in strip:
+            continue
         if is_passthrough(k):
             resolved = resolve_passthrough_value(k, v)
             if resolved is not None:
@@ -99,7 +105,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             _dropped_hermes.append(k)
     # Declared names only the bound profile scope holds (a routed profile's own .env / sources
     # never enter the process env) — the loop above sees only names ``source_env`` carries.
-    scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items() if is_passthrough(k))
+    scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items()
+                    if is_passthrough(k) and k.upper() not in strip)
     if _dropped_hermes:
         logger.debug(
             "execute_code: dropped %d non-allowlisted HERMES_* var(s) from the "

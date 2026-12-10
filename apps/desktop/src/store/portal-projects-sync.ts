@@ -1,6 +1,7 @@
 import { isDefinitiveSessionMutationRejection, randomUuid } from '@hermes/shared'
 
 import {
+  getSession,
   getSessionMutationSnapshot,
   isInvalidProjectError,
   isUnsupportedProjectMembershipError,
@@ -8,7 +9,13 @@ import {
 } from '@/api/sessions'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
+import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import {
+  deltaSessionExclusionKey,
+  nextDeltaFenceTick,
+  recordDeltaRefreshCommit
+} from '@/store/delta-refresh-watermarks'
 import {
   activeGatewayConnectionId,
   gatewayRouteState,
@@ -16,8 +23,11 @@ import {
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { setPortalProjectTrees } from '@/store/portal-project-trees'
 import {
   $portalAgentProjects,
+  $portalLocalProjectSessions,
+  $portalNonExplicitShelfSessions,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -59,12 +69,23 @@ import {
   upsertPortalProject
 } from '@/store/portal-projects'
 import {
+  $portalCarriedSessions,
+  $portalDetachedSessionIds,
+  $portalNoProjectPreviewSessions,
   capturePortalCarrySource,
   carryPortalSession,
+  forgetPortalDetachedSessions,
+  hydrateCarriedPortalSession,
+  localFiledSessionIdsForProject,
+  MAX_PERSISTED_DETACHED_PER_OWNER,
+  patchPortalNoProjectPreviewSessionProjectId,
+  persistedPortalDetachedIdsFor,
   portalCarryClock,
   type PortalCarrySource,
   portalCarrySourceIsCurrent,
-  reconcilePortalCarriedSessions
+  reconcilePortalCarriedSessions,
+  setPortalNoProjectPreviewSessions,
+  visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
@@ -113,6 +134,69 @@ const landedMemberships = new Map<
 >()
 
 type MembershipWriteIdentity = NonNullable<Parameters<typeof setSessionProjectMembershipRemote>[3]>['identity']
+
+type RowIdentityShape = {
+  _lineage_ids?: null | string[]
+  _lineage_root_id?: null | string
+  id: string
+}
+
+function carriedPortalProjectSessionKeys(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): string[] {
+  const committed = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]?.sessions
+
+  if (!committed?.length) {
+    return []
+  }
+
+  const freshIds = new Set<string>()
+
+  for (const row of [...freshRows, ...freshShelfRows]) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshIds.add(id)
+      }
+    }
+  }
+
+  const excluded = new Set<string>()
+
+  for (const row of committed) {
+    const ids = tombstoneRowIds(row).filter(Boolean)
+
+    if (ids.length === 0 || ids.some(id => freshIds.has(id))) {
+      continue
+    }
+
+    for (const id of ids) {
+      excluded.add(deltaSessionExclusionKey(owner, id))
+    }
+  }
+
+  return [...excluded]
+}
+
+function recordPortalProjectHeadCommit(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  startedAt: number,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): void {
+  recordDeltaRefreshCommit({
+    connectionId: owner.connectionId,
+    excludedSessionKeys: carriedPortalProjectSessionKeys(owner, projectId, freshRows, freshShelfRows),
+    kind: 'owner',
+    profile: owner.profile,
+    projectId,
+    startedAt,
+    target: 'portalProjects'
+  })
+}
 
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
@@ -167,6 +251,14 @@ export function sessionRowMatchesPortalOwner(
   )
 }
 
+const NON_CHAT_NO_PROJECT_SOURCES = new Set(['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool'])
+
+function isSidebarChatSource(source: null | string | undefined): boolean {
+  const id = normalizeSessionSource(source)
+
+  return !id || (!NON_CHAT_NO_PROJECT_SOURCES.has(id) && !isMessagingSource(id))
+}
+
 export function patchLoadedSessionProjectId(
   owner: AgentSidebarOwner,
   sessionId: string,
@@ -204,13 +296,14 @@ export function patchLoadedSessionProjectId(
   }
 
   const hydrated = patchHydratedSessionProjectId(owner, sessionId, projectId)
+  const previewPatched = patchPortalNoProjectPreviewSessionProjectId(owner, sessionId, projectId)
 
   // A chat outside the `$sessions` window keeps its row where the move put it (a local-only project or
   // the loose list render only loaded rows), after its source project's list moves on. A write sent
   // before its owner was renamed or deleted carries nothing, even from a cache refilled since.
   if (portalCarrySourceIsCurrent(owner, source)) {
     carryPortalSession(owner, sessionId, projectId, {
-      hydrated: hydrated ?? source?.row,
+      hydrated: hydrated ?? previewPatched ?? source?.row,
       loaded,
       tombstones: source?.tombstones
     })
@@ -323,18 +416,43 @@ export function portalSessionRowFor(
   }
 
   const prefix = portalProjectCacheKey(owner, '')
+  const match = (item: SessionInfo) => item.id === sessionId || sessionMatchesStoredId(item, sessionId)
 
   for (const [key, entry] of Object.entries(hydrated)) {
     if (!key.startsWith(prefix)) {
       continue
     }
 
-    const match = (item: SessionInfo) => item.id === sessionId || sessionMatchesStoredId(item, sessionId)
     const row = entry.sessions?.find(match) ?? entry.shelfSessions?.find(match)
 
     if (row) {
       return row
     }
+  }
+
+  for (const [key, entry] of Object.entries($portalLocalProjectSessions.get())) {
+    if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    const hit = entry.rows.find(item => item.filedId === sessionId || match(item.row))
+
+    if (hit) {
+      return hit.row
+    }
+  }
+
+  const ownerKey = agentSidebarKey(owner)
+  const loosePreview = $portalNoProjectPreviewSessions.get()[ownerKey]?.find(match)
+
+  if (loosePreview) {
+    return loosePreview
+  }
+
+  const nonExplicitShelf = $portalNonExplicitShelfSessions.get()[ownerKey]?.find(match)
+
+  if (nonExplicitShelf) {
+    return nonExplicitShelf
   }
 
   return options.unrouted ? liveRows.find(row => sessionMatchesStoredId(row, sessionId)) : undefined
@@ -667,6 +785,7 @@ export function fetchPortalProjectSessions(
           ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { profile: owner.profile, project_id: projectId }
+    const fetchStartedAt = nextDeltaFenceTick()
 
     const payload = await requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
       owner.connectionId,
@@ -681,6 +800,11 @@ export function fetchPortalProjectSessions(
     }
 
     const node = payload?.project ?? null
+
+    if (node) {
+      setPortalProjectTrees(owner, [node], true)
+    }
+
     const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
     const shelfRows = dropTombstonedPortalRows(
       (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner)),
@@ -709,6 +833,7 @@ export function fetchPortalProjectSessions(
           }
         : undefined
     )
+    recordPortalProjectHeadCommit(owner, projectId, fetchStartedAt, rows, shelfRows)
     reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
   })()
     .catch(() => {
@@ -833,6 +958,9 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
           ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { preview_limit: 3, profile: owner.profile }
+    const treeFetchStartedAt = nextDeltaFenceTick()
+    const treeMembershipEpoch = captureMembershipWriteEpoch()
+    const treeCarryClock = portalCarryClock()
 
     const [listResult, treeResult] = await Promise.allSettled([
       requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
@@ -864,12 +992,47 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
       observePortalBackendSessionsSupport(owner, previewRows)
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
+      setPortalProjectTrees(owner, explicit)
       const nonExplicitShelf = dropTombstonedPortalRows(
         allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
+      const noProjectPreview = keepLandedPortalMemberships(
+        dropTombstonedPortalRows(
+          allNodes
+            .filter(node => node.isNoProject)
+            .flatMap(node => node.previewSessions ?? [])
+            .filter(row => !row.archived && !row.hidden && isSidebarChatSource(row.source)),
+          removalSnapshot
+        ),
+        treeMembershipEpoch
+      )
+      setPortalNoProjectPreviewSessions(owner, noProjectPreview)
+      if (previewRows.length > 0) {
+        reconcilePortalCarriedSessions(owner, previewRows, treeCarryClock)
+      }
+      recordDeltaRefreshCommit({
+        connectionId: owner.connectionId,
+        kind: 'owner',
+        profile: owner.profile,
+        projectId: '__no_project__',
+        startedAt: treeFetchStartedAt,
+        target: 'portalProjects'
+      })
       const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
+
+      for (const node of explicit) {
+        if (node.id && typeof node.hasMore === 'boolean') {
+          recordPortalProjectHeadCommit(
+            owner,
+            node.id,
+            treeFetchStartedAt,
+            node.previewSessions ?? [],
+            node.shelfSessions ?? []
+          )
+        }
+      }
       const expanded = $portalProjectExpanded.get()
 
       for (const projectId of changedHydratedIds) {
@@ -880,6 +1043,8 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         }
       }
     }
+
+    void fetchDetachedPortalSessions(owner)
   })().finally(() => {
     if (inFlightSync.get(key)?.promise === job) {
       inFlightSync.delete(key)
@@ -1194,6 +1359,18 @@ export async function moveSessionToPortalProjectSynced(
 
   moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
 
+  if (project === null && options?.detach) {
+    const loaded = ownerLoadedSessions(owner).some(row => sessionMatchesStoredId(row, sessionId))
+
+    if (!loaded) {
+      const hydrated = portalSessionRowFor([], $portalProjectSessions.get(), owner, sessionId)
+
+      if (hydrated) {
+        hydrateCarriedPortalSession(owner, sessionId, hydrated, captureSessionTombstoneGenerations())
+      }
+    }
+  }
+
   if (project?.backend && project.path) {
     try {
       await moveWorkspaceSession(owner, sessionId, project.path)
@@ -1332,4 +1509,246 @@ export async function restorePortalSessionMembershipSynced(
   return moveSessionToPortalProjectSynced(owner, sessionId, prior.fallbackProject, {
     detach: prior.fallbackProject === null
   })
+}
+
+const DETACHED_RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
+const detachedInFlight = new Map<string, Promise<void>>()
+const pendingDetachedRecheck = new Set<string>()
+const detachedSettled = new Map<string, { epoch: string; ids: Set<string> }>()
+const detachedTransientFailures = new Map<string, { failures: number; retryAt: number }>()
+const detachedRetryTimers = new Map<string, { at: number; timer: ReturnType<typeof setTimeout> }>()
+
+const detachedFailureKey = (ownerKey: string, sessionId: string) => `${ownerKey}\0${sessionId}`
+
+function callGetSessionSafe(id: string, scope: ReturnType<typeof scopeForPortalOwner>): Promise<SessionInfo> {
+  try {
+    return Promise.resolve(getSession(id, scope))
+  } catch (error) {
+    return Promise.reject(error)
+  }
+}
+
+function isDetachedGoneLookup(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b(404|410)\b|session not found/i.test(message)
+}
+
+function detachedOwnerRow(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+
+  return {
+    ...session,
+    profile: session.profile?.trim() || owner.profile || 'default',
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
+}
+
+function scheduleDetachedRetry(owner: AgentSidebarOwner, ownerKey: string): void {
+  const prefix = detachedFailureKey(ownerKey, '')
+  const now = Date.now()
+  let next = Number.POSITIVE_INFINITY
+
+  for (const [failureKey, { retryAt }] of detachedTransientFailures) {
+    if (failureKey.startsWith(prefix) && retryAt > now) {
+      next = Math.min(next, retryAt)
+    }
+  }
+
+  const pending = detachedRetryTimers.get(ownerKey)
+
+  if (next === Number.POSITIVE_INFINITY || (pending && pending.at <= next)) {
+    return
+  }
+
+  if (pending) {
+    clearTimeout(pending.timer)
+  }
+
+  const timer = setTimeout(() => {
+    detachedRetryTimers.delete(ownerKey)
+    void (detachedInFlight.get(ownerKey) ?? Promise.resolve()).then(() => fetchDetachedPortalSessions(owner))
+  }, next - now)
+
+  detachedRetryTimers.set(ownerKey, { at: next, timer })
+}
+
+function settledDetachedIdsFor(ownerKey: string, epoch: string): Set<string> {
+  const entry = detachedSettled.get(ownerKey)
+
+  if (entry && entry.epoch === epoch) {
+    return entry.ids
+  }
+
+  const ids = new Set<string>()
+  detachedSettled.set(ownerKey, { epoch, ids })
+
+  return ids
+}
+
+function detachedCandidatesFor(owner: AgentSidebarOwner, loaded: readonly SessionInfo[]): string[] {
+  const persisted = persistedPortalDetachedIdsFor($portalDetachedSessionIds.get(), owner)
+  const legacy = ownerSupportsProjectMembership(owner, loaded)
+    ? []
+    : localFiledSessionIdsForProject(
+        agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject,
+        DETACHED_PORTAL_PROJECT
+      )
+
+  return [...new Set([...persisted, ...legacy])]
+}
+
+function applyDetachedLookupResult(params: {
+  detachedId: string
+  fetchMembershipEpoch: number
+  forgetIds: string[]
+  owner: AgentSidebarOwner
+  ownerKey: string
+  result: PromiseSettledResult<SessionInfo>
+  settled: Set<string>
+  tombstones: ReturnType<typeof captureSessionTombstoneGenerations>
+}): void {
+  const { detachedId, fetchMembershipEpoch, forgetIds, owner, ownerKey, result, settled, tombstones } = params
+  const failureKey = detachedFailureKey(ownerKey, detachedId)
+
+  if (result.status === 'fulfilled' && result.value?.id) {
+    const hasBackendProjectId = Object.hasOwn(result.value, 'project_id')
+    const [row] = keepLandedPortalMemberships([detachedOwnerRow(result.value, owner)], fetchMembershipEpoch)
+    const removed = row.archived || row.hidden || tombstoneRowIds(row).some(id => sessionRemovalIntersected(tombstones, id))
+
+    if (removed) {
+      forgetIds.push(detachedId)
+    } else if (hasBackendProjectId) {
+      if (row.project_id === DETACHED_PORTAL_PROJECT) {
+        hydrateCarriedPortalSession(owner, detachedId, row, tombstones)
+      } else {
+        forgetIds.push(detachedId)
+      }
+    } else if (
+      agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject[detachedId] === DETACHED_PORTAL_PROJECT
+    ) {
+      hydrateCarriedPortalSession(owner, detachedId, row, tombstones)
+    } else {
+      forgetIds.push(detachedId)
+    }
+  } else if (result.status === 'rejected' && !isDetachedGoneLookup(result.reason)) {
+    const failures = (detachedTransientFailures.get(failureKey)?.failures ?? 0) + 1
+
+    if (failures <= DETACHED_RETRY_DELAYS_MS.length) {
+      detachedTransientFailures.set(failureKey, {
+        failures,
+        retryAt: Date.now() + DETACHED_RETRY_DELAYS_MS[failures - 1]
+      })
+
+      return
+    }
+  } else {
+    forgetIds.push(detachedId)
+  }
+
+  detachedTransientFailures.delete(failureKey)
+  settled.add(detachedId)
+}
+
+/** Revalidate persisted older detached chats that fell outside both `$sessions` and `projects.tree`'s
+ *  `__no_project__` preview window (or legacy `sessionProject[id] === ""` detaches) via `getSession`.
+ *  Confirmed deletions, archives, and backend re-filings drop cleanly without resurrecting stale rows. */
+export function fetchDetachedPortalSessions(owner: AgentSidebarOwner): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
+  const ownerKey = agentSidebarKey(owner)
+  const existing = detachedInFlight.get(ownerKey)
+
+  if (existing) {
+    pendingDetachedRecheck.add(ownerKey)
+
+    return existing.then(() => {
+      if (pendingDetachedRecheck.delete(ownerKey)) {
+        return fetchDetachedPortalSessions(owner)
+      }
+    })
+  }
+
+  const syncEpoch = capturePortalSyncEpoch(owner)
+  const epochKey = `${syncEpoch.connectionEpoch}:${syncEpoch.ownerEpoch}`
+  const settled = settledDetachedIdsFor(ownerKey, epochKey)
+  const loaded = $sessions.get().filter(row => sessionRowMatchesPortalOwner(row, owner))
+  const knownRows = [
+    ...loaded,
+    ...($portalNoProjectPreviewSessions.get()[ownerKey] ?? []),
+    ...($portalNonExplicitShelfSessions.get()[ownerKey] ?? []),
+    ...visiblePortalCarriedRows($portalCarriedSessions.get()).filter(row => sessionRowMatchesPortalOwner(row, owner))
+  ]
+  const removedNow = $removedSessionIds.get()
+  const now = Date.now()
+
+  const missing = detachedCandidatesFor(owner, loaded)
+    .filter(
+      id =>
+        !settled.has(id) &&
+        !removedNow.has(id) &&
+        (detachedTransientFailures.get(detachedFailureKey(ownerKey, id))?.retryAt ?? 0) <= now &&
+        !knownRows.some(row => sessionMatchesStoredId(row, id))
+    )
+    .slice(0, MAX_PERSISTED_DETACHED_PER_OWNER)
+
+  if (missing.length === 0) {
+    scheduleDetachedRetry(owner, ownerKey)
+
+    return Promise.resolve()
+  }
+
+  const tombstones = captureSessionTombstoneGenerations()
+  const fetchMembershipEpoch = captureMembershipWriteEpoch()
+
+  const job = Promise.allSettled(missing.map(id => callGetSessionSafe(id, scopeForPortalOwner(owner))))
+    .then(results => {
+      if (!isPortalSyncCurrent(owner, syncEpoch)) {
+        return
+      }
+
+      const activeSettled = settledDetachedIdsFor(ownerKey, epochKey)
+      const forgetIds: string[] = []
+
+      results.forEach((result, index) => {
+        applyDetachedLookupResult({
+          detachedId: missing[index],
+          fetchMembershipEpoch,
+          forgetIds,
+          owner,
+          ownerKey,
+          result,
+          settled: activeSettled,
+          tombstones
+        })
+      })
+
+      if (forgetIds.length > 0) {
+        forgetPortalDetachedSessions(owner, forgetIds)
+      }
+
+      scheduleDetachedRetry(owner, ownerKey)
+    })
+    .finally(() => {
+      detachedInFlight.delete(ownerKey)
+    })
+
+  detachedInFlight.set(ownerKey, job)
+
+  return job
+}
+
+/** Clear in-memory detached-lookup settlement and retries (test helper). */
+export function resetDetachedPortalSessionHydration(): void {
+  for (const { timer } of detachedRetryTimers.values()) {
+    clearTimeout(timer)
+  }
+
+  detachedRetryTimers.clear()
+  detachedTransientFailures.clear()
+  detachedSettled.clear()
+  detachedInFlight.clear()
+  pendingDetachedRecheck.clear()
 }

@@ -53,3 +53,23 @@ def test_a_skill_installed_between_passes_still_moves_the_signature(monkeypatch,
     _make_skill(root, "beta")
 
     assert sc.published_scopes_signature() != before
+
+
+def test_published_scopes_signature_prefers_most_recently_used_scopes_past_cap(monkeypatch, tmp_path):
+    home = tmp_path / "profile"
+    root = home / "skills"
+    root.mkdir(parents=True)
+    _make_skill(root, "alpha")
+    total = sc._MAX_WATCHED_SCOPES + 10
+    keys = [("local", str(home), f"/repo/{i:03d}") for i in range(total)]
+    monkeypatch.setattr(sc, "_skill_commands_by_key", {k: {} for k in keys})
+    monkeypatch.setattr(sc, "_skill_commands_sig_by_key", {})
+    # Oldest keys are /repo/000..009; newest are /repo/010..041.
+    monkeypatch.setattr(sc, "_scope_recency", {k: None for k in keys})
+    monkeypatch.setattr(st, "skill_search_dirs", lambda: ([(0, root)], root))
+
+    signature = sc.published_scopes_signature()
+    watched_projects = {project for _h, project, _s in signature if project is not None}
+    assert len(watched_projects) == sc._MAX_WATCHED_SCOPES
+    assert f"/repo/{total - 1:03d}" in watched_projects
+    assert "/repo/000" not in watched_projects

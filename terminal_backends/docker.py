@@ -37,7 +37,8 @@ from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
+    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
+    record_exec_group, resolve_passthrough_env, run_capture)
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +222,28 @@ def reap_orphan_containers(
             logger.info("Reaped orphan container %s (exited %d seconds ago)", cid[:12], int(age))
         else:
             logger.debug("docker rm %s failed: %s", cid[:12], result.stderr.strip())
+    return removed
+
+
+def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = None) -> int:
+    """Remove every Hermes container bound to a host workspace (``workspace_key``: its
+    ``tools.terminal_tool.workspace_key_for`` digest, the ``hermes-workspace`` label) -> how many. For a workspace folder that was deleted and made
+    again at the same path: a container's bind mount keeps the deleted directory, so its tools
+    would never see the new one. A live environment recreates its container on the next
+    command ("No such container" recovery), mounting the folder as it is now."""
+    docker = docker_exe or find_docker() or "docker"
+    listing = _docker_query(
+        [docker, "ps", "-a", "--filter", "label=hermes-agent=1",
+         "--filter", f"label={_WORKSPACE_LABEL_KEY}={workspace_key}", "--format", "{{.ID}}"],
+        timeout=15, fail="workspace container docker ps failed: %s",
+        nonzero="workspace container docker ps returned %d: %s")
+    removed = 0
+    for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
+        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+                               fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
+        if result is not None and result.returncode == 0:
+            removed += 1
+            logger.info("Removed container %s bound to the recreated workspace", cid[:12])
     return removed
 
 
@@ -1122,10 +1145,25 @@ class DockerEnvironment(BaseEnvironment):
         elif self._profile_scoped_passthrough:
             runtime_args, unset_names, env_values = self._build_runtime_env_args_with_unsets()
             cmd.extend(runtime_args)
-        cmd += [self._container_id, *bash_argv(prepend_unset(cmd_string, unset_names), login)]
+        pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
+        cmd += [self._container_id,
+                *bash_argv(record_exec_group(prepend_unset(cmd_string, unset_names), pidfile), login)]
 
         client_env = self._docker_client_env(env_values)
-        return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
+        return proc
+
+    def _kill_process(self, proc):
+        """Kill ``proc``'s exec'd command inside the container, then the host-side client. Killing
+        only the ``docker exec`` client does not signal the process it started (moby), so a timed-out
+        or interrupted command kept running in the shared container. Never waits for the round trip
+        (``launch_remote_kill``); the base ``_force_kill_process`` (hard exit) lands here too."""
+        pidfile = getattr(proc, "_hermes_exec_pidfile", None)
+        if pidfile and self._container_id:
+            argv = [self._docker_exe, "exec", self._container_id, *bash_argv(exec_group_kill_script(pidfile))]
+            launch_remote_kill(argv, timeout=10, label="docker-exec-kill")
+        super()._kill_process(proc)
 
     # --- "No such container" recovery ---
     _NO_CONTAINER_PATTERNS = ("No such container", "is not running", "no such container")

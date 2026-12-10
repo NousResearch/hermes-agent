@@ -38,6 +38,9 @@ import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
 import { upsertSubagent } from '@/store/subagents'
@@ -48,6 +51,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
+import { retireStop } from '../use-prompt-actions/stop-turn'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -834,6 +838,9 @@ export function useMessageStream({
     ) => {
       let shouldHydrate = false
 
+      // The turn settled: a Stop still waiting on the gateway may no longer read it running again.
+      retireStop(sessionId)
+
       const completedState = updateSessionState(sessionId, state => {
         // A cancelled turn or a provider safety-filter refusal collapses the
         // turn into a fully-formed terminal state instead of the dedupe/merge
@@ -1207,8 +1214,14 @@ export function useMessageStream({
       scheduleSessionsRefresh()
 
       if (completedState.storedSessionId) {
+        const owner = runtimeSessionOwner(sessionId)
+        const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+        const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+
         broadcastTranscriptChanged({
+          connectionId: ownerConnectionId ?? $connection.get()?.connectionId ?? null,
           messageCount: completedState.messages.length,
+          profile: ownerProfile ?? $activeGatewayProfile.get(),
           sessionId: completedState.storedSessionId
         })
       }

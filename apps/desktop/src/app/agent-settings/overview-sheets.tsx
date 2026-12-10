@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { getGlobalModelOptions } from '@/hermes'
-import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { useRootAttribute } from '@/lib/root-attribute'
@@ -18,10 +17,6 @@ import { persistPortalAgentAppearance } from '@/store/portal-agent-avatar-sync'
 import { $profileColors, profileLabel } from '@/store/profile'
 import type { ProfileInfo } from '@/types/hermes'
 
-import { CRON_ROUTE } from '../routes'
-import { useAgentRoutineList, useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
-import { routineIssue, routineTitle } from '../routines/routine-model'
-import { StatusChip } from '../routines/routine-parts'
 import { enumOptionsFor, getNested } from '../settings/helpers'
 
 import { useAgentDialogs } from './agent-dialogs'
@@ -29,7 +24,7 @@ import { agentPageHref } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
 import { useAgentOverviewCopy } from './overview-copy'
 import { PortalAvatarRow } from './settings-general'
-import { agentSettingsFullHref } from './settings-routes'
+import { agentSettingsFullHref, agentSettingsSubpageHref } from './settings-routes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface SheetFrameProps {
@@ -111,6 +106,7 @@ interface ChoiceOption {
 
 interface ChoiceSheetProps {
   description: string
+  extraLinks?: readonly { href: string; label: string }[]
   moreHref?: string
   onClose: () => void
   onSelect: (value: string) => Promise<unknown>
@@ -121,7 +117,16 @@ interface ChoiceSheetProps {
 
 /** One option per row; picking one saves at once, and a failed write puts the previous choice back
  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
-export function ChoiceSheet({ description, moreHref, onClose, onSelect, options, title, value }: ChoiceSheetProps) {
+export function ChoiceSheet({
+  description,
+  extraLinks,
+  moreHref,
+  onClose,
+  onSelect,
+  options,
+  title,
+  value
+}: ChoiceSheetProps) {
   const copy = useAgentOverviewCopy()
   const name = useId()
   const [selected, setSelected] = useState(value)
@@ -187,6 +192,9 @@ export function ChoiceSheet({ description, moreHref, onClose, onSelect, options,
           </label>
         ))}
       </div>
+      {extraLinks?.map(link => (
+        <SheetMoreLink href={link.href} key={link.href} label={link.label} />
+      ))}
       {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
     </SheetFrame>
   )
@@ -340,27 +348,6 @@ export function ConversationStyleSheet({
   )
 }
 
-export function VoiceSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
-  const copy = useAgentOverviewCopy()
-  const { config, saveFields, get } = useConfigFieldSave(owner)
-  const options = (enumOptionsFor('tts.provider', '', config.data ?? {}) ?? []).map(value => ({
-    label: prettify(value),
-    value
-  }))
-
-  return (
-    <ChoiceSheet
-      description={copy.sheetVoiceDescription}
-      moreHref={agentSettingsFullHref(owner, 'voice')}
-      onClose={onClose}
-      onSelect={value => saveFields([{ key: 'tts.provider', value }])}
-      options={options}
-      title={copy.voice}
-      value={asText(get('tts.provider'))}
-    />
-  )
-}
-
 export function AskBeforeActingSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const { t } = useI18n()
@@ -398,8 +385,13 @@ export function ModelSheet({
   onMainModelChanged?: (provider: string, model: string) => void
   owner: AgentRouteOwner
 }) {
+  const { t } = useI18n()
   const copy = useAgentOverviewCopy()
   const { config } = useConfigFieldSave(owner)
+  const modelSubpageLinks = [
+    { href: agentSettingsSubpageHref(owner, 'model', 'delegation'), label: t.settings.subpages.advancedDelegation },
+    { href: agentSettingsSubpageHref(owner, 'model', 'auxiliary'), label: t.settings.subpages.modelAuxiliary }
+  ]
   const models = useQuery({
     queryKey: ['agent-model-options', owner.connectionId, owner.profile],
     queryFn: () => getGlobalModelOptions({}, owner)
@@ -472,6 +464,7 @@ export function ModelSheet({
   return (
     <ChoiceSheet
       description={copy.sheetModelDescription}
+      extraLinks={modelSubpageLinks}
       moreHref={agentSettingsFullHref(owner, 'model')}
       onClose={onClose}
       onSelect={choose}
@@ -479,63 +472,6 @@ export function ModelSheet({
       title={copy.aiModel}
       value={`${currentProvider}\u0000${currentModel}`}
     />
-  )
-}
-
-export function RoutinesSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
-  const copy = useAgentOverviewCopy()
-  const navigate = useNavigate()
-  const routines = useAgentRoutineList(owner)
-  const links = useRoutinesPageLinks(owner)
-  const schedule = useScheduleWords()
-  const jobs = [...(routines.data ?? [])].sort((a, b) => routineTitle(a).localeCompare(routineTitle(b)))
-
-  return (
-    <SheetFrame description={copy.routinesSheetDescription} onClose={onClose} title={copy.routines}>
-      <div className="agent-routine-notice">
-        <span aria-hidden className="agent-routine-notice-icon">
-          <Codicon name="edit" />
-        </span>
-        <p>{copy.routinesNotice}</p>
-        <button className="agent-sheet-link" onClick={() => navigate(CRON_ROUTE)} type="button">
-          {copy.goToRoutines}
-        </button>
-      </div>
-      {routines.isPending ? (
-        <SheetSkeletonRows />
-      ) : (
-        <div className="agent-sheet-card">
-          {routines.isError && (
-            <div className="agent-sheet-empty" role="alert">
-              <p>{copy.loadFailed}</p>
-              <Button onClick={() => void routines.refetch()} size="sm" variant="secondary">
-                {copy.retry}
-              </Button>
-            </div>
-          )}
-          {!routines.isError && !jobs.length && <p className="agent-sheet-empty">{copy.noRoutines}</p>}
-          {jobs.map(job => (
-            <RoutineSheetRow job={job} key={job.id} onOpen={() => links.open(job)} schedule={schedule(job)} />
-          ))}
-        </div>
-      )}
-    </SheetFrame>
-  )
-}
-
-function RoutineSheetRow({ job, onOpen, schedule }: { job: CronJob; onOpen: () => void; schedule: string }) {
-  const copy = useAgentOverviewCopy()
-  const failed = routineIssue(job) !== null
-
-  return (
-    <button className="agent-routine-row" onClick={onOpen} type="button">
-      <span className="agent-choice-text">
-        <span className="agent-choice-title">{routineTitle(job)}</span>
-        <span className="agent-choice-description">{schedule}</span>
-      </span>
-      {failed ? <StatusChip status="failed" /> : null}
-      <span className="agent-routine-view">{copy.viewDetails}</span>
-    </button>
   )
 }
 

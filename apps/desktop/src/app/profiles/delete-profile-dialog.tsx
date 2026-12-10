@@ -88,10 +88,12 @@ export function DeleteProfileDialog({
         // racing the (still-dying) backend can't clobber the pill back to it.
         const ambient = activeGatewayConnectionId() ?? 'local'
         const route = owner ?? (scope == null ? undefined : scopedRoute(scope, profile.name, ambient))
-        const local = owner ? owner.connectionId === 'local' : route === undefined
+        // An unscoped delete lands on this window's gateway: its local gateways retire only when that
+        // gateway is this device's, never a same-named local profile's while a remote is active.
+        const local = owner ? owner.connectionId === 'local' : route === undefined && ambient === 'local'
 
         const wasActive =
-          (owner ? owner.connectionId === ambient : local) &&
+          (owner ? owner.connectionId === ambient : route === undefined) &&
           normalizeProfileKey(profile.name) === normalizeProfileKey($activeGatewayProfile.get())
 
         if (local) {

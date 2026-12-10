@@ -124,7 +124,8 @@ def test_enumeration_failure_fails_open(monkeypatch, _providers):
 
 
 def test_external_provider_never_gets_profile_homes(monkeypatch, tmp_path):
-    """External registries are not profile-scoped; keep single-store semantics."""
+    """External registries are not profile-scoped: single-store semantics, on the single-profile host
+    they serve (a multi-profile host runs the built-in ticker instead)."""
     import cron.scheduler_provider as sp
 
     external = _RecordingExternal()
@@ -132,11 +133,7 @@ def test_external_provider_never_gets_profile_homes(monkeypatch, tmp_path):
 
     import hermes_cli.profiles as profiles_mod
 
-    monkeypatch.setattr(
-        profiles_mod,
-        "profiles_to_serve",
-        lambda **_kw: [("default", tmp_path / "a"), ("b", tmp_path / "b")],
-    )
+    monkeypatch.setattr(profiles_mod, "profiles_to_serve", lambda **_kw: [("default", tmp_path / "a")])
 
     ws._start_desktop_cron_ticker(threading.Event(), interval=13)
 

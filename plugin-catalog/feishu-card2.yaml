@@ -1,6 +1,6 @@
 name: feishu-card2
 repo: https://github.com/HateYouLittle/hermes-feishu-card2
-sha: b7a0e0e366ad48460e57e6e579712cdbeed2c117
+sha: 2d003767d8a1f3c89f2ed4e15f46cc3319043674
 title: Feishu Card 2.0
 description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, on-demand collapsible thinking and tool timelines, synchronous approval/clarify/model-picker interactive cards, and budget-aware markdown rollover. Disclosure — opens a background lark-oapi WebSocket listener and persistent HTTPS connections to open.feishu.cn or open.larksuite.com (or a configured domain), reads its FEISHU_CARD2_* credentials through Hermes' secret scope, downloads inbound media and uploads reply attachments, and runs in-process as a platform adapter; no telemetry or self-updating code."
 maintainer: HateYouLittle
@@ -8,7 +8,14 @@ tier: community
 category: platform
 requires_hermes: ">=0.23.2"
 docs_url: https://github.com/HateYouLittle/hermes-feishu-card2#readme
-version: "0.1.1"
+version: "0.1.2"
+image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/01-tool-timeline.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/02-approval-card.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/03-approval-flow.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/04-model-picker.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2d003767d8a1f3c89f2ed4e15f46cc3319043674/docs/media/05-model-switched.png
 readme: true
 platforms: []
 capabilities:

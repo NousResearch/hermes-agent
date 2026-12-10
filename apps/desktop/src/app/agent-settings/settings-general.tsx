@@ -282,7 +282,14 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
             filePath="SOUL.md"
             framed
             initialValue={draft.text ?? soul.data.content}
-            onChange={text => setDraft(current => ({ ...current, text, revision: current.revision + 1 }))}
+            // Typing back to the saved text is not a draft: Save rests and leaving does not ask.
+            onChange={text =>
+              setDraft(current => ({
+                ...current,
+                text: text === soul.data.content ? null : text,
+                revision: current.revision + 1
+              }))
+            }
             onSave={() => void save()}
           />
           <div className="agent-settings-instructions-footer">

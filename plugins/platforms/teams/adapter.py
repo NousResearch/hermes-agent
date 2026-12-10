@@ -22,9 +22,15 @@ import sys
 import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from threading import Lock
+from time import monotonic
+from typing import Any, Callable, Coroutine, Dict, Iterator, Optional
 from urllib.parse import urlparse
+from weakref import WeakSet
 
 try:
     from aiohttp import web
@@ -131,23 +137,216 @@ def _validate_teams_service_url(raw: str) -> Optional[str]:
     return raw if raw.endswith("/") else raw + "/"
 
 
+_ENTRA_TENANT_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_WEBHOOK_MAX_PENDING = 4
+_WEBHOOK_BODY_TIMEOUT = 10.0
+_JWKS_MISS_BURST = 3
+_JWKS_MISS_WINDOW = 10.0
+_jwks_misses: deque[float] = deque()
+_jwks_miss_lock = Lock()
+
+
+@dataclass
+class _WebhookAdmission:
+    release: Callable[[], None]
+    checked_token: str | None
+    retry_after: int = 0
+
+
+_webhook_admission: ContextVar[_WebhookAdmission | None] = ContextVar("teams_webhook_admission", default=None)
+
+
+def _key_lookup_retry_after() -> int:
+    # Share the refresh budget across tenants and adapters loaded from this module (one per profile).
+    with _jwks_miss_lock:
+        now = monotonic()
+        while _jwks_misses and now - _jwks_misses[0] >= _JWKS_MISS_WINDOW:
+            _jwks_misses.popleft()
+        if len(_jwks_misses) >= _JWKS_MISS_BURST:
+            return ceil(_JWKS_MISS_WINDOW - (now - _jwks_misses[0]))
+        _jwks_misses.append(now)
+        return 0
+
+
+def _check_key_lookup() -> bool:
+    retry_after = _key_lookup_retry_after()
+    if retry_after and (admission := _webhook_admission.get()) is not None:
+        admission.retry_after = retry_after
+    return retry_after == 0
+
+
+def _offload_webhook_validation(app: Any, bridge: _AiohttpBridgeAdapter) -> None:
+    # The Teams extra supplies PyJWT. SDK 2.1.1 does synchronous key lookup inside
+    # its async validator; move only validation, not activity dispatch, off-loop.
+    import jwt
+
+    validator = app.server._token_validator
+    if validator is None:  # The SDK permits an explicit local-development opt-out.
+        return
+    validate: Callable[[str, Optional[str]], Coroutine[Any, Any, dict]] = validator.validate_token
+    allowed_audiences = (app.id, f"api://{app.id}", f"api://botid-{app.id}")
+    bot_issuer, entra_login = app.cloud.token_issuer, app.cloud.login_endpoint
+    lock = asyncio.Lock()
+
+    budgeted_clients: WeakSet = WeakSet()
+
+    # Wrap actual fetches, not token validation, so cached keys need no budget and
+    # both the initial lookup and PyJWT's refresh-on-miss are counted.
+    def guard_fetch(target: Any, *, reserved: bool = False) -> Any:
+        client = target._jwks_client
+        if client not in budgeted_clients:
+            fetch = client.fetch_data
+
+            def fetch_with_budget() -> Any:
+                nonlocal reserved
+                if not reserved and not _check_key_lookup():
+                    raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
+                reserved = False
+                return fetch()
+
+            client.fetch_data = fetch_with_budget
+            budgeted_clients.add(client)
+        return target
+
+    get_entra_validator = validator._get_entra_validator
+
+    def entra_validator(tenant: str) -> Any:
+        # A new client always fetches. Reserve that first fetch before the SDK
+        # inserts the validator and potentially evicts a warm tenant.
+        cold = tenant not in validator._entra_validators_by_tenant
+        if cold and not _check_key_lookup():
+            raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
+        return guard_fetch(get_entra_validator(tenant), reserved=cold)
+
+    guard_fetch(validator._service_validator)
+    validator._get_entra_validator = entra_validator
+
+    def validate_in_worker(raw_token: str, service_url: Optional[str]) -> dict:
+        return asyncio.run(validate(raw_token, service_url))
+
+    def finished(task: asyncio.Task) -> None:
+        lock.release()
+        if not task.cancelled():
+            task.exception()  # Retrieve an error even if the request has gone away.
+
+    def precheck_token(raw_token: str) -> None:
+        # These unsigned claims only reject implausible input. The SDK still verifies
+        # the signature and claims before any activity is dispatched.
+        header = jwt.get_unverified_header(raw_token)
+        if header.get("alg") != "RS256":
+            raise jwt.InvalidTokenError("Unexpected Teams token algorithm")
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid:
+            raise jwt.InvalidTokenError("Missing or invalid Teams token key ID")
+        claims = jwt.decode(raw_token, algorithms=["RS256"], options={"verify_signature": False})
+        aud = claims.get("aud")
+        audiences = aud if isinstance(aud, list) else [aud]
+        if not any(value in allowed_audiences for value in audiences):
+            raise jwt.InvalidTokenError("Unexpected Teams token audience")
+        issuer, tenant = claims.get("iss"), claims.get("tid")
+        # Agent 365 can deliver from a customer tenant, not just the bot's home tenant.
+        if issuer != bot_issuer and not (
+            isinstance(tenant, str) and _ENTRA_TENANT_RE.fullmatch(tenant)
+            and issuer in (f"{entra_login}/{tenant}/v2.0", f"https://sts.windows.net/{tenant}/")
+        ):
+            raise jwt.InvalidTokenError("Unexpected Teams token issuer or tenant")
+
+    def precheck_headers(headers: dict[str, str]) -> str | None:
+        # Match SDK 2.1.1's lookup on the same plain header dictionary.
+        auth = headers.get("authorization") or headers.get("Authorization") or ""
+        if not auth.startswith("Bearer "):
+            return None
+        raw_token = auth.removeprefix("Bearer ")
+        try:
+            precheck_token(raw_token)
+        except jwt.PyJWTError:
+            return None
+        return raw_token
+
+    async def precheck_and_validate(raw_token: str, service_url: Optional[str] = None) -> dict:
+        admission = _webhook_admission.get()
+        if admission is None or admission.checked_token != raw_token:
+            precheck_token(raw_token)
+
+        # The SDK mutates its key caches during validation. Keep one worker per adapter
+        # even if a caller disconnects during lookup.
+        await lock.acquire()
+        worker = asyncio.create_task(asyncio.to_thread(validate_in_worker, raw_token, service_url))
+        worker.add_done_callback(finished)
+        claims = await asyncio.shield(worker)
+        if admission is not None:
+            admission.release()
+        return claims
+
+    validator.validate_token = precheck_and_validate
+    bridge.set_auth_precheck(precheck_headers)
+
+
 class _AiohttpBridgeAdapter:
     """HttpServerAdapter bridging SDK route registrations into our aiohttp app; without it
     ``App()`` unconditionally imports fastapi/uvicorn and allocates a ``FastAPI()``."""
 
     def __init__(self, aiohttp_app: web.Application):
         self._aiohttp_app = aiohttp_app
+        self._pending = 0
+        self._auth_precheck: Callable[[dict[str, str]], str | None] | None = None
+
+    def set_auth_precheck(self, check: Callable[[dict[str, str]], str | None]) -> None:
+        self._auth_precheck = check
 
     def register_route(self, method: HttpMethod, path: str, handler: HttpRouteHandler) -> None:
-        async def _aiohttp_handler(request: web.Request) -> web.Response:
-            result: HttpResponse = await handler(HttpRequest(body=await request.json(), headers=dict(request.headers)))
+        from aiohttp.web import Request, Response
+
+        async def dispatch(body: Any, headers: dict[str, str]) -> Response:
+            result: HttpResponse = await handler(HttpRequest(body=body, headers=headers))
             status = result.get("status", 200)
             resp_body = result.get("body")
             if resp_body is not None:
-                return web.Response(status=status, body=json.dumps(resp_body), content_type="application/json")
-            return web.Response(status=status)
+                return Response(status=status, body=json.dumps(resp_body), content_type="application/json")
+            return Response(status=status)
 
-        self._aiohttp_app.router.add_route(method, path, _aiohttp_handler)
+        async def respond(request: Request) -> Response:
+            return await dispatch(await request.json(), dict(request.headers))
+
+        async def admitted(request: Request) -> Response:
+            headers = dict(request.headers)
+            checked_token = None
+            if self._auth_precheck is not None:
+                checked_token = self._auth_precheck(headers)
+                if checked_token is None:
+                    return Response(status=401, text='{"error": "Unauthorized"}', content_type="application/json")
+            if self._pending >= _WEBHOOK_MAX_PENDING:
+                return Response(status=503, headers={"Retry-After": "1"})
+            try:
+                async with asyncio.timeout(_WEBHOOK_BODY_TIMEOUT):
+                    body = await request.json()
+            except TimeoutError:
+                return Response(status=408)
+            if self._pending >= _WEBHOOK_MAX_PENDING:
+                return Response(status=503, headers={"Retry-After": "1"})
+            self._pending += 1
+            held = True
+
+            def release() -> None:
+                nonlocal held
+                if held:
+                    held = False
+                    self._pending -= 1
+
+            # The SDK maps validator exceptions to 401. Carry budget refusal separately
+            # across the worker boundary so only that case becomes a retryable response.
+            admission = _WebhookAdmission(release, checked_token)
+            token = _webhook_admission.set(admission)
+            try:
+                response = await dispatch(body, headers)
+                if admission.retry_after:
+                    return Response(status=503, headers={"Retry-After": str(admission.retry_after)})
+                return response
+            finally:
+                _webhook_admission.reset(token)
+                release()
+
+        self._aiohttp_app.router.add_route(method, path, admitted if path == _WEBHOOK_PATH else respond)
 
     def serve_static(self, path: str, directory: str) -> None:
         pass
@@ -288,7 +487,7 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     See #62935.
     """
     try:
-        import dotenv as _dotenv
+        import dotenv as _dotenv  # dotenv-reader: ok — #62935 no-op Teams SDK import-time load_dotenv
     except ImportError:
         _dotenv = None
     original = getattr(_dotenv, "load_dotenv", None)
@@ -425,9 +624,10 @@ class TeamsAdapter(BasePlatformAdapter):
             # webhook.py / raft, #58536/#58902).
             aiohttp_app = web.Application(client_max_size=_MAX_BODY_BYTES)
             aiohttp_app.router.add_get("/health", lambda _: web.Response(text="ok"))
+            bridge = _AiohttpBridgeAdapter(aiohttp_app)
             self._app = App(
                 client_id=self._client_id, client_secret=self._client_secret, tenant_id=self._tenant_id,
-                http_server_adapter=_AiohttpBridgeAdapter(aiohttp_app),
+                http_server_adapter=bridge,
                 client=ClientOptions(headers={"User-Agent": "Hermes"}))
             # Handlers (ours, then plugin on_* decorators) must be wired before initialize(),
             # which registers POST /api/messages on aiohttp_app via the bridge's register_route().
@@ -443,6 +643,7 @@ class TeamsAdapter(BasePlatformAdapter):
 
             self._wire_plugin_handlers(self._app)
             await self._app.initialize()
+            _offload_webhook_validation(self._app, bridge)
             # Shared-listener mode (multiplex secondary): no bind; served at /p/<profile>/api/messages.
             from gateway.platforms.shared_ingress import bind_listener
             self._runner = await bind_listener(self, aiohttp_app, self._host, self._port, _WEBHOOK_PATH)

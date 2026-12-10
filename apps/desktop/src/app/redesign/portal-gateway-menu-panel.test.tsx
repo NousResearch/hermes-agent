@@ -110,20 +110,14 @@ describe('GatewayMenuPanel mode and actions', () => {
     expect(screen.queryByText('lab.example.com')).toBeNull()
   })
 
-  it('asks with the existing Restart copy and only restarts on confirm', async () => {
+  it('hands Restart to the shared restart, which asks first', () => {
     renderPanel({ gatewayState: 'closed' })
 
+    // One dialog, owned by runGatewayRestart (it names the machine, and every agent on a shared
+    // gateway); store/system-actions.test.ts covers that nothing is sent before a yes.
     fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
-    expect($confirmRequest.get()?.title).toBe(copy.restartTitle)
-    expect($confirmRequest.get()?.description).toBe(copy.restartBody)
-    expect(mocks.restart).not.toHaveBeenCalled()
-
-    await act(async () => $confirmRequest.get()!.resolve(false))
-    expect(mocks.restart).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
-    await act(async () => $confirmRequest.get()!.resolve(true))
-    expect(mocks.restart).toHaveBeenCalledOnce()
+    expect($confirmRequest.get()).toBeNull()
+    expect(mocks.restart).toHaveBeenCalledExactlyOnceWith(undefined, { confirm: true })
   })
 
   it('runs the trailing ordering commands and honours their disabled states', () => {

@@ -13,6 +13,7 @@ import {
   BarChart3,
   Bell,
   Book,
+  Cpu,
   ExternalLink,
   Gateway,
   Info,
@@ -29,12 +30,11 @@ import { openCommandPalettePage } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { $activeGatewayProfile } from '@/store/profile'
 
-import { agentPageHref } from '../agent-settings/landing'
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { agentSettingsHref } from '../agent-settings/settings-routes'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
-import { SETTINGS_ROUTE } from '../routes'
+import { PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
 
 import { SettingsContent } from './primitives'
 import { redesignSettingsLabels } from './redesign-navigation'
@@ -136,13 +136,6 @@ export function SettingsHome() {
   const navigate = useNavigate()
 
   const openTab = (tab: string) => void navigate(`${SETTINGS_ROUTE}?tab=${tab}`)
-  const openAgentSettings = () =>
-    void navigate(
-      agentPageHref({
-        connectionId: activeConnectionId || 'local',
-        profile: activeProfile || 'default'
-      })
-    )
   const openProviders = () =>
     void navigate(
       agentSettingsHref(
@@ -188,6 +181,13 @@ export function SettingsHome() {
       title: copy.sections.models.title,
       description: copy.sections.models.description,
       rows: [
+        {
+          id: 'models',
+          label: copy.modelsRowLabel,
+          description: copy.rows.models,
+          icon: Cpu,
+          onSelect: () => openTab('config:model')
+        },
         {
           id: 'providers',
           label: editorCopy.providers,
@@ -285,7 +285,7 @@ export function SettingsHome() {
           className="settings-home-header-link"
           data-slot="settings-home-agent-settings-link"
           data-testid="settings-home-agent-settings-link"
-          onClick={openAgentSettings}
+          onClick={() => void navigate(PROFILES_ROUTE)}
           type="button"
         >
           {copy.agentSettingsLink}
@@ -321,7 +321,7 @@ export function SettingsHome() {
                 </Button>
                 <Button
                   data-slot="settings-home-banner-agent-settings"
-                  onClick={openAgentSettings}
+                  onClick={() => void navigate(PROFILES_ROUTE)}
                   size="sm"
                   type="button"
                   variant="outline"

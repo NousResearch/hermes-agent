@@ -69,7 +69,9 @@ const en: BotsMessages = {
     modelSwitchFailed: 'Model switch failed',
     newDescription: 'A named teammate with its own memory, skills, and chat. It can message your other agents.',
     name: 'Name',
+    nameHint: 'Its @handle is made from this, e.g. inbox-triage.',
     title: 'Title',
+    titleHint: 'Optional. Shown in chats instead of the name.',
     description: 'Description',
     createOn: 'Create on',
     general: 'General',
@@ -83,7 +85,7 @@ const en: BotsMessages = {
     shareKeys: 'Share keys & accounts with the main profile',
     shareKeysOn: target => `Share keys & accounts with the default profile on ${target}`,
     shareKeysHint:
-      'Logins stay shared with the default profile (not copied), so token refreshes never invalidate each other. If the bot starts from another profile that has its own logins (the bot it clones, or, for a fresh bot, the named profile creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can\'t be copied are read from the default profile instead.',
+      'Logins stay shared with the default profile (not copied), so token refreshes never invalidate each other. If the bot starts from another profile that has its own logins (the bot it clones, or, for a fresh bot, the named profile creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can\'t be copied are read from the default profile instead, unless the copy has its own saved login for that provider.',
     needsModel:
       'No model provider is ready for it yet, so it skipped its introduction. Pick a provider and model under Advanced.',
     configureModel: 'Configure model',
@@ -239,6 +241,7 @@ const en: BotsMessages = {
     openReasonTimeout: name => `${name} took too long to answer — try again.`,
     openGateways: 'Open Gateways',
     chatEmpty: 'Say something to get started.',
+    chatEmptyAsk: name => `What would you like ${name} to work on?`,
     kickoff: 'Hey, tell me about yourself!'
   },
   avatar: {
@@ -497,7 +500,9 @@ const ja: BotsMessages = {
     newDescription:
       '独自のメモリ、スキル、チャットを持つ名前付きの仲間です。他のエージェントとメッセージをやり取りできます。',
     name: '名前',
+    nameHint: '@ハンドルはこの名前から作られます（例: inbox-triage）。',
     title: '表示名',
+    titleHint: '任意。チャットでは名前の代わりにこれが表示されます。',
     description: '説明',
     createOn: '作成先',
     general: '一般',
@@ -667,6 +672,7 @@ const ja: BotsMessages = {
     openReasonTimeout: name => `${name} の応答に時間がかかりすぎました。もう一度お試しください。`,
     openGateways: 'ゲートウェイを開く',
     chatEmpty: '何か書いて始めましょう。',
+    chatEmptyAsk: name => `${name}に何を任せますか？`,
     kickoff: 'こんにちは、自己紹介をしてください！'
   },
   avatar: {
@@ -926,7 +932,9 @@ const zh: BotsMessages = {
     modelSwitchFailed: '模型切换失败',
     newDescription: '拥有独立记忆、技能和聊天的具名队友，可以与你的其他智能体互发消息。',
     name: '名称',
+    nameHint: '@标识由此生成，例如 inbox-triage。',
     title: '显示名称',
+    titleHint: '可选。在聊天中代替名称显示。',
     description: '描述',
     createOn: '创建位置',
     general: '常规',
@@ -1088,6 +1096,7 @@ const zh: BotsMessages = {
     openReasonTimeout: name => `${name} 响应超时——请重试。`,
     openGateways: '打开网关',
     chatEmpty: '说点什么开始吧。',
+    chatEmptyAsk: name => `你想让${name}做什么？`,
     kickoff: '你好，介绍一下你自己吧！'
   },
   avatar: {
@@ -1340,7 +1349,9 @@ const zhHant: BotsMessages = {
     modelSwitchFailed: '模型切換失敗',
     newDescription: '擁有獨立記憶、技能和聊天的具名隊友，可以與你的其他智慧代理互傳訊息。',
     name: '名稱',
+    nameHint: '@代號由此產生，例如 inbox-triage。',
     title: '顯示名稱',
+    titleHint: '選填。在聊天中取代名稱顯示。',
     description: '描述',
     createOn: '建立位置',
     general: '一般',
@@ -1502,6 +1513,7 @@ const zhHant: BotsMessages = {
     openReasonTimeout: name => `${name} 回應逾時——請再試一次。`,
     openGateways: '開啟閘道',
     chatEmpty: '說點什麼開始吧。',
+    chatEmptyAsk: name => `你想讓${name}做什麼？`,
     kickoff: '你好，介紹一下你自己吧！'
   },
   avatar: {

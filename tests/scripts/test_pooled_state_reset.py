@@ -64,3 +64,89 @@ def test_cross_file_teardown_resets_leaked_singletons_and_contextvars(tmp_path, 
     assert config_backend._BOOTSTRAPPED is False
     assert "leaked-id" not in update_receipt._FINALIZED
     assert backend_retirement.retirement._committed is False
+
+
+def test_cross_file_teardown_forgets_a_previous_files_session_gateway_and_status(monkeypatch):
+    """What one file's gateway turn, stopped gateway or /api/status read leaves behind must not
+    answer for the next file: cleared session vars masked its env, a draining runner made its API
+    server answer 503, a cached topology came from another HERMES_HOME."""
+    import weakref
+
+    from gateway import run as gateway_run
+    from gateway import session_context
+    from hermes_cli import web_server_gateway
+
+    this_file = types.SimpleNamespace(path=Path("tests/gateway/test_a.py"))
+    next_file = types.SimpleNamespace(path=Path("tests/gateway/test_b.py"))
+
+    session_context.clear_session_vars(session_context.set_session_vars(platform="telegram"))
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
+    assert session_context.get_session_env("HERMES_SESSION_PLATFORM") == ""
+    class _StoppedRunner:
+        _draining = True
+
+    draining = _StoppedRunner()
+    monkeypatch.setattr(gateway_run, "_gateway_runner_ref", weakref.ref(draining))
+    monkeypatch.setitem(web_server_gateway._TOPOLOGY_CACHE, "data", {"parked_profiles": []})
+
+    reset_test_state_after_teardown(this_file, next_file)
+
+    assert session_context.get_session_env("HERMES_SESSION_PLATFORM") == "api_server"
+    assert session_context.session_context_engaged() is False
+    assert gateway_run._gateway_runner_ref() is None
+    assert web_server_gateway._TOPOLOGY_CACHE["data"] is None
+
+
+def test_teardown_ends_an_update_attempt_left_past_its_commit_point():
+    """An in-process ``cmd_update`` that armed its commit point must not make the next test's
+    fleet restart read as past it (the stale system-unit check is skipped there)."""
+    from hermes_cli import update_cmd_commit
+
+    this_test = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    update_cmd_commit._armed_snapshot = {}  # what arm_commit_obligations leaves behind
+    assert update_cmd_commit.past_commit_point()
+
+    reset_test_state_after_teardown(this_test, this_test)
+    assert not update_cmd_commit.past_commit_point()
+
+
+def test_cross_file_teardown_undoes_a_mid_run_truststore_injection(monkeypatch):
+    """A file that injects truststore must not leave botocore's import-bound stdlib
+    ``SSLContext`` recursing for the next file (every boto3 client: RecursionError)."""
+    import ssl
+
+    httpsession = pytest.importorskip("botocore.httpsession")  # binds the stdlib class now
+    pytest.importorskip("truststore")
+    from agent import ssl_verify
+
+    if ssl.SSLContext.__module__ != "ssl":
+        pytest.skip("session started injected: nothing to undo")
+    monkeypatch.setattr(ssl_verify, "_installed", None)
+    assert ssl_verify.install_truststore() is True  # what any provider-client test reaches
+
+    item = types.SimpleNamespace(path=Path("tests/agent/test_a.py"))
+    reset_test_state_after_teardown(item, types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+
+    assert ssl.SSLContext.__module__ == "ssl"
+    assert httpsession.create_urllib3_context() is not None
+    assert ssl_verify._installed is None  # the next file's first client injects afresh
+    assert ssl_verify._CA_CONTEXTS == {}  # no truststore-backed context survives either
+
+
+def test_cross_file_teardown_drops_check_fn_verdicts_incl_the_last_good_grace():
+    """A tool probe that said True in one file (real plugin discovery found a provider) must not
+    keep that tool live in the next file, whose own probe says False."""
+    from tools import registry
+
+    available = [True]
+
+    def probe():
+        return available[0]
+
+    this_test = types.SimpleNamespace(path=Path("tests/agent/test_a.py"))
+    next_file = types.SimpleNamespace(path=Path("tests/agent/test_b.py"))
+    assert registry._check_fn_cached(probe) is True
+    available[0] = False
+
+    reset_test_state_after_teardown(this_test, next_file)
+    assert registry._check_fn_cached(probe) is False

@@ -45,18 +45,39 @@ def test_session_route_stays_on_the_primary_after_a_fallback_turn(tmp_path):
     from tests.fixtures.storage_seed import seed_session
 
     db = open_persistence(profile_scope(home=tmp_path))
-    try:
-        seed_session(db, "s1", "telegram", model="claude-opus-4-6")
-        GatewayTurnPrepareMixin._sync_session_model_from_agent(SimpleNamespace(persistence=db), "s1", _fallback_agent())
-        record = db.sessions.get("s1")
+    runner = SimpleNamespace(persistence=db)
+
+    def sync(sid, agent):
+        GatewayTurnPrepareMixin._sync_session_model_from_agent(runner, sid, agent)
+        record = db.sessions.get(sid)
         model, route = resume_route(record.model_config, model=record.model)
-        assert (record.model, model, route.provider) == ("fb-model", "claude-opus-4-6", "anthropic")
-        # A route resolution already fell back on is re-resolved every turn: never persisted.
-        pre_agent = _fallback_agent(_pre_agent_fallback=True, _fallback_activated=False, _provider_fallback_active=False)
-        GatewayTurnPrepareMixin._sync_session_model_from_agent(SimpleNamespace(persistence=db), "s1", pre_agent)
-        assert db.sessions.get("s1").model_config == record.model_config
+        return record.model, model, route.provider
+
+    # A route resolution fell back on: the column records what served, a fresh row resumes the intended primary.
+    pre_agent = _fallback_agent(_pre_agent_fallback=True, _fallback_activated=False, _provider_fallback_active=False,
+                                _pre_agent_primary_route={"provider": "anthropic", "model": "claude-opus-4-6"})
+    try:
+        for sid in ("s1", "s2"):
+            seed_session(db, sid, "telegram", model="claude-opus-4-6")
+        assert sync("s1", _fallback_agent()) == ("fb-model", "claude-opus-4-6", "anthropic")
+        assert sync("s2", pre_agent) == ("fb-model", "claude-opus-4-6", "anthropic")
+        # A row with its own route keeps it.
+        pre_agent._pre_agent_primary_route = {"provider": "nous", "model": "other"}
+        assert sync("s1", pre_agent) == ("fb-model", "claude-opus-4-6", "anthropic")
     finally:
         db.close()
+
+
+def test_provider_less_channel_model_is_resolved_on_the_default_provider():
+    runner = _runner_with_real_runtime_resolution()
+    resolve = MagicMock(return_value={"provider": "anthropic", "api_key": "k"})
+    with patch("gateway.run._resolve_runtime_agent_kwargs", resolve), \
+         patch("gateway.run._resolve_gateway_model", return_value="claude-opus-4-6"), \
+         patch("gateway.run._get_channel_override", return_value=SimpleNamespace(model="claude-x", provider=None)):
+        model, runtime = runner._resolve_session_agent_runtime(
+            source=SessionSource(platform=Platform.LOCAL, chat_id="c"), session_key="test-session-key")
+    resolve.assert_called_once_with("claude-x")
+    assert (model, runtime["provider"]) == ("claude-x", "anthropic")
 
 
 def test_gateway_resolution_checks_the_pool_for_the_primary_model():
@@ -71,14 +92,20 @@ def test_gateway_resolution_checks_the_pool_for_the_primary_model():
          patch("hermes_cli.runtime_provider._get_model_config", return_value={"default": "claude-opus-4-6"}), \
          patch.object(gateway_run, "_load_gateway_config", return_value={}):
         gateway_run._resolve_runtime_agent_kwargs()
-    assert seen["target_model"] == "claude-opus-4-6"
+        assert seen["target_model"] == "claude-opus-4-6"
+        gateway_run._resolve_runtime_agent_kwargs("claude-x")
+    assert seen["target_model"] == "claude-x"
 
 
-def test_resolution_fallback_is_announced_once_while_the_primary_stays_benched():
+@pytest.mark.parametrize("displaced_provider", [None, "openrouter", "anthropic"])
+def test_resolution_fallback_is_announced_once_while_the_primary_stays_benched(displaced_provider):
     from gateway.run_turn_runner import TurnRunner
 
     runner = _runner_with_real_runtime_resolution()
     runner._agent_cache_lock = threading.Lock()  # a real cache, so turn two can reuse turn one's agent
+    if displaced_provider:  # turn one replaces an agent whose run already fell back (and said so) to that route
+        displaced = SimpleNamespace(provider=displaced_provider, model="fb-model", _provider_fallback_active=True)
+        runner._agent_cache["test-session-key"] = (displaced, ("primary-sig",), None, "sid")
     fb = {"provider": "openrouter", "model": "fb-model", "api_key": "k", "base_url": "u"}
 
     def turn():
@@ -101,6 +128,6 @@ def test_resolution_fallback_is_announced_once_while_the_primary_stays_benched()
          patch("gateway.run._resolve_gateway_model", return_value="claude-opus-4-6"), \
          patch("gateway.run._get_channel_override", return_value=None):
         first = turn()
-        assert first._pending_fallback_notice
+        assert bool(getattr(first, "_pending_fallback_notice", None)) is (displaced_provider != "openrouter")
         first._pending_fallback_notice = None  # consumed by the turn's run
         assert turn() is first and first._pending_fallback_notice is None

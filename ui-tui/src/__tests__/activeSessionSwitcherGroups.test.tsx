@@ -109,9 +109,9 @@ function mount({ tree = true }: { tree?: boolean } = {}) {
     />,
     {
       patchConsole: false,
-      stderr: stderr as NodeJS.WriteStream,
+      stderr: stderr as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream,
-      stdout: stdout as NodeJS.WriteStream
+      stdout: stdout as unknown as NodeJS.WriteStream
     }
   )
 

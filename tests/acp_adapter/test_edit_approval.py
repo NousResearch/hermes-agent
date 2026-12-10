@@ -301,6 +301,14 @@ class TestProposalFollowsTheCallsBackend:
 
         assert (proposal.old_text, proposal.new_text) == ("remote old", "remote new")
 
+    def test_non_local_v4a_patch_is_asked_without_the_host_before_state(self, host_file, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        body = f"*** Update File: {host_file}\n@@\n-remote old\n+remote new\n"
+
+        proposal = self._asked("patch", {"mode": "patch", "patch": body})
+
+        assert (proposal.old_text, proposal.new_text) == (None, body)
+
     def test_the_calls_own_task_backend_decides_not_the_process_default(self, host_file, monkeypatch):
         from tools.terminal_tool import register_task_env_overrides
 

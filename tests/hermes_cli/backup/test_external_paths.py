@@ -163,3 +163,38 @@ class TestMemoryProviderExternalPaths:
 
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
         assert restored.read_text() == '{"peer":"bob"}'
+
+    @pytest.mark.platforms("posix")
+    def test_external_members_are_judged_at_the_folder_they_are_written_to(
+            self, tmp_path, monkeypatch, capsys, install_memory_provider):
+        """A folder link inside a declared path that leads elsewhere in the home does not carry the
+        restore there; a declared path that is itself a link still restores through it."""
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        install_memory_provider(hermes_home, ".memstore", ".linkedstore")
+        notes = dst_home / "notes"
+        notes.mkdir()
+        (dst_home / ".memstore").mkdir()
+        (dst_home / ".memstore" / "elsewhere").symlink_to(notes)
+        real_store = dst_home / "dotfiles" / "store"
+        real_store.mkdir(parents=True)
+        (dst_home / ".linkedstore").symlink_to(real_store)
+
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("config.yaml", "model: restored\n")
+            zf.writestr("_external/.memstore/elsewhere/marker.txt", "marker\n")
+            zf.writestr("_external/.linkedstore/peer.json", '{"peer":"bob"}')
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        from hermes_cli.backup import run_import
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        assert list(notes.iterdir()) == []
+        assert (real_store / "peer.json").read_text() == '{"peer":"bob"}'
+        assert (dst_home / ".linkedstore").is_symlink()
+        out = capsys.readouterr().out
+        assert "_external/.memstore/elsewhere/marker.txt: no installed memory provider declares" in out

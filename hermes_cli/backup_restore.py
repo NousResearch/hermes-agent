@@ -16,7 +16,7 @@ import stat
 import sys
 import tempfile
 import zipfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -472,34 +472,29 @@ class ExternalRestoreRoots:
     restore writes anything, so plugins arriving in the archive cannot widen it."""
 
     home: Path
-    roots: frozenset[tuple[str, ...]]
+    roots: frozenset[Path]  # resolved, under ``home``
 
     def target(self, rel: str) -> Path:
-        """The home path ``_external/<rel>`` restores to; ``ValueError`` naming why it may not."""
+        """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
+        the one the file lands in; ``ValueError`` naming why it may not be restored."""
         try:
-            parts = tuple(normalize_archive_parts(rel))
-            target = self.home.joinpath(*parts)
-            if not target.resolve().is_relative_to(self.home):
-                raise ValueError(rel)
+            lexical = self.home.joinpath(*normalize_archive_parts(rel))
+            target = lexical.parent.resolve() / lexical.name
+            inside = target.resolve().is_relative_to(self.home)
         except (OSError, RuntimeError, ValueError):
-            raise ValueError("path traversal blocked") from None
-        if not any(parts[:len(root)] == root for root in self.roots):
+            inside = False
+        if not inside:
+            raise ValueError("path traversal blocked")
+        if not any(target.is_relative_to(root) for root in self.roots):
             raise ValueError("no installed memory provider declares this path; "
                              "install the provider, then re-run the import")
         return target
 
 
-def _home_relative_parts(raw: Any, homes: tuple[Path, ...]) -> set[tuple[str, ...]]:
-    """A declared absolute path as home-relative parts, both as written and resolved."""
+def _home_relative_root(raw: Any, home: Path) -> set[Path]:
+    """A declared absolute path, resolved, when it lies under ``home``."""
     path = Path(raw).expanduser()
-    if not path.is_absolute():
-        return set()
-    out = set()
-    for candidate in (path, path.resolve()):
-        for home in homes:
-            with suppress(ValueError):
-                out.add(candidate.relative_to(home).parts)
-    return out
+    return {path.resolve()} if path.is_absolute() and path.resolve().is_relative_to(home) else set()
 
 
 def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
@@ -508,12 +503,12 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     Providers are loaded only when the archive carries ``_external/`` members."""
     from plugins.memory import list_memory_provider_names, load_memory_provider
     home = Path.home().resolve()
-    roots: set[tuple[str, ...]] = set()
+    roots: set[Path] = set()
     for name in list_memory_provider_names() if has_external else ():
         try:
             provider = load_memory_provider(name, register_skills=False)
             for raw in (provider.backup_paths() if provider else None) or []:
-                roots |= _home_relative_parts(raw, (Path.home(), home))
+                roots |= _home_relative_root(raw, home)
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() failed for memory provider %r: %s", name, exc, exc_info=True)
     return ExternalRestoreRoots(home, frozenset(roots))

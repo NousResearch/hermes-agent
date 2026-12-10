@@ -3191,16 +3191,18 @@ def _publish_rotated_compaction(
         watermark=(lease.watermark if _foreign_tail_ceiling is not None else None),
         watermark_ceiling=_foreign_tail_ceiling,
     )
+    from agent.conversation_compression_archive import durable_compaction_messages
+    durable = durable_compaction_messages(compressed)
     if store is not None:
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
             old_session_id, CompressionChild(session_id=new_session_id, **child),
-            [NewMessage.from_live(message) for message in compressed], **lease_terms)
+            [NewMessage.from_live(message) for message in durable], **lease_terms)
         stamp_live(compressed, ReplaceResult(rows=stamps))
     else:
         agent._session_db.publish_compression_child(
-            parent_session_id=old_session_id, child_session_id=new_session_id, messages=compressed, **child,
+            parent_session_id=old_session_id, child_session_id=new_session_id, messages=durable, **child,
             **lease_terms)
     # `already_present` stamping is done by run_agent's _sync_persisted_markers;
     # this branch covers inserted/merged only; direct callers must use that wrapper.

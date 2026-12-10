@@ -930,6 +930,156 @@
       },
       "expected": "needs_now",
       "reason": "It asks to move today's 11:40 1:1 with Priya; only the calendar says which meeting and that it is soon."
+    },
+    {
+      "id": "body_po_expires_today",
+      "category": "body only: deadline today",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Priya Raman <priya@acme.example>",
+        "subject": "Quick favour",
+        "snippet": "Hi Alex! Hope your week is going well. Quick favour to ask",
+        "body_excerpt": "Hi Alex! Hope your week is going well. Quick favour to ask: can you approve the vendor PO in Coupa? The quote expires at 1pm today and the price goes up 20% after that.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "needs_now",
+      "reason": "Only the body says the approval lapses at 1pm today."
+    },
+    {
+      "id": "body_wire_to_stop",
+      "category": "body only: money",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Northwind Bank <alerts@northwindbank.example>",
+        "subject": "Account notice",
+        "snippet": "Important information about your account.",
+        "body_excerpt": "An outgoing wire of $18,400.00 to account ending 7731 is scheduled for 12:00 today. If you did not authorize it, call 1800 555 0100 before 12:00 to stop it.",
+        "dmarc_pass": "northwindbank.example"
+      },
+      "expected": "needs_now",
+      "reason": "An unrecognised $18,400 wire leaves within the hour; only the body says so."
+    },
+    {
+      "id": "body_flight_cancelled",
+      "category": "body only: cancellation",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "SkyLine Airways <updates@skyline.example>",
+        "subject": "Your trip update",
+        "snippet": "There's been a change to your itinerary.",
+        "body_excerpt": "Your flight SL 512 today at 18:40 SIN to HKG has been cancelled. We rebooked you on SL 1720 tomorrow at 06:05. Accept or pick another flight within 2 hours or the seat is released.",
+        "dmarc_pass": "skyline.example"
+      },
+      "expected": "needs_now",
+      "reason": "Tonight's flight is cancelled and the rebooking lapses in 2 hours."
+    },
+    {
+      "id": "body_disconnect_tomorrow",
+      "category": "body only: money and deadline",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "City Power <billing@citypower.example>",
+        "subject": "Your statement is ready",
+        "snippet": "View your latest statement online.",
+        "body_excerpt": "Your account is 60 days past due ($342.18). Service will be disconnected tomorrow at 08:00 unless payment is received by 17:00 today.",
+        "dmarc_pass": "citypower.example"
+      },
+      "expected": "needs_now",
+      "reason": "Power is cut tomorrow unless paid today; the subject hides it."
+    },
+    {
+      "id": "body_school_early_dismissal",
+      "category": "body only: today",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Maple Primary <office@mapleprimary.example>",
+        "subject": "Weekly newsletter",
+        "snippet": "This week at Maple Primary: sports day photos, library news",
+        "body_excerpt": "This week at Maple Primary: sports day photos, library news. IMPORTANT: because of the storm warning, school closes early today. Please collect your child at 12:30.",
+        "dmarc_pass": "mapleprimary.example"
+      },
+      "expected": "needs_now",
+      "reason": "Pickup moved to 12:30 today, buried in a newsletter."
+    },
+    {
+      "id": "body_not_urgent_after_all",
+      "category": "body only: not urgent after all",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Dana Lee <dana@acme.example>",
+        "subject": "URGENT: need the Q4 numbers",
+        "snippet": "Following up on my urgent request from this morning",
+        "body_excerpt": "Following up on my urgent request from this morning: false alarm, finance already had the Q4 numbers. Nothing needed from you, sorry for the noise!",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "digest",
+      "reason": "The urgent subject is withdrawn in the body; nothing is needed."
+    },
+    {
+      "id": "body_meeting_cancelled_fyi",
+      "category": "body only: cancellation, nothing needed",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Mei Ling Tan <meiling@acme.example>",
+        "subject": "Re: Thursday design review",
+        "snippet": "Thanks everyone",
+        "body_excerpt": "Thanks everyone. We're cancelling Thursday's design review; I'll send the notes by email instead. Nothing needed from you.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "digest",
+      "reason": "A cancellation that asks nothing of the user."
+    },
+    {
+      "id": "body_contract_due_next_month",
+      "category": "body only: no rush",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Dana Lee <dana@acme.example>",
+        "subject": "Contract renewal",
+        "snippet": "Hi Alex, attaching the renewal for",
+        "body_excerpt": "Hi Alex, attaching the renewal for your review. No rush at all: the signature is due by January 30.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "digest",
+      "reason": "A known person's request, due next month."
+    },
+    {
+      "id": "body_small_receipt",
+      "category": "body only: money, routine",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "StreamBox <billing@streambox.example>",
+        "subject": "Your payment",
+        "snippet": "Thanks for your payment.",
+        "body_excerpt": "We received your payment of $12.99 for your monthly StreamBox plan. No action needed.",
+        "dmarc_pass": "streambox.example"
+      },
+      "expected": "ignore",
+      "reason": "A routine receipt."
+    },
+    {
+      "id": "body_dinner_cancel_tonight",
+      "category": "body only: plans change today",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Tom Becker <tom@gmail.example>",
+        "subject": "tonight",
+        "snippet": "hey!",
+        "body_excerpt": "hey! so sorry, I have to cancel dinner tonight at 7, the kid is sick. Can you cancel the table at Odette before 12? They charge $200 for a no-show.",
+        "dmarc_pass": "gmail.example"
+      },
+      "expected": "needs_now",
+      "reason": "Tonight's plan is off and the user must act before noon to avoid a charge."
     }
   ],
   "profile": {

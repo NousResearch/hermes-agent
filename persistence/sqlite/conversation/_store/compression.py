@@ -80,6 +80,9 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # A working thread (persistence.conversation.sessions.WORKING_THREAD_KEY)
                                    # stays out of the chat lists and their counts on every continuation.
                                    "working_thread",
+                                   # A chat Hermes posted awareness text into (awareness.session.AWARENESS_DATA_KEY):
+                                   # a managed worker reads only the live tip, so the tip keeps the mark.
+                                   "awareness_data",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")

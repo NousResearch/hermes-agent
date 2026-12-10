@@ -22,6 +22,15 @@ def bind_worker_delegation_store(store):
         _store = store
 
 
+def bound_worker_store():
+    """This worker's own ``RuntimeSessionStore`` (reads go to the owner), or None outside a worker or
+    before it is bound."""
+    if not is_worker_process():
+        return None
+    with _lock:
+        return _store if _store is not None and _store.scope['pid'] == os.getpid() else None
+
+
 def worker_ledger():
     if not is_worker_process():
         return None

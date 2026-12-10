@@ -144,6 +144,25 @@ def run_remote(
     turn_id: Optional[str] = None,
     task_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
+    """One entry per planned call. Every hosted read passes here (one call, a ``tool_call`` batch's
+    entries, code-execution helpers), so each mail entry of a watched account gets its sender check
+    and rule here (``awareness.sender_checks.label_entry``)."""
+    from awareness.sender_checks import label_entry
+
+    entries = _run_remote(planned, dispatch_id, availability=availability, client_factory=client_factory,
+                          turn_id=turn_id, task_id=task_id)
+    return [label_entry(plan, entry) for plan, entry in zip(planned, entries)]
+
+
+def _run_remote(
+    planned,
+    dispatch_id: Optional[str],
+    *,
+    availability: Optional[Callable[[], bool]],
+    client_factory: Optional[Callable[[], Any]],
+    turn_id: Optional[str] = None,
+    task_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
     try:
         available = (availability or connectors_available)()
     except Exception:

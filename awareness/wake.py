@@ -22,7 +22,7 @@ from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS, session_tip
 from persistence.core.errors import CompressionClosed
 
-__all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
+__all__ = ["WAKE_TOOLSETS", "WakeResult", "read_with", "run_wake"]
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ class WakeResult:
 _MACHINE_FIELDS = frozenset({"dmarc_pass", "thread", "labels", "user_id"})
 
 
-def _read_with(item: QueuedChange) -> dict[str, Any]:
+def read_with(item: QueuedChange) -> dict[str, Any]:
     """The connector_read call that fetches ``item`` in full (its watcher's detail read, body
     included), so "what did it say exactly?" reads the message rather than quoting the snippet."""
     from awareness.consent import WatchAccount, watched_accounts
@@ -119,7 +119,7 @@ def _items_json(items: Sequence[QueuedChange]) -> str:
         rows.append({"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason,
                      **{k: v for k, v in i.summary.items() if k not in _MACHINE_FIELDS},
                      **({"from": shown.text} if "from" in i.summary else {}),
-                     **({"warning": shown.warning} if shown.warning else {}), **_read_with(i)})
+                     **({"warning": shown.warning} if shown.warning else {}), **read_with(i)})
     return json.dumps({"about_you": json.loads(about_user(hermes_now())), "items": rows},
                       ensure_ascii=False, indent=1)
 

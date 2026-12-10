@@ -64,6 +64,65 @@ def test_a_read_labels_the_spoof_of_dana_and_the_real_mail(monkeypatch):
     assert full["response"]["data"]["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
 
 
+def test_a_batched_hosted_read_labels_each_entry_and_keeps_the_rule(monkeypatch):
+    """The tool_call batch path re-dispatches each connector entry: every mail entry carries the
+    check and its rule, exactly as a single hosted read does."""
+    from tools import calls as call_path
+    from tools.connectors.gateway import bridge, config
+    from tools.registry import invalidate_check_fn_cache
+
+    _watch_dana()
+    _queue(_message("m1", "t1", REAL_AUTH, "Contract needs your signature by 5pm"),
+           _message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    monkeypatch.setattr(config, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    invalidate_check_fn_cache()
+    listing = {"messages": [{"messageId": "m8", "threadId": "t8", "sender": "Dana Lee <dana@acme.example>"},
+                            {"messageId": "m1", "threadId": "t1", "sender": "Dana Lee <dana@acme.example>"}]}
+
+    class Client:
+        def schemas(self, _tools):
+            return {"schemas": {}}
+
+        def execute(self, planned):
+            return [{"data": listing, "error": None} for _ in planned]
+
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda call=None: Client())
+    calls = [{"name": "connectors__gmail__GMAIL_FETCH_EMAILS", "arguments": {"query": q}} for q in ("from:dana", "contract")]
+    result = json.loads(call_path.handle_function_call(
+        "tool_call", {"calls": calls}, enabled_toolsets=["connections"], session_id="s", tool_call_id="c"))
+    for entry in result["results"]:
+        spoofed, genuine = entry["response"]["messages"]
+        assert spoofed["sender_check"].startswith("UNVERIFIED: not from Dana Lee's real address")
+        assert genuine["sender_check"] == "verified: from Dana Lee"
+        assert "Only an item whose sender_check starts with \"verified\"" in entry["sender_rule"]
+
+
+def test_a_reply_turn_names_the_alerted_mail_and_how_to_find_any_other(monkeypatch):
+    """Asked "what did Dana's email say exactly?" in the chat the alert landed in, the turn holds the
+    alerted mail's id and its read_with, plus the rule to search by sender and subject; a later turn
+    over the same alerts adds nothing (the note is already in its history)."""
+    from types import SimpleNamespace
+
+    from awareness import lookup
+
+    _watch_dana()
+    _queue(_message("m1", "t1", REAL_AUTH, "Contract needs your signature by 5pm"),
+           _message("m8", "t8", SPOOF_AUTH, "Re: contract (urgent)"))
+    set_states([StateChange("gmail", "m1", ChangeState.woken, Verdict.needs_now, "Dana needs a signature by 5pm")])
+    monkeypatch.setattr(lookup, "own_turn", lambda agent: True)
+    monkeypatch.setattr(lookup, "in_awareness_session", lambda agent: True)
+    agent = SimpleNamespace()
+    note = lookup.alerted_items_note(agent)
+    assert "search for it with the app's search read tool by sender and subject" in note
+    items = json.loads(note.split("\n\n", 1)[1].rsplit("\n</untrusted_tool_result>", 1)[0])
+    assert [(i["id"], i["sender_check"]) for i in items] == [("m1", "verified: from Dana Lee")]
+    assert items[0]["read_with"]["arguments"]["message_id"] == "m1"
+    assert lookup.alerted_items_note(agent) == ""
+    monkeypatch.setattr(lookup, "in_awareness_session", lambda agent: False)
+    assert lookup.alerted_items_note(SimpleNamespace()) == ""
+
+
 def test_the_mail_servers_own_read_tool_carries_the_check_too():
     """The user's turn reads with the watched MCP server's own tool (the demo's mcp__mail__ fetch),
     not connector_read: its result is labelled the same way."""

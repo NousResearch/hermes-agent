@@ -19,7 +19,7 @@ from typing import Any, Mapping, Optional
 from approval.context import get_current_session_id
 from approval.prompt import request_elicitation_consent
 from awareness.sender_checks import outward_warning
-from awareness.session import carries_awareness_data, open_store
+from awareness.session import AWARENESS_DATA_KEY, AWARENESS_SESSION_ID, carries_awareness_data, open_store
 from tools.registry import tool_error
 
 __all__ = ["ask_before_outward", "in_awareness_chat"]
@@ -35,6 +35,10 @@ def in_awareness_chat() -> bool:
     """Whether the tool call runs in a chat whose history carries awareness data
     (``carries_awareness_data``: the chat or any compression ancestor), or in a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
     marker), but the child works over the same mail, so the rule follows the marker up."""
+    from agent.runtime_session_store import is_worker_process
+
+    if is_worker_process():
+        return _worker_turn_carries_awareness_data()
     session_id = get_current_session_id()
     if not session_id:
         return False
@@ -50,6 +54,19 @@ def in_awareness_chat() -> bool:
         return False
     finally:
         store.close()
+
+
+def _worker_turn_carries_awareness_data() -> bool:
+    """A managed worker never opens the canonical database: it asks its own store (the owner's RPC)
+    about the one session it serves, whose live tip carries the mark (compression copies it onto every
+    continuation). A delegated subagent inside the worker works for that same session."""
+    from agent.subagents.worker_ledger import bound_worker_store
+
+    store = bound_worker_store()
+    if store is None:
+        return False
+    session_id = str(store.scope["session_id"])
+    return session_id == AWARENESS_SESSION_ID or bool(store.get_session_model_config_value(session_id, AWARENESS_DATA_KEY))
 
 
 def ask_before_outward(where: str, tool: str, formatted: str, arguments: Optional[Mapping[str, Any]] = None) -> Optional[str]:

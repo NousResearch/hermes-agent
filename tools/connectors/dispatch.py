@@ -4,8 +4,6 @@ import json
 from dataclasses import asdict
 
 from awareness.outward import ask_before_outward, in_awareness_chat
-from awareness.sender_checks import label_read
-from tools.connectors.read_request import ACCOUNT_ARGUMENT
 from tools.registry import tool_error
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
@@ -35,10 +33,7 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
                          task_id=task_id)
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
-    result = {key: value for key, value in entry.items() if key in {"response", "error", "account"}}
-    if "response" in result and len(partition.remote) == 1:  # a watched mail account's senders, checked
-        plan = partition.remote[0]
-        result = label_read(plan.connector, plan.tool, (plan.arguments or {}).get(ACCOUNT_ARGUMENT), False, result)
+    result = {key: value for key, value in entry.items() if key in {"response", "error", "account", "sender_rule"}}
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -85,7 +80,8 @@ def dispatch_connector_batch(calls, ids, *, user_task, enabled_tools,
             entry["error"] = error if isinstance(error, dict) else {"code": "TOOL_ERROR", "message": str(error)}
         else:
             entry["response"] = value.get("response", value) if isinstance(value, dict) else value
-        if isinstance(value, dict) and value.get("account"):
-            entry["account"] = value["account"]
+        for key in ("account", "sender_rule"):  # the sender rule rides with the entry it labels
+            if isinstance(value, dict) and value.get(key):
+                entry[key] = value[key]
         entries.append(entry)
     return json.dumps(assemble_results(len(calls), entries), ensure_ascii=False)

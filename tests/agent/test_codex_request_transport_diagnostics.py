@@ -47,7 +47,7 @@ def test_transport_failure_logs_exact_request_bytes_and_class_chain(caplog):
         _interrupt_requested=False,
         _current_api_request_id="request-id",
         _fallback_index=0,
-        is_subagent=False,
+        _delegate_depth=0,
         model="gpt-5.6-sol",
         provider="openai-codex",
         session_id="",

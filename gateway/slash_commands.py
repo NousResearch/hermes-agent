@@ -453,6 +453,23 @@ class GatewaySlashCommandsMixin(
                 conn.close()
         return await asyncio.to_thread(_sub)
 
+    def _revoke_slash_confirm_for_stop(self, event: MessageEvent, *keys: str) -> bool:
+        """Drop live pending slash confirmations for *keys* that *event*'s sender may answer."""
+        from approval import slash_confirm
+
+        revoked = False
+        refused = getattr(self, "_refused_slash_confirm", None)
+        for key in dict.fromkeys(k for k in keys if k):
+            pending = slash_confirm.get_pending(key)
+            if not pending:
+                continue
+            confirm_id = pending.get("confirm_id")
+            if callable(refused) and refused(event, key, confirm_id or ""):
+                continue
+            if slash_confirm.clear(key, confirm_id=confirm_id):
+                revoked = True
+        return revoked
+
     async def _handle_stop_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /stop command - interrupt a running agent.  A truly hung agent (blocked thread
         never checking _interrupt_requested) is caught by the early intercept in _handle_message();
@@ -463,11 +480,15 @@ class GatewaySlashCommandsMixin(
         from gateway.run import _AGENT_PENDING_SENTINEL, _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
         source = event.source
+        initial_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        revoked = self._revoke_slash_confirm_for_stop(event, initial_key)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
         from gateway.session_detached import chat_running_key
         run_key = chat_running_key(self, session_key, session_entry)
+        if extra_keys := tuple(k for k in (session_key, run_key) if k and k != initial_key):
+            revoked = self._revoke_slash_confirm_for_stop(event, *extra_keys) or revoked
         processes = chat_process_ids(  # before any yield: a later turn's stay
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
                                      getattr(self._running_agents.get(run_key), "session_id", None)))
@@ -503,6 +524,7 @@ class GatewaySlashCommandsMixin(
             else "stop_command_chat_scope"
         )
         if fallback_keys and self._is_user_authorized_for_source(source):
+            self._revoke_slash_confirm_for_stop(event, *fallback_keys)
             processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them
             for fallback_key in fallback_keys:
                 await _stop(fallback_key, reason)
@@ -515,7 +537,7 @@ class GatewaySlashCommandsMixin(
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
-        if (killed := await stop_chat_processes(processes)) or interrupted:
+        if (killed := await stop_chat_processes(processes)) or interrupted or revoked:
             return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn

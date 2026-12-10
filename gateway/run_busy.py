@@ -1307,6 +1307,7 @@ class GatewayBusySessionMixin:
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply

@@ -246,7 +246,7 @@ of every suite that reads it.
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
-| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
+| Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch); `retry_flakes` is `true` only on release / `main` push (1 in-job retry with loud `FLAKY` warnings, step summary, and retained attempt-1 artifacts), `false` (`retries: 0`) on PRs and non-release dispatches | PRs and pushes |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |

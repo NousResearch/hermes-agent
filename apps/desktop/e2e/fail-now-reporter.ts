@@ -19,11 +19,37 @@ interface FailureFacts {
   status: TestResult['status']
   durationMs: number
   errors: Pick<TestError, 'message' | 'value' | 'location'>[]
+  attempt?: number
+  maxAttempts?: number
+}
+
+interface FlakyPassFacts {
+  title: string
+  file: string
+  line: number
+  durationMs: number
+  attempt: number
+  maxAttempts: number
 }
 
 /** The block one failed test prints: its title and location, then every error it raised. */
-export function formatFailure({ title, file, line, status, durationMs, errors }: FailureFacts): string {
-  const lines = [`✘ failed now: ${title} (${file}:${line}) ${status} after ${(durationMs / 1000).toFixed(1)}s`]
+export function formatFailure({
+  title,
+  file,
+  line,
+  status,
+  durationMs,
+  errors,
+  attempt,
+  maxAttempts
+}: FailureFacts): string {
+  const attemptNote =
+    attempt !== undefined && maxAttempts !== undefined && maxAttempts > 1
+      ? ` [attempt ${attempt}/${maxAttempts}${attempt < maxAttempts ? ', retrying' : ''}]`
+      : ''
+  const lines = [
+    `✘ failed now: ${title} (${file}:${line}) ${status} after ${(durationMs / 1000).toFixed(1)}s${attemptNote}`
+  ]
 
   for (const error of errors) {
     const text = (error.message ?? error.value ?? 'an error with no message').trim()
@@ -37,25 +63,49 @@ export function formatFailure({ title, file, line, status, durationMs, errors }:
   return lines.join('\n')
 }
 
+/** The one-line notice printed immediately when a failed test passes on retry. */
+export function formatFlakyPass({ title, file, line, durationMs, attempt, maxAttempts }: FlakyPassFacts): string {
+  return `⚠ FLAKY: ${title} (${file}:${line}) passed on retry after ${(durationMs / 1000).toFixed(1)}s [attempt ${attempt}/${maxAttempts}]`
+}
+
 export default class FailNowReporter implements Reporter {
   onTestEnd(test: TestCase, result: TestResult): void {
+    const title = test.titlePath().filter(Boolean).join(' › ')
+    const file = path.relative(process.cwd(), test.location.file)
+    const maxAttempts = test.retries + 1
+    const attempt = result.retry + 1
+
+    if (result.status === test.expectedStatus) {
+      if (result.retry > 0 && test.outcome() === 'flaky') {
+        process.stdout.write(
+          `${formatFlakyPass({
+            title,
+            file,
+            line: test.location.line,
+            durationMs: result.duration,
+            attempt,
+            maxAttempts
+          })}\n`
+        )
+      }
+
+      return
+    }
+
     // A skip is not a failure. An interrupted test with no error is one the run stopped before it
     // could fail; one with errors is the test a cancelled job was stuck in, the case this is for.
-    if (
-      result.status === test.expectedStatus ||
-      result.status === 'skipped' ||
-      (result.status === 'interrupted' && result.errors.length === 0)
-    ) {
+    if (result.status === 'skipped' || (result.status === 'interrupted' && result.errors.length === 0)) {
       return
     }
 
     const facts: FailureFacts = {
-      title: test.titlePath().filter(Boolean).join(' › '),
-      file: path.relative(process.cwd(), test.location.file),
+      title,
+      file,
       line: test.location.line,
       status: result.status,
       durationMs: result.duration,
-      errors: result.errors
+      errors: result.errors,
+      ...(maxAttempts > 1 ? { attempt, maxAttempts } : {})
     }
 
     process.stdout.write(`${formatFailure(facts)}\n`)

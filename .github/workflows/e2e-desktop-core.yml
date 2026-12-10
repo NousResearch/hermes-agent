@@ -7,9 +7,13 @@ name: E2E Desktop core
 # ready or leaves orphans, and broken clarify/approval round trips.
 #
 # Unlike the legacy visual lane (e2e-desktop.yml, disabled for flakiness) this
-# one runs with retries: 0 and one worker; every wait is event-driven, and the
-# suite was held to 10/10 consecutive green full runs on a loaded host before
-# it was wired in.
+# one runs with one worker and event-driven waits, and was held to 10/10
+# consecutive green full runs on a loaded host before it was wired in. PRs,
+# manual non-release dispatches, and local runs stay strict (`retries: 0`);
+# release and `main`-push runs opt into 1 in-job test-level retry via
+# `inputs.retry_flakes` so a single transient runner flake does not force a
+# 15-minute whole-shard rerun, while still surfacing loud `FLAKY` warnings,
+# step summaries, and retained attempt-1 failure artifacts.
 
 on:
   workflow_call:
@@ -18,6 +22,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      retry_flakes:
+        description: Allow 1 in-job test-level retry with loud FLAKY reporting (release and main-push runs only; PRs and non-release dispatches stay at 0 retries).
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -98,6 +106,7 @@ jobs:
               --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           CI: 'true'
+          HERMES_E2E_CORE_RETRIES: ${{ inputs.retry_flakes == true && '1' || '0' }}
           HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
           # The pack step above ran: a missing release/linux-unpacked is a failure, not a skip.
           HERMES_E2E_REQUIRE_PACKAGED: '1'
@@ -106,8 +115,23 @@ jobs:
           NOUS_API_KEY: ''
           ANTHROPIC_API_KEY: ''
 
-      - name: Upload failure artifacts
-        if: failure() || cancelled()
+      - name: Report flaky tests
+        id: flakes
+        if: always()
+        working-directory: apps/desktop
+        run: |
+          if [ ! -f test-results/core/results.json ]; then
+            echo "flaky_count=0" >> "$GITHUB_OUTPUT"
+            echo "has_flaky=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node e2e/core/flake-report.ts \
+            --results test-results/core/results.json \
+            --shard "${{ matrix.shard }}/${{ strategy.job-total }}" \
+            --artifact-name "desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}"
+
+      - name: Upload failure or flaky artifacts
+        if: failure() || cancelled() || steps.flakes.outputs.has_flaky == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}

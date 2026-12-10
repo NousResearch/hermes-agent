@@ -1,10 +1,12 @@
 """Install-time capability review, with real local Git trees and profile config writes."""
 
+import json
 import subprocess
 
 import pytest
 
 from hermes_cli import plugins_cmd, plugins_cmd_catalog, plugins_cmd_inspect
+from hermes_cli.agent_plugins import PLUGIN_SCHEMA_V1
 from hermes_cli.config import load_config
 from hermes_cli.plugin_capabilities import capability_set_hash, granted_capabilities
 from tests.hermes_cli.plugin_worker_support import (
@@ -324,3 +326,19 @@ def test_pin_change_reads_the_new_revisions_declaration(source):
     assert result["sha"] == sha != first["sha"]
     assert result["capabilities"]["declared"] == ["tools.override"]
     assert result["capabilities"]["hash"] == capability_set_hash(["tools.override"])
+
+
+def test_portable_manifest_capabilities_are_disclosed_nowhere(tmp_path, caplog):
+    """Agent Plugins v1 drops unknown top-level fields, so a ``plugin.json`` ``capabilities`` list never reaches
+    the installer's manifest or its consent: the inspection discloses none either (Electron's reader agrees)."""
+    root = tmp_path / "portable"
+    root.mkdir()
+    (root / "plugin.json").write_text(json.dumps({"$schema": PLUGIN_SCHEMA_V1, "name": "portable",
+                                                  "capabilities": CAPS[:2]}))
+
+    installed = plugins_cmd._read_manifest_for_install(root)
+    assert "capabilities" not in installed
+    assert "ignored unknown top-level field: capabilities" in caplog.text
+    assert plugins_cmd._declared_capabilities_from_manifest(installed, "portable") == []
+    assert plugins_cmd_inspect.detect_components(root, "portable") == {
+        "agent": True, "desktop": False, "agent_name": "portable"}

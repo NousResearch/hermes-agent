@@ -290,11 +290,8 @@ describe('probePluginRepo', () => {
       declaredCapabilities: ['conversation.cards', 'future.unsupported', 'llm.session_fork']
     })
     expect(await probe('plain')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
-    expect(await probe('portable')).toMatchObject({
-      ok: true,
-      agent: true,
-      declaredCapabilities: ['conversation.cards']
-    })
+    // Agent Plugins v1 drops unknown top-level fields: a portable `capabilities` list declares nothing.
+    expect(await probe('portable')).toMatchObject({ ok: true, agent: true, declaredCapabilities: [] })
   }, 30_000)
 })
 

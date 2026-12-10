@@ -769,6 +769,18 @@ describe('assistant-ui streaming renderer', () => {
     }
   )
 
+  it('keeps a reasoning tag the model names mid-sentence', () => {
+    const { container } = render(
+      <SettledMessageHarness message={assistantReasoningMessage('I should search for `<think>` in the parser.')} />
+    )
+
+    fireEvent.click(within(container).getByRole('button', { name: /thought/i }))
+
+    expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toBe(
+      'I should search for <think> in the parser.'
+    )
+  })
+
   it.each(['\u200b', '<think>\n\n</think>', '\u200b<think></think>\ufeff'])(
     'draws no Thought row for reasoning with nothing readable (%j)',
     text => {

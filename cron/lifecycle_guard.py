@@ -273,6 +273,18 @@ _LAUNCHCTL_LIFECYCLE_VERBS_RE = re.compile(
 )
 _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
 
+# systemctl accepts global options on either side of its lifecycle verb.
+_SYSTEMCTL_ALWAYS_BLOCKED_ACTIONS = frozenset({
+    "start", "stop", "restart", "kill", "try-restart", "reload-or-restart",
+    "reload-or-try-restart", "condrestart",
+})
+_SYSTEMCTL_NOW_BLOCKED_ACTIONS = frozenset({"disable", "mask"})
+_SYSTEMCTL_GATEWAY_UNIT_RE = re.compile(
+    r"^(?:ai[.\-])?hermes[.\-]?gateway"
+    r"(?:[-@][a-z0-9_.@\-]+)?(?:\.service)?$",
+    re.IGNORECASE,
+)
+
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
 _SHELL_COMMAND_FLAGS = {"-c", "--command"}
@@ -395,13 +407,215 @@ def _contains_launchctl_gateway_lifecycle(normalized_text: str) -> bool:
     )
 
 
+def _systemctl_tokens_target_gateway_lifecycle(segment: list[str]) -> bool:
+    """Match the systemctl action and unit operands, excluding option values."""
+    options_with_values = {
+        "--host", "-H", "--machine", "-M", "--root", "--image",
+        "--image-policy", "--signal", "-s", "--kill-whom", "--kill-who",
+        "--type", "-t", "--state", "--property", "-p", "--job-mode",
+        "--lines", "-n", "--output", "-o", "--timestamp", "--what",
+        "--preset-mode", "--boot-loader-menu", "--boot-loader-entry",
+        "--reboot-argument", "--when",
+    }
+    # A consumed option value (`--host systemctl`) is never a command position.
+    option_values: set[int] = set()
+    command_index = _executed_command_index(segment)
+    for index, token in enumerate(segment):
+        if index in option_values or token.rsplit("/", 1)[-1].casefold() != "systemctl":
+            continue
+        arguments = segment[index + 1 :]
+        positional = []
+        now = False
+        parse_options = True
+        cursor = 0
+        while cursor < len(arguments):
+            argument = arguments[cursor]
+            cursor += 1
+            if parse_options and argument == "--":
+                parse_options = False
+                continue
+            if parse_options and argument in options_with_values:
+                option_values.add(index + 1 + cursor)
+                cursor += 1
+                continue
+            if parse_options and argument.startswith("-"):
+                now = now or argument == "--now"
+                continue
+            positional.append(argument)
+        # The executed systemctl owns every later token, so its operands are never re-read as a
+        # command (`systemctl status systemctl try-restart ...`); a wrapper operand is not an owner.
+        if index == command_index:
+            option_values.update(range(index + 1, len(segment)))
+        if not positional:
+            continue
+        action = positional[0].casefold()
+        if action not in _SYSTEMCTL_ALWAYS_BLOCKED_ACTIONS and not (
+            action in _SYSTEMCTL_NOW_BLOCKED_ACTIONS and now
+        ):
+            continue
+        if any(
+            _SYSTEMCTL_GATEWAY_UNIT_RE.fullmatch(argument.strip("'\"`$,:").rsplit("/", 1)[-1])
+            for argument in positional[1:]
+        ):
+            return True
+    return False
+
+
+# Characters the shell removes when it joins a quote- or backslash-spliced word (`system"ctl"`).
+_SHELL_SPLICE_CHARS = re.compile(r"[\"'\\]")
+# Keep the legacy fallback for argv lists containing nonliteral Python expressions.
+_ARGV_LIST_BRACKETS = re.compile(r"\[[^\s,\[\]]*\]|([\[\]])")
+# Recognize argv element boundaries before shell tokenization removes their quotes. Commas and
+# brackets inside a quoted value stay literal, including IPv6 hosts and command-shaped values.
+_ARGV_STRING_LITERAL = r'''(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")'''
+_ARGV_LITERAL_LIST = re.compile(
+    rf"\[\s*{_ARGV_STRING_LITERAL}(?:\s*,\s*{_ARGV_STRING_LITERAL})*\s*,?\s*\]"
+)
+
+
+def _systemctl_shell_source(text: str) -> str:
+    """Represent Python argv literals as separate commands with shell-quoted argument values."""
+    import ast
+
+    def quote_argv(match: re.Match[str]) -> str:
+        try:
+            argv = ast.literal_eval(match.group())
+        except (ValueError, SyntaxError):
+            return match.group()
+        # Re-quoting preserves argument ownership and prevents Python literal `$()` / backticks
+        # from being mistaken for executable shell substitutions. Separate lists cannot share args.
+        return "; " + shlex.join(argv) + " ;"
+
+    return _ARGV_LITERAL_LIST.sub(quote_argv, text)
+
+
+# Shell redirects are syntax, not argv, and must be removed before shlex drops quoting.
+# A standalone process substitution is not itself a redirect operator.
+_SYSTEMCTL_REDIRECT_RE = re.compile(r"(?:[0-9]+|&)?(?:<<<|<<-|<<|>>|>&|<&|>\||<>|>|<)(?![<(])")
+
+
+def _systemctl_process_substitution_end(text: str, start: int) -> int | None:
+    """Find a balanced process-substitution target using the budgeted shell scanner."""
+    from approval.detection.parser_budget import _scan_shell
+
+    depth = 1
+    for kind, index, end, quote in _scan_shell(text, start + 2, subst="uq", comments=True):
+        if kind == "char" and quote is None:
+            depth += (text[index] == "(") - (text[index] == ")")
+            if depth == 0:
+                return end
+    return None
+
+
+def _iter_systemctl_command_segments(text: str) -> Iterator[list[str]]:
+    """Tokenize systemctl source without redirections, preserving quoted/escaped literal argv."""
+    from approval.detection.parser_budget import _scan_shell
+    from approval.detection.patterns import _read_shell_word
+
+    parts = []
+    cursor = 0
+    for kind, start, _, quote in _scan_shell(text, subst="uq", comments=True):
+        if start < cursor or kind != "char" or quote is not None:
+            continue
+        # An fd prefix must start a word; a bare operator may be glued to the previous word.
+        if text[start] not in "<>" and start and text[start - 1] not in " \t\r\n;&|()":
+            continue
+        redirect = _SYSTEMCTL_REDIRECT_RE.match(text, start)
+        if redirect is None:
+            continue
+        target_start, end, _ = _read_shell_word(text, redirect.end())
+        while True:
+            if text.startswith(("<(", ">("), end):
+                # Its body is inspected separately by the substitution pass, never as outer argv.
+                substitution_end = _systemctl_process_substitution_end(text, end)
+                if substitution_end is None:
+                    break
+                end = substitution_end
+                continue
+            # Shell words concatenate adjacent quoted/literal fragments and process substitutions.
+            fragment_start, fragment_end, _ = _read_shell_word(text, end)
+            if fragment_start != end or fragment_end == end:
+                break
+            end = fragment_end
+        if target_start == end:
+            continue
+        parts.extend((text[cursor:start], " "))
+        cursor = end
+    parts.append(text[cursor:])
+    yield from _iter_command_segments("".join(parts))
+
+
+def _systemctl_segment_targets_gateway_lifecycle(segment: list[str]) -> bool:
+    """Apply the systemctl operand check to one segment, to each Python argv list in it and to each
+    nested command string, so separate commands never share ``--now`` or a unit."""
+    command_index = _executed_command_index(segment)
+    if command_index is not None and _executable_name(segment[command_index]).casefold() == "systemctl":
+        # An executed systemctl owns its option values and operands: none is a nested command.
+        return _systemctl_tokens_target_gateway_lifecycle(segment)
+    candidates = [segment]
+    if _ARGV_LIST_PUNCTUATION.search(" ".join(segment)):
+        # Keep each quoted argv element intact, including values containing command-shaped text.
+        candidates = [[]]
+        for token in segment:
+            start = 0
+            for match in _ARGV_LIST_BRACKETS.finditer(token):
+                if match.group(1):
+                    if part := token[start : match.start()].strip(","):
+                        candidates[-1].append(part)
+                    candidates.append([])
+                    start = match.end()
+            if part := token[start:].strip(","):
+                candidates[-1].append(part)
+    nested = []
+    for tokens in candidates:
+        command_index = _executed_command_index(tokens)
+        if command_index is not None and _executable_name(tokens[command_index]).casefold() == "systemctl":
+            # Python argv lists have the same argument ownership as a direct systemctl command.
+            continue
+        for token in tokens:
+            # A nested command string keeps its quotes/escapes until it is tokenized again.
+            if "systemctl" in _SHELL_SPLICE_CHARS.sub("", token).casefold() and any(
+                char.isspace() for char in token
+            ):
+                if _systemctl_substitutions_target_gateway_lifecycle(token):
+                    return True
+                nested += _iter_systemctl_command_segments(token)
+    return any(_systemctl_tokens_target_gateway_lifecycle(tokens) for tokens in candidates + nested)
+
+
+def _systemctl_substitutions_target_gateway_lifecycle(text: str) -> bool:
+    """Scan executable substitutions before systemctl takes ownership of literal arguments."""
+    from approval.detection.parser_budget import _scan_shell
+
+    pending = [text]
+    while pending:
+        source = pending.pop()
+        cursor = 0
+        for kind, start, end, quote in _scan_shell(source, subst="uq", comments=True):
+            if start < cursor:
+                continue
+            if kind == "char" and quote is None and source.startswith(("<(", ">("), start):
+                end = _systemctl_process_substitution_end(source, start)
+            elif kind != "subst":
+                continue
+            if end is None:
+                continue
+            cursor = end
+            body = source[start + (1 if source[start] == "`" else 2) : end - 1]
+            if any(_systemctl_segment_targets_gateway_lifecycle(tokens) for tokens in _iter_systemctl_command_segments(body)):
+                return True
+            pending.append(body)
+    return False
+
+
 def contains_gateway_lifecycle_command(text: str) -> bool:
     """Return True if *text* contains a gateway lifecycle command pattern.
 
     Passes, in order: raw-text regex (the only pass that fires on inputs shlex cannot tokenize, e.g.
     Python source); profile-flag form; the same regex on each shell-tokenized segment with quotes/
     escapes resolved (closes splice bypasses like ``kick"start"`` / ``kick\\start``);
-    order-independent launchctl pass. Single choke point for every recursion level of
+    systemctl verb/unit normalization; order-independent launchctl pass.
+    Single choke point for every recursion level of
     ``_contains_unsafe_gateway_action``.
 
     That second pass exists because a real shell resolves quote-splicing (``kick"start"``) and
@@ -429,7 +643,11 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
 
     text = strip_inert_heredoc_bodies(text, mask_code_consumers=False)
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    if _GATEWAY_LIFECYCLE_PATTERN.search(normalized):
+    systemctl_source = _systemctl_shell_source(normalized)
+    if _GATEWAY_LIFECYCLE_PATTERN.search(normalized) or (
+        any(opener in systemctl_source for opener in ("$(", "`", "<(", ">("))
+        and _systemctl_substitutions_target_gateway_lifecycle(systemctl_source)
+    ):
         return True
     # Profile-flag form: blocked only when the named profile IS the one running the guard.
     # Profile-flag form (#78028): `hermes -p <profile> gateway restart|stop` bypasses Branch A because the
@@ -455,6 +673,8 @@ def contains_gateway_lifecycle_command(text: str) -> bool:
         stripped = _ARGV_LIST_PUNCTUATION.sub(" ", joined)
         if stripped != joined and _GATEWAY_LIFECYCLE_PATTERN.search(stripped):
             return True
+    if any(_systemctl_segment_targets_gateway_lifecycle(segment) for segment in _iter_systemctl_command_segments(systemctl_source)):
+        return True
     # The label may be built in an earlier `;`-segment, so no pass above sees verb + label together.
     # Order-independent launchctl pass (#77083): a shell loop can build the gateway label from a variable
     # defined in an earlier `;`-separated segment (`label=${item%%:*}; launchctl bootout

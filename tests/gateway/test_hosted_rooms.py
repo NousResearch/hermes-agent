@@ -1213,6 +1213,46 @@ def test_legacy_adoption_accepts_a_label_an_older_room_could_not_store(tmp_path,
         )
 
 
+def test_legacy_adoption_stores_a_peer_target_and_leaves_admission_to_claim_time(tmp_path, handle):
+    legacy_members = [
+        {"member_id": "ops", "profile": "ops", "handle": "ops"},
+    ]
+    rooms.create_room(
+        handle, placement="profile",
+        room_id="legacy-peer",
+        name="Legacy peer",
+        members=legacy_members,
+        authority_gateway_id="legacy",
+        now=1,
+    )
+
+    peer_target = {
+        "kind": "peer",
+        "installation_id": "install-b",
+        "capability_digest": "b" * 64,
+        "profile": "ops",
+    }
+    adopted = rooms.create_room(
+        handle, placement="profile",
+        room_id="legacy-peer",
+        name="Legacy peer",
+        members=[{**legacy_members[0], "target": peer_target}],
+        authority_gateway_id="gateway-a",
+        now=2,
+    )
+
+    assert adopted["members"] == [{**legacy_members[0], "target": peer_target}]
+    stored = rooms.room_state(handle, placement="profile", room_id="legacy-peer")["members"]
+    assert stored[0]["target"] == peer_target
+
+    # A stored target is an expectation, not an admission. Nothing here checks that the peer can speak, and
+    # nothing should: refuse_unseatable skips every non-local target by design, and the gate that decides
+    # whether a peer may act lives at claim time in gateway/session_group_peers.py, where this stored target
+    # is matched against the live catalog on installation, capability digest, profile and endpoint. A seat
+    # whose peer never answers is inert — no route, no grant.
+    # Storing the reservation is what lets an install create a room while it brings both sides online.
+
+
 def test_draft_schema_migration_is_safe_across_processes(tmp_path, handle):
     db = tmp_path / "state.db"
     _create_pre_actor_database(db)

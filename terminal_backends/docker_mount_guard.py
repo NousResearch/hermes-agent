@@ -11,6 +11,7 @@ container mounts its creator's sandbox at ``/workspace``). Those are trusted as 
 checked for content: a checkout-local ``.env`` or a file the user put there is still mounted.
 """
 
+import os
 from pathlib import Path
 
 from hermes_constants import (
@@ -67,3 +68,15 @@ def host_cwd_mount_refusal(host_dir: str) -> str | None:
         if source.is_relative_to(home) and not _is_work_tree(source.relative_to(home).parts):
             return f"it is inside the Hermes home ({home}) outside its work trees"
     return None
+
+
+def is_within_host_dir(path: str | None, host_dir: str | None) -> bool:
+    """True when host path *path* is *host_dir* or below it.
+
+    Both sides are compared after ``realpath``: a symlink alias or ``a/../<dir>`` into *host_dir*
+    counts, a ``<dir>/../sibling`` that leaves it does not, and ``<dir>2`` is a sibling, not a child.
+    Only absolute paths are judged; anything else is not a host path under *host_dir*.
+    """
+    if not path or not host_dir or not os.path.isabs(path) or not os.path.isabs(host_dir):
+        return False
+    return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(host_dir))

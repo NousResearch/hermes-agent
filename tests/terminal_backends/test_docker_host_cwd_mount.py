@@ -27,10 +27,10 @@ def docker_run_argv(monkeypatch):
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
 
-    def build(host_cwd, *, volumes=None, persistent=False):
+    def build(host_cwd, *, volumes=None, persistent=False, cwd="/workspace"):
         calls.clear()
         env = docker_env.DockerEnvironment(
-            image="python:3.11", cwd="/workspace", task_id="mount-guard", volumes=volumes or [],
+            image="python:3.11", cwd=cwd, task_id="mount-guard", volumes=volumes or [],
             host_cwd=str(host_cwd), auto_mount_cwd=True, persistent_filesystem=persistent,
             persist_across_processes=False)
         return env, next(c for c in calls if isinstance(c, list) and c[1:2] == ["run"])
@@ -203,20 +203,24 @@ def live_env_registry(monkeypatch):
     return terminal_tool._active_environments
 
 
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    """A service-style HERMES_HOME (``<tmp>/srv/hermes``): outside the user home and matching none of
+    the /home, /Users or drive prefixes, so only the refusal marks it as a host path."""
+    home, service = tmp_path / "home", tmp_path / "srv" / "hermes"
+    for path in (home, service / "sessions", service / "workspace" / "app", service.with_name("hermes2")):
+        path.mkdir(parents=True)
+    service.with_name("alias").symlink_to(service, target_is_directory=True)
+    _point_home(monkeypatch, home)
+    monkeypatch.setenv("HERMES_HOME", str(service))
+    return service
+
+
 @pytest.mark.parametrize("registered", ["{home}", "{home}/sessions", "{home}/workspace/app"])
 def test_a_refused_host_cwd_never_becomes_the_live_container_cwd(
-        docker_run_argv, live_env_registry, tmp_path, monkeypatch, registered):
-    """A service-style HERMES_HOME (/srv/hermes) matches none of the /home, /Users or drive prefixes.
-    Re-registering it (or a path under it) after the bind was refused must keep the container's own
-    cwd: nothing of that host directory is mounted, so every file-tools ``cd`` would fail."""
-    home, service = tmp_path / "home", tmp_path / "srv" / "hermes"
-    (service / "sessions").mkdir(parents=True)
-    (service / "workspace" / "app").mkdir(parents=True)
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
-    monkeypatch.setenv("HERMES_HOME", str(service))
+        docker_run_argv, live_env_registry, service, registered):
+    """Re-registering the refused dir (or a path under it) after the bind was refused must keep the
+    container's own cwd: nothing of that host directory is mounted, so every file-tools ``cd`` would fail."""
     env, argv = docker_run_argv(service)
     env.env_type = "docker"  # the tag terminal_backends.backends._create_environment sets
     live_env_registry["default"] = env  # a cwd-only override resolves to the "default" container
@@ -241,3 +245,74 @@ def test_an_unrelated_absolute_cwd_still_reaches_the_live_env(docker_run_argv, l
     terminal_tool.register_task_env_overrides("svc-session", {"cwd": "/opt/project"})
 
     assert env.cwd == "/opt/project"
+
+
+@pytest.mark.parametrize("start", ["{home}", "{home}/sessions", "{alias}/sessions"])
+def test_construction_under_a_refused_dir_starts_in_the_containers_workspace(docker_run_argv, service, start):
+    """No bind exists, so a requested cwd at or under the refused dir is never passed as ``-w``."""
+    cwd = start.format(home=service, alias=service.with_name("alias"))
+
+    env, argv = docker_run_argv(service, cwd=cwd)
+
+    assert argv[argv.index("-w") + 1] == "/workspace" and env.cwd == "/workspace"
+
+
+def test_construction_keeps_a_container_cwd_outside_the_refused_dir(docker_run_argv, service):
+    env, argv = docker_run_argv(service, cwd="/opt/app")
+
+    assert argv[argv.index("-w") + 1] == "/opt/app" and env.cwd == "/opt/app"
+
+
+def test_file_tools_first_touch_with_a_recorded_child_of_the_refused_dir(
+        docker_run_argv, live_env_registry, service, monkeypatch):
+    """A file tool that creates the env before any command reads the session record (a host path
+    under the refused dir) and must not start the container there."""
+    from tools import file_tools
+
+    plan = {"cwd": "/workspace", "host_cwd": str(service), "env_type": "docker",
+            "docker_mount_cwd_to_workspace": True, "timeout": 180}
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: plan)
+    monkeypatch.setattr(terminal_tool, "_select_image", lambda *a: "python:3.11")
+    terminal_tool.record_session_cwd("file-session", str(service / "sessions"))
+    calls = []
+    real_run = docker_env.subprocess.run
+    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or real_run(cmd, **kw))
+
+    _, env = file_tools._create_terminal_env_for_file_ops("file-session", "default")
+
+    argv = next(c for c in calls if isinstance(c, list) and c[1:2] == ["run"])
+    assert argv[argv.index("-w") + 1] == "/workspace" and env.cwd == "/workspace"
+    assert env.host_cwd is None
+
+
+@pytest.mark.parametrize("recorded", [None, "{home}/sessions"])
+def test_a_plan_default_under_the_refused_dir_falls_back_to_workspace(docker_run_argv, live_env_registry, service,
+                                                                     recorded):
+    """Foreground and background commands share this resolver; with the plan default itself under the
+    refused dir, neither the default nor a dropped record may hand back a host path."""
+    env, _ = docker_run_argv(service)
+    if recorded:
+        terminal_tool.record_session_cwd("svc-session", recorded.format(home=service))
+
+    assert terminal_tool._resolve_command_cwd(
+        workdir=None, default_cwd=str(service / "sessions"), session_key="svc-session", env_type="docker",
+        mounted_host=str(service), env=env) == "/workspace"
+
+
+@pytest.mark.parametrize("candidate,dropped", [
+    ("{srv}/alias/sessions", True),  # symlink alias into the refused dir
+    ("{srv}/hermes2/../hermes/sessions", True),  # .. back into it
+    ("{srv}/hermes/../hermes2", False),  # .. out of it
+    ("{srv}/hermes2", False),  # common-prefix sibling
+])
+def test_containment_is_judged_on_the_resolved_path(docker_run_argv, live_env_registry, service, candidate, dropped):
+    env, _ = docker_run_argv(service)
+    env.env_type = "docker"
+    path = candidate.format(srv=service.parent)
+    terminal_tool.record_session_cwd("svc-session", path)
+
+    assert (terminal_tool._sanitize_cwd_for_live_env(env, path) is None) is dropped
+    resolved = terminal_tool._resolve_command_cwd(
+        workdir=None, default_cwd="/workspace", session_key="svc-session", env_type="docker",
+        mounted_host=str(service), env=env)
+    assert resolved == ("/workspace" if dropped else path)

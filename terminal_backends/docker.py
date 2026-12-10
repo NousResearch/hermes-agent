@@ -33,7 +33,7 @@ from terminal_backends.docker_egress import (
     _egress_reuse_fingerprint, check_docker_env_collisions, check_extra_args_collisions,
     check_forward_env_collisions, merge_egress_env,
 )
-from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
+from terminal_backends.docker_mount_guard import host_cwd_mount_refusal, is_within_host_dir
 from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
@@ -725,6 +725,10 @@ class DockerEnvironment(BaseEnvironment):
 
         resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args)
         volume_args, writable_args = self._mount_args(volumes, host_cwd, auto_mount_cwd, task_id)
+        if is_within_host_dir(cwd, getattr(self, "refused_host_cwd", None)):
+            # Nothing of the refused dir is mounted: start in the container's own /workspace instead.
+            logger.info("Container cwd %s is under the unmounted host directory; using /workspace", cwd)
+            cwd = self.cwd = "/workspace"
         mount = getattr(self, "host_cwd_mount", None)
         if mount and cwd_follows_host_mount(cwd, mount):
             logger.info(

@@ -427,7 +427,12 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     )
     monkeypatch.setattr(
         "hermes_cli.bundle_migration.inspect.collect_live_work_units",
-        lambda _h: ["telegram: active turn"],
+        lambda _h, profiles=None: ["telegram: active turn"] if (profiles is None or "default" in profiles) else [],
+    )
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+    monkeypatch.setattr(
+        "hermes_cli.dashboard_procs._hermes_home_for_pid",
+        lambda _pid, require_launch_identity=False: str(hermes_home),
     )
 
     insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
@@ -435,13 +440,16 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
     assert insp.running_gateway_pids == (77123,)
     assert insp.live_work_units == ("telegram: active turn",)
 
-    removed_called = False
+    events: list[str] = []
 
     def _remove_unit(svc, _plat, _w) -> bool:
-        nonlocal removed_called
-        removed_called = True
+        events.append(f"remove:{svc.identifier}")
         if svc.path:
             Path(svc.path).unlink(missing_ok=True)
+        return True
+
+    def _reregister(prof, _s, _h) -> bool:
+        events.append(f"reregister:{prof}")
         return True
 
     # Without force_stop, active live work MUST block before removing the leftover service.
@@ -451,30 +459,316 @@ def test_dangling_source_service_blocks_on_live_work_until_force_stop(
         force_stop=False,
         platform="linux",
         remove_service_fn=_remove_unit,
-        reregister_service_fn=lambda _p, _s, _h: True,
+        reregister_service_fn=_reregister,
     )
     assert blocked.ok is False
     assert blocked.status == "live_work_blocked"
     assert blocked.live_work_units == ("telegram: active turn",)
-    assert removed_called is False
+    assert events == []
     assert stale_unit.exists()
 
-    # With force_stop=True, leftover service is removed and surviving gateway PID is stopped.
-    stopped_seen: list[tuple[int, ...]] = []
+    # A1: If stopping the surviving PID fails, cleanup MUST fail WITHOUT removing the unit or re-registering.
+    stop_failed = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        force_stop=True,
+        platform="linux",
+        stop_pids_fn=lambda pids, _h, _w: (events.append(f"stop_fail:{pids}") or []),
+        remove_service_fn=_remove_unit,
+        reregister_service_fn=_reregister,
+    )
+    assert stop_failed.ok is False
+    assert stop_failed.status == "failed"
+    assert events == ["stop_fail:(77123,)"]
+    assert stale_unit.exists()
+
+    # A1: With force_stop=True and successful stop, surviving gateway PID is stopped BEFORE unit removal.
+    events.clear()
     forced = migrate_from_source(
         hermes_home=hermes_home,
         running_bundle_root=bundle_root,
         force_stop=True,
         platform="linux",
-        stop_pids_fn=lambda pids, _h, _w: (stopped_seen.append(pids) or list(pids)),
+        stop_pids_fn=lambda pids, _h, _w: (events.append(f"stop:{pids}") or list(pids)),
         remove_service_fn=_remove_unit,
-        reregister_service_fn=lambda _p, _s, _h: True,
+        reregister_service_fn=_reregister,
     )
     assert forced.ok is True
     assert forced.status == "cleaned_dangling_shims"
-    assert stopped_seen == [(77123,)]
+    assert events == ["stop:(77123,)", "remove:hermes-gateway", "reregister:default"]
     assert forced.stopped_pids == (77123,)
     assert not stale_unit.exists()
+
+
+def test_dangling_gateway_scoping_socket_fallback_pid_reuse_and_default_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.bundle_migration import inspect_source_install
+    from hermes_cli.bundle_migration.launchers import find_surviving_dangling_gateway_pids
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError
+    from tests.hermes_cli.bundle_migration_test_support import _init_source_repo
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    missing_checkout = hermes_home / "hermes-agent"
+
+    # Seed a live named profile "work" with its OWN independent gateway (must NOT be touched by default's dangling unit).
+    work_home = hermes_home / "profiles" / "work"
+    work_home.mkdir(parents=True)
+    (work_home / "config.yaml").write_text("model: test\n", encoding="utf-8")
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    stale_unit = unit_dir / "hermes-gateway.service"
+    stale_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    # A3: Default profile has NO live gateway; work profile has an unrelated non-bundled gateway + active work.
+    #     Dangling default unit MUST NOT include work's PID or work's live_work_units.
+    other_checkout = tmp_path / "other-checkout"
+    other_checkout.mkdir()
+
+    def _identify(home: Path, timeout: float = 1.5):
+        if home.resolve() == work_home.resolve():
+            return {"pid": 88002}
+        raise DiscoveryError("socket unavailable")
+
+    def _argv(pid: int, _plat: str):
+        if pid == 88002:
+            return [str(other_checkout / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"]
+        if pid == 88001:
+            return [str(missing_checkout / "venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"]
+        if pid == 88099:
+            return ["/usr/bin/sleep", "60"]
+        return []
+
+    monkeypatch.setattr("hermes_cli.gateway_runtime_discovery.query_identify", _identify)
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_argv", _argv)
+    monkeypatch.setattr("hermes_cli.bundle_migration.service_handoff._process_argv", _argv)
+    monkeypatch.setattr(
+        "hermes_cli.gateway_lifecycle_guards.live_work",
+        lambda h: {"active_agents": 1} if h.resolve() == work_home.resolve() else {},
+    )
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [88002])
+    monkeypatch.setattr(
+        "hermes_cli.dashboard_procs._hermes_home_for_pid",
+        lambda pid, require_launch_identity=False: str(work_home) if pid == 88002 else str(hermes_home),
+    )
+
+    insp_scoped = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp_scoped.running_gateway_pids == ()
+    assert insp_scoped.live_work_units == ()
+    # A11: internal source_root must never leak into serialized SourceServiceRef JSON.
+    assert "source_root" not in insp_scoped.services[0].to_dict()
+
+    # A3: Never pool missing roots across homes — a gateway in default running from work's missing root
+    #     must NOT match at discovery OR at stop time when argv was unreadable during discovery.
+    work_missing = tmp_path / "work-missing-checkout"
+    work_unit = unit_dir / "hermes-gateway-work.service"
+    work_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={work_home}\nExecStart={work_missing}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+    cross_services = (
+        insp_scoped.services[0],
+        SourceServiceRef(
+            kind="systemd_user",
+            profile="work",
+            identifier="hermes-gateway-work",
+            path=str(work_unit),
+            hermes_home=str(work_home),
+            source_root=str(work_missing),
+        ),
+    )
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_argv",
+        lambda pid, plat: (
+            [str(work_missing / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"]
+            if pid == 88003
+            else _argv(pid, plat)
+        ),
+    )
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [88003])
+    assert (
+        find_surviving_dangling_gateway_pids(
+            hermes_home,
+            dangling_services=cross_services,
+            running_bundle_root=bundle_root,
+            platform="linux",
+        )
+        == []
+    )
+    # A3 stop-time proof: home A's PID has unreadable argv at discovery, then at stop time argv becomes
+    # readable and matches ONLY home B's missing root -> must NOT be signaled!
+    from hermes_cli.bundle_migration.launchers import find_surviving_dangling_gateway_targets
+
+    monkeypatch.setattr(
+        "hermes_cli.gateway_runtime_discovery.query_identify",
+        lambda h, timeout=1.5: {"pid": 88004} if h.resolve() == hermes_home.resolve() else (_ for _ in ()).throw(DiscoveryError("no")),
+    )
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_argv", lambda _pid, _plat: [])
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_cmdline", lambda _pid, _plat: "")
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+    targets_unreadable = find_surviving_dangling_gateway_targets(
+        hermes_home,
+        dangling_services=cross_services,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    )
+    assert targets_unreadable == {88004: (missing_checkout,)}
+    sig_cross: list[int] = []
+    monkeypatch.setattr("gateway.status._pid_exists", lambda pid: pid == 88004)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda _pid: 1000.0)
+    monkeypatch.setattr("gateway.status.terminate_pid", lambda pid, expected_start_time=None: sig_cross.append(pid))
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.service_handoff._process_argv",
+        lambda pid, _plat: (
+            [str(work_missing / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"]
+            if pid == 88004
+            else []
+        ),
+    )
+    stopped_cross = handoff_mod._stop_source_gateway_pids(
+        (88004,),
+        hermes_home,
+        [],
+        source_root=None,
+        allowed_roots_by_pid=targets_unreadable,
+        expected_start_times={88004: 1000.0},
+        platform="linux",
+    )
+    assert stopped_cross == [88004]
+    assert sig_cross == []
+    work_unit.unlink(missing_ok=True)
+    monkeypatch.setattr("hermes_cli.gateway_runtime_discovery.query_identify", _identify)
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_argv", _argv)
+    monkeypatch.setattr("hermes_cli.bundle_migration.service_handoff._process_argv", _argv)
+
+    # A4: Even when identify socket fails, find_gateway_pids fallback finds the surviving source gateway
+    #     attributed to the dangling unit's home & missing checkout.
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [88001, 88002])
+    assert find_surviving_dangling_gateway_pids(
+        hermes_home,
+        dangling_services=insp_scoped.services,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    ) == [88001]
+
+    # A2 + A4 + A12: With socket unavailable AND find_gateway_pids returning [], a bare legacy integer
+    #                gateway.pid pointing to a LIVE non-gateway process using the missing checkout's Python
+    #                MUST be rejected, whereas a real JSON gateway.pid record verified via
+    #                gateway.status.live_gateway_pid_for_home finds PID 88001.
+    import json
+    import gateway.status as gw_status
+
+    non_gw_checkout_argv = [str(missing_checkout / "venv" / "bin" / "python"), "-c", "import time; time.sleep(60)"]
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+    monkeypatch.setattr(
+        "hermes_cli.bundle_migration.launchers._process_argv",
+        lambda pid, plat: non_gw_checkout_argv if pid == 88099 else _argv(pid, plat),
+    )
+    monkeypatch.setattr(gw_status, "is_gateway_runtime_lock_active", lambda _p=None: True)
+    monkeypatch.setattr(gw_status, "_pid_exists", lambda pid: pid in {88001, 88099})
+    monkeypatch.setattr(gw_status, "get_process_start_time", lambda pid: 1000.0 if pid in {88001, 88099} else None)
+    monkeypatch.setattr(gw_status, "_get_process_start_time", lambda pid: 1000.0 if pid in {88001, 88099} else None)
+    monkeypatch.setattr(
+        gw_status,
+        "_read_process_cmdline",
+        lambda pid: " ".join(non_gw_checkout_argv if pid == 88099 else _argv(pid, "linux")),
+    )
+    monkeypatch.setattr(gw_status, "_process_is_stopped", lambda _pid: False)
+    (hermes_home / "gateway.pid").write_text("88099\n", encoding="utf-8")
+    gw_status._clear_running_pid_cache()
+    assert (
+        find_surviving_dangling_gateway_pids(
+            hermes_home,
+            dangling_services=insp_scoped.services,
+            running_bundle_root=bundle_root,
+            platform="linux",
+        )
+        == []
+    )
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_argv", _argv)
+    (hermes_home / "gateway.pid").write_text(
+        json.dumps(
+            {
+                "pid": 88001,
+                "start_time": 1000.0,
+                "kind": gw_status._GATEWAY_KIND,
+                "argv": _argv(88001, "linux"),
+                "hermes_home": str(hermes_home.resolve()),
+            }
+        ),
+        encoding="utf-8",
+    )
+    gw_status._clear_running_pid_cache()
+    assert find_surviving_dangling_gateway_pids(
+        hermes_home,
+        dangling_services=insp_scoped.services,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    ) == [88001]
+    (hermes_home / "gateway.pid").unlink(missing_ok=True)
+    gw_status._clear_running_pid_cache()
+
+    # A2: PID reuse safety when stopping dangling gateway (source_root=None):
+    #     if PID 88001 was recycled to a different process (different start_time or unrelated argv),
+    #     _stop_source_gateway_pids MUST NOT signal it!
+    terminated: list[int] = []
+    monkeypatch.setattr("gateway.status._pid_exists", lambda _pid: True)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: 2000.0 if pid == 88001 else 1000.0)
+    monkeypatch.setattr(
+        "gateway.status.terminate_pid",
+        lambda pid, expected_start_time=None: terminated.append(pid),
+    )
+    warnings: list[str] = []
+    stopped = handoff_mod._stop_source_gateway_pids(
+        (88001,),
+        hermes_home,
+        warnings,
+        source_root=None,
+        allowed_source_roots=(missing_checkout,),
+        expected_start_times={88001: 1000.0},
+        platform="linux",
+    )
+    assert stopped == [88001]
+    assert terminated == []
+
+    # A2 fail-closed: with neither allowed_source_roots nor expected_start_times, refuse to signal.
+    warnings2: list[str] = []
+    stopped_unverified = handoff_mod._stop_source_gateway_pids(
+        (88099,),
+        hermes_home,
+        warnings2,
+        source_root=None,
+        platform="linux",
+    )
+    assert stopped_unverified == []
+    assert terminated == []
+
+    # A5: When HERMES_PROFILE=work is active and hermes_home=None, migrate_from_source must resolve
+    #     the same default root (~/.hermes) as inspect_source_install(None), not ~/.hermes/profiles/work.
+    stale_unit.unlink(missing_ok=True)
+    _init_source_repo(missing_checkout)
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda _h: {})
+    monkeypatch.setenv("HERMES_PROFILE", "work")
+    monkeypatch.setenv("HERMES_HOME", str(work_home))
+    insp_default = inspect_source_install(None, running_bundle_root=bundle_root, platform="linux")
+    assert insp_default.found is True
+    assert Path(insp_default.hermes_home).resolve() == hermes_home.resolve()
+    res_default = migrate_from_source(
+        hermes_home=None,
+        delete_checkout=True,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    )
+    assert res_default.ok is True
+    assert res_default.status == "migrated"
+    assert res_default.deleted_checkout is True
+    assert not missing_checkout.exists()
 
 
 def test_bundle_migration_lock_serializes_concurrent_pending_writes_and_migrations(

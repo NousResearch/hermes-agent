@@ -517,6 +517,17 @@ posix('staged payload copies stay marked staged until activated', async (): Prom
   builds = await listCompletedAppImageBuilds(host.plan.root)
   assert.equal(builds[0]?.staged, true)
 
+  // Ordinary (non-staged) payload reuse (e.g. primary upgrade-stop-failed continuing boot)
+  // MUST preserve staged=true and MUST NOT bump mtime until explicit upgrade activation.
+  const markerPath = path.join(build, 'complete.json')
+  const fixedDate = new Date('2026-12-01T00:00:00Z')
+  fs.utimesSync(markerPath, fixedDate, fixedDate)
+  const reusedNormal: string | null = await preparePayloadCopy({ ...host })
+  assert.equal(reusedNormal, build)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, true)
+  assert.equal(Math.floor(fs.statSync(markerPath).mtimeMs), fixedDate.getTime())
+
   // Updating appImagePath upon upgrade completion clears staged and persists the final path.
   const activated = await updateCompletedAppImagePath(build, path.join(root, 'Apps', 'Hermes.AppImage'))
   assert.equal(activated, true)

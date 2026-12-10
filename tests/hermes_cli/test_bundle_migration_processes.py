@@ -307,5 +307,32 @@ def test_find_running_source_gateway_pids_excludes_foreign_and_unverifiable_home
     monkeypatch.setattr(handoff_mod, "_process_argv", lambda _pid, _plat: win_argv)
     monkeypatch.setattr(handoff_mod, "_process_cmdline", lambda _pid, _plat: " ".join(win_argv))
     assert launchers_mod._process_matches_source(99123, spaced_source, spaced_home, "win32") is True
-    assert handoff_mod._verify_live_pid_matches_source(99123, spaced_source, spaced_home, "win32") is True
+    assert handoff_mod._verify_live_pid_matches_any_source(99123, (spaced_source,), spaced_home, "win32") is True
+
+
+def test_active_gateway_discovery_preserves_posix_spaces_without_shim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hermes_cli.bundle_migration.launchers as launchers_mod
+
+    _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    posix_spaced_checkout = tmp_path / "Users" / "Jane Doe" / "my hermes src"
+    _init_source_repo(posix_spaced_checkout)
+    posix_argv = [str(posix_spaced_checkout / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"]
+    monkeypatch.setattr(
+        "hermes_cli.gateway_runtime_discovery.query_identify",
+        lambda _h, timeout=1.5: {"pid": 99456},
+    )
+    monkeypatch.setattr(launchers_mod, "_process_argv", lambda _pid, _plat: posix_argv)
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda all_profiles=True: [])
+
+    found_root, active_pids = launchers_mod._source_root_from_active_gateways(hermes_home, "darwin")
+    assert found_root == posix_spaced_checkout
+    assert active_pids == [99456]
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="darwin")
+    assert insp.found is True
+    assert insp.source_root == str(posix_spaced_checkout.resolve())
+    assert "active-gateway" in insp.detected_via
 

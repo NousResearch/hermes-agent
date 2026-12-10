@@ -41,8 +41,9 @@ def test_full_backup_leaves_the_proxy_token_and_its_staging_file_out(tmp_path):
     assert set(_KEPT) <= selected
 
 
-def _import(tmp_path, monkeypatch, members: dict[str, str]) -> Path:
-    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``."""
+def _import(tmp_path, monkeypatch, members: dict[str, str]) -> tuple[Path, int | None]:
+    """Run a real ``hermes import`` of a ZIP holding ``members`` into ``<tmp>/.hermes``; return the
+    Hermes home and the command's exit status."""
     import hermes_cli.gateway as gateway_mod
     from hermes_cli.backup import run_import
 
@@ -57,15 +58,15 @@ def _import(tmp_path, monkeypatch, members: dict[str, str]) -> Path:
     with zipfile.ZipFile(zip_path, "w") as zf:
         for name, content in members.items():
             zf.writestr(name, content)
-    run_import(Namespace(zipfile=str(zip_path), force=True))
-    return hermes_home
+    status = run_import(Namespace(zipfile=str(zip_path), force=True))
+    return hermes_home, status
 
 
 def test_import_of_an_older_backup_does_not_recreate_the_proxy_token(tmp_path, monkeypatch):
     members = {rel: "archived-proxy-token\n" for rel in _TOKEN_PATHS}
     members.update({"config.yaml": "model: restored\n", "notes.tmp": "user note\n",
                     "profiles/work/config.yaml": "model: work\n"})
-    hermes_home = _import(tmp_path, monkeypatch, members)
+    hermes_home, _ = _import(tmp_path, monkeypatch, members)
 
     assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
     assert (hermes_home / "notes.tmp").read_text() == "user note\n"
@@ -86,3 +87,25 @@ def test_import_never_restores_the_proxy_token_through_an_external_member(tmp_pa
     assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
     assert (tmp_path / ".hermes-notes/proxy_token").read_text() == "user\n"  # outside the Hermes home
     assert [rel for rel in tokens if (tmp_path / rel).exists()] == []
+
+
+def test_an_unresolvable_external_destination_is_reported_and_the_import_continues(tmp_path, monkeypatch, capsys):
+    """A destination the proxy-token check cannot resolve is a per-member failure: reported in the
+    warnings, never written, and the other members still restore."""
+    real_resolve = Path.resolve
+
+    def resolve(self, strict=False):
+        if self.name == "locked":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_resolve(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    members = {"_external/.cache-x/locked/notes.json": "{}\n", "_external/.honcho/config.json": "{}\n",
+               "config.yaml": "model: restored\n"}
+    hermes_home, status = _import(tmp_path, monkeypatch, members)
+
+    assert status == 1
+    assert "_external/.cache-x/locked/notes.json: [Errno 13] Permission denied" in capsys.readouterr().out
+    assert not (tmp_path / ".cache-x/locked/notes.json").exists()
+    assert (tmp_path / ".honcho/config.json").read_text() == "{}\n"
+    assert (hermes_home / "config.yaml").read_text() == "model: restored\n"

@@ -843,10 +843,9 @@ def _import_members(
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str]
+    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str], hermes_root: Path
 ) -> bool:
-    """Publish one ``_external/`` member under the user's home; False (with ``errors`` appended)
-    when it is a traversal or cannot be written."""
+    """Publish one ``_external/`` member under the user's home; False when it is a profile's proxy token (never restored), or (with ``errors`` appended) a traversal or unwritable."""
     target = home_dir / member[len(_EXTERNAL_PREFIX):]
     # Security: the resolved target must stay under the home dir.
     try:
@@ -855,6 +854,8 @@ def _import_external_member(
         errors.append(f"  {member}: path traversal blocked")
         return False
     try:
+        if is_proxy_token_under(target, hermes_root):
+            return False
         target.parent.mkdir(parents=True, exist_ok=True)
         _extract_member_atomically(zf, member, target, new_file_mode)
         # External provider configs commonly hold credentials.
@@ -891,13 +892,12 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
-        # External memory-provider state captured under the reserved
-        # ``_external/`` arc prefix restores to its original home-relative
-        # location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
+        # External memory-provider state under the reserved ``_external/`` arc prefix restores to its
+        # original home-relative location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
-            if not member[len(_EXTERNAL_PREFIX):] or is_proxy_token_under(home_dir / member[len(_EXTERNAL_PREFIX):], hermes_root):
-                continue  # an _external/ entry that lands on a profile's proxy token is never restored either
-            if _import_external_member(zf, member, home_dir, new_file_mode, errors):
+            if not member[len(_EXTERNAL_PREFIX):]:
+                continue
+            if _import_external_member(zf, member, home_dir, new_file_mode, errors, hermes_root):
                 restored += 1
                 restored_external += 1
             if restored % 500 == 0:

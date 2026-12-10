@@ -63,7 +63,8 @@ class MetaImageGenProvider(StaticImageGenProvider):
     default_model_id = DEFAULT_MODEL
     setup = dict(
         name="Meta Model API", badge="paid", tag="Muse Image via Meta Model API (api.meta.ai)",
-        key=API_KEY_ENV, prompt="Meta Model API key (LLM|... token)", url="https://api.meta.ai")
+        key=API_KEY_ENV, prompt="Meta Model API key (LLM|... token)", url="https://api.meta.ai",
+        aliases=API_KEY_ENVS)
 
     def is_available(self) -> bool:
         return bool(_resolve_api_key()) and openai_importable()

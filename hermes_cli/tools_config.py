@@ -153,7 +153,8 @@ def _row(name: str, badge: str = "", tag: str = "", env_vars: list = (), **marke
 
 
 _NOUS = {"requires_nous_auth": True}
-_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys")
+_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys",
+                         aliases=["OPENAI_API_KEY"])
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
 
@@ -428,9 +429,20 @@ def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[
     save_config(config)
 
 
-def _provider_env_ready(provider: dict) -> bool:
-    """True when every env var a provider row declares is set (trivially true for no-key rows)."""
-    return all(get_env_value(e["key"]) for e in provider.get("env_vars", []))
+def _provider_env_ready(provider: dict, *, keyless: bool = False) -> bool:
+    """True when every env var a provider row declares is set (trivially true for no-key rows).
+
+    Runtime accepts aliases for some credentials (``OPENAI_API_KEY`` for the voice-tools key,
+    Meta's ``MODEL_API_KEY``/``META_API_KEY``), so every declared name is tried. ``keyless``
+    additionally treats entries flagged ``optional`` as satisfied: the provider runs without
+    them (Firecrawl/Tavily keyless tiers), which is what readiness surfaces report. Active-
+    provider detection keeps the strict form so a sibling row's credential still wins."""
+    for entry in provider.get("env_vars", []):
+        if keyless and entry.get("optional"):
+            continue
+        if not any(get_env_value(name) for name in [entry["key"], *entry.get("aliases", ())]):
+            return False
+    return True
 
 
 def _toolset_has_keys(
@@ -451,10 +463,25 @@ def _toolset_has_keys(
         feature = features.features.get(ts_key)
         if feature and (feature.available or feature.managed_by_nous):
             return True
-    # Provider-aware categories first: a no-key provider (Local Browser, Edge TTS) counts as configured.
     cat = TOOL_CATEGORIES.get(ts_key)
     if cat:
-        return any(_provider_env_ready(p) for p in _visible_providers(cat, config, force_fresh=force_fresh, features=features))
+        # Empty ``env_vars`` is not readiness: keyless rows that authenticate (image gen's
+        # Codex row, x_search's OAuth row) only count once their auth check passes. Rows
+        # that need nothing but an install (Local Browser, Edge TTS) stay configured.
+        from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        for provider in _visible_providers(cat, config, force_fresh=force_fresh, features=features):
+            if provider.get("env_vars"):
+                if _provider_env_ready(provider, keyless=True):
+                    return True
+            elif (provider.get("requires_nous_auth") or provider.get("managed_nous_feature")
+                  or provider.get("post_setup") in _POST_SETUP_AUTH_READY):
+                if provider_readiness_status(provider, config, features=features) == "ready":
+                    return True
+            else:
+                return True
+        return False
     return all(get_env_value(var) for var, _ in TOOLSET_ENV_REQUIREMENTS.get(ts_key, []))
 
 

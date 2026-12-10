@@ -48,7 +48,10 @@ export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHe
 // scope); undefined keeps the app-wide active profile. Request-shaped on
 // purpose: the API helpers treat an explicit `null` as "target the
 // primary/default backend", which is never what a settings page means.
-export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials {
+export function useEnvCredentials(
+  requestedProfile?: string,
+  { onCredentialsChanged }: UseEnvCredentialsOptions = {}
+): UseEnvCredentials {
   const profile = useSettingsRequestScope(requestedProfile)
   const { t } = useI18n()
   const credentials = t.settings.credentials
@@ -122,6 +125,14 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   function invalidateEnvConsumers() {
     void queryClient.invalidateQueries({ queryKey: ['model-options'] })
     void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
+    // Env-backed account cards read their `logged_in` from the OAuth provider list. Re-read it
+    // here so Keys → Accounts never shows the state from before the key was saved. A failed
+    // refresh must never turn a successful write into an error toast.
+    try {
+      void Promise.resolve(onCredentialsChanged?.()).catch(() => undefined)
+    } catch {
+      // The write already succeeded; the next mount re-reads the accounts list.
+    }
   }
 
   function markDraft(key: string, draft: boolean) {
@@ -333,6 +344,11 @@ interface CategoryHeadingProps {
   count?: string
   icon: IconComponent
   title: string
+}
+
+interface UseEnvCredentialsOptions {
+  /** Re-read state that derives from env credentials (provider/account cards) after a write. */
+  onCredentialsChanged?: () => Promise<void> | void
 }
 
 interface UseEnvCredentials {

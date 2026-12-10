@@ -83,6 +83,20 @@ def test_firecrawl_rows_split_by_the_credential_set(monkeypatch, env, active):
     assert lit == active
 
 
+def test_keyless_capable_web_rows_are_ready_without_a_key(monkeypatch):
+    """Firecrawl/Tavily mark their key optional: selecting the row runs keyless, so readiness
+    must not demand the display key. The self-hosted Firecrawl row still needs its URL."""
+    from hermes_cli import tools_config
+    from hermes_cli.tools_config_providers import provider_readiness_status
+
+    monkeypatch.setattr(tools_config, "get_env_value", lambda _k: None)
+    rows = _web_rows()
+
+    assert provider_readiness_status(rows["Firecrawl"], {"web": {}}) == "ready"
+    assert provider_readiness_status(rows["Tavily"], {"web": {}}) == "ready"
+    assert provider_readiness_status(rows["Firecrawl Self-Hosted"], {"web": {}}) == "needs_keys"
+
+
 def test_keyless_row_readiness_follows_registry_availability(monkeypatch):
     """No-key rows used to read "ready" vacuously (#132526): OpenAI Native needs an openai-codex login,
     while free-tier keyless rows really run on the public ring."""

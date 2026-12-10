@@ -185,6 +185,36 @@ describe('ProvidersSettings', () => {
     }
   })
 
+  it('re-reads account state after an API key save', async () => {
+    // Env-backed providers report through the OAuth list: after the key write the
+    // Accounts view must show the new login without remounting the page.
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' })
+    })
+    listOAuthProviders.mockResolvedValueOnce({ providers: [provider('minimax-oauth', false)] })
+    listOAuthProviders.mockResolvedValueOnce({
+      providers: [
+        provider('minimax-oauth', false),
+        provider('nous', true, { status: { email: 'nous@example.com', logged_in: true } })
+      ]
+    })
+
+    const { container, rerender } = render(
+      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+    )
+
+    await screen.findByText('Widget')
+    const input = container.querySelector('input[type="password"]')!
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'fixture-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(2))
+
+    rerender(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    await screen.findByText('nous@example.com')
+  })
+
   it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
     $shellChoice.set(true)
     const owner = { connectionId: 'local', profile: 'research' }

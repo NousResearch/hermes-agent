@@ -193,24 +193,27 @@ standalone profiles); run `hermes gateway status` as that account for them. Inst
 unit, or `uninstall --decline`, does not record `gateway.service_install_choice` in that
 account's config either.
 
-The command also writes nothing into that account's tree, and prints a note for each step it skips.
+The command also skips these writes into that account's tree, with a note for each:
 `stop` writes no planned-stop marker: the `ExecStop=` hook of units installed by current Hermes
 writes it as the service's account (`hermes gateway install --system --force` adds the hook to an
 older unit). `restart --all` writes no restart marker, so that gateway comes back without its online
 notice to home channels; there is no manual equivalent. A stale `gateway.pid` there is left for the
-gateway to replace when it starts (the note shows the `sudo -u <user> -- rm -- <file>` command
-to remove it sooner). A `--system` install does not publish the launcher into a checkout that
-account can change: one where any directory or link on the way to `<checkout>/.hermes/bin`
-(links are followed) is the account's, or is a directory it can write. A sticky directory counts only
-when it is passed through, not when the launcher files or missing directories would be created
-in it. The note names the command that publishes it as that account,
+gateway to replace when it starts; when systemd names the account, the note shows the
+`sudo -u <user> -- rm -- <file>` command to remove it sooner. A `--system` install does not
+publish the launcher into a checkout that account can change: one where any directory or link the
+path to `<checkout>/.hermes/bin` passes through (followed as the kernel follows it, `..` included)
+is the account's, or is a directory it can write. A sticky directory counts only when it is passed
+through, not when the launcher files or missing directories would be created in it. The note names
+the command that publishes it as that account,
 `sudo -u <user> -- <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
-install stops when no launcher is there yet. A checkout only root controls is published as before,
-and stays root's. If stopping such a unit fails or times out, `stop`, `stop --all` and
-`restart --all` exit with an error and leave the gateway to systemd; there is no safe manual stop
-from the command. Whose home it is comes from `systemctl show` (`User=`, with drop-ins; empty
-means root). When systemd gives no complete answer, or the unit uses `DynamicUser=`, all of this,
-including the config checks above, applies to any service home other than your own.
+install stops when no launcher is there yet. A checkout only root controls is published, through
+the path that was checked, and stays root's; the check and the publication are separate steps, so a
+change made between them is not seen. If stopping such a unit fails or times out, `stop`,
+`stop --all` and `restart --all` exit with an error and leave the gateway to systemd; there is no
+safe manual stop from the command. Whose home it is comes from one `systemctl show` per command
+(`User=`, with drop-ins; empty means root). When systemd gives no complete answer, or the unit uses
+`DynamicUser=`, all of this, including the config checks above, applies to any service home other
+than your own, and to a home whose link points elsewhere than when it was checked.
 
 ### Stack dump on demand (`SIGUSR2`)
 

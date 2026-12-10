@@ -879,7 +879,7 @@ def test_restart_leaves_a_stale_pid_file_in_the_service_home_to_the_service(serv
     assert pid_file.read_text(encoding="utf-8") == '{"pid": 4194000}'
     out = capsys.readouterr().out
     assert f"{SERVICE_USER}'s gateway replaces it" in out
-    assert shlex.split(out.split("To remove it now, run `")[1].split("`")[0]) == [
+    assert shlex.split(out.split("To do it now, run `")[1].split("`")[0]) == [
         "sudo", "-u", SERVICE_USER, "--", "rm", "--", str(pid_file)]
     assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
 
@@ -1076,9 +1076,9 @@ def test_launcher_route_check_follows_a_link_to_its_target_route(service_account
     (protected / "repo").symlink_to(owned / "repo")
     monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
 
-    assert gso.launcher_controlled_by(protected / "repo" / ".hermes" / "bin", (os.geteuid() + 1, SERVICE_USER))
+    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) is None
     owned.chmod(0o755)
-    assert not gso.launcher_controlled_by(protected / "repo" / ".hermes" / "bin", (os.geteuid() + 1, SERVICE_USER))
+    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) == (owned / "repo").resolve()
 
 
 @pytest.mark.parametrize("which", ["sticky-output-dir", "sticky-parent-missing-child", "sticky-parent-existing-child",
@@ -1105,7 +1105,7 @@ def test_launcher_output_directory_permissions(service_account, monkeypatch, tmp
     account = pwd.getpwnam(SERVICE_USER)
 
     refused = which in ("sticky-output-dir", "sticky-parent-missing-child", "account-group-writable")
-    assert gso.launcher_controlled_by(local, (account.pw_uid, SERVICE_USER)) is refused
+    assert (gso.launcher_root(repo, (account.pw_uid, SERVICE_USER)) is None) is refused
     assert chowns == []
 
 
@@ -1127,3 +1127,142 @@ def test_the_printed_launcher_command_keeps_each_argument(service_account, monke
     assert argv[:4] == ["sudo", "-u", SERVICE_USER, "--"]
     assert argv[5:] == ["-I", str(repo / "hermes_cli" / "_launchers.py"), str(repo / ".hermes" / "bin")]
     assert "root-only runtime" not in argv[4]
+
+
+def test_one_systemd_query_decides_a_linked_unit_home(service_account, monkeypatch):
+    """The decision for the home and for its referent comes from one answer."""
+    _install(False)
+    alias = service_account.target_home.parent / "alias"
+    alias.symlink_to(service_account.target_home)
+    asked = []
+    monkeypatch.setattr(gw, "_systemctl_show",
+                        lambda props, **k: asked.append(props) or {"User": SERVICE_USER, "DynamicUser": "no"})
+
+    with gso.service_operation():
+        gso.note_system_unit_home(alias)
+        gso.note_adopted_system_home(str(alias))
+        assert gso.foreign_service_home_account(alias) == SERVICE_USER
+        assert gso.foreign_service_home_account(service_account.target_home) == SERVICE_USER
+
+    assert asked == [("User", "DynamicUser")]
+
+
+def _retarget_after_adoption(monkeypatch, link: Path, new_target: Path) -> None:
+    sync = gw._sync_hermes_home_from_systemd_unit
+
+    def sync_then_retarget(*args, **kwargs):
+        result = sync(*args, **kwargs)
+        link.unlink()
+        link.symlink_to(new_target)
+        return result
+
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", sync_then_retarget)
+
+
+def test_status_keeps_the_decision_for_a_retargeted_home_spelled_with_a_double_slash(
+        service_account, monkeypatch, tmp_path):
+    """The unit spells its home with ``//``; the diagnostics look the home up as ``Path`` spells it."""
+    _install(False)
+    home = service_account.target_home
+    alias = home.parent / "alias"
+    alias.symlink_to(home)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(str(home), f"{alias.parent}//alias"))
+    other = tmp_path / "other-home"
+    other.mkdir()
+    (other / "config.yaml").write_text("agent: [\n", encoding="utf-8")
+    _retarget_after_adoption(monkeypatch, alias, other)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+
+    _cli("status", "--system")
+
+    assert sorted(p.name for p in other.iterdir()) == ["config.yaml"]
+
+
+def test_a_home_judged_this_accounts_is_not_written_once_its_link_moves(service_account, monkeypatch):
+    """systemd gave no answer and the unit home was a link to the caller's own home when judged; the
+    link then moves into the service account's tree."""
+    from gateway import status
+
+    _install(False)
+    target = service_account.target_home
+    alias = target.with_name("service-alias")
+    alias.symlink_to(service_account.caller_home)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(str(target), str(alias)))
+    service_account.manager.answers = False
+    _retarget_after_adoption(monkeypatch, alias, target)
+
+    _live_stop(service_account, monkeypatch)
+
+    assert not (target / status._PLANNED_STOP_MARKER_FILENAME).exists()
+
+
+@pytest.mark.parametrize("which", ["relative-safe", "relative-through-writable", "loop", "dotdot-in-link-target",
+                                   "dotdot-after-link-in-input"])
+def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_path, which):
+    """``..`` after a link is taken from the link's target, not cancelled against the link's name."""
+    import pwd
+
+    monkeypatch.setattr(pwd, "getpwnam", lambda _name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
+    owner = (os.geteuid() + 1, SERVICE_USER)
+    route = tmp_path / "route"
+    (route / "safe" / "safe").mkdir(parents=True)
+    (route / "writable" / "nested").mkdir(parents=True)
+    (route / "writable").chmod(0o777)
+    link = route / "link"
+    link.symlink_to({"relative-safe": "safe", "loop": "link", "dotdot-in-link-target": "writable/nested/../../safe"}
+                    .get(which, "writable/nested"))
+    root = link / ".." / "safe" if which == "dotdot-after-link-in-input" else link
+
+    checked = gso.launcher_root(root, owner)
+
+    assert (checked is None) is (which != "relative-safe")
+    if checked is not None:
+        assert checked == (route / "safe").resolve()
+
+
+def test_launcher_route_publishes_where_the_kernel_resolves_a_parent_segment(service_account, monkeypatch,
+                                                                             tmp_path):
+    """The checkout is named through ``<link>/..``: the launcher lands under the link target's parent,
+    the route that was checked."""
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    repo, _chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    hop = shared / "hop"
+    (hop / "inner").mkdir(parents=True)
+    pointer = tmp_path / "pointer"
+    pointer.mkdir()
+    (pointer / "to-inner").symlink_to(hop / "inner")
+    (hop / repo.name).symlink_to(repo)
+    monkeypatch.setattr(gw, "PROJECT_ROOT", pointer / "to-inner" / ".." / repo.name)
+
+    _install(False)
+
+    assert (repo / ".hermes" / "bin" / "hermes").is_file()
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["known-account", "unknown-account"])
+def test_stale_pid_note_survives_braces_in_the_home_and_names_only_a_real_account(
+        service_account, monkeypatch, capsys, answers):
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    old = service_account.target_home
+    home = old.with_name("service-{profile}")
+    old.rename(home)
+    unit.write_text(unit.read_text().replace(str(old), str(home)))
+    service_account.manager.answers = answers
+    monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    pid_file = home / "gateway.pid"
+    pid_file.write_text('{"pid": 4194000}', encoding="utf-8")
+
+    _cli("restart", "--system", "--yes")
+
+    out = capsys.readouterr().out
+    assert pid_file.is_file()
+    assert ("To do it now, run `" in out) is answers
+    if answers:
+        assert shlex.split(out.split("To do it now, run `")[1].split("`")[0])[-1] == str(pid_file)
+    else:
+        assert "sudo -u" not in out

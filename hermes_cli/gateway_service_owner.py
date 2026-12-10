@@ -142,8 +142,10 @@ class _ServiceOperation:
     """What one service command learned adopting system units' homes (``service_operation``)."""
     caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
     adopted: bool = False  # True once any sync adopted a unit home during this operation
-    # A unit home, as adopted and resolved then, -> the account it belongs to (``_unit_account``)
-    foreign_homes: dict[str, str] = field(default_factory=dict)
+    # A noted unit home (``_home_key``, and its referent then) -> (its account or None, that referent)
+    unit_homes: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    # The unit (service name) asked about and systemd's User/DynamicUser answer: one query per unit.
+    unit_reply: tuple[str, dict[str, str]] | None = None
     noted: set[str] = field(default_factory=set)  # ``skips_write`` notes already printed
 
 
@@ -218,29 +220,39 @@ def note_system_unit_home(unit_home: str | Path) -> None:
     operation = _operation.get()
     if operation is None:
         return
+    from hermes_cli import gateway as gw
     prior_home = (operation.caller_env or "").strip()
     home = Path(unit_home).expanduser().resolve()
     own = {account_default_hermes_home().resolve()}
     if prior_home:
         own.add(Path(prior_home).expanduser().resolve())
-    # Keyed by the home as adopted too: a link retargeted later cannot turn it into a lookup miss.
-    for key in {str(unit_home), str(home)}:
-        if account := _unit_account(home in own):
-            operation.foreign_homes[key] = account
-        else:
-            operation.foreign_homes.pop(key, None)
+    if operation.unit_reply is None or operation.unit_reply[0] != gw.get_service_name():
+        operation.unit_reply = (gw.get_service_name(), gw._systemctl_show(("User", "DynamicUser"), system=True))
+    account = _unit_account(operation.unit_reply[1], home in own)
+    # The spelling every consumer derives and the referent now. A home once found another account's
+    # stays so for the rest of the operation (``foreign_service_home_account``).
+    for key in (_home_key(unit_home), str(home)):
+        if not (operation.unit_homes.get(key) or (None,))[0]:
+            operation.unit_homes[key] = (account, str(home))
 
 
-def _unit_account(own_home: bool) -> str | None:
+def _home_key(home: str | Path) -> str:
+    """*home* as ``get_hermes_home`` spells it, made lexical-canonical without touching the filesystem."""
+    return os.path.normpath(os.path.expanduser(os.path.expandvars(str(home))))
+
+
+UNKNOWN_ACCOUNT = "the unit's account"  # systemd gave no usable account: never a name to run as
+
+
+def _unit_account(shown: dict[str, str], own_home: bool) -> str | None:
     """The account a system unit's home belongs to, None when it is this process's: the uid systemd runs
-    the unit as (drop-ins included; an empty ``User=`` is root) is this one. Without that complete answer
-    (``User`` and ``DynamicUser=no``) only *own_home* is this process's: a drop-in may name any account."""
+    the unit as (*shown*: drop-ins included; an empty ``User=`` is root) is this one. Without that
+    complete answer (``User`` and ``DynamicUser=no``) only *own_home* is this process's: a drop-in may
+    name any account."""
     import pwd  # windows-footgun: ok — system units are Linux systemd only
-    from hermes_cli import gateway as gw
-    shown = gw._systemctl_show(("User", "DynamicUser"), system=True)
     user = shown.get("User")
     if user is None or shown.get("DynamicUser") != "no":
-        return None if own_home else "the unit's account"
+        return None if own_home else UNKNOWN_ACCOUNT
     try:
         uid = (int(user) if user.isdigit() else pwd.getpwnam(user).pw_uid) if user else 0  # windows-footgun: ok
     except KeyError:
@@ -253,17 +265,18 @@ def write_account_here() -> str | None:
     return foreign_service_home_account(os.environ.get("HERMES_HOME", ""))
 
 
-def skips_write(what: str, instead: str) -> bool:
-    """True, after one note naming *instead* (``{account}``, ``{home}`` filled in), when this process must
-    not write *what* here."""
+def skips_write(what: str, instead: str, command: tuple[str, ...] = ()) -> bool:
+    """True, after one note, when this process must not write *what* here. The note says *instead*
+    (``{account}`` filled in) and, for a known account, the *command* to run as it."""
     operation = _operation.get()
     if operation is None or (account := write_account_here()) is None:
         return False
     if what not in operation.noted:
         operation.noted.add(what)
-        home = os.environ["HERMES_HOME"]
-        print(f"  ⚠ Not writing {what} in {home}, the service home of {account}. "
-              + instead.format(account=account, home=home, sudo=shlex.join(("sudo", "-u", account, "--"))))
+        run = (f" To do it now, run `{shlex.join(('sudo', '-u', account, '--', *command))}`."
+               if command and account != UNKNOWN_ACCOUNT else "")
+        print(f"  ⚠ Not writing {what} in {os.environ['HERMES_HOME']}, the service home of {account}. "
+              + instead.format(account=account) + run)
     return True
 
 
@@ -276,8 +289,7 @@ def running_gateway_pid() -> int | None:
     pid = status.get_running_pid(cleanup_stale=False)
     if pid is None and (get_process_hermes_home() / "gateway.pid").exists():
         skips_write("the stale gateway.pid removal", "No step needed: {account}'s gateway replaces it when "
-                    "it starts. To remove it now, run `{sudo} rm -- " + shlex.quote(str(
-                        get_process_hermes_home() / "gateway.pid")) + "`.")
+                    "it starts.", ("rm", "--", str(get_process_hermes_home() / "gateway.pid")))
     return pid
 
 
@@ -289,37 +301,50 @@ def refuse_unconfirmed_stop(service: str) -> None:
         sys.exit(1)
 
 
-def launcher_controlled_by(directory: Path, owner: tuple[int, str] | None) -> bool:
-    """Whether *owner* ``(uid, name)``, another account, can change the route to *directory*: an entry
-    resolving it traverses (every link and its target route included) that is not root's or this
-    process's, or a directory on it the account can write. Sticky protects only a passed-through
-    entry, never the directory the launchers (or their missing parents) are created in."""
+def launcher_root(root: Path, owner: tuple[int, str] | None) -> Path | None:
+    """The real path to publish *root*'s launchers through, or None when *owner* ``(uid, name)``, another
+    account, can change the route there (``_checked_route``) to the checkout or to its ``.hermes/bin``."""
     if owner is None or owner[0] == os.geteuid():  # windows-footgun: ok — owner is set for systemd units only
-        return False
+        return root.resolve()
     import pwd  # windows-footgun: ok — system units are Linux systemd only
     groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
+    real = _checked_route(root, groups, create=False)
+    return real if real is not None and _checked_route(real / ".hermes" / "bin", groups, create=True) else None
 
-    def changeable(path: Path, creates_in: bool) -> bool:
-        info = os.lstat(path)
+
+def _checked_route(path: Path, groups: set[int], *, create: bool) -> Path | None:
+    """*path*'s real path, walked as the kernel does (one component at a time, a link's target spliced in,
+    ``..`` taken from the directory reached), or None when an entry on the way is not root's or this
+    process's, or a directory the account in *groups* can write. Sticky protects only a passed-through
+    entry, never the directory where (with *create*) the missing rest would be made."""
+    def changeable(entry: Path, creates_in: bool) -> bool:
+        info = os.lstat(entry)
         writable = not stat.S_ISLNK(info.st_mode) and info.st_mode & (0o002 | (0o020 if info.st_gid in groups else 0))
         return info.st_uid not in (0, os.geteuid()) or bool(writable and (creates_in or not info.st_mode & stat.S_ISVTX))  # windows-footgun: ok
 
-    current, pending, hops = Path("/"), list(Path(os.path.abspath(directory)).parts[1:]), 0
+    raw = path if path.is_absolute() else Path.cwd() / path  # pathlib keeps ``..``; only ``.`` and ``//`` go
+    current, pending, hops = Path("/"), list(raw.parts[1:]), 0
+    if changeable(current, False):
+        return None
     while pending:
         if (name := pending.pop(0)) == "..":
-            current = current.parent  # *current* is never a link: lexical parent is the real one
+            current = current.parent  # *current* is a real directory: its parent is the kernel's ``..``
             continue
         if not os.path.lexists(entry := current / name):
-            break  # the rest is created in *current*
+            if not create or ".." in pending:
+                return None
+            return None if changeable(current, True) else entry.joinpath(*pending)
         if changeable(entry, False) or hops > 40:
-            return True
+            return None
         if entry.is_symlink():
             hops, target = hops + 1, Path(os.readlink(entry))
             pending[:0] = target.parts[1:] if target.is_absolute() else target.parts
             current = Path("/") if target.is_absolute() else current
+        elif pending and not entry.is_dir():
+            return None
         else:
             current = entry
-    return changeable(current, True) or changeable(Path("/"), False)
+    return None if create and changeable(current, True) else current
 
 
 def keep_account_launcher(root: Path, account: str) -> None:
@@ -350,7 +375,12 @@ def foreign_service_home_account(home: str | Path) -> str | None:
     operation = _operation.get()
     if operation is None or not str(home):
         return None
-    return operation.foreign_homes.get(str(home)) or operation.foreign_homes.get(str(Path(home).resolve()))
+    referent = str(Path(home).resolve())
+    record = operation.unit_homes.get(_home_key(home)) or operation.unit_homes.get(referent)
+    if record is None:
+        return None
+    # A link moved since the home was judged this process's is not judged again: fail closed.
+    return record[0] or (UNKNOWN_ACCOUNT if referent != record[1] else None)
 
 
 def reads_local_config_only(home: str | Path, uid: int | None) -> bool:

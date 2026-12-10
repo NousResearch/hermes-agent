@@ -3017,10 +3017,9 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         # HERMES_RUNTIME_DIR cannot stand in for this install's store (#131745).
         if not publishes_service_launcher(root):
             return  # Externally owned Nix/developer runtime, or a macOS app's own signed launcher.
-        local = root / ".hermes" / "bin"
-        if gateway_service_owner.launcher_controlled_by(local, owner):
+        if (checked := gateway_service_owner.launcher_root(root, owner)) is None:
             return gateway_service_owner.keep_account_launcher(root, owner[1])
-        root, local = root.resolve(), local.resolve()  # publish through the route just checked
+        root, local = checked, checked / ".hermes" / "bin"  # publish through the route just walked
         paths = ensure_install_launchers(root, local)
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")

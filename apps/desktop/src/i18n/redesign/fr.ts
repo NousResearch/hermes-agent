@@ -258,7 +258,7 @@ export const frRedesign: RedesignOverlay = {
       channel: {
         backendTitle: 'Canal de mise à jour de la machine',
         heldBody: (v: string) =>
-          `Cette version est plus récente que la version stable ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version stable.`
+          `Cette version est plus récente que la version ${v}, et vos discussions utilisent déjà son environnement d’exécution Hermes, que ${v} ne peut pas ouvrir. Hermes reste sur cette version jusqu’à la prochaine version.`
       }
     },
     connections: {

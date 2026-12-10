@@ -31,7 +31,9 @@ def _expected_exec_start(unit_path) -> list[str]:
     from hermes_cli.gateway_service_owner import installed_unit_account
     from hermes_cli.update_fleet_scope import systemd_exec_start_argv
 
-    return systemd_exec_start_argv(generate_systemd_unit(system=True, run_as_user=installed_unit_account(unit_path)))
+    if (account := installed_unit_account(unit_path)) is None:
+        raise ValueError(f"{unit_path}: its [Service] User= could not be read")
+    return systemd_exec_start_argv(generate_systemd_unit(system=True, run_as_user=account))
 
 
 def stale_system_unit_home(svc_name: str, scope: str) -> str | None:

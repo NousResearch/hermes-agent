@@ -56,8 +56,10 @@ def _system_unit_uid(unit_path: Path) -> Optional[int]:
     import pwd
 
     from hermes_cli.gateway_service_owner import installed_unit_account
+    if (account := installed_unit_account(unit_path)) is None:  # User= unreadable: unknown
+        return None
     with contextlib.suppress(KeyError):
-        return pwd.getpwnam(installed_unit_account(unit_path)).pw_uid
+        return pwd.getpwnam(account).pw_uid
     return None
 
 

@@ -2615,12 +2615,8 @@ def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, 
 
 
 def _read_systemd_user_from_unit(unit_path: Path) -> str | None:
-    if not unit_path.exists():
-        return None
-    for line in unit_path.read_text(encoding="utf-8-sig").splitlines():
-        if line.startswith("User="):
-            return line.split("=", 1)[1].strip() or None
-    return None
+    """The unit's ``[Service]`` ``User=`` (``unit_service_user``); None when absent or unreadable."""
+    return gateway_service_owner.unit_service_user(unit_path)[1]
 
 
 def _default_system_service_user() -> str | None:
@@ -3165,8 +3161,8 @@ def systemd_unit_is_current(system: bool = False) -> bool:
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
-    if not unit_path.exists():
-        return False
+    if not unit_path.exists() or (system and gateway_service_owner.installed_unit_account(unit_path) is None):
+        return False  # an installed account it cannot read is not confirmed current
 
     installed = unit_path.read_text(encoding="utf-8-sig")
     expected_user = gateway_service_owner.installed_unit_account(unit_path) if system else None
@@ -3452,7 +3448,7 @@ def systemd_install(
         return
 
     unit_path.parent.mkdir(parents=True, exist_ok=True)
-    if system and run_as_user == "root":  # explicit: _system_service_identity refuses an implicit root
+    if system and (run_as_user or "").strip() == "root":  # explicit: an implicit root is refused
         print_warning("Installing gateway service to run as root.")
         print_info("  This is fine for LXC/container environments but not recommended on bare-metal hosts.")
     new_unit = generate_systemd_unit(system=system, run_as_user=run_as_user)

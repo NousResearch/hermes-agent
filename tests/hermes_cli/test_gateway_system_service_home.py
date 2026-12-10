@@ -1649,3 +1649,85 @@ def test_status_by_a_non_root_caller_judges_an_installed_root_unit_by_its_uid(se
     _cli("status", "--system")
 
     assert readings == [(0, 41 if manager_uid == INVOKER_UID else 52)]
+
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("User=nobody\n", (True, "nobody")),
+    ("  User = nobody\n", (True, "nobody")),
+    ("User\t=nobody\n", (True, "nobody")),
+    ("User=other\nUser=nobody\n", (True, "nobody")),
+    ("User=nobody\nUser=\n", (True, None)),
+    ("# User=nobody\n; User=nobody\n", (True, None)),
+    ("Environment=A=1 \\\n  B=2\nUser=nobody\n", (True, "nobody")),
+    ("", (True, None)),
+    ("user=nobody\n", (False, None)),
+    ("User nobody\n", (False, None)),
+    ('User="nobody"\n', (False, None)),
+    ("User=%i\n", (False, None)),
+], ids=["canonical", "spaced-key-and-equals", "tab", "last-wins", "empty-resets", "comments", "continuation",
+        "absent", "other-case", "no-equals", "quoted", "specifier"])
+def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, service_lines, expected):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nUser=unit-section-ignored\n[Service]\n" + service_lines
+                    + "[Install]\nUser=install-section-ignored\n", encoding="utf-8")
+
+    assert gso.unit_service_user(unit) == expected
+    assert gso.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
+
+
+def test_an_unreadable_unit_has_no_known_account(tmp_path, monkeypatch):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nUser=nobody\n", encoding="utf-8")
+    real_read = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied"))
+                        if self == unit else real_read(self, *a, **k))
+
+    assert gso.unit_service_user(unit) == (False, None)
+    assert gso.installed_unit_account(unit) is None
+
+
+@pytest.mark.parametrize("spelling", ["User=nobody", "  User = nobody"], ids=["canonical", "spaced"])
+def test_status_compares_the_installed_unit_for_the_account_its_user_line_names(tmp_path, monkeypatch, spelling):
+    """A valid systemd spelling of ``User=`` is that account, not an absent ``User=`` (root)."""
+    unit = tmp_path / "parsed.service"
+    unit.write_text("[Service]\n" + spelling + "\nExecStart=/usr/bin/true\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda **k: unit)
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda **k: None)
+    monkeypatch.setenv("SUDO_USER", "nobody")
+    chosen = []
+    monkeypatch.setattr(gw, "generate_systemd_unit",
+                        lambda system, run_as_user: chosen.append(run_as_user) or unit.read_text())
+
+    assert gw.systemd_unit_is_current(system=True)
+    assert chosen == ["nobody"]
+
+
+@pytest.mark.parametrize("user_line", ["user=nobody", "User nobody", 'User="nobody"'])
+def test_a_unit_whose_user_line_cannot_be_read_is_not_rewritten(service_account, monkeypatch, capsys, user_line):
+    """The installed account is unknown: refresh leaves the unit as it is (no root, no caller default),
+    the comparison does not call it current, and its home is not this process's."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", user_line + "\n"))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
+    generated = []
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: generated.append(k) or pytest.fail("generated"))
+
+    assert gw.refresh_systemd_unit_if_needed(system=True) is False
+    assert not gw.systemd_unit_is_current(system=True)
+    assert unit.read_text() == before
+    assert generated == []
+    assert "could not be read" in capsys.readouterr().out
+    assert gso._installed_unit_uid() is None
+
+
+@pytest.mark.parametrize("given", ["root", " root "])
+def test_an_explicit_root_install_warns_however_the_name_is_spaced(service_account, monkeypatch, capsys, given):
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: (
+        run_as_user.strip(), "root", str(service_account.target_home.parent), 0))
+
+    _cli("install", "--system", "--run-as-user", given, "--no-start-now")
+
+    assert "Installing gateway service to run as root." in capsys.readouterr().out

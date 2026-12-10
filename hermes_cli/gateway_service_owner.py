@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
 import shlex
 import stat
 import sys
@@ -97,6 +98,10 @@ def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_us
     process would pin there (``run_as_user``'s for an explicit ``--system --run-as-user`` install)."""
     from hermes_cli import gateway as gw
 
+    if system and action == "rewrite" and installed_unit_account(unit_path) is None:
+        print(f"✗ Not rewriting {unit_path}: its [Service] User= could not be read, so the account it runs as "
+              "is unknown. Fix the line, or reinstall with `hermes gateway install --system --run-as-user <account>`.")
+        return False
     home = service_home_for_unit(unit_path, system)
     if system and run_as_user:
         try:
@@ -407,20 +412,54 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     return not (judged and uid == _installed_unit_uid())
 
 
-def installed_unit_account(unit_path: Path) -> str:
-    """The account an installed system unit runs as, for judging or regenerating that unit: its ``User=``,
-    or root when it names none, as systemd runs it. Never the installer's default for a new unit
-    (``SUDO_USER``, then ``USER``), which ``_system_service_identity(None)`` picks."""
-    from hermes_cli import gateway as gw
-    return gw._read_systemd_user_from_unit(unit_path) or "root"
+def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
+    """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it: whitespace
+    around the key and ``=`` ignored, comment lines and other sections skipped, ``\\``-continued lines
+    joined, the last assignment wins and an empty one resets it. ``(True, None)``: no ``User=`` (or no
+    file). ``(False, None)``: the file cannot be read, or a user line cannot be interpreted here (a
+    differently cased key, no ``=``, a value with quotes, whitespace, escapes or ``%`` specifiers)."""
+    if not unit_path.exists():
+        return True, None
+    try:
+        text = unit_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False, None
+    section, user = None, None
+    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            section = line
+            continue
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if section != "[Service]" or (key.split()[0].lower() if key else "") != "user":
+            continue
+        if key != "User" or not sep or set(value.strip()) & set(" \t\"'%\\"):
+            return False, None
+        user = value.strip() or None
+    return True, user
+
+
+def installed_unit_account(unit_path: Path) -> str | None:
+    """The account an installed system unit runs as, for judging or regenerating that unit: its
+    ``[Service]`` ``User=`` (``unit_service_user``), or root when it names none, as systemd runs it, and
+    never the installer's default for a new unit (``SUDO_USER``, then ``USER``). None when that line
+    cannot be read: the account is unknown, so the unit is not rewritten and its home is not this
+    process's (``_installed_unit_uid``)."""
+    readable, user = unit_service_user(unit_path)
+    return (user or "root") if readable else None
 
 
 def _installed_unit_uid() -> int | None:
     """The uid of the installed system unit's account (``installed_unit_account``); None when it names
     no account that exists any more (a replacement for another account is then a new unit)."""
     from hermes_cli import gateway as gw
+    if (account := installed_unit_account(gw.get_systemd_unit_path(system=True))) is None:
+        return None
     try:
-        return gw._system_service_identity(installed_unit_account(gw.get_systemd_unit_path(system=True)))[3]
+        return gw._system_service_identity(account)[3]
     except ValueError:
         return None
 

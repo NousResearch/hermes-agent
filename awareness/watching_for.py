@@ -87,9 +87,12 @@ def _chat_asks(now: datetime) -> list[tuple[float, str]]:
         store.close()
 
 
-def _load() -> dict[str, Any]:
+def _load() -> tuple[str, list[dict[str, Any]]]:
+    """``(built_at, items)`` as last stored (``""`` and ``[]`` when never built)."""
     stored = queue.read_state(STATE_WATCHING_FOR)
-    return json.loads(stored[0]) if stored else {}
+    raw = json.loads(stored[0]) if stored else {}
+    items = raw.get("items") if isinstance(raw, dict) else None
+    return str(raw.get("built_at") or "") if isinstance(raw, dict) else "", items if isinstance(items, list) else []
 
 
 def _fit(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -118,9 +121,7 @@ def _rebuild(now: datetime) -> list[dict[str, Any]]:
 def watching_for(now: datetime) -> list[str]:
     """The user's open asks, in their words, newest first; rebuilt when the last build is a day old.
     A chat ask older than ``RECENT`` falls out; a memory entry stays while it is in memory."""
-    stored = _load()
-    built = stored.get("built_at")
-    items = stored.get("items") if isinstance(stored.get("items"), list) else []
+    built, items = _load()
     if not built or now - datetime.fromisoformat(built) >= _REBUILD_EVERY:
         items = _rebuild(now)
     cutoff = (now - RECENT).timestamp()
@@ -140,8 +141,6 @@ def note_request(agent: Any, content: Any, *, now: Optional[datetime] = None) ->
     if what is None:
         return
     when = now or hermes_now()
-    stored = _load()
-    earlier = stored.get("items") if isinstance(stored.get("items"), list) else []
+    built, earlier = _load()
     items = [*earlier, {"what": what, "at": when.timestamp(), "from": "chat"}]
-    queue.write_state(STATE_WATCHING_FOR, json.dumps(
-        {"built_at": stored.get("built_at") or "", "items": _fit(items)}, ensure_ascii=False))
+    queue.write_state(STATE_WATCHING_FOR, json.dumps({"built_at": built, "items": _fit(items)}, ensure_ascii=False))

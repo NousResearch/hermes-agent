@@ -192,4 +192,4 @@ registry.register(
 # The watch-setup turn's three read-only tools (awareness.authoring): enabled only for that turn.
 for _schema, _handler in ((authoring.TOOLS_SCHEMA, authoring.handle_tools), (authoring.READ_SCHEMA, authoring.handle_read),
                           (authoring.PROPOSE_SCHEMA, authoring.handle_propose)):
-    registry.register(name=_schema["name"], toolset=authoring.TOOLSET, schema=_schema, handler=_handler, emoji="👀")
+    registry.register(name=str(_schema["name"]), toolset=authoring.TOOLSET, schema=_schema, handler=_handler, emoji="👀")

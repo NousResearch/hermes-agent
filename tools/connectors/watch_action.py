@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from approval.prompt import request_elicitation_consent
 from awareness.accounts import AccountGone, addressed_connection
 from awareness.consent import WatchAccount, main_profile_refusal
 from awareness.watch_setup import Card, setup_from_chat
@@ -21,8 +22,6 @@ __all__ = ["run_watch_action"]
 
 
 def _ask(card: Card) -> bool:
-    from approval.prompt import request_elicitation_consent
-
     return request_elicitation_consent(card.message, card.description, surface="awareness-watch",
                                        title=card.title) == "accept"
 

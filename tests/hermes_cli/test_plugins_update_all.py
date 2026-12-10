@@ -64,6 +64,19 @@ def test_no_terminal_refuses_without_yes_and_updates_only_movable_rows_with_it(f
     assert "skipped pypkg" in out and "skipped pinned" in out
 
 
+@pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize("force", [False, True])
+def test_named_yes_uses_same_terminal_policy_as_update_all(tty, force, monkeypatch):
+    from hermes_cli import plugins_cmd
+
+    calls = []
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: tty)
+    monkeypatch.setattr(plugins_cmd, "cmd_update", lambda name, **kw: calls.append((name, kw)))
+    argv = ["update", "cat", "--yes"] + (["--force"] if force else [])
+    plugins_cmd.plugins_command(_parse(argv))
+    assert calls == [("cat", {"interactive": tty, "force": force})]
+
+
 def test_terminal_asks_once_and_cancel_moves_nothing(fleet, monkeypatch, capsys):
     from hermes_cli import plugins_cmd
 

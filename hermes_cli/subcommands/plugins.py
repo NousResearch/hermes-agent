@@ -75,7 +75,7 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "name", nargs="?", help="Plugin name to update (default: list every plugin with an update and offer them all)")
     plugins_update.add_argument(
         "--yes", "-y", action="store_true",
-        help="With no name: update everything listed without the confirmation question (required without a terminal)")
+        help="Confirm the update without the update-all question; per-plugin safety checks still apply")
     plugins_update.add_argument(
         "--force", "-f", action="store_true",
         help="Apply the update even when the security scan returns a caution verdict (a dangerous verdict "

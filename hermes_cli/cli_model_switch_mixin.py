@@ -948,6 +948,12 @@ class CLIModelSwitchMixin:
                     _rollback_model_switch(self, snapshot, previous_agent)
                     _cprint(f"  {t('cli.model.switch_cancelled')}")
                     return False
+                if getattr(self.agent, "deferred_model_switch", False):
+                    # The owner queued the pick behind the running turn and commits it at the next
+                    # boundary: the turn keeps its route, so do not claim a switch that has not
+                    # happened (the fields stay staged for the pending pick).
+                    _cprint(f"  {t('cli.model.switch_queued', model=result.new_model)}")
+                    return False
         except Exception as exc:
             _rollback_model_switch(self, snapshot, previous_agent)
             if str(exc) == "launch_credentials_unavailable":

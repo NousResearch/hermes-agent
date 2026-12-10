@@ -6016,7 +6016,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await self._flush_buffered(
             self._pending_text_batches, self._pending_text_batch_tasks, key,
             self._text_batch_delay_for(self._pending_text_batches.get(key)), "text",
-            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", key, len(ev.text or "")),
+            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")),
             pause=lambda delay: wait_text_flush(self, key, delay))
 
     # -- Photo batching --

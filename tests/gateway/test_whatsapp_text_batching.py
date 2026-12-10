@@ -9,6 +9,7 @@ Batch delays are read from ``config.extra`` (config.yaml), not env vars.
 """
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock
 
 from gateway.config import Platform, PlatformConfig
@@ -74,3 +75,19 @@ def test_shared_group_senders_get_separate_batches_same_sender_coalesces():
 
     assert asyncio.run(run()) == [("15550000001@s.whatsapp.net", "from Alice\nAlice again"),
                                   ("15550000002@s.whatsapp.net", "from Bob")]
+
+
+def test_shared_group_flush_info_log_omits_member_phone(caplog):
+    """The batch key carries the member's JID in a shared group; INFO lines name it only by digest."""
+    async def run():
+        adapter = _make_adapter(group_sessions_per_user=False, text_batch_delay_seconds=0.05)
+        adapter.handle_message = AsyncMock()
+        adapter._enqueue_text_event(MessageEvent(text="hi", message_type=MessageType.TEXT, source=SessionSource(
+            platform=Platform.WHATSAPP, chat_id="shared@g.us", chat_type="group", user_id="15550000001@s.whatsapp.net")))
+        await async_wait_until(lambda: adapter.handle_message.call_count == 1, what="text batch flushed")
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(run())
+    info = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+    assert any("Flushing text batch" in line for line in info)
+    assert not [line for line in info if "15550000001" in line]

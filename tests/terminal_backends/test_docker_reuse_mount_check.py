@@ -1,0 +1,213 @@
+"""Which existing container the Docker backend reuses, given the cwd binds it carries.
+
+Drives the real ``DockerEnvironment`` constructor and crash recovery with ``subprocess.run`` faked
+(no daemon). Containers listed by ``docker ps`` answer ``docker inspect --format '{{json .Mounts}}'``
+from the fixture.
+"""
+import json
+import subprocess
+
+import pytest
+
+from terminal_backends import docker as docker_env
+
+
+class FakeDocker:
+    """``subprocess.run`` stand-in for pre-existing labeled containers.
+
+    ``containers`` lists ``(container_id, state, binds)``; ``binds`` is a list of
+    ``(source, destination[, rw])`` or a raw string answered as the inspect output, and ``None``
+    makes that inspect fail. Each was created by an older process, so the environment fingerprint
+    filter does not list it unless ``same_fingerprint`` is set.
+    """
+
+    def __init__(self):
+        self.calls = []
+        self.containers: list[tuple] = []
+        self.same_fingerprint = False
+
+    def _mounts(self, cmd):
+        binds = {cid: b for cid, _, b in self.containers}.get(cmd[-1])
+        if binds is None:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: No such object")
+        if isinstance(binds, str):
+            return subprocess.CompletedProcess(cmd, 0, stdout=binds, stderr="")
+        out = json.dumps([{"Type": "bind", "Source": s, "Destination": d, "RW": rw}
+                          for s, d, rw in ((*b, True)[:3] for b in binds)])
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    def __call__(self, cmd, **kwargs):
+        cmd = list(cmd) if isinstance(cmd, list) else cmd
+        self.calls.append(cmd)
+        sub = cmd[1] if isinstance(cmd, list) and len(cmd) > 1 else ""
+        out = ""
+        if sub == "run":
+            out = "fresh-container\n"
+        elif sub == "ps" and "{{.ID}}\t{{.State}}" in cmd:
+            if self.same_fingerprint or not any(str(p).startswith("label=hermes-environment=") for p in cmd):
+                out = "".join(f"{cid}\t{state}\n" for cid, state, _ in self.containers)
+        elif sub == "inspect" and "{{json .Mounts}}" in cmd:
+            return self._mounts(cmd)
+        elif sub == "inspect" and "{{.Config.Image}}" in cmd:
+            out = "python:3.11\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    def ran(self, sub):
+        return [c for c in self.calls if isinstance(c, list) and c[1:2] == [sub]]
+
+    def inspected(self):
+        return [c[-1] for c in self.ran("inspect") if "{{json .Mounts}}" in c]
+
+
+@pytest.fixture
+def docker(monkeypatch):
+    docker_env._cgroup_limits_ok = True
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    fake = FakeDocker()
+    monkeypatch.setattr(docker_env.subprocess, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def layout(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    profile = home / ".hermes" / "profiles" / "work"
+    project = home / "projects" / "app"
+    for path in (profile, project):
+        path.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HERMES_REAL_HOME", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    return {"home": str(home), "project": str(project)}
+
+
+@pytest.fixture
+def make_env(docker, layout):
+    def build(*, volumes=None, shared_key="team"):
+        docker.calls.clear()
+        return docker_env.DockerEnvironment(
+            image="python:3.11", cwd="/workspace", task_id="reuse-check", volumes=volumes or [],
+            host_cwd=layout["project"], auto_mount_cwd=True, persist_across_processes=True,
+            shared_container_key=shared_key)
+
+    return build
+
+
+def _reuse(docker, make_env, path, **kwargs):
+    """Container id picked on startup attach, or by crash recovery of an env that started fresh."""
+    if path == "attach":
+        return make_env(**kwargs)._container_id
+    listed, docker.containers = docker.containers, []
+    env = make_env(**kwargs)
+    docker.containers = listed
+    docker.calls.clear()
+    assert env._recreate_container()
+    return env._container_id
+
+
+PATHS = pytest.mark.parametrize("path", ["attach", "recovery"])
+
+
+@PATHS
+def test_a_candidate_binding_the_home_is_skipped_and_left_running(docker, make_env, layout, path):
+    """A shared key admits other profiles: the bind may be another session's own request, so the
+    container is not removed, only not reused."""
+    docker.containers = [("owner", "running", [(layout["home"], "/workspace")])]
+
+    assert _reuse(docker, make_env, path) == "fresh-container"
+    assert not docker.ran("rm")
+
+
+@PATHS
+def test_the_owner_that_requested_the_bind_still_reuses_it(docker, make_env, layout, path):
+    docker.containers = [("owner", "running", [(layout["home"], "/workspace")])]
+
+    assert _reuse(docker, make_env, path, volumes=[f"{layout['home']}:/workspace"]) == "owner"
+
+
+@PATHS
+def test_a_stopped_candidate_binding_the_home_is_not_removed_either(docker, make_env, layout, path):
+    docker.containers = [("stale", "exited", [(layout["home"], "/workspace")])]
+
+    assert _reuse(docker, make_env, path) == "fresh-container"
+    assert not docker.ran("rm")
+
+
+@PATHS
+def test_a_fingerprint_match_is_still_inspected(docker, make_env, layout, path):
+    """The fingerprint leaves out docker_extra_args mounts and folds temp-dir sources."""
+    docker.containers = [("old", "running", [(layout["home"], "/workspace")])]
+    docker.same_fingerprint = True
+
+    assert _reuse(docker, make_env, path, shared_key="") == "fresh-container"
+    assert docker.inspected() == ["old"] and not docker.ran("rm")
+
+
+@PATHS
+@pytest.mark.parametrize("output", [None, "", "not json", '{"Type": "bind"}', "[1]"])
+def test_a_candidate_whose_mounts_cannot_be_read_is_skipped(docker, make_env, layout, path, output):
+    docker.containers = [("unreadable", "running", output)]
+
+    assert _reuse(docker, make_env, path) == "fresh-container"
+    assert not docker.ran("rm")
+
+
+@PATHS
+def test_a_good_candidate_behind_a_skipped_one_is_reused(docker, make_env, layout, path):
+    docker.containers = [("unreadable", "running", None), ("refused", "running", [(layout["home"], "/workspace")]),
+                         ("good", "running", [(layout["project"], "/workspace")])]
+
+    assert _reuse(docker, make_env, path) == "good"
+    assert not docker.ran("rm") and not docker.ran("run")
+
+
+def test_running_candidates_are_tried_first_and_at_most_five(docker, make_env, layout):
+    """The cap bounds inspections; a passing candidate past it is not tried."""
+    docker.containers = [("stopped-good", "exited", [(layout["project"], "/workspace")]),
+                         *((f"running-{i}", "running", None) for i in range(6))]
+
+    assert make_env()._container_id == "fresh-container"
+    assert docker.inspected() == [f"running-{i}" for i in range(5)]
+
+
+def test_a_stopped_good_candidate_is_tried_after_the_running_ones(docker, make_env, layout):
+    docker.containers = [("stopped-good", "exited", [(layout["project"], "/workspace")]),
+                         ("running-bad", "running", None)]
+
+    assert make_env()._container_id == "stopped-good"
+    assert docker.inspected() == ["running-bad", "stopped-good"]
+
+
+@pytest.mark.parametrize("volume,stale_rw,reused", [
+    ("{home}:/workspace", True, True),
+    ("{home}:/workspace:ro", False, True),
+    ("{home}:/workspace:ro", True, False),
+    ("{home}:/elsewhere", True, False),
+    ("{home}:/elsewhere:ro", True, False),
+])
+def test_an_explicit_volume_only_covers_the_same_bind(docker, make_env, layout, volume, stale_rw, reused):
+    docker.containers = [("old", "running", [(layout["home"], "/workspace", stale_rw)])]
+
+    env = make_env(volumes=[volume.format(home=layout["home"])])
+
+    assert (env._container_id == "old") is reused
+
+
+@pytest.mark.parametrize("reported", [
+    "/host_mnt{home}", "/run/desktop/mnt/host{home}",
+    "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/0123abcd",
+    "/run/desktop/mnt/host/wsl/docker-desktop-bind-mounts/Ubuntu/0123abcd",
+])
+def test_docker_desktop_bind_sources_are_judged_as_host_paths(docker, make_env, layout, reported):
+    """A mappable Desktop prefix is judged as the host path it stands for; an unmappable WSL source
+    cannot be verified. Either way the container is skipped."""
+    docker.containers = [("old", "running", [(reported.format(home=layout["home"]), "/workspace")])]
+
+    assert make_env()._container_id == "fresh-container"
+
+
+def test_a_desktop_spelled_project_bind_is_reused(docker, make_env, layout):
+    docker.containers = [("old", "running", [(f"/host_mnt{layout['project']}", "/workspace")])]
+
+    assert make_env()._container_id == "old"

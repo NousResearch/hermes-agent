@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from itertools import pairwise
 from pathlib import Path
 from typing import Optional
 
@@ -33,7 +34,7 @@ from terminal_backends.docker_egress import (
     _egress_reuse_fingerprint, check_docker_env_collisions, check_extra_args_collisions,
     check_forward_env_collisions, merge_egress_env,
 )
-from terminal_backends.docker_mount_guard import host_cwd_mount_refusal, is_within_host_dir
+from terminal_backends.docker_mount_guard import cwd_bind_refusal, host_cwd_mount_refusal, is_within_host_dir
 from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
@@ -612,9 +613,13 @@ def _host_user_args(run_as_host_user: bool) -> list[str]:
     return []
 
 
-_VOLUME_SPEC_RE = re.compile(r"^(?P<host>.+):(?P<container>/[^:]+)(?::[^:]*)?$")
+_VOLUME_SPEC_RE = re.compile(r"^(?P<host>.+):(?P<container>/[^:]+)(?::(?P<mode>[^:]*))?$")
 # Second mount when a user volume already owns /workspace. Not a username.
 _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
+# Reuse candidates whose mounts are inspected (running ones first, each group in the daemon's listing
+# order) before a fresh container is started instead. It bounds the number of inspections, not the
+# total time; a candidate past the cap is not tried even if it would pass.
+_REUSE_CANDIDATE_LIMIT = 5
 
 
 def _split_volume_spec(spec: str) -> tuple[str, str] | None:
@@ -1286,6 +1291,21 @@ class DockerEnvironment(BaseEnvironment):
             fail="docker inspect Image failed: %s", nonzero="docker inspect Image returned %d: %s")
         return (result.stdout.strip() or None) if result is not None else None
 
+    def _cwd_bind_refusal(self, container_id: str) -> Optional[str]:
+        """Why *container_id* must not be reused given its cwd binds (``docker inspect``), or None.
+        Fails closed. The environment fingerprint label is not proof: it leaves out
+        ``docker_extra_args`` mounts and folds temp-dir sources together."""
+        result = _docker_query(
+            [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
+            fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
+        requested: dict[tuple[str, str], bool] = {}
+        for flag, value in pairwise(self._all_run_args):
+            if flag == "-v" and (match := _VOLUME_SPEC_RE.match(value.strip())):
+                writable = "ro" not in (match.group("mode") or "").split(",")
+                requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
+        return cwd_bind_refusal(
+            result.stdout if result is not None else None, ("/workspace", *_HOST_CWD_FALLBACK_MOUNTS), requested)
+
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers
         treat ``None`` as a mismatch under lockdown, so a failed inspect fails closed)."""
@@ -1316,19 +1336,23 @@ class DockerEnvironment(BaseEnvironment):
             nonzero="docker ps probe returned %d: %s — will start a fresh container")
         if result is None:
             return None
-        # Multiple matches can happen after a crash mid-cleanup: prefer a running
-        # one, else the first listed; stale duplicates are the orphan reaper's job.
-        running = first = None
+        # Multiple matches can happen after a crash mid-cleanup or after a candidate was passed over.
+        # Up to _REUSE_CANDIDATE_LIMIT are inspected, running ones first. One whose cwd binds the guard
+        # refuses, or whose mounts cannot be read, is skipped and left in place: the shared key admits
+        # other profiles, so a refused bind may be another session's own request, and nothing here shows
+        # whose container it is. Stale stopped ones are the exited-only orphan reaper's job.
+        candidates = []
         for ln in (ln for ln in result.stdout.splitlines() if ln.strip()):
             parts = ln.split("\t", 1)
-            if len(parts) != 2:
-                continue
-            cid, state = parts[0], parts[1].strip().lower()
-            if first is None:
-                first = (cid, state)
-            if state == "running" and running is None:
-                running = (cid, state)
-        return running or first
+            if len(parts) == 2:
+                candidates.append((parts[0], parts[1].strip().lower()))
+        candidates.sort(key=lambda c: c[1] != "running")
+        for cid, state in candidates[:_REUSE_CANDIDATE_LIMIT]:
+            if (refusal := self._cwd_bind_refusal(cid)) is None:
+                return cid, state
+            logger.warning("Existing container %s is not reused: %s — left in place (task=%s, profile=%s).",
+                           cid[:12], refusal, task_label, profile_label)
+        return None
 
     def _remove_bind_dirs(self) -> None:
         for d in (self._workspace_dir, self._home_dir):

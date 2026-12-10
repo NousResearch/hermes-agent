@@ -11,6 +11,7 @@ container mounts its creator's sandbox at ``/workspace``). Those are trusted as 
 checked for content: a checkout-local ``.env`` or a file the user put there is still mounted.
 """
 
+import json
 import os
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from hermes_constants import (
     account_default_hermes_home, get_default_hermes_root, get_hermes_home, get_process_hermes_home,
     get_real_home, get_routing_process_hermes_home,
 )
+from terminal_backends.config import _host_path_key
 
 # Path prefixes below a Hermes (or profile) home that are work trees; "*" matches one component.
 _WORK_TREES = (
@@ -25,6 +27,10 @@ _WORK_TREES = (
     ("kanban", "workspaces", "*"), ("kanban", "boards", "*", "workspaces", "*"),
     ("sandboxes", "docker", "*", "workspace"),
 )
+# Docker Desktop reports some bind sources in its VM's namespace. These prefixes map back to a host
+# path; a WSL distro bind (``/mnt/wsl/docker-desktop-bind-mounts/<distro>/<hash>``) cannot be.
+_DESKTOP_DRIVE_PREFIXES = ("/run/desktop/mnt/host/", "/host_mnt/")
+_UNMAPPABLE_PREFIXES = ("/mnt/wsl/docker-desktop-bind-mounts/", "/run/desktop/mnt/host/wsl/")
 
 
 def _distinct(paths) -> list[Path]:
@@ -80,3 +86,54 @@ def is_within_host_dir(path: str | None, host_dir: str | None) -> bool:
     if not path or not host_dir or not os.path.isabs(path) or not os.path.isabs(host_dir):
         return False
     return Path(os.path.realpath(path)).is_relative_to(os.path.realpath(host_dir))
+
+
+def _host_spellings(source: str) -> list[str] | None:
+    """*source* plus the host paths a Docker Desktop VM spelling of it may stand for; None when the
+    daemon's spelling cannot be mapped back to a host path."""
+    if source.startswith(_UNMAPPABLE_PREFIXES):
+        return None
+    spellings = [source]
+    for prefix in _DESKTOP_DRIVE_PREFIXES:
+        if source.startswith(prefix):
+            rest = source[len(prefix) - 1:]  # keep the leading slash: /host_mnt/Users/me -> /Users/me
+            spellings.append(rest)
+            drive, _, tail = rest[1:].partition("/")
+            if len(drive) == 1 and drive.isalpha():  # .../c/Users/me -> C:/Users/me
+                spellings.append(f"{drive.upper()}:/{tail}")
+    return spellings
+
+
+def cwd_bind_refusal(mounts_json: str | None, targets, requested: dict[tuple[str, str], bool]) -> str | None:
+    """Why an existing container must not be reused given ``docker inspect --format '{{json .Mounts}}'``
+    output *mounts_json*, or None when its binds at the cwd mount *targets* pass the guard.
+
+    A container created before the guard, or one carrying a bind through ``docker_extra_args`` (the
+    reuse fingerprint label covers neither), may still bind a refused directory. Output that cannot be
+    read, or a source that cannot be mapped to a host path, is a reason too: reuse fails closed. A bind
+    this environment requests itself is the user's own choice and is not judged: *requested* maps
+    ``(_host_path_key(source), destination)`` to whether that request is writable, and a writable bind
+    only matches a writable request.
+    """
+    try:
+        mounts = json.loads(mounts_json or "")
+    except ValueError:
+        mounts = None
+    if not isinstance(mounts, list) or not all(isinstance(m, dict) for m in mounts):
+        return "its mounts could not be read"
+    for mount in mounts:
+        destination = str(mount.get("Destination") or "").rstrip("/")
+        source = str(mount.get("Source") or "")
+        if mount.get("Type") != "bind" or destination not in targets:
+            continue
+        spellings = _host_spellings(source)
+        if not source or spellings is None:
+            return f"its {destination} source {source!r} cannot be mapped to a host path"
+        writable = mount.get("RW") is not False
+        if any(requested.get((_host_path_key(s), destination)) in ((True,) if writable else (True, False))
+               for s in spellings):
+            continue
+        for spelling in spellings:
+            if reason := host_cwd_mount_refusal(spelling):
+                return f"it binds {source} at {destination}: {reason}"
+    return None

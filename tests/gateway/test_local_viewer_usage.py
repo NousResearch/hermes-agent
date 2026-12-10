@@ -287,7 +287,7 @@ def test_a_reopened_window_plan_session_reads_the_accounts_cached_gauge(monkeypa
     account snapshot the pickers already cached answers instead, and a passed reset does not."""
     import time
 
-    import hermes_cli.nous_account as nous_account
+    from hermes_cli import nous_account
     from gateway.session_usage import snapshot_usage
     row = {'input_tokens': 150, 'output_tokens': 40, 'api_call_count': 3, 'model': 'm'}
     record = SimpleNamespace(as_session_row=lambda: row)

@@ -79,8 +79,9 @@ def test_capture_survives_authority_transfer_and_fences_prior_owner(store):
     def check_historical_immutable(conn):
         old = conn.execute(f"SELECT disposition FROM {SOURCE_TABLE} WHERE producer_epoch=1").fetchone()
         assert old["disposition"] == "historical"
-        with pytest.raises(sqlite3.IntegrityError, match="historical work record is immutable"):
-            conn.execute(f"UPDATE {SOURCE_TABLE} SET record_json='tampered' WHERE producer_epoch=1")
+        for change in ("room_id='other'", "record_json='tampered'"):
+            with pytest.raises(sqlite3.IntegrityError, match="historical work record is immutable"):
+                conn.execute(f"UPDATE {SOURCE_TABLE} SET {change} WHERE producer_epoch=1")
     write(store, check_historical_immutable)
     with pytest.raises(WorkRecordError):
         capture(store, room_id="room", local_gateway_id="owner-a")

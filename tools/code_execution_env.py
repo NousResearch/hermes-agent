@@ -232,7 +232,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
     project interpreter runs its own startup code (``sitecustomize``, ``.pth`` files) here, before
     the scrubbed kernel does, so it gets the kernel's own scrubbed environment and reports the
     interpreter as the kernel will run it."""
-    from agent.session_client_env import tool_env, toolchain_environ
+    from agent.session_client_env import tool_env, toolchain_environ  # health: allow PLC0415 -- agent.session_client_env imports this module at its top, as in _build_child_env
     probe_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
     try:
         return subprocess.run(

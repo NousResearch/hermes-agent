@@ -107,6 +107,24 @@ async def test_other_titles_and_bypass_launches_stay_frozen(home, extra):
 
 
 @pytest.mark.asyncio
+async def test_a_bot_chat_the_delivery_door_mints_is_born_hidden(home):
+    """A routine's first delivery mints its bot's Bot Chat: born hidden like Desktop's own create, so
+    the bot row stays its only door and no sidebar lists it as an ordinary chat."""
+    from gateway.session_bot import _target
+    _profile(home, 'old-model', 1, 'old-key')
+    store, runner, authority, owner = _owner(home)
+    runner._peek_session_state = lambda key: None
+    try:
+        ref, _live, _entry = await _target(authority, owner.actor)
+        row = authority.persistence.sessions.get_by_title('Bot Chat')
+        assert row.session_id == ref.session_id
+        assert row.hidden
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_delivery_resumes_a_creation_staged_without_the_follow_flag(home):
     """An older build staged the delivery's Bot Chat and stopped before its title. The next
     delivery reuses that creation identity and must not be refused for a new flag."""

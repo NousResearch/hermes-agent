@@ -94,7 +94,6 @@ async def _canonical_bot_chat_tip(authority):
     if row is None:
         ref = await _create_bot_chat(authority, _actor(authority, None))
         if ref is not None:
-            await tracked_write(authority, lambda: store.sessions.set_hidden(ref.session_id, True))
             return ref.session_id
         row = await asyncio.to_thread(store.sessions.get_by_title, 'Bot Chat')
         if row is None:

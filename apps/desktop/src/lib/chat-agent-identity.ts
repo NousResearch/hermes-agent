@@ -42,20 +42,26 @@ function profileTitle(
   roster: DesktopAgentRoster | null | undefined,
   activeConnectionId: null | string
 ) {
+  // The machine a row lives on names its untitled default agent ("Spark"), when its roster
+  // source carries a real name; "This device" and raw addresses keep the generic "Hermes".
+  const machineLabel = roster?.sources.find(
+    source => source.connectionId === (connectionId ?? activeConnectionId)
+  )?.label
+
   // A row from another gateway: only that machine's agent names it. Every
   // machine has a `default` profile, so a bare profile-name match would hand
   // back an identically-named agent from the active gateway instead.
   if (connectionId && connectionId !== activeConnectionId) {
     const remote = roster?.agents.find(agent => agent.connectionId === connectionId && agent.profile === profile)
 
-    return rosterTitle(remote) || defaultAgentDisplayName(profile)
+    return rosterTitle(remote) || defaultAgentDisplayName(profile, machineLabel)
   }
 
   // This machine's own row: its profile list is the name source of truth.
   const local = profiles.find(candidate => candidate.name === profile)
 
   if (local) {
-    return (local.bot_title || '').trim() || profileLabel(local)
+    return (local.bot_title || '').trim() || profileLabel(local, machineLabel)
   }
 
   const rosterConnectionId = connectionId ?? activeConnectionId
@@ -63,7 +69,10 @@ function profileTitle(
     agent => agent.profile === profile && (!rosterConnectionId || agent.connectionId === rosterConnectionId)
   )
 
-  return rosterTitle(fallback || roster?.agents.find(agent => agent.profile === profile)) || defaultAgentDisplayName(profile)
+  return (
+    rosterTitle(fallback || roster?.agents.find(agent => agent.profile === profile)) ||
+    defaultAgentDisplayName(profile, machineLabel)
+  )
 }
 
 /**

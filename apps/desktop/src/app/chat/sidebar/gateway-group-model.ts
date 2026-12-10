@@ -68,12 +68,12 @@ function ownerGroup(
   colors: Record<string, string>
 ): SidebarSessionGroup {
   const gateway = registry?.connections.find(connection => connection.id === connectionId)
+  const gatewayName = gateway?.label || connectionId
+  const agentName = defaultAgentDisplayName(profile, gateway?.label)
 
   return {
     id: JSON.stringify([connectionId, profile]),
-    label: connectionId
-      ? `${gateway?.label || connectionId} · ${defaultAgentDisplayName(profile)}`
-      : defaultAgentDisplayName(profile),
+    label: gatewayName ? (agentName === gatewayName ? agentName : `${gatewayName} · ${agentName}`) : agentName,
     connectionId,
     profile,
     mode: 'profile',

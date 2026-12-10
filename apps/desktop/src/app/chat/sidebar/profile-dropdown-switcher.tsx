@@ -111,6 +111,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
 
   const connections = registry?.connections
   const rowFacts = useMachineRowFactsOf()
+  const activeConnection = connections?.find(connection => connection.id === activeConnectionId)
 
   const restGroups = useMemo(
     () =>
@@ -177,7 +178,11 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
     })
   }
 
-  const triggerLabel = showAll ? p.allProfiles : active ? profileLabel(active) : p.title
+  const triggerLabel = showAll
+    ? p.allProfiles
+    : active
+      ? profileLabel(active, active.is_default ? activeConnection?.label : null)
+      : p.title
 
   return (
     <div
@@ -226,7 +231,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
                 connectionId={profile.is_default ? activeConnectionId : namedConnectionId}
                 isDefault={profile.is_default}
                 key={profile.name}
-                label={profileLabel(profile)}
+                label={profileLabel(profile, profile.is_default ? activeConnection?.label : null)}
                 launchMenu={browserHost}
                 name={profile.name}
                 unserved={unserved.has(normalizeProfileKey(profile.name))}

@@ -626,13 +626,17 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
         raise HTTPException(status_code=403, detail="Update channel is managed and cannot be changed.")
 
     from hermes_cli.update_channel import set_install_channel
-    from hermes_cli.update_lock import update_in_progress
+    from hermes_cli.update_lock import UpdateLock
 
     def _save_channel() -> bool:
-        if update_in_progress(root):
+        lock = UpdateLock(install_root=root)
+        if not lock.acquire():
             return False
-        set_install_channel(channel, root)
-        return True
+        try:
+            set_install_channel(channel, root)
+            return True
+        finally:
+            lock.release()
 
     async with _update_start_lock():
         existing = _ACTION_PROCS.get("hermes-update")

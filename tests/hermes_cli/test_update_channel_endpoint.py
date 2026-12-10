@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import sys
 import threading
 import urllib.request
 from copy import deepcopy
@@ -284,23 +286,76 @@ def test_update_channel_endpoint_validation_and_fail_closed_guards(checkout_env,
 
 
 def test_external_update_lock_blocks_channel_switch_with_409(checkout_env, monkeypatch):
-    from hermes_cli.update_lock import UpdateLock
+    from hermes_cli import update_channel, update_lock
 
     env = checkout_env
     client = _rest_client(env.repo, env.root, env.worker, monkeypatch)
 
-    # An update started outside this server (CLI/terminal/another host process) holds
-    # the cross-process UpdateLock marker/checkout lock; channel switches must fail closed.
-    with UpdateLock(install_root=env.repo) as lock:
-        assert lock.acquired
+    # A separate process (e.g. CLI `hermes update`) holds UpdateLock for this checkout.
+    # Run it in a real child process because UpdateLock is re-entrant within the same PID.
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; from pathlib import Path; "
+                "from hermes_cli.update_lock import UpdateLock; "
+                "lock = UpdateLock(install_root=Path(sys.argv[1])); "
+                "assert lock.acquire(), f'failed to acquire: {lock.holder}'; "
+                "print('LOCKED', flush=True); "
+                "sys.stdin.readline(); "
+                "lock.release()"
+            ),
+            str(env.repo),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "HERMES_HOME": str(env.root)},
+    )
+    try:
+        assert holder.stdout is not None and holder.stdin is not None
+        assert holder.stdout.readline().strip() == "LOCKED", holder.stderr.read() if holder.stderr else ""
         blocked = client.post("/api/hermes/update/channel?profile=worker", json={"channel": "canary"})
         assert blocked.status_code == 409
         assert not (env.root / "config.yaml").exists()
+        holder.stdin.write("release\n")
+        holder.stdin.flush()
+        assert holder.wait(timeout=10) == 0
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait(timeout=5)
 
-    # Once the external update releases the lock, switching succeeds normally.
+    # While saving, POST /api/hermes/update/channel must HOLD UpdateLock across set_install_channel
+    # (preventing a concurrent CLI updater from starting mid-write) and release it before the check.
+    real_set = update_channel.set_install_channel
+    lock_held_during_write: list[bool] = []
+    lock_held_during_check: list[bool] = []
+
+    def spy_set(channel: str, project_root=None):
+        lock_held_during_write.append(
+            update_lock.holds_checkout_lock(env.repo) and update_lock.update_marker_path().exists()
+        )
+        return real_set(channel, project_root)
+
+    from hermes_cli import source_check
+
+    real_check = source_check.check_for_updates
+
+    def spy_check(**kw):
+        lock_held_during_check.append(update_lock.update_in_progress(env.repo))
+        return real_check(**kw)
+
+    monkeypatch.setattr(update_channel, "set_install_channel", spy_set)
+    monkeypatch.setattr(source_check, "check_for_updates", spy_check)
+
     ok = client.post("/api/hermes/update/channel?profile=worker", json={"channel": "canary"})
     assert ok.status_code == 200
     assert ok.json()["channel"] == "canary"
+    assert lock_held_during_write == [True]
+    assert lock_held_during_check == [False]
 
 
 def test_unreachable_check_preserves_channel_and_selectable_so_user_can_switch_away(checkout_env, monkeypatch):

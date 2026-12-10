@@ -8,6 +8,8 @@ classified as secret-bearing (``_is_secret_file_arg``). Also home to the rendere
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
 # Rendered line-number prefix: ``5|line`` (read_file), ``6:line`` (grep -n), ``7-line`` (grep -A/-B/-C
 # context lines) and ``     8\tline`` (cat -n / nl: right-aligned number + TAB). Callers put the ONLY
@@ -20,8 +22,8 @@ _LINE_NUMBER_GUTTER = r"(?:[0-9]+(?:[|:\-]|\t)[ \t]*)?"
 # exempt, so a ``.env`` / shell rc / config.yaml key of that name keeps the assignment gate. The command
 # itself still goes through every pass: vendor prefixes, ``--flag`` secrets, ``sh -c 'SECRET=x'``.
 # A section name never starts with whitespace, while a shell test ``[ -f x ]`` always does.
-_INI_SECTION_RE = re.compile(rf"^[ \t]*{_LINE_NUMBER_GUTTER}\[[^\[\]\s][^\[\]\r\n]*\][ \t]*+$", re.MULTILINE)
-_AWS_CREDENTIAL_PROCESS_KEY_RE = re.compile(
+_INI_SECTION_RE = lazy_compile(rf"^[ \t]*{_LINE_NUMBER_GUTTER}\[[^\[\]\s][^\[\]\r\n]*\][ \t]*+$", re.MULTILINE)
+_AWS_CREDENTIAL_PROCESS_KEY_RE = lazy_compile(
     rf"^[ \t]*{_LINE_NUMBER_GUTTER}credential_process[ \t]*+=[ \t]*+", re.MULTILINE)
 
 
@@ -52,19 +54,19 @@ def outside_spans(text: str, spans: list[tuple[int, int]], fn) -> str:
 # shell rc and config.yaml lines do not match: ``PATH=/a:/b:/c:/d:/e`` carries ``=`` in its first
 # field and a ``# password ...`` comment does not start with a netrc keyword.
 # A netrc line is ``keyword value`` pairs, several ``machine`` entries may share one line.
-_NETRC_LINE_RE = re.compile(
+_NETRC_LINE_RE = lazy_compile(
     rf"^([ \t]*{_LINE_NUMBER_GUTTER})((?:machine|default|login|account|port|password)\b[^\r\n]*)", re.MULTILINE,
 )
 _NETRC_KEYWORDS = ("machine", "login", "password", "account", "port")
 # A token may hold a backslash escape, as netrc parsers read it: an escaped quote inside a quoted token
 # (``"a\"b c"`` ends at the last quote) and an escaped space in a bare token (``a\ b`` is one token).
-_NETRC_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\\r\n])*"?|(?:\\.|\S)+')
+_NETRC_TOKEN_RE = lazy_compile(r'"(?:\\.|[^"\\\r\n])*"?|(?:\\.|\S)+')
 _CREDENTIAL_STORE_RES = (
     # Host and port never hold ``=``/``#``; a database or user name may (``app:build#bot``).
-    re.compile(rf"(^[ \t]*{_LINE_NUMBER_GUTTER}(?:[^:\s=#]*:){{2}}(?:[^:\s]*:){{2}})(\S[^\r\n]*)", re.MULTILINE),
+    lazy_compile(rf"(^[ \t]*{_LINE_NUMBER_GUTTER}(?:[^:\s=#]*:){{2}}(?:[^:\s]*:){{2}})(\S[^\r\n]*)", re.MULTILINE),
     # npm expands ``${NAME}`` / ``${NAME?}`` here: a value that is only that reference names a variable,
     # not the secret. Any other value runs to end of line (npm keeps internal spaces): ``${X} lit``.
-    re.compile(r'(:_(?:authToken|auth|password)[ \t]*=[ \t]*)(?!"?\$\{\w+\??\}"?[ \t\r]*$)(\S(?:[^\r\n]*\S)?)', re.MULTILINE),
+    lazy_compile(r'(:_(?:authToken|auth|password)[ \t]*=[ \t]*)(?!"?\$\{\w+\??\}"?[ \t\r]*$)(\S(?:[^\r\n]*\S)?)', re.MULTILINE),
 )
 # INI ``password = X`` (``.pypirc``, ``~/.aws/credentials``): the anchored config pass only accepts
 # ``key=value`` with no spaces around ``=``, and stops ``password=a b`` at the first space. The value
@@ -76,11 +78,11 @@ _INI_ASSIGN = (
     rf"(^[ \t]*{_LINE_NUMBER_GUTTER}([A-Za-z0-9_.\-]*+(?:(?<=api) (?=key)[A-Za-z0-9_.\-]*+)?+)"
     r"(?:[ \t]++D[ \t]*+|D[ \t]++|D(?=\S+[ \t]+[^\s#])))(\S(?:[^\r\n]*\S)?)"
 )
-_INI_SPACED_ASSIGN_RE = re.compile(_INI_ASSIGN.replace("D", "="), re.IGNORECASE | re.MULTILINE)
+_INI_SPACED_ASSIGN_RE = lazy_compile(_INI_ASSIGN.replace("D", "="), re.IGNORECASE | re.MULTILINE)
 # ``:`` only below an INI ``[section]`` header: in YAML (config.yaml) ``key: "<placeholder>"`` is the
 # assignment pass's business, and it keeps placeholders readable.
-_INI_COLON_ASSIGN_RE = re.compile(_INI_ASSIGN.replace("D", "[=:]"), re.IGNORECASE | re.MULTILINE)
-_CFG_SECRET_WORD_RE = re.compile(_SECRET_CFG_NAMES, re.IGNORECASE)
+_INI_COLON_ASSIGN_RE = lazy_compile(_INI_ASSIGN.replace("D", "[=:]"), re.IGNORECASE | re.MULTILINE)
+_CFG_SECRET_WORD_RE = lazy_compile(_SECRET_CFG_NAMES, re.IGNORECASE)
 
 
 def redact_credential_store_lines(text: str, mask, should_redact) -> str:

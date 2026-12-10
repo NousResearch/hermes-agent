@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import threading
+from functools import partial
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -44,6 +45,7 @@ from agent.redact_vault_values import (  # re-exported: callers import these fro
     register_vault_redaction_value,
 )
 from agent.file_safety import HOME_CREDENTIAL_FILES
+from agent.redaction.lazy_pattern import lazy_compile, lazy_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +231,7 @@ _PREFIX_PATTERNS = [
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+_ENV_ASSIGN_RE = lazy_compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -246,6 +248,7 @@ _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+
 _CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
                           r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
                           r"|secret|bearer|credential)s?")
+# Eager, as is _CLI_SECRET_ARGV_RE: _flag_value_sub tells them apart by ``match.re is``.
 _CLI_SECRET_FLAG_RE = re.compile(
     # Right after a closer a single dash is code: ``(\d+)-token``, ``${n}-token`` (#153484). ``--`` stays
     # a flag there (``run(a)--token=x``), and either form does after ``,;/`` (``a,-token x``).
@@ -254,7 +257,7 @@ _CLI_SECRET_FLAG_RE = re.compile(
     rf"(?P<value>{_QUOTED_FLAG_VALUE})",
     re.IGNORECASE,
 )
-_CLI_LOGIN_P_RE = re.compile(
+_CLI_LOGIN_P_RE = lazy_compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
@@ -262,7 +265,7 @@ _CLI_LOGIN_P_RE = re.compile(
 # where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
 # key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
 _ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
-_CLI_SECRET_ARGV_RE = re.compile(
+_CLI_SECRET_ARGV_RE = re.compile(  # eager: see _CLI_SECRET_FLAG_RE
     rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
     r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
     r"(?P<sep>\s*,\s*)"
@@ -271,15 +274,15 @@ _CLI_SECRET_ARGV_RE = re.compile(
 )
 
 # Cheap pre-gates: every flag the regexes above can match contains one of these.
-_CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
-_CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
+_CLI_SECRET_FLAG_GATE = lazy_compile(r"-{1,2}[A-Za-z]")
+_CLI_LOGIN_GATE = lazy_compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
 
 # Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
 # bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
 # The lookbehind anchors each attempt to the start of an identifier run; without
 # it re.sub retries the greedy prefix at every byte of a long opaque payload.
 # See #77484.
-_ENV_ASSIGN_LOWER_RE = re.compile(
+_ENV_ASSIGN_LOWER_RE = lazy_compile(
     r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))\s*=\s*(['\"]?)(\S+)\2",
     re.IGNORECASE,
 )
@@ -300,17 +303,17 @@ _ENV_ASSIGN_LOWER_RE = re.compile(
 # password=foo`` mid-sentence is left alone.
 _CFG_VALUE = r"(['\"]?)([^\s&]+?)\2(?=[\s&]|$)"
 # Linear pre-gate for the _CFG_*_RE subs: no secret keyword => neither can match.
-_CFG_SECRET_WORD_RE = re.compile(_SECRET_CFG_NAMES, re.IGNORECASE)
+_CFG_SECRET_WORD_RE = lazy_compile(_SECRET_CFG_NAMES, re.IGNORECASE)
 
 # Programmatic env lookups (``os.getenv(...)``, ``process.env.X``, ``$ENV{X}``)
 # as the VALUE of a KEY=... match name a variable; they are not a leaked secret.
-_ENV_LOOKUP_VALUE_RE = re.compile(r"^(?:os\.(?:getenv|environ)|process\.env|\$ENV\{)")
+_ENV_LOOKUP_VALUE_RE = lazy_compile(r"^(?:os\.(?:getenv|environ)|process\.env|\$ENV\{)")
 # Namespaced key: the secret word may sit anywhere in a dotted path.
 # NOTE(perf): possessive quantifiers (nested ``(?:[...]+\.)+`` backtracked
 # exponentially); the ``*`` runs bordering {_SECRET_CFG_NAMES} must stay
 # backtrackable (``app.api.key=``). The lookbehind anchors each attempt to a key
 # run start so re.sub is not quadratic; the match set is unchanged.
-_CFG_DOTTED_RE = re.compile(
+_CFG_DOTTED_RE = lazy_compile(
     rf"(?<![A-Za-z0-9_.\-])"
     rf"([A-Za-z0-9_\-]++\.[A-Za-z0-9_.\-]*{_SECRET_CFG_NAMES}[A-Za-z0-9_.\-]*+"
     rf"|[A-Za-z0-9_.\-]*{_SECRET_CFG_NAMES}[A-Za-z0-9_.\-]*\.[A-Za-z0-9_.\-]++)"
@@ -322,7 +325,7 @@ _CFG_DOTTED_RE = re.compile(
 # ``read_file`` emits ``5|      ADS_API_TOKEN: …``, ``grep -n`` emits ``6:      ADS_API_TOKEN: …``
 # and ``cat -n`` emits ``     7\tADS_API_TOKEN: …``. Anchored at ``^`` without it, none of those
 # matched, so the rendered read of a secret-bearing file leaked what the raw text masked.
-_CFG_ANCHORED_RE = re.compile(
+_CFG_ANCHORED_RE = lazy_compile(
     rf"(^[ \t]*{_LINE_NUMBER_GUTTER}(?:export[ \t]+)?[A-Za-z0-9_\-]*{_SECRET_CFG_NAMES}[A-Za-z0-9_\-]*)={_CFG_VALUE}",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -332,13 +335,13 @@ _CFG_ANCHORED_RE = re.compile(
 # An unterminated quote masks to end-of-line; no branch crosses LF or CRLF.
 # NOTE(perf): possessive where the successor is disjoint; the leading class
 # stays backtrackable (see _CFG_DOTTED_RE).
-_YAML_ASSIGN_RE = re.compile(
+_YAML_ASSIGN_RE = lazy_compile(
     rf"(^[ \t]*+{_LINE_NUMBER_GUTTER}[A-Za-z0-9_.\-]*{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]*+)(:[ \t]*+)"
     r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:''|[^'\r\n])*'|['\"][^\r\n]*|[^\s&]++)",
     re.IGNORECASE | re.MULTILINE,
 )
 
-_YAML_CFG_WORD_RE = re.compile(_YAML_CFG_NAMES, re.IGNORECASE)
+_YAML_CFG_WORD_RE = lazy_compile(_YAML_CFG_NAMES, re.IGNORECASE)
 
 # Word-boundary validation for the key patterns above: their classes allow
 # arbitrary affixes (``client_secret``, ``s3.secret-key``), which also matched
@@ -356,7 +359,7 @@ _YAML_CFG_WORD_RE = re.compile(_YAML_CFG_NAMES, re.IGNORECASE)
 # Embedded occurrences inside a larger word (``secretary``, ``tokenizer``, ``authored``, ``credentialing``)
 # no longer match. ALL-CAPS keys keep the legacy embedded matching (``MYTOKEN=…``) — an all-caps key is
 # almost never prose, the same rationale as _ENV_ASSIGN_RE.
-_KEY_KEYWORD_RE = re.compile(
+_KEY_KEYWORD_RE = lazy_compile(
     r"(?:api|auth|access|refresh|session|secret)[ _.\\-]?(?:key|token)"
     r"|token|secret|passwd|password|pass|pw|credential|auth|key",
     re.IGNORECASE,
@@ -366,7 +369,7 @@ _KEY_KEYWORD_RE = re.compile(
 # human-readable. Bare ``token`` / ``key`` are intentionally absent: they also
 # describe model limits, tensor names, and cache keys, so those assignments
 # are gated on value shape (_looks_like_opaque_credential).
-_STRONG_KEY_KEYWORD_RE = re.compile(
+_STRONG_KEY_KEYWORD_RE = lazy_compile(
     r"(?:api|auth|access|refresh|session|id|bearer)[ _.\\-]?(?:key|token)"
     r"|key[ _.\\-]?material|secret|passwd|password|pass|pw|credential|auth|bearer",
     re.IGNORECASE,
@@ -374,7 +377,7 @@ _STRONG_KEY_KEYWORD_RE = re.compile(
 # Password-class keys mask any literal value; for other keys a value that starts like ``$HOME/...``,
 # ``/usr/...`` or ``~/...`` references a variable or a path, not a credential, even under a strong key
 # (``SSH_AUTH_SOCK=$HOME/.ssh/agent.sock``, ``DOCKER_AUTH_CONFIG=/home/u/.docker``).
-_PASSWORD_KEY_RE = re.compile(r"passwd|password|pass|pw", re.IGNORECASE)
+_PASSWORD_KEY_RE = lazy_compile(r"passwd|password|pass|pw", re.IGNORECASE)
 # Anchored on both ends: the whole value must be a ``$VAR``/``${VAR}`` reference, a ``~/``
 # path, or an absolute path — not merely a string whose FIRST character is one of those.
 # A 40-char AWS secret key starts with '/' ~1 in 64 times and argon2/bcrypt digests always
@@ -385,12 +388,12 @@ _PASSWORD_KEY_RE = re.compile(r"passwd|password|pass|pw", re.IGNORECASE)
 # A leading ``$(`` is a command substitution (``SSH_AUTH_SOCK=$(gpgconf --list-dirs
 # agent-ssh-socket)``): the value token stops at whitespace, so only ``$(gpgconf`` is seen.
 _SHELL_VAR_REF = r"\$(?:\{[A-Za-z_]\w*[^}]*\}|[A-Za-z_]\w*)"
-_PATH_OR_VAR_VALUE_RE = re.compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]|{_SHELL_VAR_REF})*$")
+_PATH_OR_VAR_VALUE_RE = lazy_compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]|{_SHELL_VAR_REF})*$")
 # ``$VAR`` / ``$(cmd`` are unambiguous references. A ``/``- or ``~``-led value is a path only
 # while every segment reads like one: a 16+ char segment mixing case and digits with no ``.``
 # (``/wJalrXUtnFEMIK7MDENG/bPxRf…``) is a secret that happens to start with a path character,
 # whereas ``/home/u/.docker`` / ``~/.ssh/id_rsa`` / ``S.gpg-agent.ssh`` never clear that bar.
-_OPAQUE_PATH_SEGMENT_RE = re.compile(r"(?=[^.]*[a-z])(?=[^.]*[A-Z])(?=[^.]*[0-9])[^.]{16,}")
+_OPAQUE_PATH_SEGMENT_RE = lazy_compile(r"(?=[^.]*[a-z])(?=[^.]*[A-Z])(?=[^.]*[0-9])[^.]{16,}")
 
 
 def _is_word_start(s: str, i: int) -> bool:
@@ -418,7 +421,7 @@ def _has_word_bounded_keyword(key: str, keyword_re: re.Pattern[str]) -> bool:
     return any(_is_word_start(key, m.start()) and _is_word_end(key, m.end()) for m in keyword_re.finditer(key))
 
 
-_PASSWORD_WORD_RE = re.compile(r"passwd|password", re.IGNORECASE)
+_PASSWORD_WORD_RE = lazy_compile(r"passwd|password", re.IGNORECASE)
 
 
 def _has_password_keyword(key: str) -> bool:
@@ -431,7 +434,7 @@ def _has_password_keyword(key: str) -> bool:
 # Tool-defined env names that glue the keyword onto a prefix with no separator, so the
 # word-boundary test can never see it: libpq's ``PGPASSWORD``, MySQL's ``MYSQL_PWD`` (bare
 # ``PWD`` is the shell's working directory, so only this exact name), sshpass's ``SSHPASS``.
-_GLUED_CREDENTIAL_ENV_RE = re.compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS", re.IGNORECASE)
+_GLUED_CREDENTIAL_ENV_RE = lazy_compile(r"PGPASSWORD|MYSQL_PWD|SSHPASS", re.IGNORECASE)
 
 
 def _is_glued_credential_env(key: str) -> bool:
@@ -516,21 +519,21 @@ _JSON_KEY_NAMES = (
     r"|secret_value|raw_secret|secret_input|key_material|client[_.\-]?key[_.\-]?data"
     rf"|{_KEY_QUALIFIED_NAME})"
 )
-_JSON_FIELD_RE = re.compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"([^"]+)"', re.IGNORECASE)
+_JSON_FIELD_RE = lazy_compile(rf'("{_JSON_KEY_NAMES}")\s*:\s*"([^"]+)"', re.IGNORECASE)
 # The same field inside a JSON-encoded string (``{"output": "{\\"api_key\\": \\"…\\"}"}``): every tool result
 # that wraps a config dump in JSON escapes the quotes, so the rule above never saw the value (#115104).
 # The backreference keeps the key's and value's escape depth equal.
-_JSON_FIELD_ESCAPED_RE = re.compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"([^"\\]+)\2"', re.IGNORECASE)
+_JSON_FIELD_ESCAPED_RE = lazy_compile(rf'((\\+)"{_JSON_KEY_NAMES}\2")\s*:\s*\2"([^"\\]+)\2"', re.IGNORECASE)
 # Any other identifier-shaped key (``"API_TOKEN"``, ``"DB_PASSWORD"``, ``"client_secret"``): the closed
 # list above misses affixed names that the ENV and YAML passes already accept (#147240). The callback
 # applies the YAML pass's word set at a word boundary, then the shared assignment gate.
 # The value may carry JSON escapes (``"s3cret\\value"``): ``\\.`` consumes each escape pair whole.
-_JSON_ANY_KEY_FIELD_RE = re.compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)"')
+_JSON_ANY_KEY_FIELD_RE = lazy_compile(r'("([A-Za-z0-9_.\-]{1,128}+)")\s*+:\s*+"((?:[^"\\\n]|\\.)++)"')
 # The same field inside a JSON-encoded string (``{"output": "{\\"DB_PASSWORD\\": \\"…\\"}"}``),
 # like _JSON_FIELD_ESCAPED_RE does for the closed key list: group 2 is the escape run.
-_JSON_ANY_KEY_FIELD_ESCAPED_RE = re.compile(
+_JSON_ANY_KEY_FIELD_ESCAPED_RE = lazy_compile(
     r'((\\++)"([A-Za-z0-9_.\-]{1,128}+)\2")\s*+:\s*+\2"([^"\\\n]++)\2"')
-_JSON_KEY_NAMES_FULL_RE = re.compile(_JSON_KEY_NAMES, re.IGNORECASE)
+_JSON_KEY_NAMES_FULL_RE = lazy_compile(_JSON_KEY_NAMES, re.IGNORECASE)
 
 # Python ``repr`` uses single-quoted mapping fields, so opaque credentials in
 # tracebacks and pytest failure introspection bypass the double-quoted JSON rule
@@ -581,7 +584,7 @@ _PYTHON_REPR_CREDENTIAL_SUFFIXES = (
     "credential",
     "credentials",
 )
-_PYTHON_REPR_FIELD_RE = re.compile(
+_PYTHON_REPR_FIELD_RE = lazy_compile(
     r"'(?P<key>[A-Za-z_][A-Za-z0-9_]*)'(?P<sep>\s*:\s*)"
     r"(?:"
     r"(?P<single_prefix>[bB]?)'(?P<single_value>(?:\\.|[^'\\])+)'"
@@ -593,13 +596,13 @@ _PYTHON_REPR_FIELD_RE = re.compile(
 # A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
 # The closing run is captured on its own: an opening run longer than it (``\\\"api_key\": n``, a
 # literal backslash before an escaped quote) is the same key at the closing run's depth.
-_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)(\\*+)\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
+_NUMERIC_FIELD_RE = lazy_compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)(\\*+)\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion
 # introspection (``E       ...``) and final Python exception lines.
-_PYTEST_DIAGNOSTIC_LINE_RE = re.compile(r"^(?P<prefix>[ \t]*E[ \t]{2,})(?P<body>.*)$")
-_PYTHON_EXCEPTION_LINE_RE = re.compile(
+_PYTEST_DIAGNOSTIC_LINE_RE = lazy_compile(r"^(?P<prefix>[ \t]*E[ \t]{2,})(?P<body>.*)$")
+_PYTHON_EXCEPTION_LINE_RE = lazy_compile(
     r"^(?P<prefix>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*"
     r"(?:Error|Exception|Warning):[ \t]*)(?P<body>.*)$"
 )
@@ -609,7 +612,7 @@ _PYTHON_EXCEPTION_LINE_RE = re.compile(
 # Consume only bounded escape spellings so JSON/repr/URL separators survive
 # verbatim; their last letter/digit is not the token's logical left neighbor.
 # An ANSI CSI control (colored output), raw or JSON/repr-escaped, is a separator too.
-_TELEGRAM_RE = re.compile(
+_TELEGRAM_RE = lazy_compile(
     r"(?P<boundary>\\[nrtbfv]|\\x[0-9a-fA-F]{2}|\\u[0-9a-fA-F]{4}|"
     r"\\U[0-9a-fA-F]{8}|%[0-9a-fA-F]{2}|(?P<csi>(?:\x1b|\\x1b|\\u001[bB]|\\033)\[[0-?]*[ -/]*[@-~])|(?<![A-Za-z_\d]))"
     r"(?P<bot>bot)?(?P<id>\d{8,}):(?P<body>[-A-Za-z0-9_]{30,})"
@@ -628,29 +631,29 @@ def _redact_telegram_token(match: re.Match) -> str:
             return match.group(0)
     return f"{boundary}{match.group('bot') or ''}{match.group('id')}:***"
 
-_PRIVATE_KEY_RE = re.compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----")
+_PRIVATE_KEY_RE = lazy_compile(r"-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?-----END[A-Z ]*PRIVATE KEY-----")
 # A base64-encoded PEM private key: kubeconfig's ``client-key-data`` and the ``*_b64``
 # fields around it (``kubectl config view --raw``, cloud-init, CI secrets). The name is
 # not reliable — kubeconfig writes ``client-key-data`` in YAML and JSON alike, and the
 # terminal path deliberately skips the assignment passes on source-shaped output — so the
 # rule keys on the payload: base64 that decodes to a ``BEGIN … PRIVATE KEY`` header.
-_B64_PEM_RE = re.compile(r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]{60,}")
+_B64_PEM_RE = lazy_compile(r"LS0tLS1CRUdJTi[A-Za-z0-9+/=]{60,}")
 # Private-key formats that are not PEM. All three reach the model on their own: PGP's
 # armour carries a \` BLOCK\` suffix so the PEM pattern never matched it, PuTTY's .ppk is
 # base64 under a \`Private-Lines:\` header (the usual SSH key format on Windows), and age
 # writes a bech32 AGE-SECRET-KEY-1… string.
-_PGP_PRIVATE_KEY_RE = re.compile(
+_PGP_PRIVATE_KEY_RE = lazy_compile(
     r"-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?-----END PGP PRIVATE KEY BLOCK-----"
 )
 # Line ends may be CRLF (Windows writes .ppk that way) or a JSON-escaped ``\\n``.
 _PPK_EOL = r"(?:\r?\n|\\r\\n|\\n)"
 # Body lines may carry read_file's ``  4|`` line-number gutter.
 _PPK_BODY_GUTTER = r"[ \t]*+(?:[0-9]++(?:[|:]|\t)[ \t]*+)?"
-_PUTTY_PRIVATE_LINES_RE = re.compile(
+_PUTTY_PRIVATE_LINES_RE = lazy_compile(
     rf"(?<![\w-])(Private-Lines:[ \t]*+[0-9]++[ \t]*+(?P<eol>{_PPK_EOL}))"
     rf"(?:{_PPK_BODY_GUTTER}[A-Za-z0-9+/=]{{16,}}+[ \t]*+{_PPK_EOL}?)++"
 )
-_AGE_SECRET_KEY_RE = re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}")
+_AGE_SECRET_KEY_RE = lazy_compile(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}")
 
 
 def _is_b64_pem_key(blob: str) -> bool:
@@ -675,7 +678,7 @@ def _is_b64_pem_key(blob: str) -> bool:
 # greedy [^@]+ would scan past the end of a code line to the next stray "@" (e.g. a Python decorator),
 # swallowing intervening lines and corrupting tool OUTPUT for any source containing a postgresql:// f-string
 # template. See issue #33801.
-_DB_CONNSTR_RE = re.compile(
+_DB_CONNSTR_RE = lazy_compile(
     r"((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^:\s]*+:)((?:[^@\s:]++|:(?!//))++)(@)",
     re.IGNORECASE,
 )
@@ -695,7 +698,7 @@ _DB_CONNSTR_RE = re.compile(
 # was about query-string round-trip tokens (magic links / OAuth callbacks / pre-signed URLs live in
 # the query, never in userinfo), and a userinfo password is a credential, not a workflow token. DB
 # schemes are handled by _DB_CONNSTR_RE above and excluded here. Guards against false positives:
-_URL_BARE_TOKEN_RE = re.compile(
+_URL_BARE_TOKEN_RE = lazy_compile(
     r"((?:https?|wss?|git|ssh|ftp|ftps|sftp)://)"  # scheme
     r"([^\s:@/\"]{8,})"                             # bare token, 8+ chars; no quote
     r"(@[^\s]+)",                                   # @host...
@@ -720,7 +723,7 @@ _URL_BARE_TOKEN_RE = re.compile(
 # Every repeat in the Teams Workflows arm is capped: it is retried at each URL start, and the
 # uncapped prefix/path runs overlapped, which made repeated URLs cubic (50 KB took ~48 s).
 _WEBHOOK_HOST_END = r"\.?(?::\d+)?/"  # trailing-dot FQDN and explicit port reach the same host
-_WEBHOOK_URL_RE = re.compile(
+_WEBHOOK_URL_RE = lazy_compile(
     r"(https?://hooks\.slack(?:-gov)?\.com" + _WEBHOOK_HOST_END
     + r"workflows/[A-Z0-9]+/[A-Z0-9]+/\d+/)([A-Za-z0-9]{8,})"
     r"|(https?://hooks\.slack(?:-gov)?\.com" + _WEBHOOK_HOST_END
@@ -737,42 +740,42 @@ _WEBHOOK_URL_RE = re.compile(
 
 
 # JWTs always start with "eyJ" (base64 "{"); 1-, 2- and 3-part forms.
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}")
+_JWT_RE = lazy_compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}")
 
 # Links ``hermes webapp`` prints that sign a browser in as the user: the gateway's browser credential
 # after ``hermes-session=`` and the one-use ticket of a ``/webapp/launch`` link. Both values are
 # URL-safe base64 (43 characters); the 20-character floor leaves placeholders and code (``${token}``).
-_WEBAPP_LINK_CREDENTIAL_RE = re.compile(
+_WEBAPP_LINK_CREDENTIAL_RE = lazy_compile(
     r"((?<![A-Za-z0-9_-])hermes-session=|/webapp/launch#(?:[^\s#]*?&)?ticket=)[A-Za-z0-9_-]{20,}")
 
 # E.164 phone numbers, 7-15 digits; the lookahead rejects hex strings / identifiers. A ``+`` glued
 # to a word or dot is a version suffix, not a phone: ``python-3.14.7+20260901-linux-x64`` (#142574).
-_SIGNAL_PHONE_RE = re.compile(r"(?<![0-9A-Za-z_.])(\+[1-9]\d{6,14})(?![A-Za-z0-9])")  # ASCII: CJK-glued numbers still mask
+_SIGNAL_PHONE_RE = lazy_compile(r"(?<![0-9A-Za-z_.])(\+[1-9]\d{6,14})(?![A-Za-z0-9])")  # ASCII: CJK-glued numbers still mask
 
 # CDP-URL path: web URLs with a query string / with ``user:password@`` userinfo
 # (DB protocols are covered by _DB_CONNSTR_RE).
-_URL_WITH_QUERY_RE = re.compile(r"(https?|wss?|ftp)://([^\s/?#]+)([^\s?#]*)\?([^\s#]+)(#\S*)?")
-_URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
+_URL_WITH_QUERY_RE = lazy_compile(r"(https?|wss?|ftp)://([^\s/?#]+)([^\s?#]*)\?([^\s#]+)(#\S*)?")
+_URL_USERINFO_RE = lazy_compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
 
 # Strict provider-egress URL redaction: delimiters stay in capture groups so the
 # query/fragment layout is preserved byte-for-byte; the key is decoded
 # separately for classification. Values stop at ``&``/``;`` (both valid). An apostrophe
 # followed by a token character is part of the value (``?token=abc'tail``); one followed by
 # anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays.
-_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
+_STRICT_URL_PARAM_RE = lazy_compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
 
 # Userinfo in absolute and network-path (``//user:pass@host``) references; the
 # authority stops at path/query/fragment delimiters. Anchored on the mandatory
 # ``//`` — an optional-scheme prefix backtracked O(n²) on long alphanumeric runs
 # (~55s per sub() on a 320KB compaction payload).
 # No ``"``: ``"https://a.com","u:pw@y"`` is two JSON strings, not ``a.com","u`` userinfo.
-_STRICT_URL_USERINFO_RE = re.compile(r"//[^/\s?#@\"]+@")
+_STRICT_URL_USERINFO_RE = lazy_compile(r"//[^/\s?#@\"]+@")
 # The same authority span with the delimiter and userinfo captured, for _redact_userinfo_passwords.
-_URL_USERINFO_PAIR_RE = re.compile(r"(//)([^/\s?#@\"]+)@")
+_URL_USERINFO_PAIR_RE = lazy_compile(r"(//)([^/\s?#@\"]+)@")
 # Scheme-less network path (``mount //user:pass@host/share``), masked under force only: ``//`` must
 # start a token (comments are ``// note``, protocol-relative URLs carry no ``@``) and the password
 # needs 8+ characters, so ``//user:note@x`` stays as written.
-_NETWORK_PATH_USERINFO_RE = re.compile(r"(?<![^\s\"'=(`,\[])(//)([^/\s?#@:\"]+):([^/\s?#@\"]{8,})@")
+_NETWORK_PATH_USERINFO_RE = lazy_compile(r"(?<![^\s\"'=(`,\[])(//)([^/\s?#@:\"]+):([^/\s?#@\"]{8,})@")
 
 # ``NAME=user:pass`` where NAME carries no secret keyword — an HTTP Basic auth pair is often stored
 # this way (#125664). Shape-only on arbitrary names, so it runs force-only (persistence boundary,
@@ -790,17 +793,17 @@ _NETWORK_PATH_USERINFO_RE = re.compile(r"(?<![^\s\"'=(`,\[])(//)([^/\s?#@:\"]+):
 # ``@`` is not a password character here either: a ``user:pass@host``-shaped value belongs to the
 # userinfo pass below, which knows the f-string ``{...}`` template exemption; excluding it lets that
 # pass see the pure brace expression (``BASIC="user:{pw}@host"`` keeps its template verbatim).
-_BASIC_PAIR_ASSIGN_RE = re.compile(
+_BASIC_PAIR_ASSIGN_RE = lazy_compile(
     r"(?<![A-Za-z0-9_.\-])([A-Za-z][A-Za-z0-9_.\-]{0,63})=([\"']?)"
     r"([A-Za-z0-9._~\-]{2,})(?::(?!//)([^\s'\"/:@]+))\2(?![^\s;,&|)\]}\"'`])"
 )
 
 # ``24.04-noble`` / ``v1.2.3-alpine`` image tags: digit-led dotted versions, optionally ``v``-prefixed
 # — long and letter-bearing enough to pass the floor, yet never a credential.
-_VERSION_TAG_RE = re.compile(r"^[vV]?\d+(\.\d+)+")
+_VERSION_TAG_RE = lazy_compile(r"^[vV]?\d+(\.\d+)+")
 # ``nginx:stable-alpine`` / ``myrepo:latest-release``: lower-case words joined by ``-``/``.``
 # are image tags and labels; a password carries a digit, a capital or a symbol.
-_WORD_TAG_RE = re.compile(r"[a-z]++(?:[.\-][a-z]++)*+")
+_WORD_TAG_RE = lazy_compile(r"[a-z]++(?:[.\-][a-z]++)*+")
 
 # ``CHECKSUM=sha256:1234…`` digest labels: the hex body is long and letter-bearing, but a hash
 # algorithm name as the ``user`` half marks the pair as an algorithm:digest, not a credential
@@ -813,7 +816,7 @@ _HASH_ALGO_NAMES = frozenset({
 # ``NAME=user:pass`` is only a Basic pair when NAME says it holds one: ``IMAGE=redis:7-alpine``,
 # ``BRANCH=origin:feature2``, ``LS_COLORS=...:mh=00:...`` and ``Server=tcp:db,1433`` are colon
 # values under names that never carry credentials (#149435 review).
-_BASIC_PAIR_NAME_RE = re.compile(r"auth|basic|cred|login|proxy|userpass|userinfo", re.IGNORECASE)
+_BASIC_PAIR_NAME_RE = lazy_compile(r"auth|basic|cred|login|proxy|userpass|userinfo", re.IGNORECASE)
 
 
 def _is_basic_pair_password(password: str) -> bool:
@@ -823,7 +826,7 @@ def _is_basic_pair_password(password: str) -> bool:
     return len(password) >= 8 and any(c.isalpha() for c in password)
 
 # Form-urlencoded body: only when the ENTIRE text is a k=v&k=v string.
-_FORM_BODY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*(?:&[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*)+$")
+_FORM_BODY_RE = lazy_compile(r"^[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*(?:&[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*)+$")
 
 
 def _last_char_class(pattern: str) -> "str | None":
@@ -890,11 +893,11 @@ def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
     return re.compile(r"(?<![A-Za-z0-9])(" + body + r")")
 
 
-_PREFIX_RE = _compile_prefix_matcher(_PREFIX_PATTERNS)
-_PREFIX_SUB_RE = _compile_prefix_sub_matcher(_PREFIX_PATTERNS)
+_PREFIX_RE = lazy_pattern(partial(_compile_prefix_matcher, list(_PREFIX_PATTERNS)))
+_PREFIX_SUB_RE = lazy_pattern(partial(_compile_prefix_sub_matcher, list(_PREFIX_PATTERNS)))
 # A real key body has a 16+ char run with no separator mixing two of lower/upper/digit;
 # ``sk-prod-deployment-01`` and ``fc-feature-flags-v2`` do not.
-_LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
+_LONG_ALNUM_RUN_RE = lazy_compile(r"[A-Za-z0-9]{16,}+")
 
 
 def _is_opaque_prefixed_token(token: str) -> bool:
@@ -916,7 +919,7 @@ def _is_glued_identifier(m: "re.Match[str]", token: str | None = None) -> bool:
 
 # mask_secret strips EVERY control char (incl. \n/\t, C1, DEL, zero-width) so a
 # masked secret never emits multiline or invisible bytes into display output.
-_DISPLAY_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\x80-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064]")
+_DISPLAY_CONTROL_RE = lazy_compile(r"[\x00-\x1f\x7f\x80-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064]")
 
 
 def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
@@ -945,7 +948,7 @@ def _mask_token(token: str) -> str:
 # Output of an earlier pass: masking it again would erase the kind it keeps visible. Only a
 # value that IS a marker is skipped; ``***MyRealPass9`` or ``"«redacted:ghp_…» tail"`` still
 # carries cleartext. An unquoted ``[REDACTED PRIVATE KEY]`` reaches here cut at its space.
-_REDACTION_MARKER_RE = re.compile(r"\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED(?: PRIVATE KEY\])?")
+_REDACTION_MARKER_RE = lazy_compile(r"\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED(?: PRIVATE KEY\])?")
 
 
 def _is_redaction_marker(match: "re.Match[str]", value: str) -> bool:
@@ -990,7 +993,7 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
 # is short and lower case. A passphrase is longer than that: a long lower-case word
 # (``correcthorsebatterystaple``), three or more words (``correct_horse_battery_staple``,
 # ``correctHorseBatteryStaple``) or anything carrying a digit or symbol is still masked.
-_FLAG_PLACEHOLDER_RE = re.compile(
+_FLAG_PLACEHOLDER_RE = lazy_compile(
     r"(?:[A-Z][A-Z_]*|[a-z]{1,8}|[a-z]{1,8}_[a-z]{1,8}|[a-z]{1,8}[A-Z][a-z]{1,8})[\]).,:;]*"
     r"|[-\[(<].*|[a-z][\w-]*=.*"
     r"|\S*(?:xxx|XXX|\.\.\.)"  # a docs sample: ``--api-key sk-or-v1-xxx``
@@ -1076,7 +1079,7 @@ def _is_python_repr_secret_key(key: str) -> bool:
 # A qualified key masks short values too, except a sample or switch that cannot be the
 # credential: ``{"encryptKey": "true"}``, ``master_key: default``, ``"<your key>"``. Only a
 # word-shaped bracket is a docs sample; ``<hunter2>`` / ``<Abc9!xyz>`` are still masked.
-_CONFIG_PLACEHOLDER_VALUE_RE = re.compile(
+_CONFIG_PLACEHOLDER_VALUE_RE = lazy_compile(
     r"<[a-z]+(?:[ _-][a-z]+)+>|<(?:key|token|secret|password|value)>|true|false|yes|no|null|none|default",
     re.IGNORECASE)
 _KEY_SECRET_QUALIFIERS = frozenset({
@@ -1301,7 +1304,7 @@ def _assignment_sub(render, *, check_keyword: bool):
     return _sub
 
 
-_JSON_VALUE_SUFFIX_RE = re.compile(r"[_.\-]?(?:value|Value|VALUE)$")
+_JSON_VALUE_SUFFIX_RE = lazy_compile(r"[_.\-]?(?:value|Value|VALUE)$")
 
 
 def _json_affixed_key_secret(key: str, value: str) -> bool:
@@ -1681,7 +1684,7 @@ _FILE_READ_COMMANDS = frozenset({
 })
 # PowerShell binds a parameter value with a colon: ``Get-Content -Path:~\_netrc`` (also via the
 # ``cat``/``type``/``gc`` aliases). Not applied to the pattern-first filters, whose positional count matters.
-_PS_COLON_PARAM_RE = re.compile(r"-[A-Za-z]+:(.+)")
+_PS_COLON_PARAM_RE = lazy_compile(r"-[A-Za-z]+:(.+)")
 _SHELL_RC_BASENAMES = frozenset({
     ".bashrc", ".bash_profile", ".bash_login", ".profile",
     ".zshrc", ".zprofile", ".zlogin", ".zshenv",
@@ -1775,7 +1778,7 @@ REDACTION_UNAVAILABLE = "[redaction-unavailable]"
 # reply. The bracket branch folds an already-masked residue ("Bearer [redacted-jwt]") to one marker.
 # ASCII lookbehind (not Unicode ``\b``): a Unicode word neighbor can hide ``Bearer <opaque>``
 # the same way prefix tokens used to hide behind ``\b``.
-_BEARER_RESIDUE_RE = re.compile(
+_BEARER_RESIDUE_RE = lazy_compile(
     r"(?<![A-Za-z0-9_])Bearer\s+(?:\[[^\]]+\]|[A-Za-z0-9._~+/-]{20,}=*)",
     re.IGNORECASE,
 )
@@ -1825,7 +1828,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
 # classifier never sees an env dump there (#95509). A whole line of ``NAME=value`` (optionally
 # ``export``-prefixed, no space around ``=``) is the ``.env`` / ``env`` shape; source assignments
 # (``MAX_TOKENS = 100``, indented or embedded code) do not match and keep the code_file behaviour.
-_ENV_DUMP_LINE_RE = re.compile(r"^((?:export[ \t]+)?)([A-Z][A-Z0-9_]*)=(\S.*)$", re.MULTILINE)
+_ENV_DUMP_LINE_RE = lazy_compile(r"^((?:export[ \t]+)?)([A-Z][A-Z0-9_]*)=(\S.*)$", re.MULTILINE)
 
 
 def _mask_env_dump_line(m: "re.Match[str]", mask_env) -> str:
@@ -1962,12 +1965,12 @@ def _reset_plugin_redaction_patterns() -> None:
 
 # Control chars + Unicode line separators (NEL, LS, PS) that log aggregators treat as breaks:
 # interpolated text must not forge a log line.
-_LOG_UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_LOG_UNSAFE_CHARS = lazy_compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 # Same class minus "\n": the appended traceback/stack keeps its line structure.
-_EXC_UNSAFE_CHARS = re.compile(r"[\x00-\x09\x0b-\x1f\x7f\x85\u2028\u2029]")
+_EXC_UNSAFE_CHARS = lazy_compile(r"[\x00-\x09\x0b-\x1f\x7f\x85\u2028\u2029]")
 # hermes_cli/logs.py _TS_RE (searched anywhere in a line) makes any stamped line a record.
 # Zero-width context so overlapping stamps ("12:00:2026-07-09 12:00:00") are all broken.
-_LOG_LINE_STAMP = re.compile(r"(?<=\d{4}-\d{2}-\d{2})[T ](?=\d{2}:\d{2}:\d{2})")
+_LOG_LINE_STAMP = lazy_compile(r"(?<=\d{4}-\d{2}-\d{2})[T ](?=\d{2}:\d{2}:\d{2})")
 
 
 class RedactingFormatter(logging.Formatter):

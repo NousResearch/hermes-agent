@@ -15,7 +15,7 @@ import shlex
 from pathlib import Path
 from types import SimpleNamespace
 
-from cron import lifecycle_guard
+from cron import lifecycle_guard, script_reader
 
 guard = lifecycle_guard.contains_gateway_lifecycle_command_or_referenced_script
 
@@ -126,6 +126,152 @@ def test_cumulative_text_budget_bounds_recursive_scan(monkeypatch, tmp_path):
     assert guard("bash a.sh;bash b.sh", cwd=cwd) is True
 
 
+@pytest.mark.parametrize("allow_nul_free_magic_text", [False, True])
+@pytest.mark.parametrize("content, blocked", [
+    (b"echo " + b"x" * 200 + b"\n", True),
+    (b"#" + b"x" * 51 + b"\n", False),
+    (b"", False),
+    (b"MZ\x00" + b"x" * 200, False),
+])
+def test_referenced_read_is_capped_at_remaining_budget(
+    monkeypatch, tmp_path, content, blocked, allow_nul_free_magic_text,
+):
+    """Check real read requests and returned bytes, including the binary sniff."""
+    monkeypatch.setattr(lifecycle_guard, "_MAX_LIFECYCLE_SCAN_BYTES", 64)
+    script = tmp_path / "big.sh"
+    script.write_bytes(content)
+    root = "bash big.sh"
+    assert lifecycle_guard.scan_gateway_lifecycle(
+        root, cwd=str(tmp_path), allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )[0] is blocked
+
+    # The scanner runs the reader in a child. Spy there directly, not on parent pipe reads.
+    remaining = 64 - len(root)
+    reads = []
+    original = script_reader.os.read
+
+    def spy(descriptor, size):
+        data = original(descriptor, size)
+        reads.append((size, len(data)))
+        return data
+
+    monkeypatch.setattr(script_reader.os, "read", spy)
+    result = script_reader.read_script(str(script), remaining, allow_nul_free_magic_text=allow_nul_free_magic_text)
+    assert result.startswith(script_reader.UNSAFE) is blocked
+    assert reads
+    for requested, received in reads:
+        assert 0 <= requested <= remaining
+        assert received <= requested
+        remaining -= received
+
+
+def test_referenced_read_stays_bounded_if_file_grows(monkeypatch, tmp_path):
+    """Short reads and growth must not require an over-budget sentinel byte."""
+    script = tmp_path / "grow.sh"
+    content = b"#" + b"x" * 18 + b"\n"
+    script.write_bytes(content)
+    remaining = len(content)
+    reads = []
+    original = script_reader.os.read
+
+    def spy(descriptor, size):
+        nonlocal remaining
+        data = original(descriptor, min(size, 7))
+        reads.append((size, remaining))
+        remaining -= len(data)
+        if len(reads) == 1:
+            with script.open("ab") as stream:
+                stream.write(b"hermes gateway restart\n")
+        return data
+
+    monkeypatch.setattr(script_reader.os, "read", spy)
+
+    assert script_reader.read_script(str(script), len(content)) == script_reader.UNSAFE + script_reader.REASON_SIZE
+    assert reads
+    assert all(0 <= requested <= available for requested, available in reads)
+    assert remaining == 0
+
+
+def test_referenced_read_rejects_unproven_eof_at_budget(monkeypatch, tmp_path):
+    """Some regular virtual files report size zero despite returning more data."""
+    script = tmp_path / "virtual.sh"
+    script.write_bytes(b"#123456\nhermes gateway restart\n")
+    original = script_reader.os.fstat
+
+    def zero_size(descriptor):
+        return SimpleNamespace(st_mode=original(descriptor).st_mode, st_size=0)
+
+    monkeypatch.setattr(script_reader.os, "fstat", zero_size)
+
+    assert script_reader.read_script(str(script), 8) == script_reader.UNSAFE + script_reader.REASON_SIZE
+
+
+@pytest.mark.parametrize("allow_nul_free_magic_text", [False, True])
+def test_exhausted_budget_refuses_zero_size_virtual_script_without_reading(
+    monkeypatch, tmp_path, allow_nul_free_magic_text,
+):
+    """A zero-byte read cannot prove EOF, even when fstat reports an empty file."""
+    root = "bash virtual.sh"
+    monkeypatch.setattr(lifecycle_guard, "_MAX_LIFECYCLE_SCAN_BYTES", len(root.encode("utf-8")))
+    (tmp_path / "virtual.sh").write_bytes(b"hermes gateway restart\n")
+    unsafe, refusal = lifecycle_guard.scan_gateway_lifecycle(
+        root, cwd=str(tmp_path), allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )
+    assert unsafe and refusal and "scan budget" in refusal
+    original_fstat = script_reader.os.fstat
+    original_read = script_reader.os.read
+    reads = []
+
+    def zero_size(descriptor):
+        return SimpleNamespace(st_mode=original_fstat(descriptor).st_mode, st_size=0)
+
+    def spy(descriptor, size):
+        reads.append(size)
+        return original_read(descriptor, size)
+
+    monkeypatch.setattr(script_reader.os, "fstat", zero_size)
+    monkeypatch.setattr(script_reader.os, "read", spy)
+
+    result = script_reader.read_script(
+        str(tmp_path / "virtual.sh"), 0, allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )
+    assert result == script_reader.UNSAFE + script_reader.REASON_SIZE
+    assert reads == []
+
+
+@pytest.mark.parametrize("payload", [b"12345", b"ab\x00c", "ab€".encode()])
+def test_invalid_reader_text_fails_closed_before_decode(monkeypatch, tmp_path, payload):
+    """The reader may return exactly four bytes, never five or a second frame."""
+    from hermes_cli import _subprocess_compat
+
+    def reply(*args, **kwargs):
+        return SimpleNamespace(stdout=script_reader.TEXT + payload + script_reader.END)
+
+    monkeypatch.setattr(_subprocess_compat, "bounded_probe_run", reply)
+    budget = lifecycle_guard._LifecycleScanBudget()
+    text, unsafe, reason = lifecycle_guard._read_referenced_script_isolated(
+        tmp_path / "sample.sh", max_bytes=4, budget=budget,
+    )
+    assert text is None and unsafe and reason and "reader process failed" in reason
+    assert budget.failed_reads == 1
+
+
+def test_referenced_read_requires_final_size_at_cap(monkeypatch, tmp_path):
+    """A failed size recheck at the cap cannot turn an executed file into a skip."""
+    script = tmp_path / "check.sh"
+    script.write_bytes(b"echo ok\n")
+    original = script_reader.os.fstat
+    calls = 0
+
+    def fail_recheck(fd):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("size unavailable")
+        return original(fd)
+
+    monkeypatch.setattr(script_reader.os, "fstat", fail_recheck)
+    assert script_reader.read_script(str(script), 8) == script_reader.UNSAFE + script_reader.REASON_SIZE
 
 
 def test_remote_script_sanitizer_honours_remaining_budget():

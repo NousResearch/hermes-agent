@@ -74,7 +74,12 @@ def _is_null_device(metadata: os.stat_result) -> bool:
         return False
 
 
-def read_script(path: str, byte_limit: int) -> bytes:
+def _skip_binary(data: bytes, allow_nul_free_magic_text: bool) -> bool:
+    """Bash runs NUL-free scripts even when a prefix like MZ looks binary."""
+    return has_binary_magic(data) and (not allow_nul_free_magic_text or b"\x00" in data)
+
+
+def read_script(path: str, byte_limit: int, *, allow_nul_free_magic_text: bool = False) -> bytes:
     """Read *path* as one tagged result (see the module docstring)."""
     if on_cloud_path(path):
         return UNSAFE + REASON_CLOUD
@@ -96,28 +101,39 @@ def read_script(path: str, byte_limit: int) -> bytes:
             return SKIP if stat.S_ISDIR(metadata.st_mode) or _is_null_device(metadata) else UNSAFE + REASON_SPECIAL
         # Sniff a prefix first so a binary is skipped without reading the rest. Not keyed on a NUL
         # byte alone: bash runs a text script straight past one (#77927).
-        data = os.read(descriptor, BINARY_SNIFF_BYTES)
-        if has_binary_magic(data):
+        if byte_limit <= 0:
+            return UNSAFE + REASON_SIZE  # A zero-byte read cannot prove EOF.
+        data = os.read(descriptor, min(BINARY_SNIFF_BYTES, byte_limit))
+        if _skip_binary(data, allow_nul_free_magic_text):
             return SKIP
         if metadata.st_size > byte_limit:
             return UNSAFE + REASON_SIZE
-        while len(data) <= byte_limit:
-            chunk = os.read(descriptor, byte_limit + 1 - len(data))
+        while len(data) < byte_limit:
+            chunk = os.read(descriptor, byte_limit - len(data))
             if not chunk:
                 break
             data += chunk
     except OSError:
         return SKIP
+    else:
+        # A failed size recheck cannot prove EOF at the cap. Never read a sentinel byte.
+        try:
+            metadata = os.fstat(descriptor)
+        except OSError:
+            return UNSAFE + REASON_SIZE
     finally:
         os.close(descriptor)
-    if has_binary_magic(data):
+    if _skip_binary(data, allow_nul_free_magic_text):
         return SKIP
-    # Size check before NUL stripping: stripping shrinks the buffer and would let an oversized file
-    # slip under the limit.
-    if len(data) > byte_limit:
+    # Check before stripping NULs. A virtual file can report size zero with more bytes to come;
+    # if we consumed the whole budget, only a matching size supports an exact fit.
+    if metadata.st_size > byte_limit or (len(data) == byte_limit and metadata.st_size != byte_limit):
         return UNSAFE + REASON_SIZE
     return TEXT + data.replace(b"\x00", b"")
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(read_script(sys.argv[1], int(sys.argv[2])) + END)
+    result = read_script(
+        sys.argv[1], int(sys.argv[2]), allow_nul_free_magic_text=sys.argv[3:] == ["--allow-nul-free-magic-text"],
+    )
+    sys.stdout.buffer.write(result + END)

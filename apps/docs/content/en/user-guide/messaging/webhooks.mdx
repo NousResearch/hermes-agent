@@ -614,7 +614,7 @@ If a secret is configured but no recognized signature header is present, the req
 
 ### Pin the signature scheme [#pin-the-signature-scheme]
 
-GitHub (`X-Hub-Signature-256`), Linear (`Linear-Signature`) and the rejected V1 header all carry the same value: HMAC-SHA256 of the body under the route secret, with no timestamp. On a route without `signature`, the same MAC is accepted under any of these headers, so a resent body is recognised as a repeat only while its delivery identity is remembered (see [Idempotency](#idempotency)). Set `signature` on every route so it accepts only the scheme its sender uses:
+GitHub and Linear use the same body-only HMAC digest as generic V1. An unpinned route accepts the GitHub and Linear signature formats, but rejects the generic V1 header on its own. A repeated body is recognized as a duplicate while its delivery identity is remembered (see [Idempotency](#idempotency)). Set `signature` on every route so it accepts only the scheme its sender uses:
 
 ```yaml
 routes:

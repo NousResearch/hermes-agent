@@ -3,12 +3,12 @@
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 @pytest.mark.parametrize("stale_size", [False, True])
 def test_raw_read_cap_with_real_file(tmp_path, monkeypatch, stale_size):
-    import tools.file_operations as operations
+    from tools.builtin.files import operations
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"
@@ -24,7 +24,7 @@ def test_raw_read_cap_with_real_file(tmp_path, monkeypatch, stale_size):
 def test_raw_read_cap_holds_on_the_shell_transport(tmp_path, monkeypatch):
     """A backend without a native read (remote, sandbox) takes the base64 transport; a size probe
     that went stale before the read must not let that whole payload through either."""
-    import tools.file_operations as operations
+    from tools.builtin.files import operations
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"
@@ -64,8 +64,8 @@ def test_capped_shell_read_still_returns_files_under_the_cap(tmp_path, monkeypat
 @pytest.mark.parametrize("stale_size", [False, True])
 def test_v4a_delete_removes_an_oversized_file(tmp_path, monkeypatch, stale_size):
     """Delete needs no content, so a file past the raw-read cap is still deletable."""
-    import tools.file_operations as operations
-    from tools.patch_parser import apply_v4a_operations, parse_v4a_patch
+    from tools.builtin.files import operations
+    from tools.builtin.files.v4a import apply_v4a_operations, parse_v4a_patch
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"
@@ -82,8 +82,8 @@ def test_v4a_delete_removes_an_oversized_file(tmp_path, monkeypatch, stale_size)
 
 def test_v4a_add_does_not_overwrite_an_oversized_file(tmp_path, monkeypatch):
     """The cap error is a read failure, not "missing": an Add over a file past the cap is refused."""
-    import tools.file_operations as operations
-    from tools.patch_parser import apply_v4a_operations, parse_v4a_patch
+    from tools.builtin.files import operations
+    from tools.builtin.files.v4a import apply_v4a_operations, parse_v4a_patch
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"
@@ -99,8 +99,8 @@ def test_v4a_add_does_not_overwrite_an_oversized_file(tmp_path, monkeypatch):
 
 def test_v4a_second_delete_of_an_oversized_file_is_refused(tmp_path, monkeypatch):
     """The cap exemption follows the patch's own overlay: a file this patch already deleted is gone."""
-    import tools.file_operations as operations
-    from tools.patch_parser import apply_v4a_operations, parse_v4a_patch
+    from tools.builtin.files import operations
+    from tools.builtin.files.v4a import apply_v4a_operations, parse_v4a_patch
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"
@@ -116,8 +116,8 @@ def test_v4a_second_delete_of_an_oversized_file_is_refused(tmp_path, monkeypatch
 
 def test_v4a_delete_reads_an_oversized_file_once(tmp_path, monkeypatch):
     """Validation keeps the first read's cap verdict instead of reading the file a second time."""
-    import tools.file_operations as operations
-    from tools.patch_parser import _validate_operations, parse_v4a_patch
+    from tools.builtin.files import operations
+    from tools.builtin.files.v4a import _validate_operations, parse_v4a_patch
 
     monkeypatch.setattr(operations, "_RAW_READ_MAX_BYTES", 64)
     target = tmp_path / "large.log"

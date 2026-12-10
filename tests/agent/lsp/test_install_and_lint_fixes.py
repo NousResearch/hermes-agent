@@ -54,7 +54,7 @@ def test_check_lint_returns_error_for_real_ts_type_errors(tmp_path, monkeypatch)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ts_file = tmp_path / "bad.ts"
     ts_file.write_text("const x: string = 42;\n")

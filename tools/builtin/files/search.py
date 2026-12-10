@@ -1,4 +1,4 @@
-"""Content/file search tier for ``tools.file_operations``.
+"""Content/file search tier for ``tools.builtin.files.operations``.
 
 ``ShellFileOperations`` inherits ``SearchMixin``; module-level helpers are pure
 (no I/O).
@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from tools import context as tool_interrupt
-from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult
+from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult
 
 _MACOS_TCC_PROTECTED_HOME_DIRS = (
     "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
@@ -671,7 +671,7 @@ class SearchMixin:
     def _session_cwd_usable(self) -> tuple[str, bool]:
         """The session's working directory, and whether a child can be started in it: it exists
         and is enterable. A removed worktree or an ``rm -rf`` of the cwd leaves it remembered."""
-        from terminal_backends.local import _cwd_usable  # health: allow PLC0415 -- measured: at module top it adds ~175 ms to importing tools.file_operations
+        from terminal_backends.local import _cwd_usable  # health: allow PLC0415 -- measured: at module top it adds ~175 ms to importing tools.builtin.files.operations
         cwd = getattr(self.env, "cwd", None) or self.cwd
         return cwd, _cwd_usable(cwd)
 
@@ -831,7 +831,7 @@ class SearchMixin:
         env = getattr(self, "env", None)
         if env is not None and getattr(env, "is_local", True) is False:
             return []
-        from tools import file_operations as _fo  # lazy: _HOME is monkeypatched there
+        from tools.builtin.files import operations as _fo  # lazy: _HOME is monkeypatched there
         cwd = getattr(self.env, "cwd", None) or self.cwd
         return _macos_protected_search_exclusions(path, cwd=cwd, home=_fo._HOME, platform=sys.platform)
 
@@ -1098,7 +1098,7 @@ class SearchMixin:
             # the isinstance check above, so this resolves on the host that runs find.
             return os.path.normcase(os.path.realpath(value))
 
-        from tools import file_operations as _fo  # lazy: _HOME is monkeypatched there
+        from tools.builtin.files import operations as _fo  # lazy: _HOME is monkeypatched there
         root = normalized(path)
         home = normalized(_fo._HOME)
         drive = os.path.splitdrive(root)[0]

@@ -371,7 +371,7 @@ class TestPerToolThresholds:
         """read_file must keep a finite registry cap (Layer 2 safety net)."""
         from tools.registry import registry
         try:
-            import tools.file_tools
+            import tools.builtin.files.tool
             val = registry.get_max_result_size("read_file", default=0)
             # float('inf') disables the Layer 2 result-size guard.
             assert 0 < val < float("inf"), val
@@ -381,7 +381,7 @@ class TestPerToolThresholds:
     def test_search_files_threshold(self):
         from tools.registry import registry
         try:
-            import tools.file_tools
+            import tools.builtin.files.tool
             val = registry.get_max_result_size("search_files", default=0)
             assert 0 < val < float("inf"), val
         except ImportError:
@@ -614,7 +614,7 @@ class TestSpillover:
         an ordinary missing file keeps the plain not-found result."""
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
         monkeypatch.chdir(tmp_path)
-        from tools.file_tools import read_file_tool
+        from tools.builtin.files.tool import read_file_tool
         out = maybe_persist_tool_result(content="z" * 50_000, tool_name="terminal",
                                         tool_use_id="tc_expired_1", env=None, threshold=30_000)
         path = extract_persisted_path(out)

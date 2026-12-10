@@ -118,7 +118,7 @@ class TestFileOpsCwdSanitizedAtCallSite:
         ``_create_environment`` (i.e. the cwd passed to ``docker run -w``).
         """
         import tools.terminal_tool as tt
-        import tools.file_tools as ft
+        import tools.builtin.files.tool as ft
 
         captured = {}
 

@@ -21,7 +21,7 @@ These tests pin the new caps + prune hooks.
 
 class TestReadTrackerCaps:
     def setup_method(self):
-        from tools import file_tools_read_tracking as rt
+        from tools.builtin.files import tracking as rt
 
         # Clean slate per test.
         with rt._read_tracker_lock:
@@ -31,8 +31,8 @@ class TestReadTrackerCaps:
 
     def test_live_cap_applied_after_read_add(self, tmp_path, monkeypatch):
         """Live read_file path enforces caps."""
-        from tools import file_tools as ft
-        from tools import file_tools_read_tracking as rt
+        from tools.builtin.files import tool as ft
+        from tools.builtin.files import tracking as rt
 
         monkeypatch.setattr(rt, "_READ_HISTORY_CAP", 3)
         monkeypatch.setattr(rt, "_DEDUP_CAP", 3)

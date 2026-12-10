@@ -17,8 +17,8 @@ from pathlib import Path
 
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
-from tools import file_state
-from tools.binary_extensions import (
+from tools.builtin.files import state as file_state
+from tools.builtin.files.binary import (
     has_binary_extension,
     has_opaque_document_extension,
     is_pdf_path,
@@ -26,7 +26,7 @@ from tools.binary_extensions import (
 )
 from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
-from tools.file_tools_read_tracking import _has_full_write_baseline, _is_own_blind_patch, _read_mtime_drifted
+from tools.builtin.files.tracking import _has_full_write_baseline, _is_own_blind_patch, _read_mtime_drifted
 import itertools
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
@@ -479,7 +479,7 @@ def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:
     keep ``Path.is_file`` semantics; anything not proven absent is
     ``"unavailable"`` and callers must fail closed.
     """
-    from tools.file_tools import _file_ops_uses_host_paths, _get_file_ops
+    from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
     try:
         resolved = str(_resolve_path_for_task(filepath, task_id))
     except Exception:

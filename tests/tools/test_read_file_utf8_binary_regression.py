@@ -24,7 +24,7 @@ import shutil
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 pytestmark = pytest.mark.skipif(
     shutil.which("head") is None or shutil.which("base64") is None,

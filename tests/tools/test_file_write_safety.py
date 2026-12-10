@@ -202,7 +202,7 @@ class TestSafeRootDenialMessageIntegration:
     @pytest.fixture
     def ops(self, tmp_path: Path):
         from terminal_backends.local import LocalEnvironment
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
 
@@ -249,31 +249,31 @@ class TestCheckSensitivePathMacOSBypass:
 
     @pytest.mark.platforms("linux")
     def test_etc_hosts_blocked(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/etc/hosts") is not None
 
     @pytest.mark.platforms("linux")
     def test_private_etc_hosts_blocked(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/private/etc/hosts") is not None
 
     @pytest.mark.platforms("linux")
     def test_private_etc_ssh_config_blocked(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/private/etc/ssh/sshd_config") is not None
 
     @pytest.mark.platforms("linux")
     def test_private_var_blocked(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/private/var/db/something") is not None
 
     @pytest.mark.platforms("linux")
     def test_boot_still_blocked(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/boot/grub/grub.cfg") is not None
 
     def test_safe_path_allowed(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
         assert _check_sensitive_path("/tmp/safe_file.txt") is None
 
 
@@ -289,7 +289,7 @@ class TestAtomicWrite:
     @pytest.fixture
     def ops(self, tmp_path: Path):
         from terminal_backends.local import LocalEnvironment
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
 
@@ -336,7 +336,7 @@ class TestBomHandling:
     @pytest.fixture
     def ops(self, tmp_path: Path):
         from terminal_backends.local import LocalEnvironment
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         env = LocalEnvironment(cwd=str(tmp_path))
         return ShellFileOperations(env, cwd=str(tmp_path))
 
@@ -446,7 +446,7 @@ class TestBomHandling:
         # never reach the decode. "TERM" is four base64 characters: unfenced it decodes to b"LDL" and
         # lands at the head of the file. Remote backends announce things on connect, so the local
         # native fast path is off here and the base64 transport is what runs.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
 
         target = tmp_path / "conf.txt"
@@ -463,7 +463,7 @@ class TestBomHandling:
         # in front of the byte-exact read, so backend noise joined onto its base64 decides whether a
         # file is editable at all and what a refusal reports about it. The sample must be the file's
         # own leading bytes, not the backend's banner decoded into them.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
 
         target = tmp_path / "head.bin"
@@ -491,7 +491,7 @@ class TestBomHandling:
     def test_byte_exact_read_falls_back_to_hex_without_base64(self, tmp_path: Path, monkeypatch):
         # base64 is not on every backend. The sample path already degrades when it is missing
         # (_detect_binary), so the byte-exact read must too, and byte-exactly.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
         target = tmp_path / "conf.txt"
         original = b"HEADER\nVERSION=1\n"
@@ -507,7 +507,7 @@ class TestBomHandling:
         # `Add File` uses read_file_raw's error as its existence check. A backend with no byte
         # transport at all makes that read FAIL, which must not read as "the path is free" —
         # that writes the Add payload over the file the check exists to protect.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
         target = tmp_path / "KEEP.txt"
         precious = b"KEEP ME\n"
@@ -524,7 +524,7 @@ class TestBomHandling:
             self, tmp_path: Path, monkeypatch):
         # Validation must keep "the read failed" apart from "the path is absent" for a Move
         # destination too, and the apply must re-check it before `mv` replaces whatever is there.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
         dst = tmp_path / "dst.txt"
         dst.write_bytes(b"PRECIOUS DESTINATION\n")
@@ -545,7 +545,7 @@ class TestBomHandling:
         # The fence drops noise around the read, not noise printed WHILE it runs: a BASH_ENV DEBUG
         # hook firing for the transport command alone puts text inside the payload that still
         # decodes ("TERM" is b"LDL"; "4c 44" is hex). Such a read must fail, and no edit may write.
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
         hook = tmp_path / "hook.sh"
         hook.write_text(f"trap '[[ $BASH_COMMAND == {transport}* ]] && echo \"{noise}\"' DEBUG\n")
@@ -584,7 +584,7 @@ class TestBomHandling:
         # to take a FIFO; the native path must hand it over instead of opening it. Stubbing the
         # shell read keeps this about the native branch: if it opens the FIFO the test hangs.
         import signal
-        from tools.file_operations import ExecuteResult, ShellFileOperations
+        from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
         from terminal_backends.local import LocalEnvironment
         fifo = tmp_path / "pipe"
         os.mkfifo(fifo)  # no writer: a blocking open never returns
@@ -608,7 +608,7 @@ class TestBomHandling:
         # A user rc / BASH_ENV with `set -x` must not break byte-exact reads, or every edit fails
         # its read. (The post-write sha256 check under noisy stdout is a separate issue.)
         import shutil
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
         from terminal_backends.local import LocalEnvironment
         if not shutil.which("bash"):
             pytest.skip("bash not installed")
@@ -639,7 +639,7 @@ class TestProtectedInstructionFiles:
 
     @pytest.fixture(autouse=True)
     def _gate_on(self, monkeypatch):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         monkeypatch.setattr(
             ft, "_protected_instruction_config", lambda: (True, [])
         )
@@ -663,7 +663,7 @@ class TestProtectedInstructionFiles:
 
     def _write(self, path, content="injected"):
         import json
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
         return json.loads(write_file_tool(str(path), content))
 
     # ---- core behavior -------------------------------------------------
@@ -733,7 +733,7 @@ class TestProtectedInstructionFiles:
         assert not target.exists()
 
     def test_config_disabled_skips_gate(self, tmp_path, approvals, monkeypatch):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         monkeypatch.setattr(
             ft, "_protected_instruction_config", lambda: (False, [])
         )
@@ -742,7 +742,7 @@ class TestProtectedInstructionFiles:
         assert approvals["calls"] == []
 
     def test_extra_patterns_from_config(self, tmp_path, approvals, monkeypatch):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         monkeypatch.setattr(
             ft, "_protected_instruction_config", lambda: (True, ["*.mdc"])
         )
@@ -753,11 +753,11 @@ class TestProtectedInstructionFiles:
     @pytest.mark.parametrize("name", ["AGENT\u017f.md", "\u017foul.md", ".cur\u017forrule\u017f"])
     def test_case_fold_spellings_are_gated(self, name):
         """APFS folds long s to s, so these open the protected file (CERT/CC VU#604762)."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         assert ft._protected_instruction_reason(f"/repo/{name}", enabled=True, extra_patterns=[]) == name
 
     def test_extra_patterns_match_folded_and_nfd_names(self):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         reason = ft._protected_instruction_reason
         assert reason("/repo/Gro\u00dfe.md", enabled=True, extra_patterns=["grosse.md"])
         assert reason("/repo/fu\u0308r.md", enabled=True, extra_patterns=["f\u00fcr.md"])
@@ -766,7 +766,7 @@ class TestProtectedInstructionFiles:
     @pytest.mark.parametrize("pattern", ["?.md", "[\u00df].md"])
     def test_folding_keeps_existing_pattern_matches(self, pattern):
         """Folding only adds matches: ``?.md`` still gates ``ß.md`` although its folded key is ``ss.md``."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         assert ft._protected_instruction_reason("/repo/\u00df.md", enabled=True, extra_patterns=[pattern])
 
     # ---- adversarial path shapes ----------------------------------------
@@ -825,7 +825,7 @@ class TestProtectedInstructionFiles:
         self, tmp_path, approvals, monkeypatch
     ):
         """~/.hermes itself is governed by existing guards, not this gate."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         fake_home = tmp_path / ".hermes"
         (fake_home / "notes").mkdir(parents=True)
         monkeypatch.setattr(
@@ -841,7 +841,7 @@ class TestProtectedInstructionFiles:
         """#92146: the home exemption must not skip the basename / extra-pattern
         match. The LIVE SOUL.md / AGENTS.md and operator-listed cron scripts in the
         home steer the agent; denied writes stay unwritten."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         fake_home = tmp_path / ".hermes"
         (fake_home / "scripts").mkdir(parents=True)
         monkeypatch.setattr(
@@ -865,7 +865,7 @@ class TestProtectedInstructionFiles:
     # ---- patch tool -----------------------------------------------------
 
     def test_patch_replace_mode_is_gated(self, tmp_path, approvals):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
         target = tmp_path / "SOUL.md"
         target.write_text("be kind\n", encoding="utf-8")
@@ -882,7 +882,7 @@ class TestProtectedInstructionFiles:
     ):
         """Policy: one protected file gates the ENTIRE patch (deny = nothing
         applies, including the innocent file)."""
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
         agents = tmp_path / "AGENTS.md"
         agents.write_text("rules\n", encoding="utf-8")
@@ -908,7 +908,7 @@ class TestProtectedInstructionFiles:
         assert len(approvals["calls"]) == 1
 
     def test_patch_v4a_approved_applies(self, tmp_path, approvals):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         import json
         agents = tmp_path / "AGENTS.md"
         agents.write_text("rules\n", encoding="utf-8")
@@ -991,7 +991,7 @@ class TestProfileHomeExemptsHermesRoot:
 
     @pytest.fixture(autouse=True)
     def _gate_on(self, monkeypatch):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         monkeypatch.setattr(
             ft, "_protected_instruction_config", lambda: (True, [])
         )
@@ -1012,7 +1012,7 @@ class TestProfileHomeExemptsHermesRoot:
 
     def _write(self, path, content="injected"):
         import json
-        from tools.file_tools import write_file_tool
+        from tools.builtin.files.tool import write_file_tool
         return json.loads(write_file_tool(str(path), content))
 
     def _profile_layout(self, tmp_path: Path):
@@ -1026,7 +1026,7 @@ class TestProfileHomeExemptsHermesRoot:
     def test_named_profile_scope_exempts_root_direct_files(self, tmp_path, monkeypatch, approvals):
         """Under a named profile bound by the per-turn scope (multiplex path), the ROOT's own store is
         not project-local ``.hermes`` config: the write lands with no approval prompt."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
         root, profile = self._profile_layout(tmp_path)
@@ -1050,7 +1050,7 @@ class TestProfileHomeExemptsHermesRoot:
         """Negatives hold with a named profile active: a checkout's ``.hermes/config.yaml`` and
         protected basenames stay gated (fail-closed, unwritten), and a coincidental
         ``.../profiles/<name>`` tree that is NOT a Hermes root never exempts its parent."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
         _root, profile = self._profile_layout(tmp_path)
@@ -1096,7 +1096,7 @@ class TestMultiplexProfileWriteGuardsAreProfileScoped:
         return a, b
 
     def test_home_getter_tracks_active_profile_after_a_prior_scope(self, tmp_path):
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         from hermes_constants import (
             reset_hermes_home_override,
             set_hermes_home_override,
@@ -1119,7 +1119,7 @@ class TestMultiplexProfileWriteGuardsAreProfileScoped:
     def test_config_hard_block_refuses_beta_config_even_after_alpha_turn(self, tmp_path):
         """End-to-end: the ``config.yaml`` hard-block must fire for beta's own
         config under beta's scope, regardless of alpha having run first."""
-        import tools.file_tools_write_guards as ft
+        import tools.builtin.files.guards as ft
         from hermes_constants import (
             reset_hermes_home_override,
             set_hermes_home_override,
@@ -1144,7 +1144,7 @@ class TestMultiplexProfileWriteGuardsAreProfileScoped:
 def test_config_hard_block_follows_file_identity_not_spelling(tmp_path):
     """A second name for config.yaml (a differently-cased spelling on a case-insensitive
     filesystem, or here a hard link) is still the config file (#117815)."""
-    import tools.file_tools_write_guards as ft
+    import tools.builtin.files.guards as ft
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     home = tmp_path / "home"
@@ -1179,7 +1179,7 @@ class TestPseudoFilesystemWriteGuard:
     )
     def test_both_file_write_guards_deny_pseudo_files(self, path):
         from agent.file_safety import get_write_denied_error
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
 
         assert _check_sensitive_path(path) is not None
         assert _is_write_denied(path)
@@ -1190,7 +1190,7 @@ class TestPseudoFilesystemWriteGuard:
         self, tmp_path: Path, monkeypatch
     ):
         from terminal_backends.local import LocalEnvironment
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         alias = tmp_path / "device-alias"
         alias.symlink_to("/dev/null")
@@ -1219,7 +1219,7 @@ class TestPseudoFilesystemWriteGuard:
 
     @pytest.mark.platforms("posix")
     def test_dev_shm_stays_writable(self):
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
 
         path = "/dev/shm/hermes-scratch.txt"
         assert _check_sensitive_path(path) is None
@@ -1231,7 +1231,7 @@ class TestPseudoFilesystemWriteGuard:
         import shutil
         import tempfile
 
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
 
         if not os.access("/dev/shm", os.W_OK):
             pytest.skip("/dev/shm is not writable here")
@@ -1251,7 +1251,7 @@ class TestPseudoFilesystemWriteGuard:
         Update runs, not after it applied: preflight vets entries like the operation layer does."""
         import json
 
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
 
         plain = tmp_path / "plain.txt"
         plain.write_text("hello\n")
@@ -1269,7 +1269,7 @@ class TestPseudoFilesystemWriteGuard:
     @pytest.mark.parametrize("spelling", ("/dev/fd/{fd}", "//dev/fd/{fd}", "/dev/shm/../fd/{fd}"))
     def test_a_dev_path_that_resolves_outside_dev_is_refused_by_its_text(self, tmp_path: Path, spelling):
         """/dev/fd/N resolves to the open file itself, so only the path text can refuse it."""
-        from tools.file_tools_write_guards import _check_sensitive_path
+        from tools.builtin.files.guards import _check_sensitive_path
 
         regular = tmp_path / "regular.txt"
         regular.write_text("")
@@ -1288,7 +1288,7 @@ class TestPseudoFilesystemWriteGuard:
 def test_config_refusal_names_the_cli_not_a_path_to_edit(tmp_path):
     """The refusal sends the agent to `hermes config set`, not to editing the file it was just
     refused, and names no ~/.hermes path, which is not where the profile is on Windows (#150443)."""
-    import tools.file_tools_write_guards as ft
+    import tools.builtin.files.guards as ft
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     home = tmp_path / "home"

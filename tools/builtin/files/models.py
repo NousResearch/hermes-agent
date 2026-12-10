@@ -1,4 +1,4 @@
-"""Result dataclasses and pure text helpers shared by ``tools.file_operations``
+"""Result dataclasses and pure text helpers shared by ``tools.builtin.files.operations``
 and its search/lint mixins. Leaf module (imports nothing from ``tools`` at module
 scope) so nothing cycles. The ``to_dict`` output of every class here IS tool
 behavior — key names, order and omission rules are pinned by tests and read by

@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from tools import file_operations
+from tools.builtin.files import operations as file_operations
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import _macos_protected_search_exclusions
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import _macos_protected_search_exclusions
 
 
 class RecordingEnvironment:

@@ -1,4 +1,4 @@
-"""Tests for tools/file_operations.py — deny list, result dataclasses, helpers."""
+"""Tests for tools/builtin/files/operations.py — deny list, result dataclasses, helpers."""
 
 import base64
 import os
@@ -11,8 +11,8 @@ from unittest.mock import MagicMock
 from tests.tools.file_ops_fakes import READ_SENTINEL_RE, compound_read_output
 from terminal_backends.local import _find_bash, LocalEnvironment
 from agent.file_safety import is_write_denied as _is_write_denied
-from tools.file_operations_common import SearchMatch
-from tools.file_operations import (
+from tools.builtin.files.models import SearchMatch
+from tools.builtin.files.operations import (
     ReadResult,
     SearchResult,
     ShellFileOperations,

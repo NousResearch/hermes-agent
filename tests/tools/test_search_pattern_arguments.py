@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 LANES = ("rg-native", "rg-shell", "grep", "grep-pruned")
 MODES = ("content", "count", "files_only")

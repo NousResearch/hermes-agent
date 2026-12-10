@@ -387,7 +387,7 @@ async def run_api_turn(adapter, *, approval_notify_callback=None, approval_sessi
         with observe_api_controls(admitted, sink):
             return await observe_api_turn(admitted, **kwargs)
     except asyncio.CancelledError:
-        if stop_on_cancel:
+        if stop_on_cancel and not getattr(admitted[0], 'api_observers', {}).get(admitted[2]['admission_id']):
             # The same generation-fenced Stop as POST /v1/runs/{id}/stop, on this exact admission.
             from gateway.platforms.api_server_authority_runs import stop_run
             try:

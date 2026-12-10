@@ -56,9 +56,11 @@ class _ReadFaults:
 
 def _fresh_process(home, text, *, keep_last_known_good=False):
     """*text* on a new inode with cold caches (and no last-known-good copy unless asked)."""
+    from hermes_cli import config_backend
     from tui_gateway import server
     config_mod._LOAD_CONFIG_CACHE.clear()
     config_mod._RAW_CONFIG_CACHE.clear()
+    config_backend._PARSED.clear()
     server._cfg_cache = server._cfg_sig = server._cfg_path = None
     if not keep_last_known_good:
         config_mod._LAST_EXPANDED_CONFIG_BY_PATH.clear()
@@ -166,6 +168,7 @@ def test_unreadable_config_serves_one_cached_fallback_until_it_reads(home, monke
     load_config()  # leaves the `good` backup a fresh process falls back to
     config_mod._LOAD_CONFIG_CACHE.clear()
     config_mod._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+    config_backend._PARSED.clear()
     blocked, rebuilds, real_backup = [True], [], config_backups.load_newest_good_backup
 
     def guarded_open(file, *args, **kwargs):

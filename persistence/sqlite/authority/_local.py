@@ -32,9 +32,8 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             # Lost (a copy): never judge a retry by this attempt's own filtered map instead.
             raise AuthorityRefusal('invalid_params')
         request = {}
-    encoded = _json(receipt)
-    receipt = json.loads(encoded)
-    sid, route = receipt['session_id'], receipt['route']
+    receipt = json.loads(_json(receipt))
+    sid = receipt['session_id']
     from ..conversation._store.local import POLICY_PREFIX
     key = POLICY_PREFIX + sid
     def write(conn):
@@ -51,41 +50,48 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             if not same:
                 raise AuthorityRefusal('invalid_params')
             return saved, False
-        from ..conversation._store.retirement import RETIRED_PREFIX
-        if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
-            # Deleted: its receipt was retired with the transcript; a create/cron retry must not
-            # resurrect the row (and re-fire its prompt) under the same deterministic id.
-            raise AuthorityRefusal('not_found')
-        if ('legacy_session_id' not in receipt and
-                conn.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone()):
-            raise AuthorityRefusal('storage_unavailable')
-        if conn.execute("SELECT 1 FROM gateway_routing WHERE scope='' AND session_key=?", (route,)).fetchone():
-            raise AuthorityRefusal('admission_conflict')
-        if 'legacy_session_id' in receipt:
-            from ._local_migration import bind_legacy_target
-            bind_legacy_target(holder, conn, receipt, owner)
-        policy, entry = receipt['policy'], receipt['entry']
-        from datetime import datetime
-        started = datetime.fromisoformat(entry['created_at']).timestamp()
-        # Auxiliary usage inserts created_source='unknown' when it creates the row
-        # (record_auxiliary_usage carries no surface). The creator upsert repairs
-        # 'unknown', but this DO NOTHING insert does not, so the surface is stamped here.
-        # The agent's own accounting passes its surface (turn_usage.agent_session_source)
-        # and is not that writer. gui's in-process agent is desktop; a managed worker
-        # creates with the policy label gui.
-        created = created_source or None
-        from ..conversation._store.sessions import _own_profile_name
-        conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
-            model,cwd,profile_name,origin_json,started_at,project_id) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
-            ON CONFLICT(id) DO NOTHING''',
-            (sid, policy['source'], created, receipt['principal_id'], route,
-             entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
-             _json(entry['origin']), started, _row_project_id(policy)))
-        conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
-                     (route, _json(entry), started))
-        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))
+        insert_local_binding(holder, conn, receipt, created_source=created_source, owner=owner)
         return receipt, True
     return holder._execute_write(write)
+
+
+def insert_local_binding(holder, conn, receipt, *, created_source, owner=None):
+    """Insert a new local row, route and policy on the caller's write transaction."""
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.retirement import RETIRED_PREFIX
+    sid, route = receipt['session_id'], receipt['route']
+    if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
+        # Deleted: its receipt was retired with the transcript; a create/cron retry must not
+        # resurrect the row (and re-fire its prompt) under the same deterministic id.
+        raise AuthorityRefusal('not_found')
+    if ('legacy_session_id' not in receipt and
+            conn.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone()):
+        raise AuthorityRefusal('storage_unavailable')
+    if conn.execute("SELECT 1 FROM gateway_routing WHERE scope='' AND session_key=?", (route,)).fetchone():
+        raise AuthorityRefusal('admission_conflict')
+    if 'legacy_session_id' in receipt:
+        from ._local_migration import bind_legacy_target
+        bind_legacy_target(holder, conn, receipt, owner)
+    policy, entry = receipt['policy'], receipt['entry']
+    from datetime import datetime
+    started = datetime.fromisoformat(entry['created_at']).timestamp()
+    # Auxiliary usage inserts created_source='unknown' when it creates the row
+    # (record_auxiliary_usage carries no surface). The creator upsert repairs
+    # 'unknown', but this DO NOTHING insert does not, so the surface is stamped here.
+    # The agent's own accounting passes its surface (turn_usage.agent_session_source)
+    # and is not that writer. gui's in-process agent is desktop; a managed worker
+    # creates with the policy label gui.
+    created = created_source or None
+    from ..conversation._store.sessions import _own_profile_name
+    conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
+        model,cwd,profile_name,origin_json,started_at,project_id) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
+        ON CONFLICT(id) DO NOTHING''',
+        (sid, policy['source'], created, receipt['principal_id'], route,
+         entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
+         _json(entry['origin']), started, _row_project_id(policy)))
+    conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
+                 (route, _json(entry), started))
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + sid, _json(receipt)))
 
 
 def _row_cwd(policy):

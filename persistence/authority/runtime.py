@@ -45,6 +45,7 @@ __all__ = [
     "MutationCommand",
     "MutationOutcome",
     "PinnedIdentity",
+    "PreparedMessagingBranch",
     "PreparedMutation",
     "ProjectMembership",
     "ProjectMembershipState",
@@ -468,6 +469,15 @@ class PreparedMutation:
 
 
 @dataclass(frozen=True, slots=True)
+class PreparedMessagingBranch:
+    """A fresh local binding staged by the gateway for an authorized messaging lane."""
+
+    parent_route: str
+    target: str
+    child_receipt: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class SessionGone:
     """The ``on_session_delete`` event a committed mutation owes its plugins: the caller fires it after the commit."""
 
@@ -607,7 +617,7 @@ class SessionRuntimeRepository(Protocol):
         """``mutate``'s checks up to ``live_guard``, then the local snapshot (``runtime_coordination_required`` without a policy receipt; ``require_target_advanceable`` on the session and its target); a ``Branch`` also requires both idle. An exact retry returns its stored ``MutationOutcome``."""
         ...
 
-    def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None, history: HistoryWrite | None = None, prepared: PreparedMutation | None = None, media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
+    def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None, history: HistoryWrite | None = None, prepared: PreparedMutation | PreparedMessagingBranch | None = None, media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
         """Commit one closed mutation and its retry receipt.
 
         Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. A ``Delete`` with ``keep_pinned`` refuses ``session_pinned`` when any row of its target walk is pinned, after the walk and before the idle check. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.

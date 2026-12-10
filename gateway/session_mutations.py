@@ -5,6 +5,7 @@ transactions. Local reset prepares its replacement in the receipt transaction;
 branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
+import hashlib
 import logging
 from contextlib import nullcontext
 from functools import partial
@@ -12,6 +13,7 @@ from functools import partial
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
+from persistence.authority.runtime import PreparedMessagingBranch
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
 
@@ -206,8 +208,36 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         writer = HistoryActor(actor.profile_id, actor.subject, login_label(actor.subject),
                               'session:create' in actor.capabilities)
         history = ImportControl(writer, imported_ids) if operation == 'import' else ClaimHistory(writer)
+    messaging_branch = None
+    if operation == 'branch':
+        messaging_branch = await asyncio.to_thread(
+            _stage_messaging_branch, authority, actor, ref, params, editor_servers)
     return await write_mutation(authority, ref, params, editor_servers, principal_id=actor.subject, history=history,
-                                commit_lock=commit_lock)
+                                commit_lock=commit_lock, messaging_branch=messaging_branch)
+
+
+def _stage_messaging_branch(authority, actor, ref, params, editor_servers):
+    """Use Desktop's launch policy for the child of an authorized messaging chat."""
+    from gateway.session_local import stage_local_session
+    from gateway.session_route_recovery import _messaging_platform
+    live = authority.sessions.get(ref.session_id)
+    if live is None or live.source is None or live.detached or _messaging_platform(live.source.platform.value) is None:
+        return None
+    store = authority_persistence(authority)
+    request_id = params['request_id']
+    if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
+        raise AuthorityRefusal('invalid_params', field='request_id')
+    if store.bindings.binding_marks(ref.session_id).policy:
+        return None
+    if store.runtime.has_mutation_receipt(actor.subject, ref.session_id, request_id):
+        return None  # let the receipt transaction validate the exact retry
+    if editor_servers is not None:
+        raise AuthorityRefusal('invalid_params')
+    request_key = hashlib.sha256(f'{ref.session_id}\0{request_id}'.encode()).hexdigest()
+    child = stage_local_session(authority, actor, {'source': 'gui', 'request_id': f'messaging-branch:{request_key}'})
+    if not isinstance(child, dict):
+        raise AuthorityRefusal('admission_conflict')
+    return PreparedMessagingBranch(live.route, authority.physical_target(ref), child)
 
 
 def _runtime_owns_authority(authority) -> bool:
@@ -224,7 +254,8 @@ def _runtime_owns_authority(authority) -> bool:
     return getattr(runner, 'session_authority', None) is authority
 
 
-async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None):
+async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
+                         messaging_branch=None):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
@@ -265,7 +296,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                              'target_revision': snapshot.target_revision}}
 
     prepared = None
-    if operation == 'branch':
+    if operation == 'branch' and messaging_branch is None:
         from gateway.session_local_mcp import prepare_branch_editor
         # Discovery launches the child's servers: the fences (receipt, revision, generation, idle) answer first.
         prepared, editor_servers = await prepare_branch_editor(authority, ref, editor_servers, prepare_only)
@@ -300,10 +331,13 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             def commit():
                 from gateway.session_ingress_media import native_inputs_root
                 from session_retention import emit_session_deleted
+                staged = messaging_branch
+                if prepared is not None:
+                    staged = PreparedMutation(
+                        LocalSnapshot(**prepared['snapshot']), {k: v for k, v in prepared.items() if k != 'snapshot'})
                 outcome = store.runtime.mutate(
                     authority.epoch, **fields, live_guard=guard, history=history,
-                    prepared=None if prepared is None else PreparedMutation(
-                        LocalSnapshot(**prepared['snapshot']), {k: v for k, v in prepared.items() if k != 'snapshot'}),
+                    prepared=staged,
                     media_root=str(native_inputs_root()) if operation == 'delete' else None, owner=owner_rule())
                 if outcome.gone is not None:
                     emit_session_deleted(store.scope.profile_dir, outcome.gone.session_ids, reason=outcome.gone.reason,

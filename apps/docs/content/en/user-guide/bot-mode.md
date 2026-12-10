@@ -206,6 +206,8 @@ Report your findings and how you measured them.
 
 Each selected peer receives the same host message. After all have reported or failed, the room publishes their outcomes in roster order and returns them to the host in one turn. A host summary can start with ordinary prose. Quoting a handle later in the summary does not assign new work.
 
+To ask for a follow-up after giving context, start a new paragraph with the names and an explicit request such as `@build and @test, please confirm which versions you used.` The word `please` distinguishes this request from a paragraph describing what those members did. Use `@everyone` at the start of the message to address the full group.
+
 Expand **Delegated tasks** under a member in the chat or Overview to see its children. An unreachable member can show unknown status. Tracking and returning a remote child’s result require support on its gateway.
 
 ## Agent-to-agent messaging [#bot-to-bot-messaging]

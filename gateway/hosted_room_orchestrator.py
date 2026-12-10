@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 KIND = "room.host_assignment"
+_BROADCASTS = frozenset({"all", "everyone"})
 _FIELDS = {
     "discussion_event_id",
     "thread_id",
@@ -26,7 +27,7 @@ def broadcast(text, roster):
     from gateway.hosted_room_discussion import _MENTION_RE
 
     return any(
-        _resolve_handle(m.group(1), roster) in {"all", "everyone"}
+        _resolve_handle(m.group(1), roster) in _BROADCASTS
         for m in _MENTION_RE.finditer(text)
     )
 
@@ -49,53 +50,82 @@ def human_recipients(room, source, context):
     return tuple(m for m in room.members if m.member_id == context["lead_member_id"])
 
 
-def assignment_targets(room, issuer, text):
-    """Read the opening block of directly addressed instructions, in one line or several paragraphs."""
-    from gateway.hosted_room_discussion import _MENTION_RE
-
-    roster = {m.handle.casefold(): m.member_id for m in room.members}
-    targets = set()
-    has_work = False
+def _address_lines(text):
+    """Preserve paragraph boundaries and stop before quoted material or code examples."""
     for line in text.splitlines():
         if not line.strip():
+            yield ""
             continue
-        # Stop at prose, a quote, a fence or indented code. Never search the rest of the
-        # message for handles: shared instructions and examples can mention other members.
         if line.expandtabs(4).startswith("    "):
-            break
+            return
         line = _LIST_ITEM.sub("", line.lstrip(" "))
-        if not line.startswith(("@", "**@")):
-            # Preserve a standalone address header followed by shared instructions.
-            has_work = has_work or bool(line.strip(" \t,:;."))
+        if line.startswith((">", "```", "~~~")):
+            return
+        yield line
+
+
+def _address_prefix(line, roster):
+    from gateway.hosted_room_discussion import _MENTION_RE
+
+    cursor, handles = 0, set()
+    while True:
+        bold = line.startswith("**@", cursor)
+        match = _MENTION_RE.match(line, cursor + 2 if bold else cursor)
+        if not match or (bold and not line.startswith("**", match.end())):
             break
-        cursor, addressed = 0, set()
-        while True:
-            bold = line.startswith("**@", cursor)
-            match = _MENTION_RE.match(line, cursor + 2 if bold else cursor)
-            if not match or (bold and not line.startswith("**", match.end())):
-                break
-            handle = _resolve_handle(match.group(1), roster)
-            if handle in {"everyone", "all"}:
-                addressed.update(roster.values())
-            elif handle in roster:
-                addressed.add(roster[handle])
-            else:
-                return ()
-            cursor = match.end() + (2 if bold else 0)
-            link = _ADDRESS_JOIN.match(line, cursor)
-            if link is None:
-                break
-            cursor = link.end()
+        handles.add(_resolve_handle(match.group(1), roster))
+        cursor = match.end() + (2 if bold else 0)
+        link = _ADDRESS_JOIN.match(line, cursor)
+        if link is None:
+            break
+        cursor = link.end()
+    return handles, line[cursor:].strip(" \t,:;.")
+
+
+def _request_after_context(lines, roster):
+    # A summary can mention several peers. Only an explicit, named request in a fresh
+    # paragraph can switch such a message from reporting to assigning work.
+    paragraph_start = False
+    for line in lines:
+        if paragraph_start and line.startswith(("@", "**@")):
+            handles, instruction = _address_prefix(line, roster)
+            if re.match(r"please[ \t]+\S", instruction, re.IGNORECASE):
+                return set() if handles & _BROADCASTS else handles
+        paragraph_start = not line
+    return set()
+
+
+def _assigned_handles(lines, roster):
+    handles = set()
+    has_work = False
+    for line in lines:
+        if not line:
+            continue
+        addressed, instruction = _address_prefix(line, roster)
         if not addressed:
+            if not handles:
+                return _request_after_context(lines, roster)
+            # A standalone address header can be followed by shared instructions.
+            has_work = has_work or bool(instruction)
             break
-        instruction = line[cursor:].strip(" \t,:;.")
         if has_work and not instruction:
             break
-        targets.update(addressed)
+        handles.update(addressed)
         has_work = has_work or bool(instruction)
-    if not has_work:
+    return handles if has_work else set()
+
+
+def assignment_targets(room, issuer, text):
+    """Select the opening assignment block or one explicit follow-up request after context."""
+    roster = {m.handle.casefold() for m in room.members}
+    handles = _assigned_handles(_address_lines(text), roster)
+    if handles - roster - _BROADCASTS:
         return ()
-    return tuple(m.member_id for m in room.members if m.member_id != issuer and m.member_id in targets)
+    everyone = not handles.isdisjoint(_BROADCASTS)
+    return tuple(
+        m.member_id for m in room.members
+        if m.member_id != issuer and (everyone or m.handle.casefold() in handles)
+    )
 
 
 def intent(room, task, source, post, context):
@@ -167,8 +197,8 @@ def participation_rule(member, context):
             return (
                 "- You are the host. Start your public answer with @everyone or a list of handles for a shared "
                 "task. For different tasks, start each opening line with the member's @handle and instructions. "
-                "Those peers start together. You get one turn with their final results. Start a summary with "
-                "ordinary prose when no new work is needed."
+                "After context, put a named request in a new paragraph like '@one and @two, please confirm …'. "
+                "Those peers start together. You get one turn with their final results. Use ordinary prose for summaries."
             )
         return (
             "- Address @everyone to reach the room host. A direct @handle reaches that member. "

@@ -214,9 +214,13 @@ def test_designated_host_collects_final_public_outcomes_once_for_each_batch(tmp_
             assert driver.get_task(store, lead["identity"], placement="profile")["status"] == "cancelled"
             assert not any(t["payload"].get("host_assignment") for t in queued())
             return
-        finish(start(lead), "settled", {"text": "@west, @east verify the new result."})
+        finish(
+            start(lead),
+            "settled",
+            {"text": "The two reports differ.\n\nThe inputs match.\n\n@west and @east, please confirm your versions."},
+        )
         second = open_pair()
-        finish(second["west"], "settled", {"text": "West verified"})
+        finish(second["west"], "settled", {"text": "West verified.\n\n@east, please confirm your version."})
         assert not queued()
         finish(second["east"], "settled", {"text": "East verified"})
         (lead,) = queued()

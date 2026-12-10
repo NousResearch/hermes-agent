@@ -20,7 +20,8 @@ import { resolveUpdateCopy, rollbackRelease, type UpdateTarget } from '@/lib/upd
 import { fetchUpdateNoteItems, updateNotesSource, updateNotesUrl, updateReleaseTag } from '@/lib/update-notes'
 import type { BackendUpdateWaitState } from '@/store/backend-update-wait'
 import { usePortalShell } from '@/store/shell-variant'
-import { retryBackendUpdatePreflight, setUpdateOverlayOpen, sourceUpdateChannel } from '@/store/updates'
+import { retryBackendUpdatePreflight, setUpdateOverlayOpen } from '@/store/updates'
+import { sourceUpdateChannel } from '@/store/updates-channel'
 
 import { BackendUpdatePreflightNotice } from './backend-update-wait-panel'
 import { PortalUpdatePitch } from './updates-portal-views'
@@ -330,7 +331,11 @@ export function UpdatesOverlayIdleView({
 
   // Only where Settings shows a selector: a custom branch or an older runtime gets the label alone.
   const details = version ? (
-    <VersionDetails channelAction={sourceUpdateChannel(status) ? changeChannel : undefined} version={version} />
+    <VersionDetails
+      channelAction={sourceUpdateChannel(status, target) ? changeChannel : undefined}
+      target={target}
+      version={version}
+    />
   ) : null
 
   // App-installer check-unknown (OS checker unavailable): NOT "no updates"

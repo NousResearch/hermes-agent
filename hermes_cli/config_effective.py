@@ -73,6 +73,34 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
         _EFFECTIVE_CACHE.pop(path_key, None)
 
 
+def _effective_cache_hit(
+    path_key: str, cache_sig: tuple[Any, ...],
+) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
+    """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
+    and every referenced env value still match, else ``None``. Never mutate ``effective``."""
+    cached = _EFFECTIVE_CACHE.get(path_key)
+    if cached is None:
+        return None
+    n = len(cache_sig)
+    if cached[:n] != cache_sig or not all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
+        return None
+    return cached[n], cached[n + 1], cached[n + 2]
+
+
+def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
+    """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
+
+    Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
+    warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
+    root not yet checked as a mapping returns ``None`` so the locked path re-checks it."""
+    if path_key not in _EFFECTIVE_CACHE or not (cache_sig := _config._load_config_cache_sig(config_path)[1]):
+        return None
+    if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
+        return None
+    effective, _, root_is_mapping = hit
+    return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
+
+
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
@@ -135,20 +163,20 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+        return warm
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
-        cached = _EFFECTIVE_CACHE.get(path_key)
-        n = len(cache_sig) if cache_sig is not None else 0
-        if cached is not None and cache_sig is not None and cached[:n] == cache_sig:
-            if all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
-                if fail_closed and cached[n + 2] is not True:
-                    # A previous non-strict read may have erased an invalid YAML root.
-                    loaded = read_config_doc(config_path)
-                    if loaded is not None and not isinstance(loaded, dict):
-                        raise TypeError("config.yaml root is not a mapping")
-                    if backup:
-                        _EFFECTIVE_CACHE[path_key] = (*cached[:n + 2], True)
-                return copy.deepcopy(cached[n])
+        if cache_sig is not None and (hit := _effective_cache_hit(path_key, cache_sig)) is not None:
+            effective, env_snapshot, root_is_mapping = hit
+            if fail_closed and root_is_mapping is not True:
+                # A previous non-strict read may have erased an invalid YAML root.
+                loaded = read_config_doc(config_path)
+                if loaded is not None and not isinstance(loaded, dict):
+                    raise TypeError("config.yaml root is not a mapping")
+                if backup:
+                    _EFFECTIVE_CACHE[path_key] = (*cache_sig, effective, env_snapshot, True)
+            return copy.deepcopy(effective)
 
         raw: dict[str, Any] = {}
         recovered = False

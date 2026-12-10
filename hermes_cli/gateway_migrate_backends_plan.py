@@ -1050,6 +1050,13 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
     stray = host.stray_gateway(pid)
     if any(u.get("main_pid") == pid or u["unit"] == stray.get("unit") for u in plan.legacy_units):
         return  # the legacy unit's own gateway: replaced, not stopped by hand
+    if unit := stray.get("system_unit"):  # a custom system unit runs it: this command changes no system unit
+        plan.gateway["system_unit"] = unit
+        plan.blockers.append(f"This home's gateway runs as the systemd system unit {unit} (pid {pid}), and this "
+                             f"command changes no system unit. Move by hand: remove the old backend from {unit} "
+                             f"(or stop it), set webapp.enabled/host/port to its address, then run `sudo systemctl "
+                             f"restart {unit}`. Nothing changed.")
+        return
     if idle_gateway(stray):
         who = "started by the old backend for its chats" if relay_gateway_of(plan.rec, stray) else "started by a chat window"
         plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; nothing is running on it): "
@@ -1317,6 +1324,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
 
 def _gateway_line(plan: BackendPlan) -> str:
     gs = plan.gateway
+    if gs.get("system_unit"):
+        return f"runs as the systemd system unit {gs['system_unit']} → change it by hand (see blockers)"
     if not gs.get("installed") and gs.get("kind") == "launchd":
         hermes = hermes_command(plan.home, powershell=plan.powershell)
         return f"not installed → install the launchd agent ({hermes} gateway install; it starts at login)"

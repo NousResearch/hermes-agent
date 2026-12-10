@@ -341,6 +341,34 @@ async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_cla
     await asyncio.sleep(0.1)
     assert settled == [("defer", "deleg_twice", "claim-2")]  # deferred exactly once
 
+
+@pytest.mark.asyncio
+async def test_settling_on_the_way_out_of_a_cancel_waits_only_the_bound(monkeypatch):
+    """A batch whose later claim got stuck settles its earlier claims in a finally; that settle sits
+    behind the same held lock, so it must not hold the cancelled task (and shutdown) open."""
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
+    unblock = Event()
+
+    def blocked_settle(*_op):
+        unblock.wait(10)
+
+    async def delivery():
+        try:
+            await asyncio.sleep(10)
+        finally:
+            await ledger.settle_claims(blocked_settle, [("defer", "deleg_sibling", "claim-3")])
+
+    task = asyncio.create_task(delivery())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+    finally:
+        unblock.set()
+
 def test_unroutable_async_event_remains_retryable(
     monkeypatch, isolated_registry,
 ):

@@ -88,10 +88,7 @@ function renderComposer(scope: Partial<ComposerScope>, profile: null | string = 
 }
 
 function placeholderText(container: HTMLElement) {
-  return container
-    .querySelector('[data-slot="portal-composer-placeholder"]')
-    ?.textContent?.replace(/\s+/g, ' ')
-    .trim()
+  return container.querySelector('[data-slot="portal-composer-placeholder"]')?.textContent?.replace(/\s+/g, ' ').trim()
 }
 
 beforeEach(() => {

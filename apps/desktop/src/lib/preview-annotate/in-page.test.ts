@@ -490,13 +490,17 @@ describe('annotate secret fields', () => {
   }
 
   it('redacts a data-secret native control', async () => {
-    const wrap = wrapped('<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>')
+    const wrap = wrapped(
+      '<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })
 
   it('drops the options of a secret select', async () => {
-    const wrap = wrapped('<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>')
+    const wrap = wrapped(
+      '<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })

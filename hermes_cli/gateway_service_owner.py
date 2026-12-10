@@ -377,22 +377,41 @@ def adopted_foreign_service_account() -> str | None:
 
 def foreign_service_home_account(home: str | Path) -> str | None:
     """``adopted_foreign_service_account`` for *home* instead of the active home."""
+    return _home_decision(home)[1]
+
+
+def _home_decision(home: str | Path) -> tuple[bool, str | None]:
+    """(whether this operation judged *home*, ``foreign_service_home_account``'s answer for it)."""
     operation = _operation.get()
     if operation is None or not str(home):
-        return None
+        return False, None
     referent = str(Path(home).resolve())
     record = operation.unit_homes.get(_home_key(home)) or operation.unit_homes.get(referent)
     if record is None:
-        return None
+        return False, None
     # A link moved since the home was judged this process's is not judged again: fail closed.
-    return record[0] or (UNKNOWN_ACCOUNT if referent != record[1] else None)
+    return True, record[0] or (UNKNOWN_ACCOUNT if referent != record[1] else None)
 
 
 def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     """Whether a config read for the service home *home*, run by the account *uid* (None: this process's),
     must take the file on disk instead of the selected config backend: true for another account's home,
-    where the backend's client could lock or refresh credentials in it."""
-    return (uid is not None and uid != os.geteuid()) or bool(foreign_service_home_account(home))  # windows-footgun: ok — systemd only
+    where the backend's client could lock or refresh credentials in it. For the installed unit's own
+    ``User=`` the operation's decision for the home counts (systemd's effective account, drop-ins
+    included); any other *uid* (a new or repointed unit) is compared with this process's."""
+    judged, account = _home_decision(home)
+    if account is not None:
+        return True
+    if uid is None or uid == os.geteuid():  # windows-footgun: ok — systemd only
+        return False
+    return not (judged and uid == _installed_unit_uid())
+
+
+def _installed_unit_uid() -> int:
+    """The uid ``generate_systemd_unit`` resolves for the installed system unit's ``User=``."""
+    from hermes_cli import gateway as gw
+    user = gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+    return gw._system_service_identity(user)[3]
 
 
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):

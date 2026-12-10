@@ -1395,3 +1395,69 @@ def test_stop_preflight_and_adoption_share_the_home_decision(service_account, mo
     assert 'service stopped' in capsys.readouterr().out
     assert (service_account.caller_home / marker).is_file() is not move
     assert not (service_account.target_home / marker).exists()
+
+
+
+
+@pytest.mark.parametrize('manager_kind, fragment_is_own', [
+    ('own', True), ('foreign', True), ('unknown', True), ('dynamic', True), ('own', False),
+])
+def test_unit_comparison_reads_the_watchdog_as_the_account_systemd_runs_it_as(
+        service_account, monkeypatch, manager_kind, fragment_is_own):
+    """status --system compares the installed unit with one generated for it. The watchdog is read as
+    the account systemd reports (a drop-in may override the unit file's User=): the own runner's loader
+    for a confirmed own home, the file on disk otherwise, with nothing loaded in the target home."""
+    from gateway import config_loader
+    _install(False)
+    target = service_account.target_home
+    original = gw.load_gateway_config
+    hits, watchdogs = [], []
+    def load():
+        hits.append((hermes_constants.get_hermes_home(), gso.write_account_here()))
+        return original()
+    watchdog = gw._systemd_watchdog_seconds
+    def observe(home, uid):
+        result = watchdog(home, uid)
+        watchdogs.append((Path(home), uid, gso.foreign_service_home_account(home), result))
+        return result
+    monkeypatch.setattr(gw, 'load_gateway_config', load)
+    monkeypatch.setattr(gw, '_systemd_watchdog_seconds', observe)
+    monkeypatch.setattr(gw, '_system_service_identity', lambda user: (
+        SERVICE_USER, SERVICE_USER, str(target.parent), os.geteuid() + (not fragment_is_own)))
+    if manager_kind == 'unknown':
+        service_account.manager.answers = False
+    elif manager_kind == 'dynamic':
+        service_account.manager.dynamic = 'yes'
+    service_account.manager.user = str(os.geteuid() + (manager_kind == 'foreign'))
+    def plugin_step_fails(*_a, **_kw):
+        raise RuntimeError('scratch plugin fallback')
+    monkeypatch.setattr(config_loader, 'apply_plugin_yaml_hooks', plugin_step_fails)
+    (target / 'config.yaml').write_text('gateway: {systemd_watchdog_seconds: 52}\n')
+    before = service_account.snapshot()
+    _cli('status', '--system')
+    assert len(watchdogs) == 1, watchdogs
+    home, _uid, disposition, picked = watchdogs[0]
+    assert home == target
+    assert (disposition is None) is (manager_kind == 'own')
+    if manager_kind == 'own':
+        assert picked == 0, (watchdogs, hits)
+        assert (target, None) in hits
+    else:
+        assert picked == 52
+        assert not any(path == target for path, _ in hits), hits
+        assert service_account.snapshot() == before
+
+
+def test_a_new_unit_for_another_uid_reads_a_judged_own_home_from_disk(service_account, monkeypatch):
+    """The operation judged the home this process's, but the unit being generated runs as another uid
+    than the installed unit's ``User=`` (a new or repointed unit): its watchdog is read from disk."""
+    _install(False)
+    service_account.manager.user = str(os.geteuid())
+    monkeypatch.setattr(gw, "_system_service_identity", lambda user=None: (
+        SERVICE_USER, SERVICE_USER, str(service_account.target_home.parent), os.geteuid()))
+    with gso.service_operation():
+        gso.note_system_unit_home(service_account.target_home)
+        assert gso.foreign_service_home_account(service_account.target_home) is None
+        assert gso.reads_local_config_only(service_account.target_home, os.geteuid() + 7)
+        assert not gso.reads_local_config_only(service_account.target_home, os.geteuid())
+    assert gso.reads_local_config_only(service_account.target_home, os.geteuid() + 7)  # no operation: by uid

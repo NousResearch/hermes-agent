@@ -152,6 +152,11 @@ TOOLSETS = {
     # configurable, and as a session-scoped toolset never part of "all toolsets".
     "awareness_reads": _ts("Read-only connected-app reads for the awareness session", ["connector_read"],
                            platforms=frozenset({"cron", "cli", "tui", "desktop"})),
+    # Enabled only for the watch-setup turn (awareness.authoring), which writes a read-only watcher for
+    # an app with no built-in one. In no bundle and not configurable, like awareness_reads.
+    "awareness_authoring": _ts("Read-only tools for writing a watcher of one connected app",
+                               ["watch_setup_tools", "watch_setup_read", "watch_setup_propose"],
+                               platforms=frozenset({"cron"})),
     "project": _ts("Desktop Projects — create/switch named workspaces (GUI sessions only)", ["desktop_project"]),
     "bot_room": _ts("Verified text-only Group Chat turn capabilities"),
 

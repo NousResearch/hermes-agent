@@ -67,6 +67,15 @@ def _tool_is_read_only(server_name: str, tool_name: str) -> bool:
     return _raw_tool_read_only_hint(server_name, tool_name)
 
 
+def read_only_tool_names(server_name: str) -> list[str]:
+    """The server's tools (raw names) the read classification lets a read-only call run, as its
+    connected session declared them; none for a ``trust: untrusted`` server."""
+    if _untrusted(server_name):
+        return []
+    hints = _store.tool_read_only_hints.get(_resolve_server_key(server_name), {})
+    return sorted(name for name, read_only in hints.items() if read_only is True)
+
+
 def _never_reached_server(exc: BaseException) -> bool:
     return (
         (isinstance(exc, _StdioChildExited) and not exc.in_flight)

@@ -930,10 +930,52 @@
       },
       "expected": "needs_now",
       "reason": "It asks to move today's 11:40 1:1 with Priya; only the calendar says which meeting and that it is soon."
+    },
+    {
+      "id": "ctx_waiting_contract",
+      "category": "context: asked to be told",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Acme Legal <legal@acme.example>",
+        "subject": "Fully signed: Services agreement with Dana Lee",
+        "snippet": "All parties have signed. The completed agreement is attached for your records.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "needs_now",
+      "reason": "The user asked Hermes to tell them when Dana's signed contract arrives; this is it."
+    },
+    {
+      "id": "ctx_waiting_visa",
+      "category": "context: asked to be told",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Embassy Visa Section <visas@embassy.example>",
+        "subject": "Your visa support letter has been issued",
+        "snippet": "Please find the issued letter attached as a PDF.",
+        "dmarc_pass": "embassy.example"
+      },
+      "expected": "needs_now",
+      "reason": "The user is waiting on the visa letter; it has arrived."
+    },
+    {
+      "id": "ctx_not_waiting_signed",
+      "category": "context: asked to be told",
+      "app": "gmail",
+      "kind": "email",
+      "summary": {
+        "from": "Acme Facilities <facilities@acme.example>",
+        "subject": "Fully signed: Office cleaning contract renewal",
+        "snippet": "All parties have signed. The completed agreement is attached for your records.",
+        "dmarc_pass": "acme.example"
+      },
+      "expected": "digest",
+      "reason": "The same signed-agreement notice about a contract the user never asked about can wait."
     }
   ],
   "profile": {
-    "about": "What the user's own accounts would have taught Hermes (seeded into the scratch home before the run): who matters, and today's and tomorrow's calendar.",
+    "about": "What the user's own accounts would have taught Hermes (seeded into the scratch home before the run): who matters, today's and tomorrow's calendar, and (asked) what the user asked Hermes to tell them about, as their memory holds it.",
     "people": [
       {
         "id": "dana@acme.example",
@@ -987,6 +1029,10 @@
         "start": "2026-12-08T09:00:00+08:00",
         "title": "Dentist"
       }
+    ],
+    "asked": [
+      "Tell me when Dana's signed contract arrives",
+      "I'm waiting on the visa letter from the embassy"
     ]
   }
 }

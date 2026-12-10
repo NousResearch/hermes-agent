@@ -19,6 +19,7 @@ from typing import Any, Optional
 from awareness.accounts import AccountGone, resolve_for_tick
 from awareness.consent import WatchAccount, watched_accounts
 from awareness.push import ingest_events, mirror_watch
+from awareness.watch_specs import PAUSE_AFTER_FAILURES, record_run
 from cron.builtin_jobs import builtin_script
 
 __all__ = ["WATCH_RUNNER", "WATCH_SCHEDULE", "ensure_watcher_job", "remove_all_jobs", "run_watch_job",
@@ -172,8 +173,22 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
         ingest_events(running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
         run_watch_tick(account)
     except (WatcherBroken, AccountGone) as exc:
-        return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
+        message = _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
+        return False, message + _paused_after_failures(job, account)
+    record_run(account.key, True)
     return True, ""
+
+
+def _paused_after_failures(job: dict[str, Any], account: WatchAccount) -> str:
+    """A watcher Hermes wrote that failed ``PAUSE_AFTER_FAILURES`` ticks in a row is paused (its spec may
+    no longer fit the app); the text the broken-watcher notice adds. Built-in watchers keep retrying."""
+    from cron.jobs import pause_job
+
+    if record_run(account.key, False) < PAUSE_AFTER_FAILURES:
+        return ""
+    pause_job(job["id"], reason="awareness: the watcher Hermes set up failed 3 checks in a row")
+    return (f" Hermes paused this watcher after {PAUSE_AFTER_FAILURES} failed checks in a row. Turn watching on "
+            f"again to set it up anew: hermes connectors watch {account.label} on")
 
 
 def stopped_watches() -> frozenset[str]:

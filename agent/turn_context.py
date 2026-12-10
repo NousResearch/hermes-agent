@@ -178,11 +178,14 @@ def consume_surface_switch_note(agent: Any) -> str:
 def awareness_turn_notes(agent: Any, user_content: Any) -> str:
     """Awareness's one-shot notes for a person's turn: a "Don't interrupt me for <name>" / "Always
     let <name> through" choice recorded (awareness/choices.py), and the "while you were away" note
-    for their first message after being away (awareness/comeback.py). Never fails the turn."""
+    for their first message after being away (awareness/comeback.py). A "tell me when ..." in the turn
+    is recorded for triage (awareness/watching_for.py). Never fails the turn."""
     from awareness.choices import choice_note
     from awareness.comeback import away_note
+    from awareness.watching_for import note_request
 
     try:
+        note_request(agent, user_content)  # "tell me when ...": counts from the next triage batch
         return "\n\n".join(part for part in (choice_note(agent, user_content), away_note(agent)) if part)
     except Exception:  # health: allow BLE001 -- a broken awareness store must never block the user's turn
         logger.warning("awareness turn notes failed", exc_info=True)

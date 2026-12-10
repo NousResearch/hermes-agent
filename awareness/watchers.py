@@ -1,5 +1,7 @@
-"""Built-in pull watchers as data: per app, which read-only tools form its change feed and where the
-items, ids, cursor and summary fields sit in their responses.
+"""Pull watchers as data: per app, which read-only tools form its change feed and where the items,
+ids, cursor and summary fields sit in their responses. The built-in rows below cover Gmail, Calendar
+and Slack; for any other app Hermes writes one (``awareness.watch_specs``) that compiles to the same
+``WatcherDefinition``, so both run through the same tick.
 
 Every tool named here must be on ``tools.connectors.read_allowlist.READ_ALLOWLIST`` (a hosted call to
 anything else is refused by ``connector_read``). An MCP server gets the definition whose feed tool it
@@ -74,6 +76,17 @@ class WatcherDefinition:
     # When the item happened (epoch ms, epoch seconds or ISO 8601): on the first tick only items
     # newer than ``CATCH_UP`` are queued (``awareness.filters.caught_up``).
     item_time: tuple[Path, ...] = ()
+    # A watcher Hermes wrote for an app with no built-in row (``awareness.watch_specs``), which the
+    # user approved: its filter is the generic one (``awareness.filters.rule_for``), its every tool is
+    # re-checked read-only before each tick, and ``change_kind`` names what it queues ("issue").
+    authored: bool = False
+    change_kind: str = ""
+    # An item whose value at a path equals the given value is never news (the user's own item).
+    skip_if: tuple[tuple[Path, Any], ...] = ()
+
+    def calls(self) -> tuple[Call, ...]:
+        """Every call the watcher can make: what a read-only check has to clear."""
+        return tuple(c for c in (self.feed, self.bootstrap, self.start_cursor, self.detail) if c is not None)
 
 
 # How much of a mail's own text its summary keeps (``awareness.pull.body_excerpt``).
@@ -180,6 +193,8 @@ def path_values(value: Any, path: Path) -> list[Any]:
                     nxt.append(match)
             elif isinstance(node, Mapping) and step in node:
                 nxt.append(_unwrap(node[step]))
+            elif step == "data" and isinstance(node, Mapping):
+                nxt.append(node)  # a ``data`` wrapper already unwrapped: a path written from the raw response
         current = nxt
     return current
 

@@ -68,6 +68,14 @@ def seed_profile(profile: dict[str, Any], now: datetime) -> None:
         found[person["id"]] = (person.get("name") or "", Signals(**raw))
     replace_signals(found, now)
     queue.write_state(queue.STATE_AGENDA, json.dumps(profile.get("agenda") or []))
+    if profile.get("asked"):
+        # What the user asked Hermes to tell them about, as their memory holds it (awareness.watching_for).
+        from tools import memory_tool
+        from tools.memory_tool_store import ENTRY_DELIMITER
+
+        folder = memory_tool.get_memory_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "USER.md").write_text(ENTRY_DELIMITER.join(profile["asked"]), encoding="utf-8")
 
 
 def run(cases: list[dict[str, Any]], batch: int) -> dict[str, Any]:

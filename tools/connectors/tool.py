@@ -7,12 +7,14 @@ Disconnecting accounts remains a portal-only user decision.
 from typing import Any, Callable, Dict, Optional
 
 from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA, manage_catalog
+from awareness import authoring
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.managed import run_managed_action
 from tools.connectors.mcp import run_mcp_operation
 from tools.connectors.read_tool import CONNECTOR_READ_SCHEMA, handle_connector_read
 from tools.connectors.read_tool import TOOLSET as READ_TOOLSET
-from tools.connectors.targets import ALIAS_PATTERN, ALL_ACTIONS, MCP_ACTIONS, normalize_targets, validate_action
+from tools.connectors.targets import ALIAS_PATTERN, ALL_ACTIONS, MCP_ACTIONS, WATCH_ACTION, normalize_targets, validate_action
+from tools.connectors.watch_action import run_watch_action
 from tools.registry import registry, tool_error
 
 
@@ -36,6 +38,8 @@ def manage_connections(
     if action_error:
         return tool_error(action_error)
 
+    if action == WATCH_ACTION:
+        return run_watch_action(managed, mcp_targets)
     if action in MCP_ACTIONS:
         return run_mcp_operation(
             mcp_targets, action, backend=mcp_backend,
@@ -53,7 +57,7 @@ def manage_connections(
 MANAGE_CONNECTIONS_SCHEMA = {
     "name": "manage_connections",
     "description": (
-        "Connect the user's app accounts and install MCP servers. Two kinds: a hosted connector account (Gmail, Notion, ...) "
+        "Connect the user's apps and MCP servers, or have Hermes keep an eye on one. Two kinds: a hosted connector account (Gmail, Notion, ...) "
         "served through the tool gateway, and an MCP server already configured in mcp_servers. Many names exist on "
         "both sides, so the user's own words decide: a target is MCP only when the user asks for "
         "an MCP server or a local server, or when the name exists only in mcp_servers; "
@@ -75,7 +79,10 @@ MANAGE_CONNECTIONS_SCHEMA = {
         "MCP: 'enable' re-enables a disabled configured server, 'authorize' runs its OAuth. A new MCP "
         "server is added by the user with `hermes mcp add`. They show the user an approval card and block until it "
         "settles; where no card exists the target runs at once and the result says what happened, "
-        "with a link for the user to open when one is needed. A connected server's tools are "
+        "with a link for the user to open when one is needed. 'watch' (hosted or mcp:true targets) is for "
+        "the USER asking Hermes to keep an eye on an app: Hermes finds or writes a read-only watcher, the "
+        "user approves it on a card showing what it reads, and it then checks every 5 minutes. "
+        "A connected server's tools are "
         "named in the result and are callable at once through tool_describe/tool_call. Never "
         "hand-edit mcp_servers config — always use this tool. After a skip or a timeout, do not "
         "re-ask on your own: continue without the app or ask in chat. A later request from the "
@@ -91,7 +98,7 @@ MANAGE_CONNECTIONS_SCHEMA = {
                 "enum": list(ALL_ACTIONS),
                 "description": (
                     "connect, reconnect and rename take hosted connector slugs only; "
-                    "enable and authorize take mcp:true targets only."
+                    "enable and authorize take mcp:true targets only; watch takes either."
                 ),
                 "default": "status",
             },
@@ -181,3 +188,8 @@ registry.register(
     handler=handle_connector_read,
     emoji="👀",
 )
+
+# The watch-setup turn's three read-only tools (awareness.authoring): enabled only for that turn.
+for _schema, _handler in ((authoring.TOOLS_SCHEMA, authoring.handle_tools), (authoring.READ_SCHEMA, authoring.handle_read),
+                          (authoring.PROPOSE_SCHEMA, authoring.handle_propose)):
+    registry.register(name=str(_schema["name"]), toolset=authoring.TOOLSET, schema=_schema, handler=_handler, emoji="👀")

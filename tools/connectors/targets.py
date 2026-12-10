@@ -9,7 +9,9 @@ logger = logging.getLogger(__name__)
 
 CONNECTOR_ACTIONS = ("display", "status", "connect", "reconnect", "rename")
 MCP_ACTIONS = ("enable", "authorize")
-ALL_ACTIONS = CONNECTOR_ACTIONS + MCP_ACTIONS
+# Takes hosted and MCP targets alike: keep an eye on the app (tools.connectors.watch_action).
+WATCH_ACTION = "watch"
+ALL_ACTIONS = CONNECTOR_ACTIONS + MCP_ACTIONS + (WATCH_ACTION,)
 
 _TARGET_FIELDS = frozenset({"name", "mcp", "alias", "to"})
 
@@ -92,6 +94,10 @@ def validate_action(action: str, managed: list[HostedTarget], mcp: list[str]) ->
             "Disconnecting an account is done by the user in the Nous Portal dashboard, not "
             "through this tool."
         )
+    if action == WATCH_ACTION:
+        if not managed and not mcp:
+            return "'watch' requires 'connectors': the app(s) to keep an eye on, e.g. [\"linear\"]."
+        return next((e for t in managed if (e := _bad_alias("alias", t.alias))), None)
     if action in MCP_ACTIONS:
         if managed:
             return (

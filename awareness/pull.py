@@ -16,17 +16,19 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount
-from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, caught_up
+from awareness.filters import CATCH_UP, TickContext, automated_mail, caught_up, rule_for
 from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
                              record_event, resume_key, write_state)
+from awareness.watch_specs import SpecRefused, load_spec, require_read_only
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["TickResult", "WatcherBroken", "account_reader", "run_watch_tick"]
+__all__ = ["Preview", "TickResult", "WatcherBroken", "account_reader", "builtin_watcher", "mcp_watcher", "preview",
+           "run_watch_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -87,11 +89,20 @@ def _fill(args: Mapping[str, Any], values: Mapping[str, Optional[str]]) -> dict[
     return filled
 
 
+_NO_WATCHER = ("Hermes has no watcher for {app} yet. Turn watching on again (or ask Hermes to keep an eye "
+               "on it) and Hermes sets one up for you to approve.")
+
+
 def _definition_for(account: WatchAccount) -> WatcherDefinition:
+    """The built-in watcher of the account's app, else the one Hermes wrote for this account and the
+    user approved (``awareness.watch_specs``)."""
     if account.app is not None:
         definition = DEFINITIONS.get(account.app)
         if definition is None:
-            raise WatcherBroken(Failure.refused, f"Hermes has no watcher for {account.app} yet.")
+            spec = load_spec(account.key)
+            if spec is None:
+                raise WatcherBroken(Failure.refused, _NO_WATCHER.format(app=account.app))
+            definition = spec.definition()
         return definition
     return _mcp_definition(str(account.mcp_server))
 
@@ -115,8 +126,23 @@ def _mcp_feed_definition(server: str) -> Optional[WatcherDefinition]:
 
 
 def _mcp_definition(server: str) -> WatcherDefinition:
-    """The definition whose feed tool this MCP server exposes, connecting the server under the job's
-    profile first. ``discover_mcp_tools`` returns at once, connecting nothing, for a server another
+    definition = mcp_watcher(server)
+    if definition is None:
+        raise WatcherBroken(Failure.refused, _NO_WATCHER.format(app=f"MCP server {server!r}"))
+    return definition
+
+
+def builtin_watcher(account: WatchAccount) -> Optional[WatcherDefinition]:
+    """The built-in watcher that fits ``account`` (an MCP server is connected to see its tools), or
+    None: the app needs one Hermes writes."""
+    if account.app is not None:
+        return DEFINITIONS.get(account.app)
+    return mcp_watcher(str(account.mcp_server), authored=False)
+
+
+def mcp_watcher(server: str, *, authored: bool = True) -> Optional[WatcherDefinition]:
+    """The definition whose feed tool this MCP server exposes, else (``authored``) the one Hermes wrote
+    for it, else None; connecting the server under the job's profile first. ``discover_mcp_tools`` returns at once, connecting nothing, for a server another
     thread is still connecting (``connecting``): reading the registry right then found no feed tool
     and called a healthy server broken. So a connecting server is waited for, and a server that did
     not connect is a failed read (transient), never "has no feed tools" (a configuration problem)."""
@@ -135,15 +161,13 @@ def _mcp_definition(server: str) -> WatcherDefinition:
         status = _mcp_status(server) or {}
         state = status.get("status")
         if state in ("connected", "lazy"):
-            break
+            spec = load_spec(f"mcp:{server}") if authored else None
+            return spec.definition() if spec is not None else None
         if state != "connecting" or time.monotonic() > deadline:
             detail = f": {status['error']}" if status.get("error") else ""
             raise WatcherBroken(Failure.failed, f"MCP server {server!r} did not connect ({state}){detail}.")
         check_run()
         time.sleep(0.25)
-    feeds = ", ".join(d.feed.tool for d in DEFINITIONS.values())
-    raise WatcherBroken(Failure.refused, f"MCP server {server!r} has none of the change-feed tools "
-                                         f"Hermes watches ({feeds}).")
 
 
 @dataclass(frozen=True)
@@ -389,9 +413,38 @@ def _highest(stamps: list[Optional[str]]) -> Optional[str]:
     return max(present, key=_as_number) if present else None
 
 
+@dataclass(frozen=True)
+class Preview:
+    """One dry read of a watcher: how many items its listing returned and the first few as the queue
+    would summarize them (never queued, no cursor moved)."""
+
+    found: int
+    sample: tuple[Mapping[str, str], ...]
+
+
+def preview(account: WatchAccount, definition: WatcherDefinition, *, limit: int = 3) -> Preview:
+    """Read the first page of ``definition``'s listing on ``account``, through the watcher's own read
+    path, and summarize what it found. For an approval card: shows what the watcher will see."""
+    reader = _Reader(account=account, app=definition.app)
+    started = _hermes_now()
+    values: dict[str, Optional[str]] = {"cursor": None, "now": started.isoformat(timespec="seconds"),
+                                        "query": definition.search_query or None,
+                                        "horizon": (started + timedelta(days=definition.window_days)).isoformat()}
+    call, path = ((definition.bootstrap, definition.bootstrap_items) if definition.bootstrap is not None
+                  else (definition.feed, definition.items))
+    items = _page_items(definition, reader.read(call, values), path, scoped=definition.bootstrap is None)
+    keyed = [item for item in items if item_key(definition, item)]
+    return Preview(found=len(keyed), sample=tuple(summarize(definition, item) for item in keyed[:limit]))
+
+
 def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
     """Read the account's changes since its cursor, filter them, queue them, advance the cursor."""
     definition = _definition_for(account)
+    if definition.authored:
+        try:
+            require_read_only(account, definition)  # every tick, not only when it was approved
+        except SpecRefused as exc:
+            raise WatcherBroken(Failure.refused, str(exc)) from exc
     reader = _Reader(account=account, app=definition.app)
     started = now or _hermes_now()
     tick_start = started.isoformat(timespec="seconds")
@@ -416,7 +469,7 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     if definition.app == "gmail":
         sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
     complete = listing.complete and handled == len(listing.items)
-    rule = FILTERS[definition.app]
+    rule = rule_for(definition)
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)
     # The first tick of a new watch is a baseline: its cursor is the watermark at the newest existing
     # item, and of what already exists only the last CATCH_UP is new; older mail never wakes anyone.

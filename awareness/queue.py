@@ -206,6 +206,14 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              created_at    TEXT NOT NULL,
              claimed_until REAL NOT NULL DEFAULT 0
            )""")
+    # Watchers Hermes wrote and the user approved (awareness.watch_specs): one per watched account.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_watch_specs (
+             account     TEXT PRIMARY KEY,
+             spec        TEXT NOT NULL,
+             approved_at TEXT NOT NULL,
+             failures    INTEGER NOT NULL DEFAULT 0
+           )""")
     # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_state (
@@ -528,7 +536,7 @@ def has_rows_in_flight(account: str) -> bool:
 
 
 def rekey_account(old: str, new: str) -> None:
-    """Move an account's rows, cursor and events from key ``old`` to ``new`` (its connection id).
+    """Move an account's rows, cursor, events and authored watcher from key ``old`` to ``new`` (its connection id).
     Rows already under ``new`` win, so a re-key that ran before is never doubled."""
     with _transaction() as conn:
         conn.execute("UPDATE OR IGNORE awareness_changes SET account=? WHERE account=?", (new, old))
@@ -538,6 +546,8 @@ def rekey_account(old: str, new: str) -> None:
         conn.execute("UPDATE awareness_events SET account=? WHERE account=?", (new, old))
         conn.execute("UPDATE OR IGNORE awareness_state SET key=? WHERE key=?", (resume_key(new), resume_key(old)))
         conn.execute("DELETE FROM awareness_state WHERE key=?", (resume_key(old),))
+        conn.execute("UPDATE OR IGNORE awareness_watch_specs SET account=? WHERE account=?", (new, old))
+        conn.execute("DELETE FROM awareness_watch_specs WHERE account=?", (old,))
 
 
 def retire_account(account: str) -> int:

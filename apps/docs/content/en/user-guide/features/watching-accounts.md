@@ -21,6 +21,10 @@ hermes connectors watch mcp:mail on       # an MCP server configured in this pro
 hermes connectors watch gmail/work off    # stop
 ```
 
+Any connected app can be watched, not only the three with a built-in watcher (Gmail, Google
+Calendar, Slack); see [Apps without a built-in watcher](#apps-without-a-built-in-watcher). You can
+also just ask in chat: "keep an eye on my Linear".
+
 Connecting an account in the CLI (`hermes connectors connect gmail`) asks **"Let Hermes watch this
 account?"** afterwards; the answer defaults to no. Pass `--watch` or `--no-watch` to answer up front.
 `hermes connectors list` and `hermes connectors accounts` show which accounts are watched.
@@ -78,9 +82,51 @@ A tick reads the app's change feed with the same read-only gate as
 | Google Calendar | `GOOGLECALENDAR_EVENTS_LIST` for the next 14 days, updated since the last tick. |
 | Slack | `SLACK_SEARCH_MESSAGES` for `to:me` (direct messages and mentions), newer than the last seen message. |
 
-Outlook is not watched yet. An MCP server is watched with the definition whose feed tool it exposes
-under the same name (for example a server with a read-only `GMAIL_LIST_HISTORY` tool is read like
-Gmail).
+An MCP server is watched with the built-in definition whose feed tool it exposes under the same name
+(for example a server with a read-only `GMAIL_LIST_HISTORY` tool is read like Gmail). Every other app
+and server gets a watcher Hermes writes for it.
+
+### Apps without a built-in watcher
+
+For Linear, Notion, a plugin's issue tracker or any other connected app, Hermes writes the watcher
+the first time you turn watching on, and you approve it once:
+
+1. **Hermes looks with read-only tools.** One short agent turn on your main model sees only that
+   app's read tools (as the same read rule as `hermes connectors call` passes them: a hosted tool on
+   Hermes's read list and marked read by Nous Portal, an MCP tool marked `readOnlyHint` on a server
+   that is not `trust: untrusted`), reads once to see the real response, and proposes a watcher:
+   which tool lists recent items, its arguments, and where each item's id, time, title, sender,
+   excerpt and link sit. It checks the proposal by reading once with it.
+2. **You approve it on a card**, the same approval prompt every surface shows:
+
+   ```text
+   Let Hermes watch Linear?
+   Hermes will check your Linear for issues assigned to you every 5 minutes. It can only read:
+   nothing it runs can send, post or change anything.
+
+   It calls: LINEAR_LIST_LINEAR_ISSUES {"updated_after": <time of the last check>, "first": 50}
+
+   What it found just now (3 of 12):
+   - Checkout fails on Safari (open, Sam)
+   ...
+   ```
+
+   Approve and the watcher is saved for that account (in the profile's `cron/executions.db`) and the
+   usual `Watch <account>` job starts. Deny and nothing is saved.
+3. **It then runs like a built-in watcher:** every 5 minutes, no model, the same queue, triage, wake
+   limits and digest. Its first tick is a baseline (only the last 2 hours of what exists is new); after
+   that it asks only for what changed since the last check and keeps the newest revision of each item.
+   Items you made yourself can be left out by the watcher.
+
+The watcher is data, never code: a tool name, its arguments and field paths. A watcher that names a
+tool the read rule does not clear is refused when it is saved and again before every check, and every
+read goes through the read-only gate on top. If it fails 3 checks in a row (the app changed), Hermes
+pauses it and tells you once; turning watching on again writes a fresh one for you to approve.
+`hermes connectors watch <app> on` does the same on a terminal (a y/N question instead of the card);
+from a script it says how to set it up and saves nothing. Turning watching off keeps the approved
+watcher, so turning it on again only asks you to approve it again. A hosted app can be watched only
+when Hermes has a read list for it (today Gmail, Google Calendar, Slack, Notion and Linear);
+any MCP server can be.
 
 ## The filter
 
@@ -136,8 +182,14 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    untrusted data (anyone can write a mail subject). The batch carries your local time (the
    profile's `timezone`) and quiet hours, each item how long ago it arrived, and each event when it
    starts ("in 20 min"), so "soon" means soon. It also carries a short "about you" block (about
-   300 tokens at most): the [people who matter](#people-who-matter) to you and why, and the titles
-   of today's and tomorrow's calendar events. An item is marked as coming from one of those people
+   450 tokens at most): the [people who matter](#people-who-matter) to you and why, the titles
+   of today's and tomorrow's calendar events, and what you asked Hermes to keep an eye on (about 150
+   tokens at most). That last list is built in code from your own words: your memory entries and
+   your own messages of the last 14 days that ask to be told about something ("tell me when Dana's
+   contract arrives", "I'm waiting on the visa letter"); never a scheduled job's prompt or mail
+   someone sent. It is rebuilt at most once a day, and a request you make counts from the next
+   batch. An item that delivers one of them is urgent, and the wake says so ("Dana's signed
+   contract is in, the one you were waiting on"). An item is marked as coming from one of those people
    only when its sender is verified (below), never because a name matches. If the auxiliary model is unavailable or its
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
    the agent. Like every [auxiliary task](../configuration.mdx#auxiliary-models), `auxiliary.awareness`

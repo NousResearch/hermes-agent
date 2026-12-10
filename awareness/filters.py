@@ -15,9 +15,10 @@ from email.utils import parsedate_to_datetime
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
-from awareness.watchers import path_get
+from awareness.watchers import WatcherDefinition, path_get
 
-__all__ = ["CATCH_UP", "FILTERS", "GMAIL_BULK_TABS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail", "caught_up"]
+__all__ = ["CATCH_UP", "FILTERS", "GMAIL_BULK_TABS", "GMAIL_DROP_LABELS", "TickContext", "automated_mail", "caught_up",
+           "rule_for"]
 
 GMAIL_DROP_LABELS = frozenset({"SPAM", "TRASH", "SENT", "DRAFT"})
 # Gmail's bulk tabs: dropped unless the mail is a reply in a thread. CATEGORY_UPDATES is not among
@@ -119,8 +120,34 @@ def _ts(value: str) -> float:
         return 0.0
 
 
-FILTERS: Mapping[str, Callable[[Mapping[str, Any], TickContext], Optional[str]]] = MappingProxyType({
+Rule = Callable[[Mapping[str, Any], TickContext], Optional[str]]
+
+FILTERS: Mapping[str, Rule] = MappingProxyType({
     "gmail": _gmail,
     "googlecalendar": _calendar,
     "slack": _slack,
 })
+
+
+def _authored(definition: WatcherDefinition) -> Rule:
+    """The rule of a watcher Hermes wrote: drop the user's own items (``skip_if``) and anything not
+    changed since the last tick began (its cursor; the first tick's catch-up window is applied by the
+    tick itself). An item with no readable time after the first tick is kept: the queue's
+    ``(account, item_id)`` key makes a re-read of it free."""
+
+    def rule(item: Mapping[str, Any], ctx: TickContext) -> Optional[str]:
+        if any(path_get(item, path) == value for path, value in definition.skip_if):
+            return None
+        since = _parse_time(ctx.cursor, ctx.now.tzinfo) if ctx.cursor else None
+        if since is not None and any(path_get(item, p) not in (None, "") for p in definition.item_time) \
+                and not caught_up(item, definition.item_time, since):
+            return None
+        return definition.change_kind or "update"
+
+    return rule
+
+
+def rule_for(definition: WatcherDefinition) -> Rule:
+    """The filter of ``definition``: its app's built-in rule, or the generic one for an authored watcher
+    (whatever its app is called: an MCP server named ``slack`` does not get Slack's rule)."""
+    return _authored(definition) if definition.authored else FILTERS[definition.app]

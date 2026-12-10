@@ -1537,10 +1537,13 @@ class GatewayBusySessionMixin:
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't
-        # race a second continuation against the current turn. wait/gate take an argument.
+        # race a second continuation against the current turn. wait/gate take an argument. A local
+        # slash.exec returns the kickoff for its client to queue behind the turn (#165903), and the
+        # turn that never saw the goal is not judged against it (``_post_turn_goal_continuation``).
+        from gateway.session_command_sink import active_sink
         from hermes_cli.goal_command import is_goal_control
 
-        if is_goal_control(event.get_command_args() or ""):
+        if is_goal_control(event.get_command_args() or "") or active_sink() is not None:
             await _busy_accepted()
             return await self._handle_goal_command(event)
         return t("gateway.busy.reject_goal")

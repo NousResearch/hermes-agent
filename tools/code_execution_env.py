@@ -14,7 +14,7 @@ from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
-from terminal_backends.local_env_policy import _plugin_terminal_env_strip_folded
+from terminal_backends.local_env_policy import _is_always_strip, _plugin_terminal_env_strip_folded
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
 
@@ -65,7 +65,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
-    omitted; (2) secret-substring names are blocked; (3) safe prefixes pass,
+    omitted; (2) secret-substring names and Tier-1 names (``_is_always_strip``) are blocked; (3) safe prefixes pass,
     as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
@@ -95,7 +95,9 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             if resolved is not None:
                 scrubbed[k] = resolved
             continue
-        if is_secret_env_name(k):
+        # Tier 1 too: names with no secret-looking part (OP_SESSION, OP_CONNECT_HOST) would
+        # otherwise ride in as a local session's opted-in toolchain names.
+        if is_secret_env_name(k) or _is_always_strip(k):
             continue
         if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED

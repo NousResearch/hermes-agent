@@ -143,6 +143,29 @@ def test_dashboard_gateway_action_keeps_1password_access_for_its_own_profile_onl
     assert observe_child(env, names) == {**vault, **_ordinary(LOOKALIKES)}
 
 
+def test_execute_code_client_toolchain_never_carries_hermes_credentials(
+        sentinels, project_python):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
+    """A local shell session's opted-in toolchain names reach the interpreter probe and the kernel
+    unless Hermes withholds the name from every child; look-alike names still travel."""
+    from agent.session_client_env import accept_client_env, client_env_scope
+
+    _python, prefix = project_python
+    site = next(prefix.rglob("project_only_probe.py")).parent
+    record = sentinels / "startup-env.jsonl"
+    offered = {k: _sentinel(k) for k in (*OP_VAULT_AUTH, "GATEWAY_ALLOW_ALL_USERS", *LOOKALIKES)}
+    (site / "sitecustomize.py").write_text(
+        "import json, os\n"
+        f"with open({str(record)!r}, 'a', encoding='utf-8') as f:\n"
+        f"    f.write(json.dumps(sorted(k for k in {sorted(offered)!r} if k in os.environ)) + '\\n')\n",
+        encoding="utf-8")
+    accepted = accept_client_env({**offered, "VIRTUAL_ENV": str(prefix)},
+                                 {"terminal": {"client_env_passthrough": sorted(offered)}})
+    with client_env_scope(accepted):
+        assert run_code("import json; print(json.dumps(1))") == 1
+    seen = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    assert len(seen) >= 2 and all(names == sorted(LOOKALIKES) for names in seen), seen
+
+
 def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(
         sentinels, project_python, monkeypatch):  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
     """The project venv's own startup code (``sitecustomize``) runs in Hermes' interpreter probe

@@ -868,7 +868,10 @@ export async function setUpdateChannel(channel: SourceUpdateChannel): Promise<De
  * Persist the connected remote/Webapp source backend's channel via
  * `POST /api/hermes/update/channel`; the reply is a fresh forced check against it.
  */
-export async function setBackendUpdateChannel(channel: SourceUpdateChannel): Promise<DesktopUpdateStatus> {
+export async function setBackendUpdateChannel(
+  channel: SourceUpdateChannel,
+  owner?: ResolvedOwner
+): Promise<DesktopUpdateStatus> {
   if (cloudOwnsUpdates('backend') || !isRemoteMode()) {
     throw new Error('This machine cannot change its update channel.')
   }
@@ -878,7 +881,7 @@ export async function setBackendUpdateChannel(channel: SourceUpdateChannel): Pro
   $backendUpdateChecking.set(true)
 
   try {
-    const status = mapBackendCheck(await setHermesUpdateChannel(channel))
+    const status = mapBackendCheck(await setHermesUpdateChannel(channel, owner))
 
     if (backendStatusScopeKey() === requestKey && backendUpdateGeneration === generation) {
       $backendUpdateStatus.set(status)

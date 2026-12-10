@@ -1,13 +1,15 @@
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useState } from 'react'
 
+import { resolveOwnerNow } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { ExternalLink } from '@/lib/icons'
-import { confirm } from '@/store/confirm'
+import { confirm, confirmInScope } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -42,15 +44,15 @@ interface SourceUpdateChannelRowProps {
   title?: string
 }
 
+const connectionScope = (conn: HermesConnection | null): string =>
+  `${conn?.mode ?? ''}|${conn?.baseUrl ?? ''}|${conn?.connectionId ?? ''}`
+
 function SourceUpdateChannelRow({ saved, target, title }: SourceUpdateChannelRowProps): ReactElement {
   const { t } = useI18n()
   const a = t.settings.about.channel
   const checking = useStore(target === 'backend' ? $backendUpdateChecking : $updateChecking)
   const connection = useStore($connection)
-  const scope =
-    target === 'backend'
-      ? `${connection?.mode ?? ''}|${connection?.baseUrl ?? ''}|${connection?.connectionId ?? ''}`
-      : 'client'
+  const scope = target === 'backend' ? connectionScope(connection) : 'client'
   // The confirmed choice paints at once; the check that follows the save can be slow.
   const [pending, setPending] = useState<{ channel: SourceUpdateChannel; scope: string } | null>(null)
   const activePending = pending?.scope === scope ? pending.channel : null
@@ -61,27 +63,34 @@ function SourceUpdateChannelRow({ saved, target, title }: SourceUpdateChannelRow
       return
     }
 
+    const ownerAtAsk =
+      target === 'backend' ? resolveOwnerNow({ connectionId: connection?.connectionId ?? undefined }) : undefined
+
     // Moving to stable releases can land on an older commit than the one running now.
-    if (
-      next === 'stable' &&
-      !(await confirm({
+    if (next === 'stable') {
+      const ask = target === 'backend' ? confirmInScope : confirm
+      const confirmed = await ask({
         title: a.stableConfirmTitle,
         description: a.stableConfirmBody,
         confirmLabel: a.stableConfirm
-      }))
-    ) {
-      return
+      })
+
+      if (!confirmed || (target === 'backend' && connectionScope($connection.get()) !== scope)) {
+        return
+      }
     }
 
     triggerHaptic('crisp')
     setPending({ channel: next, scope })
 
     try {
-      await (target === 'backend' ? setBackendUpdateChannel(next) : setUpdateChannel(next))
+      await (target === 'backend' ? setBackendUpdateChannel(next, ownerAtAsk) : setUpdateChannel(next))
     } catch (error) {
       // A throw may still follow a save, so re-read the install instead of guessing.
       notifyError(error, a.failed)
-      void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates())
+      if (target !== 'backend' || connectionScope($connection.get()) === scope) {
+        void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates())
+      }
     } finally {
       setPending(current => (current?.scope === scope ? null : current))
     }

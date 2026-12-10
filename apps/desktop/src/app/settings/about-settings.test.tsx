@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
@@ -680,43 +681,84 @@ describe('AboutSettings', (): void => {
 
     it('lets Webapp users switch a remote source host between Stable, Canary, and Every commit', async (): Promise<void> => {
       const about = en.settings.about.channel
-      $connection.set(connection('remote'))
+      setApiRequestConnection('box-a')
+      setApiRequestProfile('work')
+      $connection.set({ ...connection('remote'), connectionId: 'box-a' })
       $desktopVersion.set({ ...$desktopVersion.get()!, platform: 'browser', backendVersion: '1.2.3' })
       $updateStatus.set({ supported: false, reason: 'browser-hosted' })
       $backendUpdateStatus.set({ supported: true, behind: 0, branch: 'main', channelSelectable: true })
 
-      render(<AboutSettings />)
+      try {
+        render(<AboutSettings />)
 
-      expect(screen.getByText(about.title)).toBeTruthy()
-      expect(screen.getByRole('button', { name: about.main }).getAttribute('aria-pressed')).toBe('true')
+        expect(screen.getByText(about.title)).toBeTruthy()
+        expect(screen.getByRole('button', { name: about.main }).getAttribute('aria-pressed')).toBe('true')
 
-      // Switching to Canary saves immediately without a downgrade confirm dialog.
-      fireEvent.click(screen.getByRole('button', { name: en.updates.channels.canary }))
-      await waitFor((): void => {
-        expect(setBackendUpdateChannel).toHaveBeenCalledWith('canary')
-      })
-      expect($confirmRequest.get()).toBeNull()
-      expect(setUpdateChannel).not.toHaveBeenCalled()
+        // Switching to Canary saves immediately without a downgrade confirm dialog.
+        fireEvent.click(screen.getByRole('button', { name: en.updates.channels.canary }))
+        await waitFor((): void => {
+          expect(setBackendUpdateChannel).toHaveBeenCalledWith('canary', { connectionId: 'box-a', profile: 'work' })
+        })
+        expect($confirmRequest.get()).toBeNull()
+        expect(setUpdateChannel).not.toHaveBeenCalled()
 
-      // Moving to Stable releases asks for confirmation first.
+        // Moving to Stable releases asks for confirmation first.
+        $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: true })
+        await waitFor((): void => {
+          expect(screen.getByRole('button', { name: en.updates.channels.canary }).getAttribute('aria-pressed')).toBe(
+            'true'
+          )
+        })
+        fireEvent.click(screen.getByRole('button', { name: about.stable }))
+        await waitFor((): void => {
+          expect($confirmRequest.get()?.title).toBe(about.stableConfirmTitle)
+        })
+        settleConfirm(true)
+        await waitFor((): void => {
+          expect(setBackendUpdateChannel).toHaveBeenCalledWith('stable', { connectionId: 'box-a', profile: 'work' })
+        })
+
+        // Older backends omitting channelSelectable hide the selector cleanly.
+        $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: undefined })
+        await waitFor((): void => {
+          expect(screen.queryByText(about.title)).toBeNull()
+        })
+      } finally {
+        setApiRequestConnection(null)
+        setApiRequestProfile(null)
+      }
+    })
+
+    it('cancels a pending Stable switch if the active machine changes while the confirm dialog is open', async (): Promise<void> => {
+      const about = en.settings.about.channel
+      setApiRequestConnection('box-a')
+      setApiRequestProfile(null)
+      $connection.set({ ...connection('remote'), connectionId: 'box-a', baseUrl: 'http://box-a:9119' })
+      $desktopVersion.set({ ...$desktopVersion.get()!, platform: 'browser', backendVersion: '1.2.3' })
+      $updateStatus.set({ supported: false, reason: 'browser-hosted' })
       $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: true })
-      await waitFor((): void => {
-        expect(screen.getByRole('button', { name: en.updates.channels.canary }).getAttribute('aria-pressed')).toBe('true')
-      })
-      fireEvent.click(screen.getByRole('button', { name: about.stable }))
-      await waitFor((): void => {
-        expect($confirmRequest.get()?.title).toBe(about.stableConfirmTitle)
-      })
-      settleConfirm(true)
-      await waitFor((): void => {
-        expect(setBackendUpdateChannel).toHaveBeenCalledWith('stable')
-      })
 
-      // Older backends omitting channelSelectable hide the selector cleanly.
-      $backendUpdateStatus.set({ supported: true, behind: 0, channel: 'canary', channelSelectable: undefined })
-      await waitFor((): void => {
-        expect(screen.queryByText(about.title)).toBeNull()
-      })
+      try {
+        render(<AboutSettings />)
+
+        fireEvent.click(screen.getByRole('button', { name: about.stable }))
+        await waitFor((): void => {
+          expect($confirmRequest.get()?.title).toBe(about.stableConfirmTitle)
+        })
+
+        // Switch to another remote machine before confirming the dialog.
+        setApiRequestConnection('box-b')
+        $connection.set({ ...connection('remote'), connectionId: 'box-b', baseUrl: 'http://box-b:9119' })
+        settleConfirm(true)
+
+        await waitFor((): void => {
+          expect($confirmRequest.get()).toBeNull()
+        })
+        expect(setBackendUpdateChannel).not.toHaveBeenCalled()
+      } finally {
+        setApiRequestConnection(null)
+        setApiRequestProfile(null)
+      }
     })
 
     it('distinguishes a packaged Desktop channel from a connected remote source machine channel', (): void => {

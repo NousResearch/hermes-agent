@@ -140,3 +140,24 @@ async def test_webhook_row_committed_by_an_earlier_build_dedups_an_unchanged_ret
     assert payload['native_text_v1']['event']['allow_gateway_control'] is True
     assert ('ingress_sha256' in payload['native_text_v1']) is rewritten
     assert restore_native(payload).allow_gateway_control is False
+
+
+@pytest.mark.parametrize('flags', [(True, False), (False, True)])
+@pytest.mark.parametrize('merge', ['pending_text', 'pending_media', 'debounced_text'])
+def test_a_merged_event_is_literal_when_either_input_is(merge, flags):
+    """A pending slot or debounced turn that absorbs another event carries both inputs' text: it
+    runs a gateway command only when both inputs could, whichever arrived first."""
+    from gateway.platforms.base import merge_pending_message_event
+    from gateway.platforms.event import MessageType
+    kind = MessageType.PHOTO if merge == 'pending_media' else MessageType.TEXT
+    head, tail = (MessageEvent(text=f'part {flag}', message_type=kind, allow_gateway_control=flag)
+                  for flag in flags)
+    if merge == 'debounced_text':
+        head.absorb_debounced_text(tail)
+        merged = head
+    else:
+        pending = {'room': head}
+        merge_pending_message_event(pending, 'room', tail, merge_text=True)
+        merged = pending['room']
+    assert merged is head and tail.text in merged.text
+    assert merged.allow_gateway_control is False

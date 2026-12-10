@@ -173,6 +173,9 @@ def test_print_config_names_aggregator_and_warns_on_provider_mismatch(capsys):
     # Default preset's aggregator is on openrouter → the notice names both providers.
     notice = next(line for line in out.splitlines() if "Aggregator is on" in line)
     assert "openrouter" in notice and "openai-codex" in notice
+    # #130927: reference calls keep their own providers' billing — the notice says so
+    # instead of describing the aggregator as billed for the whole run.
+    assert "reference calls are billed on their own providers" in notice
 
 
 @pytest.mark.parametrize("cfg", [{"model": {"provider": "openrouter"}}, {}])

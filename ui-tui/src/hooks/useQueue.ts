@@ -8,7 +8,9 @@ import { captureDestination, type SubmissionDestination } from '../app/submissio
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
 import { t } from '../i18n/runtime.js'
 import {
+  isPendingInputUnsaved,
   loadPendingInputs,
+  markPendingInputUnsaved,
   pendingDestinationKey,
   pendingInputOwner,
   pendingInputRevision,
@@ -103,17 +105,13 @@ function nextQueueCreatedAt(floor = 0): number {
 }
 
 // Rebuild a queue from its records on disk, reusing the in-memory copies. A record missing from
-// disk was removed by another client and drops out; an id in `unsaved` never had a record (its
-// save failed), so the item stays. Once a record turns up, the disk decides for that id again.
-function rebuildQueue(loaded: QueueItem[], previous: QueueItem[], unsaved: Set<QueueItem['submissionId']>): QueueItem[] {
+// disk was removed by another client and drops out, unless its id is still unsaved (its save
+// failed, so it never had a record): that item stays. A later save or remove clears the id.
+function rebuildQueue(loaded: QueueItem[], previous: QueueItem[]): QueueItem[] {
   const retained = new Map(previous.map(item => [item.submissionId, item]))
   const items = loaded.map(item => retained.get(item.submissionId) ?? item)
-
-  for (const item of items) {
-    unsaved.delete(item.submissionId)
-  }
-
-  const kept = previous.filter(item => unsaved.has(item.submissionId))
+  const onDisk = new Set(items.map(item => item.submissionId))
+  const kept = previous.filter(item => !onDisk.has(item.submissionId) && isPendingInputUnsaved(item.submissionId))
 
   return kept.length ? [...items, ...kept].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)) : items
 }
@@ -125,8 +123,6 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
   const ui = useStore($uiState)
   const queues = useRef(new Map<string, PendingQueue>())
   const unbound = useRef<PendingQueue>({ edit: null, items: [] })
-  // Ids of pre-session items the drain could not save: memory holds their only copy.
-  const unsaved = useRef(new Set<QueueItem['submissionId']>())
   const [, refresh] = useState(0)
 
   const getQueue = useCallback((destination = captureDestination()) => {
@@ -150,7 +146,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
         }
       }
 
-      target.items = rebuildQueue(loadPendingInputs(owner), [...target.items, ...source.items], unsaved.current)
+      target.items = rebuildQueue(loadPendingInputs(owner), [...target.items, ...source.items])
 
       if (edited) {
         target.edit = target.items.indexOf(edited)
@@ -177,7 +173,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
 
     if (queue.revision !== pendingInputRevision) {
       const edited = queue.edit === null ? undefined : queue.items[queue.edit]
-      queue.items = rebuildQueue(loadPendingInputs(destination), queue.items, unsaved.current)
+      queue.items = rebuildQueue(loadPendingInputs(destination), queue.items)
       queue.edit = edited ? queue.items.indexOf(edited) : null
       queue.revision = pendingInputRevision
     }
@@ -196,7 +192,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
           savePendingInput(item)
         } catch (error) {
           failure ??= error as Error
-          unsaved.current.add(item.submissionId)
+          markPendingInputUnsaved(item.submissionId)
         }
 
         queue.items.push(item)
@@ -340,7 +336,6 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       item.submissionId ??= randomUUID()
       item.destination ??= destination ?? captureDestination()
       savePendingInput(item)
-      unsaved.current.delete(item.submissionId)
 
       if (!queue.items.includes(item)) {
         prependQueueItem(queue.items, item)
@@ -358,7 +353,6 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       // Journal the attempt first: a failed write must leave the row claimable,
       // not marked in flight with no settle to ever clear it.
       savePendingInput({ ...item, inFlight: true, failed: false })
-      unsaved.current.delete(item.submissionId)
       item.inFlight = true
       item.failed = false
       let confirmed = false

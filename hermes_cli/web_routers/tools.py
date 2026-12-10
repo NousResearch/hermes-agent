@@ -21,7 +21,8 @@ from hermes_cli.web_models import (
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     _profile_cli_args, _profile_scope, _spawn_hermes_action,
-    config_write_scope, log as _log, scoped_to_thread, spawn_profile_action)
+    config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
+    log as _log, scoped_to_thread, spawn_profile_action)
 
 router = APIRouter()
 
@@ -294,6 +295,7 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
 
     def _run():
         with config_write_scope(scope_profile):
+            config_write_allowed_or_409(f"save toolset {name}")
             _require_known_toolset(name)
             config = load_config()
             if name in _CONFIG_ONLY_TOOLSETS:
@@ -485,6 +487,7 @@ async def select_toolset_model(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} model selection")
             config = load_config()
             row = _find_toolset_provider_row(name, config, body.provider)
             plugin = _resolve_toolset_model_plugin(name, row) if row else None
@@ -532,6 +535,7 @@ async def select_toolset_provider(
 
     def _run():
         with _profile_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the {name} provider selection")
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
@@ -609,12 +613,18 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
                 raise _bad_request(
                     f"Unknown env var(s) for toolset {name}: {', '.join(sorted(unknown))}")
 
+            submitted = {k: v.strip() for k, v in body.env.items() if v and v.strip()}
+            # Every locked key must refuse before the first line reaches .env, so a save never
+            # leaves half the batch written with a 409 for the rest.
+            for key in submitted:
+                env_write_allowed_or_409(key, "set")
+
             saved: list[str] = []
             skipped: list[str] = []
             for key, value in body.env.items():
-                if value and value.strip():
+                if key in submitted:
                     try:
-                        save_env_value(key, value.strip())
+                        save_env_value(key, submitted[key])
                     except ValueError as exc:
                         raise _bad_request(str(exc))
                     saved.append(key)
@@ -690,6 +700,7 @@ async def select_terminal_backend(
 
     def _run():
         with config_write_scope(body.profile or profile):
+            config_write_allowed_or_409(f"save the terminal backend {backend}")
             valid_names = {row["name"] for row in _terminal_backend_rows()}
             if backend not in valid_names:
                 raise _bad_request(

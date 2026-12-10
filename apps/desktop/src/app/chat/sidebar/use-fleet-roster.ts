@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 
 import { refreshFleetRoster } from '@/store/fleet-roster'
+import { onKeptRouteOpened } from '@/store/gateway-kept-routes'
 import { $gatewayState } from '@/store/session'
 
 /**
@@ -14,7 +15,10 @@ import { $gatewayState } from '@/store/session'
  * The open edge matters on a cold start: the first pull races `gateway
  * ensure`, whose boot outlives the roster's per-source deadline, so This
  * device enumerates as unreachable (one square instead of its profiles) and
- * nothing else would ask again until a window focus.
+ * nothing else would ask again until a window focus. Kept gateways get the
+ * same edge: under a remote primary, This device is pooled only once the
+ * gateway keeper's dial lands (after its install probe), seconds after the
+ * primary's open edge, so that pull still lists it as connect-on-demand.
  */
 export function useFleetRoster(enabled: boolean): void {
   useEffect(() => {
@@ -47,11 +51,14 @@ export function useFleetRoster(enabled: boolean): void {
       wasOpen = open
     })
 
+    const offKept = onKeptRouteOpened(() => void refreshFleetRoster({ force: true }))
+
     return () => {
       window.removeEventListener('focus', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
       offRegistry?.()
       offGateway()
+      offKept()
     }
   }, [enabled])
 }

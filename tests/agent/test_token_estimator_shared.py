@@ -4,7 +4,8 @@ categories, the conversation slice and native-compaction retention agree on non-
 """
 
 from agent.compaction.ui.display import _bytes_to_tokens, _chars_to_tokens
-from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from agent.model_metadata import estimate_tokens_rough
+from hermes_constants import CHARS_PER_TOKEN
 from agent.compaction.modes.native import _approx_tokens
 
 

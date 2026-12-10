@@ -37,6 +37,13 @@ _GENERATION_ID_RE = re.compile(
     r")(?=$|[/_.-])"
 )
 
+# Speech-to-text, text-to-speech and embedding surfaces never answer chat
+# completions. Only separator-qualified tokens match, so ``gpt-4o-audio-preview``
+# (a chat model that accepts audio) stays a chat model.
+_NON_CHAT_AUDIO_ID_RE = re.compile(
+    r"(?i)(?:^|[/_.-])(?:whisper|transcribe|tts|embed|embedding|embeddings)(?=$|[/_.-])"
+)
+
 # Ids a live catalog item already proved are generation-only, even when the
 # id itself has no generation token. Process-local: the proof came from this
 # process's catalog parse.
@@ -106,7 +113,21 @@ def note_catalog_item(item: Any) -> bool:
 def is_known_non_chat_model(model_id: Any) -> bool:
     """True when the id's name shape, or a catalog item already parsed, says it is not chat."""
     mid = str(model_id or "").strip()
-    return model_id_is_generation(mid) or mid.lower() in _seen_generation_ids
+    return (
+        model_id_is_generation(mid)
+        or bool(_NON_CHAT_AUDIO_ID_RE.search(mid))
+        or mid.lower() in _seen_generation_ids
+    )
+
+
+def first_chat_model(model_ids):
+    """First id that is not known non-chat; the first id when every one is (never invents a model)."""
+    ids = [str(m or "").strip() for m in (model_ids or [])]
+    ids = [m for m in ids if m]
+    for model in ids:
+        if not is_known_non_chat_model(model):
+            return model
+    return ids[0] if ids else ""
 
 
 def without_generation_models(models):

@@ -1466,7 +1466,8 @@ export async function saveOnboardingLocalEndpoint(
       return { ok: false, message: probe.message || `Could not reach ${url}.` }
     }
 
-    model = (probe.models?.[0] ?? '').trim()
+    // default_model skips audio/embedding ids; older backends only send the list.
+    model = (probe.default_model ?? probe.models?.[0] ?? '').trim()
     resolvedUrl = probe.resolved_base_url?.trim() || url
   } catch {
     return { ok: false, message: `Could not reach ${url}.` }

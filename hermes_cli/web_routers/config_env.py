@@ -1252,8 +1252,12 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
             # A proxy/gateway error page parses as "no models"; name the status instead so the
             # GUI does not tell the user to "start a model" on a server that answered.
             return {"ok": False, "reachable": True, "message": f"{url} answered HTTP {resp.status_code}.", "models": []}
+        # ``default_model`` is what the GUI should pre-select: the first model that can chat,
+        # not an audio/embedding model that merely heads the list.
+        from hermes_cli.chat_catalog import first_chat_model
+
         return {"ok": True, "reachable": True, "message": "", "models": models, "model_details": entries,
-                "resolved_base_url": resolved}
+                "default_model": first_chat_model(models), "resolved_base_url": resolved}
 
     probe = _CREDENTIAL_PROBES.get(key)
     if not probe:

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import threading
@@ -185,7 +187,8 @@ class HostedRoomService:
         self, server: ModuleType, *, store: Persistence, placement: HostedPlacement = "shared",
         peer_routes: Mapping[tuple[str, str], PeerMemberRoute] | None = None,
         peer_clients: Mapping[Any, HostedRoomPeerClient] | None = None) -> None:
-        self.server, self.store, self.placement = server, store, placement
+        self.server, self.store = server, store
+        self.placement: HostedPlacement = placement
         home = store.scope.profile_dir
         # The room file the in-process route resolves event-bound files from; None for a store with no file.
         self.db_path = store_location(store.scope) if placement == "profile" else hosted_rooms.default_db_path(home)
@@ -323,8 +326,71 @@ class HostedRoomService:
         from bots.relay import acquire_turn_lock
         return acquire_turn_lock(self.root, profile)
 
+    def _room_ids(self) -> list[str]:
+        ids: list[str] = []
+        offset = 0
+        while True:
+            page = hosted_rooms.list_rooms(self.store, placement=self.placement,
+                                           limit=hosted_rooms.MAX_ROOM_LIST_LIMIT, offset=offset)
+            ids.extend(str(room["room_id"]) for room in page)
+            if len(page) < hosted_rooms.MAX_ROOM_LIST_LIMIT:
+                return ids
+            offset += hosted_rooms.MAX_ROOM_LIST_LIMIT
+
+    def _members_with_titles(self, room_id: str) -> tuple[list[dict[str, Any]], bool]:
+        """The room's roster with each local member's label set to the title its profile carries now.
+
+        True when something actually moved. A profile with no title is left alone: absent is not empty, and
+        storing "" would erase a label the client supplied.
+        """
+        roster: list[dict[str, Any]] = []
+        moved = False
+        for member in self._room(room_id)["members"]:
+            seat = dict(member)
+            if (seat.get("target") or {}).get("kind") == "local":
+                title = discussion._profile_title(str(seat.get("profile") or ""))
+                if title and seat.get("display_name") != title:
+                    seat["display_name"] = title
+                    moved = True
+            roster.append(seat)
+        return roster, moved
+
+    def _reconcile_room_labels(self, room_id: str) -> bool:
+        """Heal one room's labels through the member-edit path, which already emits ``room.members_changed``."""
+        room = self._room(room_id)
+        if _authority(room)[0] != hosted_rooms.local_authority_gateway_id():
+            return False  # another gateway owns this room's roster; it heals its own
+        roster, moved = self._members_with_titles(room_id)
+        if not moved:
+            return False
+        # Transition-keyed: the same rename replays idempotently, while renaming away and back later earns a
+        # fresh id. Keying on the target state instead would collide with the earlier event and fail closed.
+        before = json.dumps([[m["member_id"], m.get("display_name") or ""] for m in room["members"]], sort_keys=True)
+        after = json.dumps([[m["member_id"], m.get("display_name") or ""] for m in roster], sort_keys=True)
+        digest = hashlib.sha256(f"{before}->{after}".encode()).hexdigest()[:16]
+        self.replace_members(room_id=room_id, event_id=f"label:{digest}",
+                             expected_revision=int(room["revision"]), members=roster)
+        return True
+
+    def reconcile_member_labels(self) -> list[str]:
+        """Give every room this gateway hosts the new labels its local members' profiles now carry.
+
+        A rename is written to ``profile.yaml`` by a CLI process that cannot reach a running room, so the
+        room learns about it here: at start, and again before each turn's preparation. Rooms already in
+        agreement are skipped without a write, so a clean start logs nothing.
+        """
+        moved = [room_id for room_id in self._room_ids() if self._reconcile_room_labels(room_id)]
+        if moved:
+            self.runtime.wakeup()
+        return moved
+
     def start(self) -> None:
         self.runtime.start()
+        try:
+            self.reconcile_member_labels()
+        except Exception:
+            # A room whose labels can't be healed must not keep the gateway from starting.
+            logger.warning("hosted room member label reconcile failed at start", exc_info=True)
 
     def stop(self, *, timeout: float = 5.0) -> bool:
         return self.runtime.stop(timeout=timeout)
@@ -788,6 +854,7 @@ class HostedRoomService:
 
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
+            self._reconcile_room_labels(binding.room_id)
             room = self._room(binding.room_id)
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
             try:

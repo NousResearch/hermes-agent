@@ -1341,7 +1341,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             operation = "complete" if accepted else "defer" if refused or claim.defer else "release"
             await _ledger.settle_claims(self._settle_durable_claim, [
                 (operation, claim.delegation_id, claim.claim_id),
-                *((operation, sibling["delegation_id"], claim_id) for sibling, claim_id in sibling_claims),
+                *((operation, str(sibling.get("delegation_id") or ""), claim_id) for sibling, claim_id in sibling_claims),
             ])
             if accepted and sibling_claims:
                 self._record_coalesced_completion_siblings([event for event, _claim_id in sibling_claims])
@@ -1558,7 +1558,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         finally:
             if not complete:
                 await _ledger.settle_claims(self._settle_durable_claim, [
-                    ("defer", evt["delegation_id"], claim_id) for evt, _text, claim_id in claimed])
+                    ("defer", str(evt.get("delegation_id") or ""), claim_id) for evt, _text, claim_id in claimed])
         return claimed if complete else None
 
     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:

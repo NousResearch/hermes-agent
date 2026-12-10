@@ -250,3 +250,43 @@ async def test_resumed_stop_keeps_new_detached_prompt_and_unstopped_channel_prom
     assert [call.args[0] for call in runner._interrupt_and_clear_session.await_args_list] == [key]
     assert (observed[0], (slash_confirm.get_pending(key) or {}).get("confirm_id"),
             (slash_confirm.get_pending(channel) or {}).get("confirm_id")) == (None, "replacement", "unrelated")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced_mid_await", [False, True])
+async def test_resumed_stop_revokes_snapshotted_fallback_prompt_when_detached_finishes_mid_await(
+    monkeypatch, replaced_mid_await: bool
+):
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "u1")
+    runner = GatewayRunner(config=GatewayConfig(platforms={Platform.SLACK: PlatformConfig(enabled=True, token="x")}))
+    source = SessionSource(platform=Platform.SLACK, chat_type="thread", chat_id="C1", thread_id="1700.1", user_id="u1")
+    event = MessageEvent(text="/stop", source=source)
+    store = runner.async_session_store
+    entry = await store.get_or_create_session(source)
+    key = detached_key(entry.session_key, entry.session_id)
+    channel = "agent:main:slack:channel:C1"
+    monkeypatch.setattr(runner, "session_authorities", None, raising=False)
+    monkeypatch.setattr(runner, "session_authority", SimpleNamespace(logical_owner=lambda sid: sid), raising=False)
+    runner._running_agents.update({key: object(), channel: object()})
+    runner._hm_stop_owner_turn = AsyncMock()
+    runner._interrupt_and_clear_session = AsyncMock()
+    handler = AsyncMock(return_value="ack")
+    slash_confirm.register(key, "orig-detached", "new", handler)
+    slash_confirm.register(channel, "orig-channel", "new", handler)
+
+    async def lookup(_source):
+        # Detached turn finishes mid-await, shifting teardown onto the channel fallback run.
+        runner._running_agents.pop(key, None)
+        if replaced_mid_await:
+            slash_confirm.register(channel, "replacement-channel", "reload", handler)
+        return entry
+
+    monkeypatch.setattr(store, "get_or_create_session", lookup)
+    await runner._handle_stop_command(event)
+
+    assert [call.args[0] for call in runner._interrupt_and_clear_session.await_args_list] == [channel]
+    if replaced_mid_await:
+        assert (slash_confirm.get_pending(channel) or {}).get("confirm_id") == "replacement-channel"
+    else:
+        assert slash_confirm.get_pending(channel) is None
+        assert await slash_confirm.resolve(channel, "orig-channel", "once") is None

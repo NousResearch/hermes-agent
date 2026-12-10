@@ -61,6 +61,8 @@ const CHAT_STATUS_IDS: readonly string[] = [
   'cache-hit-rate',
   'prompt-cache',
   'tokens-per-second',
+  'session-tokens',
+  'session-cost',
   'session-timer',
   'plan-usage',
   'system-resources',

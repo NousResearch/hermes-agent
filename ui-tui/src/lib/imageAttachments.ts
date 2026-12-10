@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,9 @@ import type { SubmissionDestination } from '../app/submissionDestination.js'
 import { sessionCwd } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
+
+import { mkdirUnderHome } from './profileHome.js'
+import { pythonHelperPath } from './pythonHelpers.js'
 
 export interface ImageAttachment { path: string; mime: string }
 export interface StagedImage extends ImageAttachment { name: string; remainder?: string }
@@ -76,8 +79,8 @@ async function extractClipboardImage(path: string): Promise<boolean> {
   const python = process.env.HERMES_PYTHON?.trim() || process.env.PYTHON?.trim() ||
     (process.platform === 'win32' ? 'python' : 'python3')
 
-  const { stdout } = await promisify(execFile)(python, [join(root, 'ui-tui/scripts/clipboard_image.py'), path],
-    { cwd: root, env: { ...process.env, PYTHONPATH: root }, timeout: 15_000, windowsHide: true })
+  const { stdout } = await promisify(execFile)(python, [pythonHelperPath('clipboard_image.py', root), path],
+    { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root }, timeout: 15_000, windowsHide: true })
 
   return stdout.trim() === 'true'
 }
@@ -120,7 +123,7 @@ export async function stageImagePath(raw: string, gw: GatewayClient, destination
   }
 
   const directory = join(destination.profileHome, 'cache', 'images')
-  await mkdir(directory, { recursive: true, mode: 0o700 })
+  mkdirUnderHome(directory, destination.profileHome, 0o700)
   const path = join(directory, `${randomUUID()}${ext}`)
   const file = await open(path, 'wx', 0o600)
 

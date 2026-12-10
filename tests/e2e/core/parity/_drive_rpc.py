@@ -46,6 +46,7 @@ class RpcClient:
         self._next_id = 0
         self.events: list[dict[str, Any]] = []
         self._responses: dict[Any, dict[str, Any]] = {}
+        self.on_server_request: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
 
     def _pump(self, timeout: float) -> bool:
         try:
@@ -58,9 +59,13 @@ class RpcClient:
         if msg.get("method") == "event":
             self.events.append(msg.get("params") or {})
         elif "id" in msg and "method" in msg:
-            # Server→client request (approval/clarify/...): this scripted turn never needs one.
-            self._send(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
-                                   "error": {"code": -32601, "message": "parity driver: unsupported"}}))
+            result = self.on_server_request(msg) if self.on_server_request is not None else None
+            if result is not None:
+                self._send(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}))
+            else:
+                # Server→client request (approval/clarify/...): unsupported unless a handler answered it.
+                self._send(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                                       "error": {"code": -32601, "message": "parity driver: unsupported"}}))
         elif "id" in msg:
             self._responses[msg["id"]] = msg
         return True

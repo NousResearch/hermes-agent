@@ -25,7 +25,7 @@ def preparation_lock(out: Path):
 
     if out != out.resolve():
         raise ValueError("symlinked native output")
-    for name in ("hermes-agent", "tools", "venv", "pm-runtime", "uv-cache", "bin",
+    for name in ("hermes-agent", "tools", "venv", "pm-runtime", "uv-cache", "uv-cache.hpkg", "bin",
                  "enabled-features.json", "manifest.json"):
         path = out / name
         if path.is_symlink() or (path.exists() and is_junction(path)):
@@ -37,14 +37,17 @@ def preparation_lock(out: Path):
 
 
 def _digest(path: Path) -> str:
-    return tree_digest(path) if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()
+    if path.is_dir():
+        return tree_digest(path)
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _source_digest(code: Path) -> str:
     """Ignore only assembly-owned products, leaving admitted source immutable."""
     project = tomllib.loads((code / "pyproject.toml").read_text(encoding="utf-8-sig"))["project"]
     dist = re.sub(r"[-_.]+", "_", project["name"])
-    generated = {"install-stamp.json", "hermes_cli/tui_dist", "hermes_cli/web_dist",
+    generated = {"install-stamp.json", "hermes_cli/tui_dist", "hermes_cli/web_dist", "apps/desktop/dist-webapp",
                  f"{dist}-{project['version']}.dist-info"}
     files = {}
     for directory, dirs, names in os.walk(code):
@@ -87,8 +90,16 @@ def _input_paths(inputs: AgentInputs, out: Path) -> list[Path]:
             or inputs.resources != {name: inputs.code / name for name in RESOURCE_ENV}
             or not inputs.site_packages.is_relative_to(inputs.environment)):
         raise ValueError("native prepared input layout changed")
+    if inputs.target.startswith("win32-"):
+        uv_cache = out / "uv-cache.hpkg"
+        if not uv_cache.is_file() or (out / "uv-cache").exists():
+            raise ValueError("Windows native preparation requires uv-cache.hpkg without loose uv-cache/")
+    else:
+        uv_cache = out / "uv-cache"
+        if not uv_cache.is_dir() or (out / "uv-cache.hpkg").exists():
+            raise ValueError("POSIX native preparation requires loose uv-cache/ without uv-cache.hpkg")
     paths = [inputs.code, inputs.tools, inputs.environment, inputs.pm_runtime,
-             inputs.python, inputs.features, out / "uv-cache"]
+             inputs.python, inputs.features, uv_cache]
     for path in [inputs.project, inputs.site_packages, *inputs.resources.values(), *paths]:
         _owned(path, out)
     return paths

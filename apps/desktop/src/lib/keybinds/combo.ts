@@ -1,4 +1,4 @@
-import { keybindActionAllowedInEditableTarget } from './actions'
+import { keybindActionAllowedInEditableTarget, keybindActionYieldsToEditableTarget } from './actions'
 
 // Keybind combo normalization + display.
 //
@@ -139,6 +139,14 @@ export function comboFromEvent(event: KeyboardEvent): string | null {
     return null
   }
 
+  // AltGr typing a character. Windows reports it as Ctrl+Alt; Linux can
+  // report Alt with AltGraph but no Ctrl, which must not read as a plain
+  // Alt chord (the browser-tab defaults are Alt+letter off macOS). Firefox on
+  // macOS reports every Option press as AltGraph, so Option chords stay chords.
+  if (!IS_MAC && event.altKey && !event.ctrlKey && !event.metaKey && event.getModifierState?.('AltGraph')) {
+    return null
+  }
+
   const base = baseKeyFromEventKey(event.key, event.shiftKey) ?? baseKeyFromCode(event.code)
 
   if (!base) {
@@ -231,6 +239,11 @@ export function comboTokens(combo: string): string[] {
   const parts = combo.split('+')
   const base = parts.pop() ?? ''
 
+  // Canonical order keeps `mod` first; macOS writes Control before Command (⌃⌘N).
+  if (IS_MAC && parts[0] === 'mod' && parts[1] === 'ctrl') {
+    parts.splice(0, 2, 'ctrl', 'mod')
+  }
+
   return [...parts.map(formatModifierToken), labelForBase(base)]
 }
 
@@ -253,8 +266,7 @@ export function isFocusWithin(selector: string): boolean {
 // anywhere means the composer is behind it — its keys, and any focus the
 // user has inside it, are the overlay's own.
 export const OVERLAY_SURFACE =
-  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]'
-
+  '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[data-radix-popper-content-wrapper],[data-overlay-surface]:not([data-in-tile])'
 // True when focus is in a text-entry surface, so bare-key shortcuts don't fire
 // while the user is typing.
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -296,6 +308,10 @@ export function actionAllowedInInput(actionId: string, combo: string): boolean {
   // yields one, but reject it here so a malformed stored binding can't pass
   // the shape-only mod/ctrl check below.
   if (!base || base === 'mod' || base === 'ctrl') {
+    return false
+  }
+
+  if (keybindActionYieldsToEditableTarget(actionId)) {
     return false
   }
 

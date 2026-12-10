@@ -293,7 +293,7 @@ function peerCount(connections: RelayConnection[]): number {
 
 /** Human label per connection id, from the registry — the only place that has one.
  *  A `host.profileRoutes()` route carries identity alone, so without this the roster a
- *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", tools/bot_mode_probe.py) and
+ *  peer gateway shows its bots ("@chii on 127-0-0-1-9119", bots/roster_probe.py) and
  *  its refusal text name machines by raw connection id. A build with no registry rejects
  *  the call, and ids stay. */
 async function connectionLabels(): Promise<Map<string, string>> {
@@ -334,12 +334,17 @@ async function relayAgentsOn(
     )
 
     const profiles = Array.isArray(res?.profiles) ? res.profiles : []
+    // This connection's default is @hermes only while it has no real 'hermes' profile.
+    const hermesTaken = profiles.some(profile => profile?.name === 'hermes')
     const label = labels.get(connection.id) || connection.id
 
     const rows = profiles
       .map(profile => ({
         profile: String(profile?.name || ''),
-        handle: botHandle(profile?.name, profile),
+        handle: botHandle(
+          profile?.name,
+          hermesTaken && profile?.name === 'default' ? { ...profile, hermesHandleTaken: true } : profile
+        ),
         connection_id: connection.id,
         connection_label: label,
         title: String(profile?.ui_meta?.['hermes-bots']?.title || profile?.display_name || ''),
@@ -659,15 +664,28 @@ function relayDeliverParams(sender: RelayConnection, envelope: RelayEnvelope, en
   }
 }
 
+type RelayDeliverResult = {
+  status?: string
+  delivery_id?: string
+  admission_id?: string | null
+  refused?: true | null
+  reply?: string
+  error?: string
+  reason?: string
+}
+
 /** Act on a `bot_relay.deliver` answer: only a settled/failed receipt for THIS
- *  envelope posts back; anything else stays retained for recovery. */
+ *  envelope posts back; anything else stays retained for recovery. A receipt
+ *  names its admission, or is `refused` (terminal `failed`, nothing admitted). */
 async function settleRelayDelivery(
-  res: { status?: string; delivery_id?: string; admission_id?: string; reply?: string; error?: string; reason?: string },
+  res: RelayDeliverResult,
   envelopeId: string,
   attentionKey: string,
   postReply: (payload: { error?: string; reason?: string; reply?: string }) => Promise<void>
 ) {
-  if (res.delivery_id !== envelopeId || !res.admission_id) {
+  const refused = res.refused === true && res.status === 'failed'
+
+  if (res.delivery_id !== envelopeId || !(res.admission_id || refused)) {
     noteBotAttention(attentionKey, 'Delivery identity unavailable; retained for recovery')
 
     return
@@ -734,7 +752,7 @@ async function deliverRelayEnvelope(
   const attentionKey = `${target.id}::${String(envelope?.target_profile || '')}`
 
   try {
-    const res = await host.requestProfile<{ status?: string; delivery_id?: string; admission_id?: string; reply?: string; error?: string; reason?: string }>(
+    const res = await host.requestProfile<RelayDeliverResult>(
       { ...target.route, profile: String(envelope.target_profile), targetProfile: String(envelope.target_profile) },
       'bot_relay.deliver',
       relayDeliverParams(sender, envelope, envelopeId),
@@ -781,9 +799,43 @@ function scheduleRelayPushDrain() {
   }, RELAY_PUSH_DEBOUNCE_MS)
 }
 
+function isRelayedBrowserSecondaryWindow(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return false
+  }
+
+  const globals = window as Window & {
+    __HERMES_AUTH_REQUIRED__?: boolean
+    __HERMES_UI_SURFACE__?: string
+    hermesDesktop?: unknown
+  }
+
+  const isBrowserHost =
+    document.documentElement?.dataset?.hermesDesktopHost === 'browser' ||
+    (!globals.hermesDesktop && (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
+
+  if (!isBrowserHost) {
+    return false
+  }
+
+  const params = new URLSearchParams(window.location.search)
+  const connectionId = params.get('connectionId')?.trim()
+
+  return params.get('win') === 'secondary' && Boolean(connectionId && connectionId !== 'local')
+}
+
 export function startBotRelay() {
   relay.disposed = false
   relay.rosterClearedFor = null
+
+  // A relayed Webapp session pop-out tab connects only to its pinned gateway
+  // through the hub's /api/relay/<id> proxy and must not start the hub-wide
+  // cross-connection bot relay (which dials the hub's local /api/ws). Native
+  // Electron secondary windows still run the relay so closing the main window
+  // does not halt cross-machine bot delivery in surviving pop-outs.
+  if (isRelayedBrowserSecondaryWindow()) {
+    return
+  }
 
   // Source-shape test harnesses evaluate plugin.js without DOM timers —
   // the relay only runs where a real event loop exists.

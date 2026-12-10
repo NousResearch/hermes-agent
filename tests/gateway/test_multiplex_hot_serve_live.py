@@ -21,6 +21,7 @@ import pytest
 from websockets.asyncio.client import connect
 
 from tests.waiting import wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 ROOT = Path(__file__).resolve().parents[2]
 # The daemon is a foreground child of the test (never detached), boots a disposable custom root
@@ -43,6 +44,20 @@ def control(home, verb, params=None, timeout=10):
     reply = json.loads(raw.split(b'\n', 1)[0])
     assert reply.get('ok'), reply
     return reply['result']
+
+
+def rescan(home, expect_parked):
+    """``rescan-profiles`` once; the sorted names it parked.
+
+    The verb answers ``pending`` (no ``parked``) when the reconcile outlasts its 5 s bound, which a
+    loaded runner hits. That pass keeps running, so read its verdict from ``identify`` instead of
+    queueing another pass behind the reconcile lock."""
+    result = control(home, 'rescan-profiles')
+    if not result.get('pending'):
+        return sorted(result['parked'])
+    wait_until(lambda: set(expect_parked) <= set(control(home, 'identify').get('parked_profiles', {})),
+               timeout=60, what=f'the pending rescan to park {expect_parked}')
+    return sorted(expect_parked)
 
 
 @pytest.fixture
@@ -78,18 +93,18 @@ def mux(tmp_path, peer):
     boot = root / 'profiles' / 'boot'
     boot.mkdir(parents=True, mode=0o700)
     (boot / 'config.yaml').write_text(json.dumps(config))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(root), PYTHONPATH=str(ROOT),
                PYTHONUNBUFFERED='1', OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
     return {'root': root, 'boot': boot, 'env': env, 'config': config, 'log': tmp_path / 'gateway.log'}
 
 
-def start_daemon(mux, timeout=90):
+def start_daemon(mux, timeout=90, *, extra_args=()):
     """Boot the multiplexer the way ``hermes gateway run`` does; the canonical gateway command-line
     matcher (``gateway.status.looks_like_gateway_command_line``) is what the CLI's liveness probes
     apply to the recorded PID, so the fixture must spawn a recognisable launcher."""
     log = mux['log'].open('a+', encoding='utf-8', errors='replace')
-    proc = subprocess.Popen([sys.executable, '-m', 'hermes_cli.main', 'gateway', 'run', '--quiet'], cwd=ROOT,
+    proc = subprocess.Popen([sys.executable, '-m', 'hermes_cli.main', 'gateway', 'run', '--quiet', *extra_args], cwd=ROOT,
                             env=mux['env'], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     desc = {}
     deadline = time.monotonic() + timeout
@@ -290,9 +305,9 @@ def test_invalid_hot_profile_config_is_parked_and_unserved(mux):
         added = root / 'profiles' / 'invalid-hot'
         added.mkdir(parents=True, mode=0o700)
         (added / 'config.yaml').write_text(json.dumps(invalid), encoding='utf-8')
-        result = control(root, 'rescan-profiles')
+        parked = rescan(root, ['invalid-hot'])
         desc = control(root, 'identify')
-        assert result['parked'] == ['invalid-hot'], (result, tail(mux))
+        assert parked == ['invalid-hot'], (parked, tail(mux))
         assert added.resolve() not in served_homes(desc), desc
         assert 'invalid-hot' in desc.get('parked_profiles', {}), desc
         wait_recorded(root, lambda r: 'invalid-hot' not in r, 'invalid-hot never recorded')
@@ -301,14 +316,130 @@ def test_invalid_hot_profile_config_is_parked_and_unserved(mux):
         # into an invalid configuration.
         assert mux['boot'].resolve() in served_homes(desc)
         (mux['boot'] / 'config.yaml').write_text(json.dumps(invalid), encoding='utf-8')
-        result = control(root, 'rescan-profiles')
+        parked = rescan(root, ['boot', 'invalid-hot'])
         desc = control(root, 'identify')
         # An explicit control-socket rescan retries parked profiles by design, so the still-invalid
         # 'invalid-hot' is re-parked alongside 'boot' (never served in between).
-        assert sorted(result['parked']) == ['boot', 'invalid-hot'], (result, tail(mux))
+        assert parked == ['boot', 'invalid-hot'], (parked, tail(mux))
         assert added.resolve() not in served_homes(desc), desc
         assert mux['boot'].resolve() not in served_homes(desc), desc
         assert 'boot' in desc.get('parked_profiles', {}), desc
         wait_recorded(root, lambda r: 'boot' not in r, 'parked boot withdrawn from the recorded set')
     finally:
         stop(proc, expect=None)
+
+
+async def chat_for(root, home, desc, *, during_turn=None):
+    """Exercise the real session/agent path; only the model HTTP wire is a fixture."""
+    grant = control(root, 'session-ticket', {'profile_id': str(home.resolve()),
+                    'instance_id': desc['instance_id'], 'purpose': 'interactive'})
+    url = desc['api_origin'].replace('http:', 'ws:') + '/api/ws'
+    async with connect(url, subprotocols=['hermes-gateway-v1', 'hermes-gateway-ticket.' + grant['ticket']]) as ws:
+        async def until(predicate):
+            async with asyncio.timeout(40):
+                while True:
+                    reply = json.loads(await ws.recv())
+                    if predicate(reply):
+                        return reply
+
+        await ws.send(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'session.create',
+            'params': {'request_id': 'profile-stop-chat', 'source': 'cli'}}))
+        created = await until(lambda r: r.get('id') == 1)
+        assert 'result' in created, created
+        sid = created['result']['session_id']
+        # Keep the same connection and conversation for a second turn after the stop.
+        for index in range(2):
+            text = 'WS_SHARED BLOCK_FIFO' if during_turn and index == 0 else 'WS_SHARED'
+            await ws.send(json.dumps({'jsonrpc': '2.0', 'id': index + 2, 'method': 'prompt.submit',
+                'params': {'session_id': sid, 'text': text, 'input_id': f'profile-stop-{index}'}}))
+            submitted = await until(lambda r: r.get('id') == index + 2)
+            assert 'result' in submitted, submitted
+            if during_turn and index == 0:
+                await during_turn()
+            terminal = await until(lambda r: r.get('params', {}).get('type') in {'message.complete', 'error'})
+            assert 'LOCAL_ACK_WS_SHARED' in json.dumps(terminal), terminal
+
+
+def hot_profile(mux, name):
+    """A profile created behind the multiplexer's back, landing parked in one rename: the 30s
+    profile watcher skips parked profiles, so it stays unserved until ``serve_hot``."""
+    staging = mux['root'].parent / f'{name}.staging'
+    staging.mkdir(mode=0o700)
+    (staging / 'config.yaml').write_text(json.dumps(mux['config']), encoding='utf-8')
+    (staging / 'gateway.parked').touch()
+    return staging.rename(mux['root'] / 'profiles' / name)
+
+
+def lifecycle(root, verb, home):
+    """``serve-profile``/``unserve-profile`` *home*. Past 5s the verb answers ``pending`` and keeps
+    running; then wait (bounded) until the recorded set shows it, which is written once the verb's
+    own work completes (``identify`` drops a retiring profile before its turns are joined)."""
+    serve = verb == 'serve-profile'
+    reply = control(root, verb, {'name': home.name})
+    if reply.get('pending'):
+        wait_until(lambda: (home.name in (recorded_served(root) or [])) == serve,
+                   timeout=60, interval=.2, what=f'{verb} {home.name} after pending')
+        reply = {('served' if serve else 'unserved'): home.name}
+    return reply
+
+
+def serve_hot(root, home):
+    """Unpark *home* and serve it by the verb. A watcher tick landing in between serves it first;
+    then retire and re-serve it by the verb (ticks are 30s apart), so ``served`` is the verb's own."""
+    (home / 'gateway.parked').unlink()
+    reply = lifecycle(root, 'serve-profile', home)
+    if 'already served' in reply.get('error', ''):
+        assert lifecycle(root, 'unserve-profile', home).get('unserved') == home.name
+        reply = lifecycle(root, 'serve-profile', home)
+    assert reply.get('served') == home.name, reply
+
+
+def unserve_hot(root, home):
+    """Retire *home* by the verb, then park it. ``gateway stop`` parks first; unserving first keeps
+    the watcher from retiring it ahead of the verb. A tick in between that re-served it is retired
+    by a second verb, which waits out any in-flight watcher reconcile (one lock)."""
+    reply = lifecycle(root, 'unserve-profile', home)
+    (home / 'gateway.parked').touch()
+    again = lifecycle(root, 'unserve-profile', home)
+    assert again.get('unserved') == home.name or 'is not served' in again.get('error', ''), again
+    return reply
+
+
+def mint(root, home, desc):
+    return control(root, 'session-ticket', {'profile_id': str(home.resolve()),
+                   'instance_id': desc['instance_id'], 'purpose': 'interactive'})['ticket']
+
+
+async def submit_turn(desc, ticket, *, during_turn=None):
+    """One session.create + prompt.submit through *ticket*; returns ``(session_id, terminal event)``."""
+    url = desc['api_origin'].replace('http:', 'ws:') + '/api/ws'
+    async with connect(url, subprotocols=['hermes-gateway-v1', 'hermes-gateway-ticket.' + ticket]) as ws:
+        async def until(predicate):
+            async with asyncio.timeout(60):
+                while True:
+                    reply = json.loads(await ws.recv())
+                    if predicate(reply):
+                        return reply
+        await ws.send(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'session.create',
+                                  'params': {'request_id': 'serve-verb', 'source': 'cli'}}))
+        created = await until(lambda r: r.get('id') == 1)
+        assert 'result' in created, created
+        sid = created['result']['session_id']
+        text = 'WS_SHARED BLOCK_FIFO' if during_turn else 'WS_SHARED'
+        await ws.send(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'prompt.submit',
+                                  'params': {'session_id': sid, 'text': text, 'input_id': 'serve-verb-0'}}))
+        submitted = await until(lambda r: r.get('id') == 2)
+        assert 'result' in submitted, submitted
+        if during_turn:
+            await during_turn()
+        terminal = await until(lambda r: r.get('params', {}).get('type') in {'message.complete', 'error'})
+        return sid, terminal
+
+
+def owned_session(home, desc, sid):
+    """*sid* is committed in *home*'s own state.db, fenced by this multiplexer's epoch."""
+    import sqlite3
+    with sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True) as db:
+        epoch = db.execute('SELECT instance_id FROM runtime_epoch').fetchone()
+        row = db.execute('SELECT 1 FROM sessions WHERE id=?', (sid,)).fetchone()
+    return epoch == (desc['instance_id'],) and row is not None

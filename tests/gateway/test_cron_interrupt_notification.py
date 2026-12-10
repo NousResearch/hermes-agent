@@ -19,7 +19,7 @@ import pytest
 
 from gateway.config import Platform
 from tests.gateway.restart_test_helpers import make_restart_runner
-from tools import browser_tool_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 @pytest.fixture(autouse=True)
 def _reset_cron_running_set():
@@ -198,7 +198,7 @@ class TestShutdownDeliversNoticeBeforeDisconnect:
         """The whole point is ordering: a notice sent after teardown is lost,
         which is the bug."""
         import cron.scheduler as sched
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
 
         runner, adapter = make_restart_runner()

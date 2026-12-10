@@ -14,7 +14,7 @@ import time
 import pytest
 from unittest.mock import patch
 
-from tools.process_registry import (
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
 )
@@ -101,7 +101,7 @@ class TestCompletionQueue:
         assert completion["output_cut"] == 3000
 
     def test_completion_output_is_sized_per_process(self, registry):
-        """A spawner whose output IS the payload (a bot DM's reply, tools/bot_mode_dm.py) asks for a
+        """A spawner whose output IS the payload (a bot DM's reply, bots/dm_delivery.py) asks for a
         larger completion; the tail cap stays the default for everything else, and a completion
         that carries the whole output declares no cut."""
         s = _make_session(notify_on_complete=True, output="x" * 5000)
@@ -163,7 +163,7 @@ class TestCompletionQueue:
 
 class TestCheckpointNotify:
     def test_checkpoint_includes_notify(self, registry, tmp_path):
-        with patch("tools.process_registry.CHECKPOINT_PATH", tmp_path / "procs.json"):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=tmp_path / "procs.json"):
             s = _make_session(notify_on_complete=True)
             registry._running[s.id] = s
             registry._write_checkpoint()
@@ -181,7 +181,7 @@ class TestCheckpointNotify:
             "pid": os.getpid(),
             "task_id": "t1",
         }]))
-        with patch("tools.process_registry.CHECKPOINT_PATH", checkpoint):
+        with patch("terminal_backends.process_registry._checkpoint_path", return_value=checkpoint):
             recovered = registry.recover_from_checkpoint()
             assert recovered == 1
             s = registry.get("proc_live")
@@ -197,7 +197,7 @@ class TestTerminalSchema:
 
     def test_cut_completion_says_so_and_points_at_the_log(self):
         """The rendered notice names the cut and the process log; a whole output renders as before."""
-        from tools.process_registry_notifications import format_process_notification
+        from agent.completion_notices.rendering import format_process_notification
         base = {"type": "completion", "session_id": "proc_abc", "command": "hermes peer dm mini",
                 "exit_code": 0, "output": "Reply from mini:\ntail"}
         cut = format_process_notification({**base, "output_cut": 3000})
@@ -254,6 +254,50 @@ class TestCompletionConsumed:
         assert not registry.is_completion_consumed("proc_gw")
 
 
+    def test_short_id_poll_dedupes_cli_completion_without_consuming_gateway_turn(self, registry):
+        """#94455: a short process ID should not duplicate the CLI completion turn.
+
+        Gateway/TUI watchers still deliver after read-only polls (#10156).
+        """
+        s = _make_session(sid="proc_a1b2c3d4", notify_on_complete=True, output="done")
+        s.exited = True
+        s.exit_code = 0
+        registry._running[s.id] = s
+        with patch.object(registry, "_write_checkpoint"):
+            registry._move_to_finished(s)
+
+        assert registry.completion_queue.qsize() == 1
+        result = registry.poll("a1b2")
+        assert result["status"] == "exited" and result["session_id"] == s.id
+        assert not registry.is_completion_consumed(s.id)  # only CLI is deduped
+        assert registry.drain_notifications() == []
+
+
+    @pytest.mark.parametrize("consume", [
+        lambda r, sid: r.poll(sid, acknowledge=True),
+        lambda r, sid: r.wait(sid, timeout=1),
+        lambda r, sid: r.read_log(sid),
+        lambda r, sid: r.kill_process(sid),
+    ], ids=["poll_ack", "wait", "read_log", "kill"])
+    @pytest.mark.parametrize("sid_arg", ["a1b2", "proc_a1b2", "proc_a1b2c3d4"])
+    def test_every_consuming_path_marks_the_resolved_id(self, registry, consume, sid_arg):
+        """#94455 class: a path that hands the agent an exited completion marks it consumed by the
+        full session id, whatever unique prefix the caller passed, so the drain never replays it.
+        An ambiguous or too-short prefix resolves to nothing and consumes no session."""
+        s = _make_session(sid="proc_a1b2c3d4", notify_on_complete=True, output="done")
+        twins = [_make_session(sid=f"proc_ffff{n}", notify_on_complete=True, output="done") for n in ("0000", "1111")]
+        for proc in (s, *twins):
+            proc.exited, proc.exit_code = True, 0
+            registry._running[proc.id] = proc
+            with patch.object(registry, "_write_checkpoint"):
+                registry._move_to_finished(proc)
+        consume(registry, sid_arg)
+        assert registry.is_completion_consumed(s.id)
+        assert sorted(evt["session_id"] for evt, _ in registry.drain_notifications()) == [t.id for t in twins]
+        for unresolved in ("ffff", "f"):  # ambiguous, too short: no guess
+            assert consume(registry, unresolved)["status"] == "not_found"
+        assert not any(registry.is_completion_consumed(t.id) for t in twins)
+
     def test_wait_and_log_still_skip_cli_drain(self, registry):
         """wait()/read_log() consume the output, so the CLI drain skips their
         completions via _completion_consumed (the original #8228 contract)."""
@@ -288,7 +332,6 @@ def _silent_bg_base_config(tmp_path):
     return {
         "env_type": "local",
         "docker_image": "",
-        "singularity_image": "",
         "modal_image": "",
         "daytona_image": "",
         "cwd": str(tmp_path),
@@ -300,7 +343,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
     """Common test fixture: patch enough of terminal_tool to spawn a fake
     background process and capture the JSON result the agent sees."""
     import tools.terminal_tool as terminal_tool_module
-    from tools import process_registry as process_registry_module
+    from terminal_backends import process_registry as process_registry_module
     from types import SimpleNamespace
 
     config = _silent_bg_base_config(tmp_path)
@@ -346,6 +389,8 @@ def test_background_without_notify_emits_silent_process_hint(monkeypatch, tmp_pa
 
     assert result["session_id"] == "proc_silent_test"
     hint = result.get("hint", "")
+    from tools.process_manage_tool import PROCESS_SCHEMA
+    assert f"{PROCESS_SCHEMA['name']}(action=" in hint
     assert hint, "Silent background process must include a hint field"
     assert "notify_on_complete" in hint, (
         "Hint must name the corrective flag so the agent can self-correct"

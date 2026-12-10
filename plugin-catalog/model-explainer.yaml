@@ -1,0 +1,25 @@
+name: model-explainer
+repo: https://github.com/tuancookiez-hub/hermes-model-explainer
+sha: ae27d5e80963723858060398ff393809524eab9b
+title: Model Explainer
+description: "A Models page for Hermes Desktop, plus a button beside the chat model pill that opens it as a pop-up, built around your own model picker: choose a model to see the price you pay on your provider first, then its Hermes Index score, cost per task and where it ranks among the cheapest, context and output limits, abilities and your own measured speed and spend, with a score-against-cost frontier chart filtered by maker or your providers, and compare up to four side by side. Hovering the button shows a card with the chat model's provider and price, the usage left on that provider (a Nous plan or a subscription such as Claude's) and the Nous balance; a ring around the button fills as that provider nears its tightest limit. Every value cites a source and date. Disclosure — one GET of a public JSON data file from the author's GitHub repo (raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer, main branch, so its contents can change after this pin), at most daily and only when the page or pop-up opens (can be turned off; the bundled copy works offline; the file is validated data, never code); reads model.options (including provider prices and usage), through the built-in picker and from the composer button when it appears, on a model switch and at most once a minute while it is on screen (Hermes answers from its cache and may refresh provider usage in the background, as when its picker opens), and the focused session's model and usage figures, and, only while the hover card is open, the Nous balance via the read-only session.account_usage or billing.state at most once a minute (shown, never stored or sent); writes plugin storage (measured speed and spend, compare list, filters), and switches the chat model only when the user presses Use this model (the same config.set request as the built-in picker, scoped to the open chat). Desktop only: no agent tools, hooks, middleware or env vars."
+maintainer: tuancookiez-hub
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/tuancookiez-hub/hermes-model-explainer#readme
+version: "0.9.2"
+image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/01-details.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/02-frontier-and-suites.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/03-sources.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/04-compare.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/05-hover-card.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-model-explainer/ae27d5e80963723858060398ff393809524eab9b/docs/screenshots/06-popup-in-chat.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

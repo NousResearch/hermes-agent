@@ -51,8 +51,8 @@ def test_local_references_survive_repeated_updates(installed, monkeypatch, tmp_p
     assert (dest / "SKILL.md").read_bytes() == (src / "SKILL.md").read_bytes()
     assert (dest / "references/new.md").read_bytes() == (src / "references/new.md").read_bytes()
     assert local.read_bytes() == b"My local notes.\r\n"
-    assert ss._read_manifest()["example"] == ss._dir_hash(src)
-    assert ss._dir_hash(dest) != ss._dir_hash(src)  # full-content hashing still sees local files
+    assert ss._read_manifest()["example"] == ss.dir_hash(src)
+    assert ss.dir_hash(dest) != ss.dir_hash(src)  # full-content hashing still sees local files
     # Ownership survives an upstream deletion; removed shipped files are NOT local additions.
     (src / "references/shipped.md").unlink()
     local.write_bytes(b"Updated local notes.\n")

@@ -2,8 +2,8 @@
 cli.py symbols are imported LAZILY inside methods — never at module load (import cycle).
 
 User-facing copy is looked up through ``agent.i18n.t`` at call time (never at import — the
-active language is not known when this module loads), under ``cli.billing.*`` (shared /topup
-copy) and ``cli.subscription.*`` (/subscription copy). Modal choice VALUES (index 0) stay
+active language is not known when this module loads), under ``cli.billing.*`` (shared /billing topup
+copy) and ``cli.subscription.*`` (/billing upgrade copy). Modal choice VALUES (index 0) stay
 English identifiers; only labels/descriptions are translated."""
 
 from __future__ import annotations
@@ -103,6 +103,23 @@ def _cancel_sub_choices() -> list[tuple[str, str, str]]:
         ("cancel", t("cli.billing.choice_go_back"), t("cli.subscription.desc_keep_your_plan"))]
 
 
+# Keep going on credits: window plans only (the portal sends the setting only there).
+def _keep_going_row() -> tuple[str, str, str]:
+    return ("hermes", t("cli.billing.keep_going_choice"), t("cli.billing.keep_going_desc"))
+
+
+def _keep_going_agree_choices() -> list[tuple[str, str, str]]:
+    return [
+        ("agree", t("cli.billing.keep_going_turn_on"), t("cli.billing.keep_going_desc")),
+        _cancel_row(desc_key="cli.billing.keep_going_keep_off_desc")]
+
+
+def _keep_going_off_choices() -> list[tuple[str, str, str]]:
+    return [
+        ("off", t("cli.billing.keep_going_turn_off"), t("cli.billing.keep_going_turn_off_desc")),
+        _cancel_row(label_key="cli.billing.keep_going_leave_on")]
+
+
 class CLIBillingMixin:
     """Mixin holding interactive-CLI billing and subscription handlers."""
 
@@ -134,7 +151,7 @@ class CLIBillingMixin:
         _cprint(f"  {_DIM}✓ {msg}{_RST}")
 
     def _print_logged_out(self, state, load_failed, cmd) -> None:
-        """Logged-out / fetch-failed block shared by /subscription and /topup."""
+        """Logged-out / fetch-failed block shared by /billing upgrade and /billing topup."""
         if state.error:
             self._dim(t("cli.billing.load_failed", label=load_failed, error=state.error), icon="💳 ", lead=True)
         else:
@@ -233,11 +250,10 @@ class CLIBillingMixin:
 
     # ── /usage — Nous balance block ──
 
-    def _print_nous_credits_block(self) -> bool:
-        """Nous dollar balance block (two bars); True if anything printed. Shared dollar model first, then
-        legacy ``nous_credits_lines``. Agent-independent (TUI slash-worker has no live agent). Fail-open."""
+    def _print_nous_balance(self, usage, lines: list[str]) -> bool:
+        """Nous dollar balance block (two bars) from *usage* (``UsageModel`` or None), else *lines* (the
+        usage-window layout, or an owner that sent no model); True if anything printed. Reads nothing."""
         from cli import _cprint, _b, _d
-        usage = self._try_usage_model()
         if usage is not None and usage.available:
             from agent.billing_usage import format_renews
             plan = usage.plan_name or (t("cli.billing.plan_free") if usage.status == "free" else None)
@@ -262,8 +278,6 @@ class CLIBillingMixin:
                 _cprint(ln)
             if head or tail:
                 return True
-        from agent.account_usage import nous_credits_lines
-        lines = nous_credits_lines()
         if not lines:
             return False
         print()
@@ -275,14 +289,14 @@ class CLIBillingMixin:
         """The `/usage` call-to-action; mirrors the TUI's ``USAGE_CTA``. Nous-account only."""
         self._dim(t("cli.billing.usage_cta"))
 
-    # ── /subscription — view plan + change it (CLI surface) ──
+    # ── /billing upgrade — view plan + change it (CLI surface) ──
 
     def _show_subscription(self):
-        """`/subscription` (alias `/upgrade`). Deep-links NAS's ``/manage-subscription`` (NOT Stripe); never charges."""
+        """`/billing upgrade`. Deep-links NAS's ``/manage-subscription`` (NOT Stripe); never charges."""
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = build_subscription_state()
         if not state.logged_in:
-            self._print_logged_out(state, t("cli.subscription.load_failed_label"), "/subscription")
+            self._print_logged_out(state, t("cli.subscription.load_failed_label"), "/billing upgrade")
             return
         if state.context == "team":  # no personal plan — teams run on a shared balance
             self._block_header("☤", t("cli.subscription.team_header"))
@@ -657,15 +671,26 @@ class CLIBillingMixin:
         self._dim(t("cli.subscription.rerun_to_check_plan"))
         self._print_portal_line(exc)
 
-    # ── /topup — Remote Spending (CLI surface, all 5 screens) ──
+    # ── /billing topup — Remote Spending (CLI surface, all 5 screens) ──
 
-    def _show_billing(self, command: str = "/topup"):
-        """`/topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
+    def _handle_billing_command(self, cmd_original: str = "") -> None:
+        """`/billing` and `/billing topup` show the balance view; `/billing upgrade` the plan view."""
+        words = cmd_original.split()
+        sub = words[1].lower() if len(words) > 1 else ""
+        routes = {"": self._show_billing, "topup": self._show_billing, "upgrade": self._show_subscription}
+        route = routes.get(sub)
+        if route is None:
+            print(f"  {t('cli.billing.subcommand_usage')}")
+            return
+        route()
+
+    def _show_billing(self, command: str = "/billing topup"):
+        """`/billing topup` — ZERO sub-commands (argument ignored; Overview is the only route). Non-interactive never
         prompts. Money is Decimal end-to-end; the terminal never collects card details."""
         from agent.billing_view import build_billing_state
         state = build_billing_state()
         if not state.logged_in:
-            self._print_logged_out(state, t("cli.billing.load_failed_label"), "/topup")
+            self._print_logged_out(state, t("cli.billing.load_failed_label"), "/billing topup")
             return
         self._billing_overview(state)
 
@@ -708,6 +733,8 @@ class CLIBillingMixin:
                 print(f"  {t('cli.billing.auto_reload_on_line', threshold=format_money(ar.threshold_usd), reload_to=format_money(ar.reload_to_usd))}")
             else:
                 print(f"  {t('cli.billing.auto_reload_off_line')}")
+        if state.keep_going_on_credits is not None:
+            print(f"  {t('cli.billing.keep_going_on_line' if state.keep_going_on_credits else 'cli.billing.keep_going_off_line')}")
         if state.can_change_plan and state.cli_billing_enabled:  # card at a glance, full-menu case only
             if state.card is not None:
                 print(f"  {t('cli.billing.card_line', card=state.card.display)}")
@@ -716,6 +743,7 @@ class CLIBillingMixin:
         print(f"  {_RULE}")
         # Action gating: admin + kill-switch for charge/auto-reload; everyone gets portal.
         if not self._billing_require_admin(state, icon="", off_reason_key="cli.billing.killswitch_reason_overview"):
+            self._billing_offer_keep_going_off(state)
             return
         if not self._app:  # non-interactive: no modal, just the portal funnel
             self._billing_portal_hint(state)
@@ -732,11 +760,16 @@ class CLIBillingMixin:
         print(f"  {_RULE}")
         # No "Allow Remote Spending" item — discovered at pay time. "Add funds" charges the org's
         # portal-saved card (server-held; no card ref leaves the client).
+        # "hermes" only on window plans (the portal sends the setting only there).
+        choices = _topup_menu_choices()
+        if state.keep_going_on_credits is not None:
+            choices.insert(2, _keep_going_row())  # after Auto-reload
         action = {
             "buy": self._billing_buy_flow,
             "auto": self._billing_auto_reload_flow,
+            "hermes": self._billing_keep_going_on_credits_flow,
             "limit": self._billing_limit_screen,
-            "portal": self._billing_open_portal}.get(self._modal_choice(t("cli.billing.topup_title"), "", _topup_menu_choices()))
+            "portal": self._billing_open_portal}.get(self._modal_choice(t("cli.billing.topup_title"), "", choices))
         if action:
             action(state)
         else:
@@ -1052,9 +1085,13 @@ class CLIBillingMixin:
 
     def _billing_patch_auto_top_up(self, state, **kwargs) -> bool:
         """PATCH auto-top-up; scope denials → step-up, other errors → renderer. True on success."""
-        from hermes_cli.nous_billing import BillingError, BillingScopeRequired, patch_auto_top_up
+        from hermes_cli.nous_billing import patch_auto_top_up
+        return self._billing_patch(state, patch_auto_top_up, **kwargs)
+
+    def _billing_patch(self, state, call, **kwargs) -> bool:
+        from hermes_cli.nous_billing import BillingError, BillingScopeRequired
         try:
-            patch_auto_top_up(**kwargs)
+            call(**kwargs)
         except BillingScopeRequired:
             self._billing_handle_scope_required(state)
             return False
@@ -1062,6 +1099,49 @@ class CLIBillingMixin:
             self._billing_render_charge_error(state, exc)
             return False
         return True
+
+    def _billing_offer_keep_going_off(self, state):
+        """Turning "Keep going on credits" off only stops spending, so an admin can still do it with
+        Remote Spending off (the portal and the server allow it too)."""
+        if not (state.can_change_plan and state.keep_going_on_credits and getattr(self, "_app", None)):
+            return
+        if self._modal_choice(t("cli.billing.keep_going_is_on_title"), "", _keep_going_off_choices()) == "off":
+            self._billing_keep_going_on_credits_flow(state)
+
+    def _billing_keep_going_on_credits_flow(self, state):
+        """Window plans: flip "Keep going on credits". Turning it on spends money later, so it asks
+        first; turning it off does not."""
+        turn_on = not state.keep_going_on_credits
+        if turn_on and self._modal_choice(
+                t("cli.billing.keep_going_confirm_title"), t("cli.billing.keep_going_confirm_body"),
+                _keep_going_agree_choices()) != "agree":
+            print(f"  {t('cli.billing.cancelled_yellow')}")
+            return
+        self._billing_set_keep_going(state, turn_on, allow_stepup=True)
+
+    def _billing_set_keep_going(self, state, turn_on: bool, *, allow_stepup: bool) -> None:
+        """PATCH the setting. A scope denial runs the step-up, then sends the same change ONCE (no card or
+        org Remote Spending check: the setting is not a charge, and turning it off must always work)."""
+        from hermes_cli.nous_billing import BillingError, BillingScopeRequired, patch_keep_going_on_credits
+        try:
+            patch_keep_going_on_credits(enabled=turn_on)
+        except BillingScopeRequired as exc:
+            if not allow_stepup:
+                self._billing_render_charge_error(state, exc)
+                return
+            if self._step_up_remote_spending(
+                    explain=t("cli.subscription.stepup_explain"),
+                    noninteractive_msg=f"  {t('cli.subscription.stepup_noninteractive')}",
+                    declined_msg=f"  {t('cli.subscription.stepup_declined')}",
+                    not_granted_msg=f"  {t('cli.subscription.stepup_not_granted')}"):
+                self._billing_set_keep_going(state, turn_on, allow_stepup=False)
+            return
+        except BillingError as exc:
+            self._billing_render_charge_error(state, exc)
+            return
+        print(f"  {t('cli.billing.keep_going_turned_on' if turn_on else 'cli.billing.keep_going_turned_off')}")
+        from agent.credits_tracker import apply_keep_going_change
+        apply_keep_going_change(getattr(self, "agent", None), turn_on)
 
     def _billing_auto_reload_disable(self, state):
         """PATCH ``enabled:false``; the endpoint still requires threshold/topUpAmount → echo current (or 0)."""

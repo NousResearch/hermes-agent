@@ -11,8 +11,14 @@ JSON-RPC channel every other Settings surface uses. Contracts:
   payload arrives over the local RPC channel, goes straight into the
   encrypted store, and is never logged. Error strings are defensively
   scrubbed with ``scrub_secret_from_text`` before they leave the handler.
+- ``vault.update`` → edits a LOCAL item in place: ``label?``, ``origin?`` and a partial ``secret?``
+  (a field left out keeps its stored value, so a blank password keeps the saved one). Same
+  validation and error scrubbing as ``vault.add``; the result is ``{id}`` only.
 - ``vault.remove`` → {removed: bool}.
 - ``vault.sources`` / ``vault.source.set`` → external password-manager status and enable toggle.
+- ``vault.preview.fill`` → the Browser bar's key button: fill a saved login (identifier + password) into
+  the in-app browser tab the renderer pinned. The secret is resolved here and written through
+  ``preview.act`` server requests on the calling socket; the result carries counts and the origin only.
 - ``vault.unlock`` / ``vault.lock`` → per-session unlock of a manager from Settings; the master
   password is consumed by the manager CLI through its non-interactive channel and never stored
   or logged.
@@ -82,6 +88,7 @@ def _(rid, params: dict) -> dict:
     from agent.vault_backends.base import external_backend_classes
     from agent.vault_backends.unlock import lock
     from hermes_cli.config import _ensure_dict, load_config, save_config
+    from hermes_cli.config_backend import refuse_ignored_write
 
     name = str(params.get("name") or "")
     if name not in {cls.name for cls in external_backend_classes()}:
@@ -94,6 +101,7 @@ def _(rid, params: dict) -> dict:
     else:
         section["enabled"] = False
     if not enabled:
+        refuse_ignored_write()  # before the lock, which the refused save would not undo
         lock(name)
     save_config(cfg)
     return _ok(rid, {"name": name, "enabled": enabled})
@@ -165,6 +173,38 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5095, scrub_secret_from_text(str(e), secret))
 
 
+@method("vault.update")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Edit a local vault item. ``secret`` is partial: a field left out keeps its stored value.
+
+    Params: ``id``, ``label?``, ``origin?``, ``secret?`` (dict). ``kind`` is fixed at creation.
+    Result: ``{id}`` — metadata only. Exception text is scrubbed of secret values.
+    """
+    from agent.vault_store import VaultError, get_vault_store, scrub_secret_from_text
+
+    item_id = str(params.get("id") or "")
+    if not item_id:
+        return _err(rid, 5095, "id is required")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    secret = params.get("secret")
+    if secret is not None and not isinstance(secret, dict):
+        return _err(rid, 5095, "secret must be an object")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    secret = secret or {}
+    try:
+        meta = get_vault_store().update_item(
+            item_id,
+            label=(str(params["label"]) if params.get("label") is not None else None),
+            origin=(str(params["origin"]) if params.get("origin") is not None else None),
+            secret=secret,
+        )
+        return _ok(rid, {"id": meta.id})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except VaultError as e:
+        # VaultError messages are metadata-safe by contract, but scrub anyway (as vault.add does).
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except Exception as e:  # health: allow BLE001 -- any store failure becomes a scrubbed RPC error, as in vault.add
+        return _err(rid, 5095, scrub_secret_from_text(str(e), secret))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 @method("vault.remove")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
@@ -180,6 +220,52 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5095, str(e))
 
 
+@method("vault.preview.fill")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Fill login ``handle`` into the in-app browser tab the renderer pinned as ``target``. Same vault path
+    as the agent's ``browser_vault`` fill (origin guard before any secret read, re-asserted in the page;
+    nonce-bound fields; redaction registration); never submits. Each page script travels as a session-less
+    ``preview.act`` request on THIS socket, so only the window that asked can answer it."""
+    import json as _json
+
+    from tools.browser_vault_preview import run_preview_vault
+    from tools.browser_vault_tool import browser_vault_fill
+    from tui_gateway import server_requests
+    from tui_gateway.transport import current_transport
+
+    from agent.vault_backends import UnlockRequired, backend_for_handle
+
+    handle, target = str(params.get("handle") or ""), str(params.get("target") or "")
+    if not handle or not target:
+        return _err(rid, 5095, "handle and target are required")
+    backend = backend_for_handle(handle)
+    try:
+        meta = backend.get_meta(handle) if backend is not None else None
+    except UnlockRequired:
+        return _ok(rid, {"success": False, "error_type": "unlock_required",
+                         "error": f"Unlock {backend.display_name} first."})
+    if meta is None or meta.kind != "login":
+        return _err(rid, 5095, "no saved login with this handle")
+
+    caller = current_transport()
+
+    def ask(payload: dict):
+        # Pinned to the socket that asked: only the window that minted ``target`` gets the scripts.
+        answer = server_requests.send("preview.act", "", dict(payload), timeout=30, transport=caller)
+        return (answer or {}).get("value", "")
+
+    raw = run_preview_vault(ask, lambda: browser_vault_fill(handle, task_id="desktop-browser-bar", with_identifier=True),
+                            target=target)
+    out = _json.loads(raw)
+    return _ok(rid, {key: out[key] for key in ("success", "filled_fields", "origin", "error", "error_type") if key in out})
+
+
 def register(server) -> None:
     """Bind this module's handlers onto ``server``'s globals and registry."""
     _registry.install(server)
+    # ``vault.preview.fill`` round-trips page scripts through the renderer; ``vault.list`` can now
+    # prepare the real-profile snapshot and launch Chrome (up to ~30 s) the first time the browser
+    # login source is listed. Both must run on the RPC pool, never the socket's ordered request
+    # reader, or they hold later requests — Stop included — behind that work.
+    server._LONG_HANDLERS = server._LONG_HANDLERS | {"vault.preview.fill", "vault.list"}

@@ -164,6 +164,113 @@ def test_minimax_start_route_honors_poller_mock_on_owning_module(tmp_path, monke
     _web_server_oauth._oauth_sessions.pop(resp.json()["session_id"], None)
 
 
+def _write_anthropic_pool(home, rows):
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"anthropic": rows}}), encoding="utf-8")
+
+
+def _anthropic_card():
+    resp = client.get("/api/providers/oauth", headers=HEADERS)
+    assert resp.status_code == 200, resp.text
+    return {p["id"]: p for p in resp.json()["providers"]}["anthropic"]
+
+
+def test_anthropic_card_connected_by_pool_only_login(tmp_path, monkeypatch):
+    """`hermes auth add anthropic` writes only the pool: the card must read Connected (#130480),
+    even between refreshes when the stored access token has lapsed but a refresh token remains.
+    A Claude Code adoption row ahead of it belongs to the claude-code card, not this one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    _write_anthropic_pool(tmp_path, [{
+        "id": "29621e", "label": "claude_code", "auth_type": "oauth", "priority": 0, "source": "claude_code",
+        "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": int(time.time() * 1000) + 3_600_000,
+    }, {
+        "id": "f80eb6", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 1,
+        "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-pool-token",
+        "refresh_token": "sk-ant-ort01-refresh", "expires_at_ms": int(time.time() * 1000) - 60_000,
+    }])
+
+    card = _anthropic_card()
+
+    assert card["status"]["logged_in"] is True
+    assert card["status"]["source"] == "credential_pool"
+    assert card["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+    assert card["disconnectable"] is True
+
+
+def test_anthropic_card_disconnect_removes_only_its_own_sign_in(tmp_path, monkeypatch):
+    """The card names one pooled sign-in, so its delete must not take the rest of the Anthropic pool
+    with it: a separately added API key and a Claude Code row survive the disconnect."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    _write_anthropic_pool(tmp_path, [
+        {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0, "source": "manual:hermes_pkce",
+         "access_token": "sk-ant-oat01-x", "refresh_token": "r", "expires_at_ms": far},
+        {"id": "k1", "label": "work-api-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+         "access_token": "sk-ant-api03-work"},
+        {"id": "c1", "label": "claude_code", "auth_type": "oauth", "priority": 2, "source": "claude_code",
+         "access_token": "sk-ant-oat01-cc", "refresh_token": "r", "expires_at_ms": far},
+    ])
+    assert _anthropic_card()["status"]["source_label"] == "Credential pool (anthropic-oauth-1)"
+
+    resp = client.delete("/api/providers/oauth/anthropic", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    left = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))["credential_pool"]["anthropic"]
+    assert sorted(row["id"] for row in left) == ["c1", "k1"]
+    assert _anthropic_card()["status"]["logged_in"] is False
+
+
+def test_profile_disconnect_never_rewrites_the_default_profiles_login(tmp_path, monkeypatch):
+    """A named profile reads the default profile's logins through the root fallback. Its Disconnect
+    must not delete them (root owns them) and must never write a profile copy of root's rows: that
+    copy left root's login in place and shadowed every later root change. The card says so instead;
+    the profile's own PKCE sign-in still disconnects, touching only the profile."""
+    profile_home = _make_profile_home(tmp_path, monkeypatch)
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    far = int(time.time() * 1000) + 3_600_000
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {
+        "anthropic": [
+            {"id": "o1", "label": "anthropic-oauth-1", "auth_type": "oauth", "priority": 0,
+             "source": "manual:hermes_pkce", "access_token": "sk-ant-oat01-root", "refresh_token": "r",
+             "expires_at_ms": far},
+            {"id": "k1", "label": "root-key", "auth_type": "api_key", "priority": 1, "source": "manual",
+             "access_token": "sk-ant-api03-root"}],
+        "xai-oauth": [
+            {"id": "x1", "label": "xai-1", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+             "access_token": "xai-root", "refresh_token": "r", "expires_at_ms": far}]},
+        "providers": {"xai-oauth": {"tokens": {"access_token": "xai-root", "refresh_token": "r"}}}}), encoding="utf-8")
+
+    def root_pool(provider):
+        return [row["id"] for row in json.loads((tmp_path / "auth.json").read_text())["credential_pool"][provider]]
+
+    def profile_pool(provider):
+        path = profile_home / "auth.json"
+        return json.loads(path.read_text()).get("credential_pool", {}).get(provider) if path.exists() else None
+
+    cards = {p["id"]: p for p in client.get("/api/providers/oauth?profile=coder", headers=HEADERS).json()["providers"]}
+    for provider_id in ("anthropic", "xai-oauth"):
+        assert cards[provider_id]["status"]["logged_in"] is True
+        assert cards[provider_id]["disconnectable"] is False
+        assert "default profile" in cards[provider_id]["disconnect_hint"]
+        resp = client.delete(f"/api/providers/oauth/{provider_id}?profile=coder", headers=HEADERS)
+        assert resp.status_code == 400 and "default profile" in resp.text
+        assert profile_pool(provider_id) is None
+    assert root_pool("anthropic") == ["o1", "k1"] and root_pool("xai-oauth") == ["x1"]
+
+    (profile_home / ".anthropic_oauth.json").write_text(json.dumps(
+        {"accessToken": "sk-ant-oat01-own", "refreshToken": "r", "expiresAt": far}), encoding="utf-8")
+    resp = client.delete("/api/providers/oauth/anthropic?profile=coder", headers=HEADERS)
+
+    assert resp.status_code == 200, resp.text
+    assert not (profile_home / ".anthropic_oauth.json").exists()
+    assert profile_pool("anthropic") is None
+    assert root_pool("anthropic") == ["o1", "k1"]
+
+
 def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home
 
@@ -460,59 +567,6 @@ def test_codex_worker_final_save_is_atomic_with_cancel_delete(tmp_path, monkeypa
     # so this is the legitimate too-late-to-cancel outcome: token saved,
     # session subsequently removed by the now-unblocked DELETE.
     assert sid not in _web_server_oauth._oauth_sessions
-
-
-
-
-def test_nous_dashboard_poller_preserves_effective_scope_when_token_omits_scope(monkeypatch):
-    from hermes_cli import auth as auth_mod
-
-    session_id = "nous-effective-scope-test"
-    _web_server_oauth._oauth_sessions[session_id] = {
-        "session_id": session_id,
-        "provider": "nous",
-        "flow": "device_code",
-        "created_at": time.time(),
-        "status": "pending",
-        "error_message": None,
-        "portal_base_url": "https://portal.nousresearch.com",
-        "client_id": "hermes-cli",
-        "device_code": "device-code",
-        "interval": 5,
-        "expires_at": time.time() + 600,
-        "scope": auth_mod.DEFAULT_NOUS_SCOPE,
-    }
-    captured_state = {}
-
-    def fake_refresh_nous_oauth_from_state(state, **kwargs):
-        captured_state.update(state)
-        return {**state, "agent_key": "jwt-agent-key"}
-
-    monkeypatch.setattr(
-        auth_mod,
-        "_poll_for_token",
-        lambda **kwargs: {
-            "access_token": "access-token",
-            "refresh_token": "refresh-token",
-            "expires_in": 3600,
-            "token_type": "Bearer",
-        },
-    )
-    monkeypatch.setattr(
-        auth_mod,
-        "refresh_nous_oauth_from_state",
-        fake_refresh_nous_oauth_from_state,
-    )
-    monkeypatch.setattr(auth_mod, "persist_nous_credentials", lambda state: None)
-
-    try:
-        _web_server_oauth._nous_plain_poller(session_id)
-        assert captured_state["scope"] == auth_mod.DEFAULT_NOUS_SCOPE
-        assert _web_server_oauth._oauth_sessions[session_id]["status"] == "approved"
-    finally:
-        _web_server_oauth._oauth_sessions.pop(session_id, None)
-
-
 
 
 

@@ -19,8 +19,8 @@ from agent.review_engine import (
     snapshot_recent_messages,
     start_review,
 )
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from terminal_backends.process_registry import process_registry
 
 @pytest.fixture(autouse=True)
 def _clean_state():
@@ -150,7 +150,7 @@ def _fake_parent():
 def test_delegate_task_credentials_cfg_overrides_delegation_config(monkeypatch):
     """The per-call credentials_cfg dict must reach the credential resolver
     instead of the global delegation config section."""
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     seen = {}
 
@@ -163,7 +163,7 @@ def test_delegate_task_credentials_cfg_overrides_delegation_config(monkeypatch):
 
     fake_child = MagicMock()
     fake_child._delegate_role = "leaf"
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", fake_resolve)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", fake_resolve)
     monkeypatch.setattr(dt, "_build_child_agent", lambda **kw: fake_child)
     monkeypatch.setattr(
         dt, "_run_single_child",
@@ -190,7 +190,7 @@ def test_delegate_task_credentials_cfg_overrides_delegation_config(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_start_review_dispatches_background_and_completes(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     captured = {}
 
@@ -216,7 +216,7 @@ def test_start_review_dispatches_background_and_completes(monkeypatch):
 
     monkeypatch.setattr(dt, "_build_child_agent", fake_build)
     monkeypatch.setattr(dt, "_run_single_child", fake_run_single_child)
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     monkeypatch.setattr(re_mod, "_load_review_credentials_cfg", lambda: None)
 
     msgs = [
@@ -318,7 +318,7 @@ def test_briefing_includes_loaded_skills_instruction():
     assert "skill_view" in context
 
 def test_start_review_threads_loaded_skills_into_context(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     fake_child = MagicMock()
     fake_child._delegate_role = "leaf"
@@ -333,7 +333,7 @@ def test_start_review_threads_loaded_skills_into_context(monkeypatch):
         return fake_child
 
     monkeypatch.setattr(dt, "_build_child_agent", fake_build)
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     monkeypatch.setattr(
         dt, "_run_single_child",
         lambda *a, **k: {
@@ -359,21 +359,19 @@ def test_start_review_threads_loaded_skills_into_context(monkeypatch):
 
 # ---------------------------------------------------------------------------
 # Workspace context files — ALL subagents (reviewer included) get AGENTS.md
-# et al. in their child system prompt (tools/delegate_tool.py)
+# et al. in their child system prompt (agent/subagents/spawn.py)
 # ---------------------------------------------------------------------------
 
 def test_child_system_prompt_embeds_workspace_context(tmp_path):
     """Real file I/O through the same loader the main system prompt uses."""
-    from tools.delegate_tool import _build_child_system_prompt
+    from agent.subagents.spawn import _build_child_system_prompt
 
     workspace = tmp_path / "proj"
     workspace.mkdir()
     (workspace / "AGENTS.md").write_text(
         "# Project Rules\nAll fixes must cover sibling call sites.\n"
     )
-    prompt = _build_child_system_prompt(
-        "do the thing", None, workspace_path=str(workspace)
-    )
+    prompt = _build_child_system_prompt(workspace_path=str(workspace))
     assert "sibling call sites" in prompt
 
 # ---------------------------------------------------------------------------
@@ -412,3 +410,85 @@ def test_format_dispatch_note_dispatched():
     )
     assert "security" not in note and "\n" not in note
     assert len(note) < 80
+
+
+def test_format_dispatch_note_sync_renders_summary_not_json():
+    """The sync fallback must hand chat surfaces the reviewer's markdown, not the transport dict.
+
+    Regression: ``json.dumps`` on the ``results`` list leaked ``[{"task_index": ...}]``
+    and left every newline as a literal ``\n``, so Discord/Slack rendered the whole
+    review as one line with dead fences, headings and lists.
+    """
+    summary = (
+        "## Review: Calibre library\n\n"
+        "**Bottom line:** the inventory numbers are real.\n\n"
+        "### What checks out\n\n"
+        "- 1,223 books in `metadata.db`\n"
+        "- 627 distinct books\n\n"
+        "```python\n# Assume 12 clusters\nclusters = 12\n```"
+    )
+    result = {
+        "status": "completed",
+        "review_model": "deepseek-v4.1-flash",
+        "results": [{"task_index": 0, "status": "completed", "summary": summary, "error": None}],
+    }
+
+    note = format_dispatch_note(result, "")
+
+    assert (chr(92) + "n") not in note, "newlines must be real, not JSON escapes"
+    assert "task_index" not in note and "summary" not in note, "transport envelope leaked"
+    assert '"status"' not in note and '"completed"' not in note
+    assert summary in note
+    lines = note.splitlines()
+    assert "## Review: Calibre library" in lines
+    assert "- 1,223 books in `metadata.db`" in lines
+    assert "clusters = 12" in lines
+
+
+def test_format_dispatch_note_sync_surfaces_error_and_bare_dict():
+    failed = format_dispatch_note(
+        {"status": "completed", "results": [{"task_index": 0, "status": "failed", "summary": None, "error": "boom"}]},
+        "",
+    )
+    assert "boom" in failed
+
+    partial = format_dispatch_note(
+        {"status": "completed", "results": [{"task_index": 0, "status": "timeout", "summary": "## Half a review",
+                                             "error": "no activity for 300s; it was stopped."}]},
+        "",
+    )
+    assert "## Half a review" in partial and "no activity for 300s" in partial
+    assert "Review completed" not in partial
+
+    bare = format_dispatch_note({"status": "completed", "summary": "## Solo\n\nok", "results": None}, "")
+    assert "## Solo\n\nok" in bare
+
+
+def test_format_dispatch_note_sync_reads_the_child_status_for_an_interrupt():
+    """A reviewer interrupted before any text carries only ``status`` and the loop's placeholder."""
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+    result = {"final_response": "Operation interrupted.", "completed": False, "interrupted": True,
+              "messages": [{"role": "user", "content": "review"},
+                           {"role": "assistant", "content": "Operation interrupted."}]}
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+
+    note = format_dispatch_note({"status": "completed", "results": [entry]}, "")
+
+    assert "Review completed" not in note
+    assert "Review stopped early" in note and "interrupted" in note.split("results:", 1)[1].replace(
+        "Operation interrupted.", "")
+
+
+def test_format_dispatch_note_sync_keeps_the_stop_reason_past_the_cap():
+    reason = "no activity for 300s; it was stopped."
+    entry = {"task_index": 0, "status": "timeout", "summary": "## Long review\n" + "finding " * 1000, "error": reason}
+
+    note = format_dispatch_note({"status": "completed", "results": [entry]}, "")
+
+    assert note.endswith(f"⚠ Review stopped early: {reason}")
+    assert "## Long review" in note and len(note.split("results:\n", 1)[1]) <= 4000

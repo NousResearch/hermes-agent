@@ -31,7 +31,7 @@ export interface PlannedSwitch {
  * block the launch — but a `desktop:` block that clearly MEANT to set one of
  * them and produced nothing warns once, because the failure is otherwise
  * invisible (the app just launches with no heap ceiling). The supported shape
- * is documented in `website/docs/user-guide/desktop.md`.
+ * is documented in `apps/docs/content/en/user-guide/desktop.md`.
  */
 export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
   const out: DesktopLaunchConfig = { electronFlags: [], rendererMaxOldSpaceMb: 0 }
@@ -207,4 +207,23 @@ export function planLaunchSwitches(cfg: DesktopLaunchConfig, argv: readonly stri
   }
 
   return planned
+}
+
+/** Apply {@link planLaunchSwitches} to the browser's command line, logging each switch. */
+export function applyLaunchSwitches(
+  commandLine: { appendSwitch(name: string, value?: string): void },
+  cfg: DesktopLaunchConfig,
+  argv: readonly string[]
+): void {
+  for (const planned of planLaunchSwitches(cfg, argv)) {
+    if (planned.value === undefined) {
+      commandLine.appendSwitch(planned.name)
+    } else {
+      commandLine.appendSwitch(planned.name, planned.value)
+    }
+
+    console.log(
+      `[hermes] desktop launch switch from config.yaml: --${planned.name}${planned.value === undefined ? '' : `=${planned.value}`}`
+    )
+  }
 }

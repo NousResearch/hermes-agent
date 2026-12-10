@@ -4,13 +4,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronLeft, KeyRound, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
+import { connectsWithApiKey } from '@/lib/model-options'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
@@ -36,12 +36,18 @@ import {
   startManualOnboarding,
   startProviderOAuth
 } from '@/store/onboarding'
+import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { $onboardingSurfaces, onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $guideRecovery, $guideSuspended, suspendOnboarding } from '@/store/setup-guide'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { usePortalShell } from '@/store/shell-variant'
 import type { OAuthProvider } from '@/types/hermes'
 
 import { DocsLink, FlowPanel, Status } from './flow'
 import { FreeTierSetupNotice } from './free-tier-setup-notice'
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel } from './glyph'
+import { SetupGuide, SetupGuideOffer } from './guide'
 import {
   FeaturedProviderRow,
   FireworksProviderRow,
@@ -50,6 +56,7 @@ import {
   ProviderRow,
   sortProviders
 } from './providers'
+import { OnboardingSurface } from './surface'
 
 export {
   FeaturedProviderRow,
@@ -164,7 +171,7 @@ function useApiKeyCatalog(scope: OnboardingContext['scope']): ApiKeyOption[] {
     for (const row of rows) {
       // Only api_key providers can be activated with a pasted key. Skip OAuth /
       // external / managed flows and anything missing an env var to write to.
-      if (row.auth_type && row.auth_type !== 'api_key') {
+      if (!connectsWithApiKey(row)) {
         continue
       }
 
@@ -207,6 +214,10 @@ export function DesktopOnboardingOverlay({
   const onboarding = useStore($desktopOnboarding)
   const boot = useStore($desktopBoot)
   useStore($onboardingSurfaces)
+  const guidePhase = useStore($setupGuidePhase)
+  const guideSuspended = useStore($guideSuspended)
+  const guideRecovery = useStore($guideRecovery)
+  const setupGuide = useStore($setupGuideOnboarding)
   const onCompletedRef = useRef(onCompleted)
   onCompletedRef.current = onCompleted
   useStore($gateway)
@@ -357,6 +368,10 @@ export function DesktopOnboardingOverlay({
     }
   }, [ctx, onboarding.flow.status, onboarding.manual, onboarding.providers])
 
+  if (setupGuide && !onboarding.manual && (guidePhase === 'shown' || guideRecovery)) {
+    return guideRecovery || guideSuspended ? <SetupGuideOffer /> : <SetupGuide ctx={ctx} />
+  }
+
   if (!onboarding.manual && onboardingSurfaceActive()) {
     return null
   }
@@ -414,61 +429,28 @@ export function DesktopOnboardingOverlay({
   const bare = ready && (freeTierIntro || (!showPicker && flow.status === 'confirming_model'))
 
   return (
-    <div
-      className={cn(
-        'fixed inset-0 z-(--z-onboarding) flex items-center justify-center bg-(--ui-chat-surface-background) p-6 transition-opacity duration-[520ms] ease-out',
-        // On the bare confirm screen, hold the surface (text-out + hold) so the
-        // per-element exit plays before it dissolves.
-        bare && leaving ? '[transition-delay:660ms]' : '',
-        leaving ? 'pointer-events-none opacity-0' : 'opacity-100'
-      )}
-      // Masks the whole app until onboarding finishes — must stay filled under
-      // window glass or the shell shows through. Contract:
-      // `[data-glass-opaque]` in styles.css.
-      data-glass-opaque=""
-    >
-      <div
-        className={cn(
-          'relative w-full max-w-[45rem] transition-all duration-500 ease-out',
-          bare
-            ? ''
-            : 'overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous',
-          // Bare confirm screen orchestrates its own per-element exit; the
-          // carded states use the simple lift/blur dissolve.
-          leaving && !bare
-            ? '-translate-y-1 scale-[0.985] opacity-0 blur-[2px]'
-            : 'translate-y-0 scale-100 opacity-100 blur-0'
-        )}
-      >
-        {showPicker || !ready ? <Header /> : null}
-        {onboarding.manual ? (
-          <Button
-            aria-label={t.common.close}
-            className="absolute right-3 top-3 z-10 text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            onClick={() => closeManualOnboarding()}
-            size="icon-sm"
-            variant="ghost"
-          >
-            <Codicon name="close" size="1rem" />
-          </Button>
-        ) : null}
-        <div className="grid gap-3 p-5">
-          {reason ? <ReasonNotice reason={reason} /> : null}
-          {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
-          {ready ? (
-            freeTierIntro ? (
-              <FreeTierReadyPanel leaving={leaving} onDismiss={dismissFreeTierIntro} />
-            ) : showPicker ? (
-              <Picker ctx={ctx} />
-            ) : (
-              <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
-            )
+    <OnboardingSurface bare={bare} leaving={leaving} manual={onboarding.manual}>
+      {showPicker || !ready ? <Header page={!onboarding.manual} /> : null}
+      <div className="onboarding-body grid gap-3 p-5">
+        {reason ? <ReasonNotice reason={reason} /> : null}
+        {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
+        {ready ? (
+          freeTierIntro ? (
+            <FreeTierReadyPanel
+              connectionId={ctx.scope?.connectionId}
+              leaving={leaving}
+              onDismiss={dismissFreeTierIntro}
+            />
+          ) : showPicker ? (
+            <Picker ctx={ctx} />
           ) : (
-            <Preparing boot={boot} />
-          )}
-        </div>
+            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
+          )
+        ) : (
+          <Preparing boot={boot} />
+        )}
       </div>
-    </div>
+    </OnboardingSurface>
   )
 }
 
@@ -479,15 +461,18 @@ export function DesktopOnboardingOverlay({
  * and offers the two ways out of it (a real account, or a provider of their
  * own) without making either the default.
  */
-function FreeTierReadyPanel({
+export function FreeTierReadyPanel({
+  connectionId,
   leaving,
   onDismiss
 }: {
+  connectionId?: null | string
   leaving: boolean
   onDismiss: (after?: () => void) => Promise<void>
 }) {
   const { t } = useI18n()
   const copy = t.freeTier
+  const autostart = useGatewayAutostartOffer(connectionId)
 
   return (
     <div className="grid place-items-center gap-7 py-6 text-center">
@@ -517,20 +502,40 @@ function FreeTierReadyPanel({
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
-        <Button onClick={() => void onDismiss()} type="button">
+        <Button onClick={() => void onDismiss(() => void autostart.apply())} type="button">
           {copy.begin}
         </Button>
-        <Button onClick={() => void onDismiss(() => openFreeTierSignIn())} size="xs" type="button" variant="text">
-          {copy.signInInstead}
-        </Button>
-        <Button
-          onClick={() => void onDismiss(() => startManualOnboarding(null))}
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {copy.otherProviders}
-        </Button>
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            className="mt-4"
+            disabled={leaving}
+            onChange={autostart.setKeepRunning}
+          />
+        )}
+        <div className="mt-2 grid justify-items-center gap-1">
+          <Button
+            onClick={() =>
+              void onDismiss(() => {
+                void autostart.apply()
+                openFreeTierSignIn()
+              })
+            }
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.signInInstead}
+          </Button>
+          <Button
+            onClick={() => void onDismiss(() => startManualOnboarding(null))}
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.otherProviders}
+          </Button>
+        </div>
       </div>
     </div>
   )
@@ -573,18 +578,33 @@ function Preparing({ boot }: { boot: DesktopBootState }) {
   )
 }
 
-function Header() {
+function Header({ page }: { page: boolean }) {
   const { t } = useI18n()
+  const simplified = usePortalShell()
+  const Heading = simplified && page ? 'h1' : 'h2'
 
   return (
-    <div className="bg-(--ui-chat-bubble-background) px-5 pt-5 pb-1">
-      <h2 className="text-[0.9375rem] font-semibold tracking-tight">{t.onboarding.headerTitle}</h2>
+    <div className="onboarding-heading bg-(--ui-chat-bubble-background) px-5 pt-5 pb-1">
+      <Heading className="text-[0.9375rem] font-semibold tracking-tight">{t.onboarding.headerTitle}</Heading>
       <p className="mt-1 max-w-xl text-[0.8125rem] leading-5 text-(--ui-text-tertiary)">{t.onboarding.headerDesc}</p>
     </div>
   )
 }
 
 export const FEATURED_ID = 'nous'
+
+// Stand-in for the Nous row when the OAuth provider list could not be read
+// (it failed or came back empty, which drops the picker onto the key form).
+// Starting sign-in only needs the id; the backend's start reply decides the flow.
+const NOUS_FALLBACK: OAuthProvider = {
+  cli_command: 'hermes auth add nous',
+  docs_url: 'https://portal.nousresearch.com',
+  flow: 'device_code',
+  id: FEATURED_ID,
+  name: 'Nous Portal',
+  status: { logged_in: false }
+}
+
 const SHOW_ALL_KEY = 'hermes-onboarding-show-all-v1'
 
 const readShowAll = () => {
@@ -621,29 +641,25 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const ordered = useMemo(() => (providers ? sortProviders(providers) : []), [providers])
   const hasOauth = ordered.length > 0
   const apiKeyOptions = useApiKeyCatalog(ctx.scope)
+  const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
 
   // localEndpoint forces the key form regardless of `mode` (which a manual
   // provider refresh may flip back to 'oauth'); it preselects the local option
   // and hides the "back to sign in" link since the user came specifically to
-  // configure a custom endpoint.
-  if (localEndpoint || mode === 'apikey' || !hasOauth) {
+  // configure a custom endpoint. A list still loading (null) is not "no OAuth
+  // providers": it waits below instead of flashing the key form.
+  if (localEndpoint || mode === 'apikey' || (providers !== null && !hasOauth)) {
     return (
-      <div className="grid gap-3">
-        <ApiKeyForm
-          canGoBack={hasOauth && !localEndpoint}
-          initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : apiKeyInitialEnv}
-          onBack={() => setOnboardingMode('oauth')}
-          onSave={(envKey, value, name, apiKey, modelName) =>
-            saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName)
-          }
-          options={apiKeyOptions}
-        />
-        {manual ? null : (
-          <div className="flex justify-center pt-1">
-            <ChooseLaterLink />
-          </div>
-        )}
-      </div>
+      <KeyFormStep
+        apiKeyOptions={apiKeyOptions}
+        ctx={ctx}
+        hasOauth={hasOauth}
+        initialEnvKey={apiKeyInitialEnv}
+        localEndpoint={localEndpoint}
+        manual={manual}
+        onSelect={select}
+        providers={ordered}
+      />
     )
   }
 
@@ -651,7 +667,6 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
     return <Status>{t.onboarding.lookingUpProviders}</Status>
   }
 
-  const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
   const featured = ordered.find(p => p.id === FEATURED_ID) ?? null
   const rest = featured ? ordered.filter(p => p.id !== FEATURED_ID) : ordered
   // Collapse the secondary providers behind a disclosure whenever Nous Portal
@@ -661,12 +676,10 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const collapsible = Boolean(featured)
   const showRest = !collapsible || showAll
 
-  // "Run models locally" leaves the picker for Settings -> Providers ->
-  // Local Models, where install/download live. First-run: persist the skip
-  // (same contract as ChooseLaterLink) so the blocking overlay never
-  // re-nags; manual mode just closes. window.location keeps this picker
-  // router-independent (it renders outside the route tree on first run).
+  // Release the guide before closing its picker, but retain durable progress.
+  // The standing resume offer lets the user finish configuring local models first.
   const openLocalModels = () => {
+    suspendOnboarding()
     if (manual) {
       closeManualOnboarding()
     } else {
@@ -717,6 +730,51 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
           {t.onboarding.haveApiKey}
         </Button>
       </div>
+    </div>
+  )
+}
+
+// The API-key step of the picker. Nous stays reachable from it, including when
+// the provider list failed to load and there is no picker to go back to; the
+// custom-endpoint form (localEndpoint) is a deliberate destination and skips it.
+function KeyFormStep({
+  apiKeyOptions,
+  ctx,
+  hasOauth,
+  initialEnvKey,
+  localEndpoint,
+  manual,
+  onSelect,
+  providers
+}: {
+  apiKeyOptions: ApiKeyOption[]
+  ctx: OnboardingContext
+  hasOauth: boolean
+  initialEnvKey?: string
+  localEndpoint: boolean
+  manual: boolean
+  onSelect: (provider: OAuthProvider) => void
+  providers: OAuthProvider[]
+}) {
+  const nous = localEndpoint ? null : (providers.find(p => p.id === FEATURED_ID) ?? NOUS_FALLBACK)
+
+  return (
+    <div className="grid gap-3">
+      {nous ? <FeaturedProviderRow onSelect={onSelect} provider={nous} /> : null}
+      <ApiKeyForm
+        canGoBack={hasOauth && !localEndpoint}
+        initialEnvKey={localEndpoint ? 'OPENAI_BASE_URL' : initialEnvKey}
+        onBack={() => setOnboardingMode('oauth')}
+        onSave={(envKey, value, name, apiKey, modelName) =>
+          saveOnboardingApiKey(envKey, value, name, ctx, apiKey, modelName)
+        }
+        options={apiKeyOptions}
+      />
+      {manual ? null : (
+        <div className="flex justify-center pt-1">
+          <ChooseLaterLink />
+        </div>
+      )}
     </div>
   )
 }

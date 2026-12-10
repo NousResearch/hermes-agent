@@ -12,11 +12,17 @@ _PURPOSE_CAPABILITIES = {
     'native-http': frozenset({'http:owner'}),
     # Same-user host operation, not permission to read or mutate another profile.
     'native-profile-create': frozenset({'profiles:create'}),
+    # Rename/delete of the ONE profile it is minted for (#140345): a registry write on that home,
+    # never a read of it or any other route.
+    'native-profile-registry': frozenset({'profiles:registry'}),
     'exposure': frozenset({'transport:delegate'}),
     'worker-adoption': frozenset({'worker:adopt'}),
 }
 # A grant's profile reach: its own home, or (interactive only) every served sibling.
 _SCOPES = frozenset({'profile', 'host'})
+# The one ``via`` a mint may name: the dashboard relaying a chat for a client signed in to it. The
+# grant carries it to the socket that redeems the ticket; nothing that socket sends can set it.
+DASHBOARD_LOGIN = 'dashboard-login'
 
 
 class TicketStore:
@@ -31,11 +37,16 @@ class TicketStore:
         self._entries: dict[str, tuple[float, dict]] = {}
         self._lock = threading.Lock()
 
-    def mint(self, *, profile_id, subject, purpose, scope='profile') -> str:
+    def mint(self, *, profile_id, subject, purpose, scope='profile', refuse_restart_wait=False, via=None) -> str:
         """``scope='host'`` lets an interactive connection select every profile this process
-        serves (the Desktop's one shared socket); the default binds exactly ``profile_id``."""
+        serves (the Desktop's one shared socket); the default binds exactly ``profile_id``.
+        ``refuse_restart_wait``: the socket redeeming it is refused while a restart's after-turn
+        wait is open, however long after the mint that wait began (a machine poller, never a human).
+        ``via``: ``DASHBOARD_LOGIN`` when the dashboard mints an interactive ticket for a signed-in
+        client's relayed chat; the grant then carries it."""
         if (profile_id not in self.profile_ids or purpose not in _PURPOSE_CAPABILITIES or not subject
-                or scope not in _SCOPES or (scope == 'host' and purpose != 'interactive')):
+                or scope not in _SCOPES or (scope == 'host' and purpose != 'interactive')
+                or (via is not None and (via != DASHBOARD_LOGIN or purpose != 'interactive'))):
             raise PermissionError('bootstrap binding rejected')
         with self._lock:
             now = time.monotonic()
@@ -46,7 +57,8 @@ class TicketStore:
             self._entries[hashlib.sha256(ticket.encode()).hexdigest()] = (
                 now + self.TTL_SECONDS,
                 {'instance_id': self.instance_id, 'profile_id': profile_id, 'subject': subject,
-                 'purpose': purpose, 'capabilities': _PURPOSE_CAPABILITIES[purpose], 'scope': scope})
+                 'purpose': purpose, 'capabilities': _PURPOSE_CAPABILITIES[purpose], 'scope': scope,
+                 'refuse_restart_wait': bool(refuse_restart_wait), **({'via': via} if via else {})})
             return ticket
 
     def redeem(self, ticket, *, profile_id, purpose) -> dict:

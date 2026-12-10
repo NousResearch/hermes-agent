@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
+import { clearAllButStoredJournal, storedJournal } from './prepared-submissions-test-utils'
 import { useSlashCommand } from './slash'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
@@ -66,6 +68,7 @@ beforeEach(() => {
   $sessions.set([])
   $sessionStates.set({})
   $connection.set(null)
+  $connectionWires.set({})
   $activeGatewayProfile.set('default')
   wire.request.mockReset()
   wire.request.mockImplementation(async (_connection, _profile, _method, params) => ({
@@ -92,7 +95,7 @@ describe('submission intent destinations', () => {
     await act(async () => { expect(await b.result.current('same text')).toBe(true) })
     const other = second.requestGateway.mock.calls.find(call => call[0] === 'prompt.submit')![1]!
     expect(other.submission_id).not.toBe(original.submission_id)
-    const retained = Object.values(JSON.parse(localStorage.getItem('hermes.desktop.preparedSubmissions.v1')!))
+    const retained = Object.values(storedJournal())
     expect(retained).toHaveLength(1)
     expect(retained[0]).toMatchObject({ id: original.submission_id, params: original })
     await act(async () => { expect(await a.result.current('same text', { submission_id: String(original.submission_id) })).toBe(true) })
@@ -122,6 +125,108 @@ describe('submission intent destinations', () => {
     } finally { window.hermesDesktop = original }
   })
 
+  it('does not pin an unnamed remote primary canonical image upload to the local registry route', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    const api = vi.fn(async () => ({ path: '/remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: async () => 'data:image/png;base64,aGVsbG8=', api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const staged = await uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+
+      expect(staged).toMatchObject({ path: '/remote/cache/images/exact.png', mime: 'image/png' })
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'POST',
+        path: '/api/chat/image-upload',
+        profile: 'default',
+        body: { data_url: 'data:image/png;base64,aGVsbG8=', filename: 'exact.png' }
+      }))
+      const call = (api.mock.calls[0] as unknown as [{ connectionId?: string }])[0]
+      expect(call.connectionId).toBeUndefined()
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('aborts an unnamed remote primary upload without posting if the primary switches during readFileDataUrl', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveRead!: (value: string) => void
+    const deferredRead = new Promise<string>(resolve => {
+      resolveRead = resolve
+    })
+    const api = vi.fn(async () => ({ path: '/other-remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: () => deferredRead, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const uploadPromise = uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+      await Promise.resolve()
+
+      // Primary switches to a different remote host while bytes are still being read locally.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveRead('data:image/png;base64,aGVsbG8=')
+
+      await expect(uploadPromise).rejects.toThrow('Submission destination changed')
+      expect(api).not.toHaveBeenCalled()
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('aborts a second unnamed remote primary image upload when the primary switches while the first POST is pending', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveFirstPost!: (value: { path: string; mime_type: string }) => void
+    const firstPost = new Promise<{ path: string; mime_type: string }>(resolve => {
+      resolveFirstPost = resolve
+    })
+    const api = vi.fn(() => firstPost)
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,aGVsbG8=')
+    window.hermesDesktop = { ...original, readFileDataUrl, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+    // Same single captureSubmissionDestination call that submitPrompt uses before its sequential upload loop.
+    const destination = captureSubmissionDestination('runtime-remote', request)
+
+    try {
+      const firstUpload = uploadComposerAttachment(
+        { id: 'img-1', kind: 'image', label: 'first.png', path: '/client/first.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+      )
+      await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+
+      // Primary switches from host A to host B while the first POST is in flight.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveFirstPost({ path: '/remote-a/cache/images/first.png', mime_type: 'image/png' })
+      await firstUpload
+
+      await expect(
+        uploadComposerAttachment(
+          { id: 'img-2', kind: 'image', label: 'second.png', path: '/client/second.png' },
+          { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+        )
+      ).rejects.toThrow('Submission destination changed')
+
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
   it('retains exact canonical image parameters and identity through ambiguous submit and remount', async () => {
     const { deps, requestGateway } = setup()
     $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
@@ -137,7 +242,7 @@ describe('submission intent destinations', () => {
     await act(async () => { expect(await hook.result.current('image retry', { submission_id: 'image-retry', attachments: [image] })).toBe(true) })
     expect(requestGateway.mock.calls.filter(call => call[0] === 'prompt.submit')[1][1]).toEqual(first)
     expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledOnce()
-    expect(window.localStorage.getItem('hermes.desktop.preparedSubmissions.v1')).not.toContain('image retry')
+    expect(storedJournal()).toEqual({})
   })
 
 
@@ -194,11 +299,9 @@ describe('submission intent destinations', () => {
     await act(async () => {
       expect(await hook.result.current('retry me', { submission_id: 'explicit-retry' })).toBe(false)
     })
-    const journal = window.localStorage.getItem('hermes.desktop.preparedSubmissions.v1')
-    expect(journal).toContain('retry me')
+    expect(Object.values(storedJournal())).toMatchObject([{ text: 'retry me' }])
     hook.unmount()
-    window.localStorage.clear()
-    window.localStorage.setItem('hermes.desktop.preparedSubmissions.v1', journal!)
+    clearAllButStoredJournal()
     // A same-text send in another profile/session is a different intent; it
     // must neither reuse nor retire the original uncertain admission.
     $activeGatewayProfile.set('bob')
@@ -305,12 +408,9 @@ describe('submission intent destinations', () => {
     await act(async () => {
       expect(await hook.result.current(input, { submission_id: 'new-session-retry' })).toBe(false)
     })
-    const serialized = window.localStorage.getItem('hermes.desktop.preparedSubmissions.v1')
-    expect(serialized).toBeTruthy()
-    expect(Object.values(JSON.parse(serialized!))[0]).toMatchObject({ owner: { connectionId: 'local', profile: 'default' } })
+    expect(Object.values(storedJournal())).toMatchObject([{ owner: { connectionId: 'local', profile: 'default' } }])
     hook.unmount()
-    window.localStorage.clear()
-    window.localStorage.setItem('hermes.desktop.preparedSubmissions.v1', serialized!)
+    clearAllButStoredJournal()
     loseAck = false
     hook = mount()
     await act(async () => {

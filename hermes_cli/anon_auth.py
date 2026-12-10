@@ -5,9 +5,9 @@ trial (``hermes_cli.welcome_trial``), and on the first hosted connector action f
 Nous identity (``tools.connectors.gateway.config.ensure_guest_identity``, gated by ``guest_allowed``).
 Either mints an anonymous Nous account (``POST /api/anonymous/create``); its ``anon_`` credential is
 later exchanged for short-lived JWTs (``POST /api/anonymous/token``). The result is persisted as the
-singleton ``providers.nous``. Only a guest stamped with the trial claim carries inference, and only on
-the backend the desktop spawned on this machine (:func:`free_inference_active`); every other guest
-serves connectors and managed tools. In the resolver ladder (``resolve_provider``) a guest that
+singleton ``providers.nous``. Only a guest stamped with the trial claim carries inference
+(:func:`free_inference_active`), on every surface of the install once the desktop claimed it: chats,
+cron, side agents, workers, the CLI. Every other guest serves connectors and managed tools. In the resolver ladder (``resolve_provider``) a guest that
 carries inference sits directly above the implicit AWS Bedrock chain (NS-829): any explicit provider
 (env key, ``model.provider``, OpenRouter pool, a logged-in ``active_provider``) beats it, and the
 ladder never creates one.
@@ -40,6 +40,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_WELCOME_URL, NOUS_INFERENCE_INVOKE_SCOPE, WELCOME_CLAIM_FLAG,
     _decode_jwt_claims, httpx)
+from hermes_constants import profile_cli_selector
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -200,19 +201,39 @@ def has_guest() -> bool:
 
 
 def on_local_desktop_backend() -> bool:
-    """This process is the backend the desktop app spawned on this machine: never an SSH, URL or
-    cloud backend, and never a gateway or shell the desktop merely launched."""
-    from hermes_cli.anon_challenge import client_surface
-    from hermes_cli.process_identity import is_local_desktop_backend
-    return client_surface() == "desktop" and is_local_desktop_backend()
+    """This activity is work for the Desktop app on this machine: a request from, or a turn of a chat
+    created by, a connection ``process_identity.local_desktop_client`` accepted. Never an SSH, URL or
+    cloud backend, a shell the desktop launched, or the gateway's other clients."""
+    from hermes_cli.process_identity import serves_local_desktop_now
+    return serves_local_desktop_now()
 
 
 def free_inference_active(state: Any = None) -> bool:
-    """The welcome trial carries inference here: a guest that claimed it (or was grandfathered),
-    guests still allowed, and this is the desktop's local backend. *state* defaults to the profile's."""
+    """The welcome trial carries inference: a guest that claimed it and guests
+    still allowed. Only the claim is the local Desktop's (``welcome_trial``); once claimed, every
+    surface of the install runs on it. *state* defaults to the profile's."""
     state = current_nous_state() if state is None else state
-    return (is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
-            and on_local_desktop_backend())
+    return is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
+
+
+def own_trial_active(profile_only: bool = False) -> bool:
+    """:func:`free_inference_active` for readiness checks. ``profile_only`` reads this profile's own
+    auth.json only: a named profile must not look ready on the default profile's trial
+    (``current_nous_state`` falls back to the root store)."""
+    if not profile_only:
+        return free_inference_active()
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+    try:
+        return free_inference_active(_provider_state_in(_load_auth_store(), "nous") or {})
+    except OSError:  # unreadable store: ``_load_auth_store`` already logged it
+        return False
+
+
+def trial_model() -> str:
+    """The last rung of model resolution, below every model the user named (``model.default``, a cron
+    or task pin): ``nous/welcome`` while the welcome trial carries inference, else ''. Never written to
+    config.yaml, so it stops applying the moment the user configures a real model."""
+    return GUEST_MODEL if free_inference_active() else ""
 
 
 def has_free_tier_account() -> bool:
@@ -441,13 +462,13 @@ def exchange_anon_jwt(
 def apply_exchange_to_state(state: dict[str, Any], exchanged: dict[str, Any]) -> None:
     """Write a fresh exchange result into a guest state in place: an inference token (token, expiry,
     routing) into the state itself, a connectors-only one into ``connectors_token`` beside it."""
-    from hermes_cli.auth_nous import _validate_nous_inference_url_from_network
+    from hermes_cli.auth_nous import _nous_jwt_deadline, _validate_nous_inference_url_from_network
     access_token = exchanged["access_token"]
     claims = _decode_jwt_claims(access_token)
     now = datetime.now(UTC)
-    exp = claims.get("exp")
-    if isinstance(exp, (int, float)):
-        expires_at = datetime.fromtimestamp(float(exp), tz=UTC)
+    deadline = _nous_jwt_deadline(claims, now.isoformat())
+    if deadline is not None:
+        expires_at = datetime.fromtimestamp(deadline, tz=UTC)
     else:
         expires_at = now + timedelta(seconds=int(exchanged.get("expires_in") or 900))
     if is_connectors_only(access_token):
@@ -501,12 +522,11 @@ def _mint_locked(client: httpx.Client, portal: str, auth_store: dict[str, Any], 
         "portal_base_url": portal.rstrip("/"),
         "user_id": minted.get("user_id"), "org_id": minted.get("org_id"),
         "idle_ttl_days": minted.get("idle_ttl_days"),
-        # Always present: an absent key marks a guest minted before the claim existed (grandfathering).
         WELCOME_CLAIM_FLAG: welcome_claim,
     }
     _store_provider_state(auth_store, "nous", state, set_active=False)
     _save_auth_store(auth_store)
-    _write_shared_nous_state(state)
+    _write_shared_nous_state(state, renewal=False)
     logger.info("Nous free tier ready (identity minted)")
     return state
 
@@ -615,7 +635,9 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
 
     1. The shared store is the identity of record for this Hermes root. If it holds an identity
        that differs from the profile's, the profile adopts it (a stale guest never outlives a
-       sibling profile's sign-in, and never overwrites it).
+       sibling profile's sign-in, and never overwrites it). A shared guest never replaces a
+       profile's account, signed in or awaiting re-login: the store keeps a guest beside an
+       account's renewals, and adopting it would drop the user to the free tier unannounced.
     2. Otherwise the profile's own identity stands.
     3. Nothing anywhere: mint, persisting the credential before exchanging it.
     """
@@ -623,22 +645,24 @@ def _reconcile_and_provision(*, timeout_seconds: float, force: bool = False,
         _auth_store_lock, _load_auth_store, _load_provider_state, _save_auth_store,
         _store_provider_state, _resolve_verify)
     from hermes_cli.auth_nous import (
-        _nous_http_client, _nous_shared_store_lock, _read_shared_nous_state, _write_shared_nous_state)
+        _SHARED_RENEWAL_KEY, _nous_http_client, _nous_shared_store_lock, _read_shared_nous_state,
+        _write_shared_nous_state)
     portal = _portal_base_url()
     with _auth_store_lock():
         auth_store = _load_auth_store()
         profile_state = _load_provider_state(auth_store, "nous")
         with _nous_shared_store_lock(timeout_seconds=max(timeout_seconds, 5.0)):
             shared = _read_shared_nous_state()
-            if shared and _shared_identity_key(shared) != _shared_identity_key(profile_state):
-                state = dict(shared)
+            account_kept = profile_state and not is_guest_state(profile_state) and is_guest_state(shared)
+            if shared and not account_kept and _shared_identity_key(shared) != _shared_identity_key(profile_state):
+                state = {k: v for k, v in shared.items() if k != _SHARED_RENEWAL_KEY}  # another account's tokens
                 _store_provider_state(auth_store, "nous", state, set_active=not is_guest_state(state))
                 _save_auth_store(auth_store)
                 logger.debug("Nous identity adopted from the shared store")
                 return state
             if profile_state:
                 if not shared:
-                    _write_shared_nous_state(profile_state)
+                    _write_shared_nous_state(profile_state, renewal=False)
                 return profile_state
             # A caller queued on these locks behind a mint that just failed waits out its cooldown.
             failure = _mint_failure_for_profile()
@@ -702,6 +726,9 @@ def ensure_portal_identity(
         raise err from exc
     if state is not None:
         _clear_mint_failure()
+        # Adopting a sibling profile's sign-in replaced this profile's guest under the locks above.
+        from hermes_cli.guest_handoff import drain
+        drain()
     return state
 
 
@@ -798,7 +825,10 @@ _WELCOME_ROUTE_COPY = {
 }
 # The sign-in door, phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "To sign in: /login."
-_SIGNIN_TERMINAL = "To sign in: `hermes auth upgrade`."
+# Terminal commands name the failing profile: another terminal's bare `hermes` follows the sticky
+# profile, so setup there would leave this chat blocked.
+def _signin_terminal() -> str:
+    return f"To sign in: `hermes {profile_cli_selector()}auth upgrade`."
 _MODEL_HINT_CHAT = "Run /model and pick the Nous row again."
 _MODEL_HINT_TERMINAL = "Run `hermes model` and pick the Nous row again."
 # Terminal copy for a free-model outage once the retries are spent (5xx, transport failure).
@@ -835,7 +865,7 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
     ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
     a button beside the sentence (the desktop's error card)."""
-    signin = (_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else ""
+    signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""
     reason = str(refusal.get("reason") or "")
     alternates = refusal.get("alternates") or []
     serves = alternates[0] if alternates else GUEST_MODEL
@@ -854,8 +884,8 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
         return ("Chatting without signing in is full right now. Sign in to keep going, "
                 f"it's free, or try again in {wait}. {signin}").rstrip()
     if reason == "rate_limited":
-        return (f"You've used up the allowance for chatting without signing in. It refreshes in {wait}. "
-                f"Sign in for a bigger allowance, it's free. {signin}").rstrip()
+        provider = free_tier_provider_door() if door else ""
+        return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
 
 
@@ -883,7 +913,7 @@ def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Op
 def welcome_route_refusal_copy(kind: str, *, in_chat: bool = True, door: bool = True) -> str:
     template = _WELCOME_ROUTE_COPY.get(kind) or "Hermes couldn't reach the free model on this route."
     return template.format(
-        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _SIGNIN_TERMINAL) if door else "",
+        host=DEFAULT_NOUS_WELCOME_URL, signin=(_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else "",
         model_hint=_MODEL_HINT_CHAT if in_chat else _MODEL_HINT_TERMINAL).rstrip()
 
 
@@ -992,25 +1022,6 @@ def set_guest_flag(flag: str) -> Optional[dict[str, Any]]:
     return state
 
 
-def stamp_legacy_guest_claim() -> Optional[dict[str, Any]]:
-    """Grandfathering's write (``welcome_trial.grandfather_existing_guest``): stamp the welcome claim on
-    a guest minted before the key existed and publish it to the shared store, in one transaction under
-    the auth-then-shared locks. Nothing is written (None) unless, inside the locks, the guest still has
-    no key and the shared store is empty or holds that same guest: a sign-in another profile made is
-    never overwritten, whenever it landed."""
-    from hermes_cli.auth import _provider_state_transaction
-    from hermes_cli.auth_nous import _nous_shared_store_lock, _read_shared_nous_state, _write_shared_nous_state
-    with _provider_state_transaction("nous") as (auth_store, state, source_path), _nous_shared_store_lock():
-        shared = _read_shared_nous_state()
-        if (not is_guest_state(state) or source_path is None or WELCOME_CLAIM_FLAG in state
-                or (shared and _shared_identity_key(shared) != _shared_identity_key(state))):
-            return None
-        state = {**state, WELCOME_CLAIM_FLAG: True}
-        _save_guest_state(auth_store, state, source_path)
-        _write_shared_nous_state(state)
-    return state
-
-
 def _save_guest_state(auth_store: dict[str, Any], state: dict[str, Any], source_path: Path) -> None:
     """Write the guest's ``providers.nous`` back to the store it was read from (the caller holds its lock)."""
     from hermes_cli.auth import _auth_file_path, _load_auth_store, _same_path, _save_auth_store, _store_section
@@ -1023,101 +1034,13 @@ def _save_guest_state(auth_store: dict[str, Any], state: dict[str, Any], source_
         _save_auth_store(source_store, target_path=source_path)
 
 
-# --- ``hermes auth upgrade``: sign the guest into a real Nous account, keeping its connectors ---------
+# --- Sign-in completion: the account state from a token grant, and the config settle -------------
 #
-# Wire: the normal device-code flow, with a promotion intent registered on NAS BETWEEN the code
-# request and the token poll (``POST /api/anonymous/promotion-intent {token, user_code, device_code}``).
-# NAS then transfers the guest's connectors into whichever account approves that device code. We
-# watch ``POST /api/anonymous/promotion-status {claim_code}`` until it leaves ``pending``; only a
-# ``completed`` promotion is followed by the token grant, which ``persist_nous_credentials`` writes
-# over the guest singleton and the shared store. The server never reports expiry: our own
-# ``expires_in`` clock ends the wait. User-facing copy never says guest / anonymous / claim.
+# Every Nous sign-in is the plain device-code login (``anon_sign_in.run_sign_in``). The free tier it
+# replaces hands its apps over in ``guest_handoff`` after the save. User-facing copy never says
+# guest / anonymous / claim.
 
 UPGRADED_AUTH_METHOD = "oauth_device_code"
-
-
-def register_promotion_intent(
-    client: httpx.Client, portal_base_url: str, anon_token: str, *, user_code: str, device_code: str,
-) -> dict[str, Any]:
-    """``POST /api/anonymous/promotion-intent`` -> ``{claim_code, claim_url, expires_in, interval}``."""
-    response = client.post(
-        f"{portal_base_url.rstrip('/')}/api/anonymous/promotion-intent", headers=_anon_headers(),
-        json={"token": anon_token, "user_code": user_code, "device_code": device_code})
-    payload = _raise_for_anon_status(response, action="sign-in")
-    if not isinstance(payload.get("claim_code"), str) or not payload["claim_code"]:
-        logger.info("Nous free tier sign-in returned no transfer code")
-        raise _anon_err(ANON_FAILURE_COPY[ANON_SERVER_ERROR], ANON_SERVER_ERROR)
-    return payload
-
-
-def _retry_after_seconds(response: httpx.Response, default: float) -> float:
-    seconds = parse_retry_after_seconds(response.headers)
-    return default if seconds is None else seconds
-
-
-def _sleep_until(wake: float, cancelled: Optional[Callable[[], bool]]) -> bool:
-    """Sleep until the monotonic time *wake*. Returns True when *cancelled* fired first.
-
-    Without a hook this is one plain :func:`time.sleep`. With one the sleep is cut into <= 1 s
-    ticks so an attempt stopped from outside ends in about a second instead of blocking to the
-    sign-in code's own expiry.
-    """
-    if cancelled is None:
-        remaining = wake - time.monotonic()
-        if remaining > 0:
-            time.sleep(remaining)
-        return False
-    while True:
-        if cancelled():
-            return True
-        remaining = wake - time.monotonic()
-        if remaining <= 0:
-            return False
-        time.sleep(min(1.0, remaining))
-
-
-def wait_for_promotion(
-    client: httpx.Client, portal_base_url: str, claim_code: str, *, expires_in: int, interval: int,
-    cancelled: Optional[Callable[[], bool]] = None,
-) -> dict[str, Any]:
-    """Poll ``POST /api/anonymous/promotion-status`` until it leaves ``pending`` or our clock runs out.
-
-    Returns the final status payload; ``{"status": "timeout"}`` when ``expires_in`` elapsed. 429 honours
-    ``Retry-After``; other non-2xx statuses raise through :func:`_raise_for_anon_status`.
-
-    *cancelled* is an optional hook a surface passes to stop an attempt it no longer wants (a newer
-    sign-in replaced it, the user cancelled, the process is shutting down). It is polled at the top
-    of every iteration and on a <= 1 s tick while sleeping; once it has fired this call returns
-    ``{"status": "cancelled"}`` for every outcome except a ``completed`` transfer already in hand,
-    which is reported so the caller's ``cancel_wins_after_promotion`` ruling can decide it.
-    Passing nothing is today's behaviour.
-    """
-    deadline = time.monotonic() + max(1, int(expires_in))
-    wait = max(0, int(interval))
-    while time.monotonic() < deadline:
-        if cancelled is not None and cancelled():
-            return {"status": "cancelled"}
-        response = client.post(
-            f"{portal_base_url.rstrip('/')}/api/anonymous/promotion-status", headers=_anon_headers(),
-            json={"claim_code": claim_code})
-        if response.status_code == 429:
-            retry = min(_retry_after_seconds(response, default=max(1, wait)),
-                        max(0.0, deadline - time.monotonic()))
-            if _sleep_until(time.monotonic() + retry, cancelled):
-                return {"status": "cancelled"}
-            continue
-        payload = _raise_for_anon_status(response, action="sign-in")
-        status = str(payload.get("status") or "unknown")
-        if status != "pending":
-            # A completed transfer is already committed on the account service; report it even when
-            # the hook fired during this request. run_sign_in's cancel_wins_after_promotion
-            # rules what each surface does with it. Every other terminal outcome loses to a cancel.
-            if status != "completed" and cancelled is not None and cancelled():
-                return {"status": "cancelled"}
-            return payload
-        if _sleep_until(time.monotonic() + wait, cancelled):
-            return {"status": "cancelled"}
-    return {"status": "timeout"}
 
 
 def _account_state_from_token(
@@ -1126,11 +1049,15 @@ def _account_state_from_token(
 ) -> dict[str, Any]:
     """The ``providers.nous`` shape for the signed-in account (same fields the device-code login writes)."""
     from hermes_cli.auth import PROVIDER_REGISTRY, _coerce_ttl_seconds, _optional_base_url, _tls_state_from_verify
-    from hermes_cli.auth_nous import _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, refresh_nous_oauth_from_state
+    from hermes_cli.auth_nous import (
+        _NOUS_EMPTY_AGENT_KEY_FIELDS, _iso_after, _validate_nous_inference_url_from_network,
+        nous_refresh_expires_at, refresh_nous_oauth_from_state)
     now = datetime.now(UTC)
     ttl = _coerce_ttl_seconds(token_data.get("expires_in", 0))
+    # The token response is network input and this URL receives the account bearer: same allowlist
+    # as the device-code login and refresh; a refused value falls back to the registry default.
     inference_url = (
-        _optional_base_url(token_data.get("inference_base_url"))
+        _validate_nous_inference_url_from_network(_optional_base_url(token_data.get("inference_base_url")))
         or PROVIDER_REGISTRY["nous"].inference_base_url.rstrip("/"))
     state = {
         "portal_base_url": portal_base_url, "inference_base_url": inference_url,
@@ -1138,6 +1065,9 @@ def _account_state_from_token(
         "token_type": token_data.get("token_type", "Bearer"),
         "access_token": token_data["access_token"], "refresh_token": token_data.get("refresh_token"),
         "obtained_at": now.isoformat(), "expires_at": _iso_after(now, ttl), "expires_in": ttl,
+        # A device-code approval starts a new grant: its own clock, never moved by a refresh (#135518).
+        "grant_obtained_at": now.isoformat(),
+        "refresh_expires_at": nous_refresh_expires_at(token_data, now),
         "tls": _tls_state_from_verify(verify), **_NOUS_EMPTY_AGENT_KEY_FIELDS}
     state = refresh_nous_oauth_from_state(state, timeout_seconds=timeout_seconds, force_refresh=False)
     state["auth_method"] = UPGRADED_AUTH_METHOD
@@ -1213,20 +1143,19 @@ def persist_nous_credentials(*args, **kwargs):
 # The flow imports this module only inside calls, so either module can be imported first.
 from hermes_cli.anon_sign_in import (
     AlreadySignedIn,
+    Cancelled,
     Code,
     Completed,
-    Declined,
     FREE_TIER_RATE_LIMIT_CARD,
-    FREE_TIER_RATE_LIMIT_CHAT,
+    free_tier_provider_door,
+    free_tier_rate_limit_chat,
     Failed,
     LOGIN_BUSY_ELSEWHERE,
     LOGIN_COMMAND,
     LOGIN_DM_ONLY,
     LOGIN_NOT_ALLOWED,
     LOGIN_STARTING,
-    Retired,
     SignInState,
-    Superseded,
     TimedOut,
     UPGRADE_ALREADY_SIGNED_IN,
     UPGRADE_CANCELLED,
@@ -1234,19 +1163,14 @@ from hermes_cli.anon_sign_in import (
     UPGRADE_NOT_COMPLETED,
     UPGRADE_NO_DEFAULT_CHAT,
     UPGRADE_NO_DEFAULT_TERMINAL,
-    UPGRADE_REASON_COPY,
     UPGRADE_START,
     UPGRADE_TIMED_OUT,
-    UPGRADE_UNAVAILABLE,
-    UPGRADE_UNAVAILABLE_CHAT,
     UPGRADE_WAITING,
     UPGRADE_WAITING_UP_TO,
-    Unavailable,
     Waiting,
-    _RETIRED_REASONS,
     _default_persist_guard,
-    _outcome_state,
     format_wait_line,
+    holds_signed_in_account,
     run_sign_in,
 )
 from hermes_cli.anon_sign_in_cli import (

@@ -114,7 +114,7 @@ def test_a_task_and_a_startup_entry_that_both_start_the_backend_are_printed_step
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: 700)
     monkeypatch.setattr(gw, "_ancestors", lambda pid: [(700, "svchost.exe")] if ancestor else [(10, "python.exe")])
     monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
-    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv, **kw: [("Hermes Dashboard", True)])
     sup, unit, path = gw.supervisor(42, list(_BACKEND))
     assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", str(entry))
 
@@ -182,7 +182,7 @@ def test_another_installations_startup_entry_beside_the_task_is_never_named_for_
     monkeypatch.setattr(gw, "startup_dirs", lambda: [tmp_path])
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
     monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
-    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv, **kw: [("Hermes Dashboard", True)])
     sup, unit, path = gw.supervisor(42, list(_BACKEND))
     assert (sup, unit, path) == ("scheduled-task", "Hermes Dashboard", None)
     item = BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
@@ -198,7 +198,7 @@ def _beside_the_task(tmp_path, monkeypatch, name, text):
     monkeypatch.setattr(gw, "_on_path", lambda name: r"C:\B\hermes.exe")
     monkeypatch.setattr(gw, "_schedule_service_pid", lambda: None)
     monkeypatch.setattr(gw, "_query_tasks_xml", lambda: "<xml/>")
-    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv: [("Hermes Dashboard", True)])
+    monkeypatch.setattr(gw, "tasks_running", lambda xml, argv, **kw: [("Hermes Dashboard", True)])
     sup, unit, path = gw.supervisor(42, list(_BACKEND))
     return BackendItem(supervisor=sup, running=True, argv=list(_BACKEND), unit=unit, unit_path=path)
 

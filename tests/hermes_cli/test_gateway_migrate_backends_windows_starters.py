@@ -39,6 +39,8 @@ def _inline(*args: str) -> list[str]:
 
 
 _RELAUNCHED = _inline(*_TASK_ARGS.split())
+_QUERY_TASKS = gw._query_tasks_xml  # the real reader: the `system` fixture stands in for it
+_BROKEN = "\r\n<!-- \\Broken -->\r\n<Task><Actions>"  # a task whose definition does not parse
 
 
 @pytest.fixture
@@ -104,6 +106,103 @@ def test_an_unprovable_startup_entry_beside_a_relaunched_backend_is_printed_step
     assert (sup, unit, path) == ("startup-folder", None, None)
     item = BackendItem(supervisor=sup, running=True, pid=6248, argv=list(_RELAUNCHED), unit=unit, unit_path=path)
     assert gw.drive_kind(item, _writable(WindowsHost)(system["startup"]))[0] == "windows"
+
+
+def _answers(monkeypatch, answer):
+    """Task Scheduler answers ``schtasks /Query /XML`` with *answer* ``(code, stdout, stderr)``."""
+    monkeypatch.setattr(gw, "_query_tasks_xml", _QUERY_TASKS)
+    monkeypatch.setattr("hermes_cli.gateway_windows._exec_schtasks", lambda args, timeout=0: answer)
+
+
+@pytest.mark.parametrize("answer", [
+    (1, "", "ERROR: Access is denied."),
+    (124, "", "schtasks timed out after 30s"),
+    (0, "", ""),  # no dump at all: not a list with no tasks in it
+], ids=["refused", "timed-out", "empty"])
+def test_a_task_list_that_cannot_be_read_does_not_pass_for_a_backend_started_by_hand(system, monkeypatch, answer):
+    """The task that started a relaunched backend still starts it at the next sign-in. With no task list,
+    nothing shows there is no such task, so the move is not the engine's to make."""
+    _answers(monkeypatch, answer)
+    sup, unit, path = gw.supervisor(6248, list(_RELAUNCHED))
+    assert (sup, unit, path) == ("unknown", None, None)
+    item = BackendItem(supervisor=sup, running=True, pid=6248, argv=list(_RELAUNCHED), unit=unit, unit_path=path)
+    assert gw.drive_kind(item, _writable(WindowsHost)(system["startup"])) == ("windows", None)
+
+
+def test_a_startup_entry_beside_an_unread_task_list_is_named_in_the_steps_and_left_alone(system, monkeypatch):
+    entry = system["startup"] / "Hermes dashboard.cmd"
+    entry.write_text(f'"{_EXE}" {_TASK_ARGS}\r\n')
+    _answers(monkeypatch, (1, "", "ERROR: Access is denied."))
+    sup, unit, path = gw.supervisor(6248, list(_RELAUNCHED))
+    assert (sup, unit, path) == ("unknown", None, str(entry))  # not startup-folder: a task may start it too
+    item = BackendItem(supervisor=sup, running=True, pid=6248, argv=list(_RELAUNCHED), unit=unit, unit_path=path)
+    assert gw.drive_kind(item, _writable(WindowsHost)(system["startup"])) == ("windows", None)
+    steps = gw.manual_steps("0.0.0.0", 9119, item, home=r"C:\Users\u\AppData\Local\hermes")
+    assert "taskkill /PID 6248 /T /F" in steps and "# and remove whatever starts it at sign-in" in steps
+    assert any(s.startswith(f'move "{entry}" ') for s in steps)
+
+
+@pytest.mark.parametrize(("tasks", "ancestors", "expected"), [
+    ([_BROKEN], [(5128, "python.exe")], ("unknown", None, None)),
+    ([_task(r"\Other port", _EXE, "dashboard --no-open --host 0.0.0.0 --port 9200"), _BROKEN],
+     [(5128, "python.exe")], ("unknown", None, None)),
+    # one task is known to start it, but the unread one may start it too: which to disable is not proven
+    ([_task(r"\Hermes Dashboard", _EXE, _TASK_ARGS), _BROKEN], [(5128, "python.exe")], ("unknown", None, None)),
+    ([_task(r"\Hermes Dashboard", _EXE, _TASK_ARGS), _BROKEN], [(700, "svchost.exe")],
+     ("scheduled-task", None, None)),
+], ids=["only-unread", "unread-beside-another", "unread-beside-its-task", "started-by-task-scheduler"])
+def test_a_task_whose_definition_cannot_be_read_may_be_the_one_that_starts_the_backend(system, monkeypatch, tasks,
+                                                                                       ancestors, expected):
+    system["tasks"] = tasks
+    monkeypatch.setattr(gw, "_ancestors", lambda pid: ancestors)
+    assert gw.supervisor(6248, list(_RELAUNCHED)) == expected
+
+
+def test_a_task_list_cut_short_does_not_pass_for_a_backend_started_by_hand(system, monkeypatch):
+    dump = _dump(_task(r"\Other port", _EXE, "dashboard --no-open --host 0.0.0.0 --port 9200"),
+                 _task(r"\Hermes Dashboard", _EXE, _TASK_ARGS))
+    _answers(monkeypatch, (0, dump[:dump.rindex("<Command>")], ""))
+    assert gw.supervisor(6248, list(_RELAUNCHED)) == ("unknown", None, None)
+
+
+_OTHER = _task(r"\\Other", "notepad.exe", "")
+_ITS_TASK = _task(r"\\Hermes Dashboard", _EXE, _TASK_ARGS)
+_WHOLE = _dump(_OTHER, _ITS_TASK)
+
+
+@pytest.mark.parametrize("dump", [
+    _WHOLE[:_WHOLE.index(_ITS_TASK)],  # every task it shows is complete, but </Tasks> never came
+    _WHOLE[:_WHOLE.index(_ITS_TASK) + 12],  # cut inside the next task's name
+    _dump(_OTHER, "\r\n<!-- \\Hermes Dashboard -->\r\n"),  # a name with no definition after it
+    _dump(_OTHER) + "<!-- \\Hermes",  # text after the closing </Tasks>
+    _OTHER + "\r\n<!-- \\Hermes",  # no wrapper: the next task's name is cut
+    _OTHER + "\r\n<!-- \\Hermes Dashboard -->\r\n",
+    _OTHER + _ITS_TASK[:_ITS_TASK.index("<Settings>")],
+], ids=["between-tasks", "in-the-next-name", "name-without-a-task", "after-the-end", "bare-in-the-next-name",
+        "bare-name-without-a-task", "bare-unclosed-task"])
+def test_a_task_list_cut_after_a_whole_task_does_not_pass_for_a_backend_started_by_hand(system, monkeypatch, dump):
+    """Every task such a dump shows is complete and none runs the backend, but the one that does may be
+    in the part that never arrived."""
+    _answers(monkeypatch, (0, dump, ""))
+    unread: list[str] = []
+    assert gw.tasks_running(dump, list(_RELAUNCHED), unread=unread) == [] and unread
+    assert gw.supervisor(6248, list(_RELAUNCHED)) == ("unknown", None, None)
+
+
+@pytest.mark.parametrize(("dump", "tasks"), [
+    ("<Tasks></Tasks>", []),
+    ("\r\n<Tasks>\r\n</Tasks>\r\n", []),
+    ("<Tasks/>", []),
+    ("", []),
+    (_WHOLE, [("Hermes Dashboard", True)]),
+    ("\ufeff" + _WHOLE, [("Hermes Dashboard", True)]),
+    (_OTHER + _ITS_TASK, [("Hermes Dashboard", True)]),  # named documents one after another, no wrapper
+    ("\ufeff" + _OTHER + _ITS_TASK, [("Hermes Dashboard", True)]),
+], ids=["no-tasks", "no-tasks-spaced", "no-tasks-self-closed", "empty", "wrapped", "wrapped-bom", "bare", "bare-bom"])
+def test_a_whole_task_list_is_read_with_nothing_left_unread(dump, tasks):
+    unread: list[str] = []
+    assert gw.tasks_running(dump, list(_RELAUNCHED), unread=unread) == tasks
+    assert unread == []
 
 
 def _writable(cls):

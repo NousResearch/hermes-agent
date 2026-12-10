@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 _TASK_NS = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
 _TASK_HEADER = re.compile(r"<!--\s*(\\[^>]*?)\s*-->")
 _XML_DECL = re.compile(r"<\?xml[^>]*\?>")
+_TASKS_OPEN = re.compile(r"[\s\ufeff]*(?:<\?xml[^>]*\?>\s*)?<Tasks\b[^>]*?(/?)>")  # the dump's wrapper, when it has one
+_CUT_SHORT = "(the task list is cut short)"  # stands in *unread* for the tasks a cut dump does not show
 _STARTUP_SUFFIXES = (".lnk", ".cmd", ".bat", ".vbs", ".ps1")
 
 
@@ -339,9 +341,12 @@ def _starts_backend(command: list[str], argv: list[str]) -> bool:
                 and _profile_of(_hermes_args(command)) == _profile_of(want))
 
 
-def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
+def tasks_running(xml_text: str, argv: list[str], *, unread: Optional[list[str]] = None) -> list[tuple[str, bool]]:
     """``(task path, enabled)`` of every task in a ``schtasks /Query /XML`` dump whose action runs the
-    backend's own install (the same ``hermes.exe`` or interpreter path) with exactly its arguments."""
+    backend's own install (the same ``hermes.exe`` or interpreter path) with exactly its arguments. A task
+    whose definition does not parse goes to *unread* (when given): it may run the backend too. So does a
+    marker when the dump is cut short (no closing ``</Tasks>``, or text that is no complete named task):
+    the tasks it does not show may run the backend as well."""
     argv = backend_argv(argv)
     want, install = _hermes_args(argv), _install(argv)
     if not want or install is None:  # a task of another install with the same arguments is not this one's
@@ -350,12 +355,25 @@ def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
     from defusedxml.common import DefusedXmlException
 
     found: list[tuple[str, bool]] = []
-    parts = _TASK_HEADER.split(xml_text or "")
+    text = (xml_text or "").lstrip("\ufeff")
+    whole, wrapper = True, _TASKS_OPEN.match(text)
+    if wrapper:  # <Tasks> ... </Tasks>: complete only when it closes after the last task
+        text, closing, after = text[wrapper.end():].rpartition("</Tasks>")
+        if wrapper.group(1):  # <Tasks/>: no tasks, and nothing may follow
+            text, whole = "", not (text + closing + after).strip()
+        elif not closing or after.strip():
+            text, whole = text + closing + after, False
+    parts = _TASK_HEADER.split(text)
+    whole = whole and not parts[0].strip()  # text before the first named task is no task
     for path, body in zip(parts[1::2], parts[2::2]):
-        body = body[:body.rfind("</Task>") + len("</Task>")]  # the dump's closing </Tasks> follows the last one
+        end = body.rfind("</Task>") + len("</Task>")  # what follows a task is the next one's name, or nothing
+        whole = whole and not body[end:].strip()
+        body = body[:end]
         try:
             root = SafeET.fromstring(_XML_DECL.sub("", body, count=1).strip())
         except (SafeET.ParseError, DefusedXmlException):
+            if unread is not None:
+                unread.append(path.lstrip("\\"))
             continue
         enabled = (root.findtext(f"{_TASK_NS}Settings/{_TASK_NS}Enabled") or "true").strip().lower() != "false"
         for action in root.iter(f"{_TASK_NS}Exec"):
@@ -366,6 +384,8 @@ def tasks_running(xml_text: str, argv: list[str]) -> list[tuple[str, bool]]:
                 if _starts_backend(task, argv) and _install(task) == install:
                     found.append((path.lstrip("\\"), enabled))
                     break
+    if not whole and unread is not None:
+        unread.append(_CUT_SHORT)
     return found
 
 
@@ -374,10 +394,12 @@ def _split_windows_args(text: str) -> list[str]:
     return [t.strip('"') for t in shlex.split(text, posix=False)]
 
 
-def _query_tasks_xml() -> str:
+def _query_tasks_xml() -> Optional[str]:
+    """Every task's definition (``schtasks /Query /XML``), or None when Task Scheduler did not return
+    them: a failed query is not a list with no tasks in it."""
     from hermes_cli.gateway_windows import _exec_schtasks
     code, out, _err = _exec_schtasks(["/Query", "/XML"], timeout=30)
-    return out if code == 0 else ""
+    return out if code == 0 and out.strip() else None
 
 
 def startup_dirs() -> list[Path]:
@@ -514,18 +536,24 @@ def supervisor(pid: int, argv: list[str]) -> tuple[str, Optional[str], Optional[
     ``startup-folder`` when Startup-folder entries start exactly its command (unit/unit_path = the entry
     when there is one, None when several match: the operator must say which), else ``manual``. A
     Startup-folder match is a same-command fact, not proof that the entry started this process. A task's
-    unit_path is a Startup-folder entry that starts the same command too (drive_kind refuses that)."""
+    unit_path is a Startup-folder entry that starts the same command too (drive_kind refuses that).
+    ``unknown`` when Task Scheduler is not its ancestor and the tasks could not all be read: one of them
+    may start it at sign-in, so nothing shows it is ``manual`` (unit_path as for a task)."""
     others: list[Path] = []
     entries = startup_entries_running(argv, other_installs=others)
     beside = str(entries[0]) if entries else None  # only this installation's: the steps move it
+    xml = _query_tasks_xml()  # once: every branch below reads the same answer
+    unread: list[str] = []
+    tasks = tasks_running(xml or "", argv, unread=unread)
     schedule = _schedule_service_pid()
     if schedule is not None and any(p == schedule for p, _name in _ancestors(pid)):
-        tasks = tasks_running(_query_tasks_xml(), argv)
-        return "scheduled-task", (tasks[0][0] if len(tasks) == 1 else None), beside
+        return "scheduled-task", (tasks[0][0] if len(tasks) == 1 and not unread else None), beside
+    if xml is None or unread:
+        return "unknown", None, beside
     # Started some other way (`hermes update` relaunches a backend it stopped from its argv), but one
     # enabled task runs exactly this command: that task starts it again at the next sign-in, so it is
     # the supervisor the move must disable.
-    enabled = [name for name, on in tasks_running(_query_tasks_xml(), argv) if on]
+    enabled = [name for name, on in tasks if on]
     if len(enabled) == 1:
         return "scheduled-task", enabled[0], beside
     if enabled:  # several tasks start it: which one to disable is the operator's call (printed steps)
@@ -602,7 +630,7 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item, *, env_
     else:
         steps += [kill[0] if kill else "# stop the old backend (Ctrl+C in its window)",
                   "# and remove whatever starts it at sign-in"]
-    if sup == "scheduled-task" and path:  # a Startup-folder entry starts the same command too
+    if sup in ("scheduled-task", "unknown") and path:  # a Startup-folder entry starts the same command too
         steps += ["# this Startup-folder entry starts the same command at sign-in: move it out of the Startup "
                   "folder too", *_startup_entry_aside(path, home)]
     return steps + gateway_tail(hermes, windows=True)

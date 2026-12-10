@@ -268,18 +268,25 @@ def _plant_unsendable(path, _tmp_path):
     path.chmod(0o600)
 
 
+def _plant_oversized(path, _tmp_path):  # sendable bytes, but longer than any token the reader takes
+    path.write_text("a" * 5000)
+    path.chmod(0o600)
+
+
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("plant", [_plant_symlink, _plant_group_readable, _plant_unsendable])
+@pytest.mark.parametrize("plant", [_plant_symlink, _plant_group_readable, _plant_unsendable,
+                                   _plant_oversized])
 def test_start_replaces_a_token_file_it_cannot_trust(tmp_path, monkeypatch, plant):
     """Only a regular, owner-only file holding a sendable token is reused; a link, a file others
-    can read, or one no client could send gets a freshly minted token published over it."""
+    can read, one no client could send, or one too long to be a token (never a prefix of it) gets a
+    freshly minted token published over it."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
     published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
     plant(published, tmp_path)
     token = _start(monkeypatch)
     assert token not in {"someone-elses-token", "readable-by-the-group", "two\nlines", "two"}
-    assert len(token) >= 32
+    assert 32 <= len(token) < 4096
     assert not published.is_symlink()
     assert published.read_text().strip() == token
     assert stat.S_IMODE(published.stat().st_mode) == 0o600

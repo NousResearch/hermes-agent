@@ -23,6 +23,7 @@ from hermes_cli.home_data_layout import PROXY_TOKEN_FILE  # under HERMES_HOME, o
 from hermes_constants import display_hermes_home, get_hermes_home
 
 logger = logging.getLogger(__name__)
+_TOKEN_FILE_MAX = 4096  # bytes; a published token is far shorter
 
 
 def _err(msg: str) -> None:
@@ -60,7 +61,9 @@ def _reusable_token(path: Path) -> str | None:
         st = os.fstat(handle.fileno())
         if not stat.S_ISREG(st.st_mode) or (hasattr(os, "getuid") and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
             return None
-        raw = handle.read(4096)
+        raw = handle.read(_TOKEN_FILE_MAX + 1)
+    if len(raw) > _TOKEN_FILE_MAX:  # a longer file is not a token; never reuse a prefix of it
+        return None
     try:
         token = raw.decode("utf-8").removesuffix("\n")
     except UnicodeDecodeError:

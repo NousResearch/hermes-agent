@@ -174,8 +174,12 @@ edited.
 agent `.env` files into `os.environ` — leaks agent A's keys into agent
 B's turns and into every subprocess spawned with `env=dict(os.environ)`.
 
-- `build_profile_secret_scope(home)` merges the agent's `.env` with its
-  configured secret sources, skipping globals.
+- `build_profile_secret_scope(home)` returns the agent's secret mapping, built by
+  `hermes_cli/secret_snapshot.py` in `PROFILE_SECRET_PRECEDENCE`, lowest first: the
+  `config.yaml` allow-all grant (the process's own agent only), the agent's `.env`, its
+  configured secret sources, then the administrator-managed `.env`. Sources and the managed
+  layer add no process-global names of their own. The launch agent's `launch_secret_scope` adds its launch env under all of
+  them.
 - `set_secret_scope(mapping)` installs it for the current task.
 - `get_secret(name)` resolves: global allowlist → active scope → fallback.
   The fallback is the load-bearing part:

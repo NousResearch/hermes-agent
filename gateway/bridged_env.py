@@ -49,7 +49,8 @@ def follow_bridged_env(scope: dict) -> None:
     value, and a frozen operator value (systemd, ``op run``) is never replaced from the live env; the
     caller applies ``.env`` and secret sources over this.
     ``allow_all_users`` is bridged without a marker: a frozen grant the live env no longer holds was
-    revoked (only the bridge clears it); a live one reaches the mapping via ``build_profile_secret_scope``."""
+    revoked (only the bridge clears it); a live one reaches the mapping via the secret snapshot's allow-all layer
+    (``hermes_cli.secret_snapshot``)."""
     from gateway.config_loader import bridged_allow_all_users
 
     with YAML_ENV_LOCK:  # a load in progress is published all-or-nothing: never read its partial writes

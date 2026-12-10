@@ -343,6 +343,15 @@ notify_fallback() { # status message — renderer-free recovery surface.
   # file: a manual/error outcome is durably marked and the next Desktop
   # boot surfaces it in a dialog (handoff-result.ts + main.ts).
   case "$1" in manual|error) ;; *) return 0 ;; esac
+  # --no-ui (tests, repro.sh) means no surface at all: no shim window and no
+  # notification or dialog either. Those runs inherit the developer's desktop
+  # session, so without this every failing-hand-off test popped a real
+  # "Hermes update — Update aborted" notification. The result file still
+  # carries the outcome.
+  if [ "$NO_UI" -eq 1 ]; then
+    log "NOTICE: --no-ui, notification suppressed: $2"
+    return 0
+  fi
   if [ "$(uname)" = "Darwin" ]; then
     /usr/bin/osascript -e "display notification \"$(printf '%s' "$2" | sed 's/"/\\"/g')\" with title \"Hermes update\"" 2>/dev/null && return 0
   else

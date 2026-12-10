@@ -1,5 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
+import { composerPlainText } from '../rich-editor'
+
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
 const COLLAPSE_HYSTERESIS_PX = 24
@@ -134,7 +136,18 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
 
       const latched = singleRowWidthRef.current
 
-      if (latched > 0 && !text.includes('\n') && unwrappedWidth(editor, text) <= latched - COLLAPSE_HYSTERESIS_PX) {
+      // A Shift+Enter line lives in the DOM as a <br>, which `textContent` drops: read the draft the
+      // way the composer serializes it, or a short two-line draft measures as one line that fits,
+      // collapses, overflows the single row, grows again, and flips several times a second.
+      // One trailing break is not a second line (the browser paints none until something follows
+      // it), so it must not pin a one-line draft in the grown row.
+      const hasLineBreak = composerPlainText(editor).replace(/\n$/, '').includes('\n')
+
+      if (
+        latched > 0 &&
+        !hasLineBreak &&
+        unwrappedWidth(editor, text) <= latched - COLLAPSE_HYSTERESIS_PX
+      ) {
         applyGrown(false)
       }
     }

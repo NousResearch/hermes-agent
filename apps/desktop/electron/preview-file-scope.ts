@@ -1,0 +1,148 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import type { Session, WebContents } from 'electron'
+
+import { normalizeRepoScanPath, repoScanPathIsWithin } from './git-repo-scan'
+import { resolveRequestedPathForIpc, sensitiveFileBlockReason, sensitiveHermesHomes } from './hardening'
+
+/** Where a preview tab's committed `file://` document lives. `file` is null for a directory listing. */
+export interface PreviewFilePin {
+  file: null | string
+  fileOnly: boolean
+  root: string
+}
+
+/**
+ * Whether a preview guest may load the local file at `target` (already realpath'd, null when it
+ * does not resolve). Top-level loads may open any non-sensitive file; everything else the page
+ * pulls in (subresources, subframes, fetch/XHR) must sit inside the folder of the document the
+ * tab committed, or be that very document when the folder is a shared one (`fileOnly`).
+ */
+export function previewFileVerdict(
+  target: null | string,
+  resourceType: string,
+  pin: PreviewFilePin | undefined,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (!target || sensitiveFileBlockReason(target)) {
+    return false
+  }
+
+  if (resourceType === 'mainFrame') {
+    return true
+  }
+
+  if (!pin) {
+    return false
+  }
+
+  return pin.fileOnly ? Boolean(pin.file) && samePath(target, pin.file!, platform) : repoScanPathIsWithin(target, pin.root, { platform })
+}
+
+function samePath(a: string, b: string, platform: NodeJS.Platform): boolean {
+  return normalizeRepoScanPath(a, { platform })?.key === normalizeRepoScanPath(b, { platform })?.key
+}
+
+function realLocalPath(value: string): null | string {
+  try {
+    return fs.realpathSync.native(resolveRequestedPathForIpc(value, { purpose: 'Preview file load' }))
+  } catch {
+    return null
+  }
+}
+
+// Folders that hold unrelated files side by side: a page opened straight from one of them
+// may load only itself, or it could read its neighbours (every chat's cached attachments,
+// the whole home folder, other tasks' scratch files).
+function sharedFolders(): string[] {
+  // no-tmp: ok — the system temp folder stays shared even when TMPDIR points at Hermes scratch.
+  const folders = [os.homedir(), os.tmpdir(), ...(process.platform === 'win32' ? [] : ['/tmp'])]
+
+  for (const home of sensitiveHermesHomes()) {
+    let profiles: string[] = []
+
+    try {
+      profiles = fs.readdirSync(path.join(home, 'profiles')).map(name => path.join(home, 'profiles', name))
+    } catch {
+      // No profiles directory.
+    }
+
+    for (const base of [home, ...profiles]) {
+      folders.push(path.join(base, 'cache', 'documents'), path.join(base, 'document_cache'), path.join(base, 'cache', 'scratch'))
+    }
+  }
+
+  return folders.map(folder => realLocalPath(folder)).filter((folder): folder is string => Boolean(folder))
+}
+
+/** The pin for a committed main-frame URL; null for non-file pages and files that no longer resolve. */
+export function previewFilePinFor(url: string): null | PreviewFilePin {
+  const real = /^file:/i.test(url) ? realLocalPath(url) : null
+
+  if (!real) {
+    return null
+  }
+
+  const file = fs.statSync(real, { throwIfNoEntry: false })?.isDirectory() ? null : real
+  const root = file ? path.dirname(real) : real
+  const shared = path.parse(root).root === root || sharedFolders().some(folder => samePath(root, folder, process.platform))
+
+  return { file, fileOnly: shared, root }
+}
+
+const gatedSessions = new WeakSet<Session>()
+const pins = new Map<number, PreviewFilePin>()
+const trackedGuests = new Set<number>()
+
+// The pin moves only on a cross-document commit. `did-navigate-in-page` (history.pushState)
+// is ignored on purpose: a page can push any file:// URL, so its current URL never sets the root.
+function trackPreviewGuest(guest: WebContents): void {
+  const id = guest.id
+
+  if (trackedGuests.has(id)) {
+    return
+  }
+
+  trackedGuests.add(id)
+  guest.on('did-navigate', (_event, url) => {
+    const pin = previewFilePinFor(url)
+
+    if (pin) {
+      pins.set(id, pin)
+    } else {
+      pins.delete(id)
+    }
+  })
+  guest.once('destroyed', () => {
+    trackedGuests.delete(id)
+    pins.delete(id)
+  })
+}
+
+/**
+ * Gate every `file://` load on a preview-family session. Install before the guest's first
+ * request (at `will-attach-webview`); idempotent per session. Electron keeps a single
+ * `onBeforeRequest` listener per session and nothing else registers one on the preview
+ * family, so a future hook there must be folded into this one. Requests without a
+ * webContents (workers) have no pin and are refused.
+ */
+export function installPreviewFileScope(session: Session): Session {
+  if (gatedSessions.has(session)) {
+    return session
+  }
+
+  gatedSessions.add(session)
+  session.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
+    const guest = details.webContents
+
+    if (guest) {
+      trackPreviewGuest(guest)
+    }
+
+    callback({ cancel: !previewFileVerdict(realLocalPath(details.url), details.resourceType, guest && pins.get(guest.id)) })
+  })
+
+  return session
+}

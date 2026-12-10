@@ -1,0 +1,249 @@
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import type { Session, WebContents } from 'electron'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+import { setSensitiveHermesHome } from './hardening'
+import { installPreviewFileScope, type PreviewFilePin, previewFileVerdict } from './preview-file-scope'
+import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION, previewPartitionForProfile } from './preview-guest-throttle'
+
+type Listener = (
+  details: { resourceType: string; url: string; webContents?: WebContents },
+  callback: (response: { cancel: boolean }) => void
+) => void
+
+function fakeSession() {
+  let listener: Listener | undefined
+  const onBeforeRequest = vi.fn((_filter: { urls: string[] }, next: Listener) => {
+    listener = next
+  })
+  const session = { webRequest: { onBeforeRequest } } as unknown as Session
+
+  // Resolves true when the gate lets the load through.
+  const load = (file: string, resourceType: string, guest?: WebContents) =>
+    new Promise<boolean>(resolve =>
+      listener!({ resourceType, url: file.startsWith('file:') ? file : pathToFileURL(file).href, webContents: guest }, r =>
+        resolve(!r.cancel)
+      )
+    )
+
+  return { load, onBeforeRequest, session }
+}
+
+let nextGuestId = 1000
+
+function fakeGuest() {
+  return Object.assign(new EventEmitter(), { id: nextGuestId++ }) as unknown as WebContents
+}
+
+let fixture: string
+const at = (...parts: string[]) => path.join(fixture, ...parts)
+
+function write(rel: string, text = 'x') {
+  fs.mkdirSync(path.dirname(at(rel)), { recursive: true })
+  fs.writeFileSync(at(rel), text)
+}
+
+beforeAll(() => {
+  fixture = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'preview-file-scope-')))
+
+  for (const rel of ['A/index.html', 'A/style.css', 'A/sub/data.json', 'A/.env', 'B/canary.txt', 'B/page.html']) {
+    write(rel)
+  }
+
+  fs.symlinkSync(at('B', 'canary.txt'), at('A', 'link.txt'))
+})
+
+afterAll(() => fs.rmSync(fixture, { force: true, recursive: true }))
+
+// A guest whose committed document is `file` (the first navigation a real tab makes).
+async function openedAt(file: string) {
+  const gate = fakeSession()
+  installPreviewFileScope(gate.session)
+  const guest = fakeGuest()
+  expect(await gate.load(file, 'mainFrame', guest)).toBe(true)
+  guest.emit('did-navigate', {}, pathToFileURL(file).href)
+
+  return { ...gate, guest }
+}
+
+describe('preview file:// gate', () => {
+  it('lets a page load files from its own folder and subfolders only', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    expect(await load(at('A', 'style.css'), 'stylesheet', guest)).toBe(true)
+    expect(await load(at('A', 'sub', 'data.json'), 'xhr', guest)).toBe(true)
+    expect(await load(pathToFileURL(at('A')).href + '/../B/canary.txt', 'xhr', guest)).toBe(false)
+    expect(await load(at('B', 'canary.txt'), 'script', guest)).toBe(false)
+    expect(await load(at('B', 'page.html'), 'subFrame', guest)).toBe(false)
+    expect(await load(pathToFileURL(at('B')).href + '/', 'xhr', guest)).toBe(false)
+  })
+
+  it('judges a symlink by where it points and refuses sensitive names inside the folder', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    expect(await load(at('A', 'link.txt'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', '.env'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', 'missing.txt'), 'image', guest)).toBe(false)
+  })
+
+  it('opens any non-sensitive file as the top-level page, but never a sensitive one', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    expect(await load(at('B', 'page.html'), 'mainFrame', guest)).toBe(true)
+    expect(await load(at('A', '.env'), 'mainFrame', guest)).toBe(false)
+  })
+
+  it('moves the folder with a real navigation but not with history.pushState', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    guest.emit('did-navigate-in-page', {}, pathToFileURL(at('B', 'fake.html')).href, true)
+    expect(await load(at('B', 'canary.txt'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', 'style.css'), 'xhr', guest)).toBe(true)
+
+    guest.emit('did-navigate', {}, pathToFileURL(at('B', 'page.html')).href)
+    expect(await load(at('B', 'canary.txt'), 'xhr', guest)).toBe(true)
+    expect(await load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+
+    guest.emit('did-navigate', {}, 'https://example.test/')
+    expect(await load(at('B', 'canary.txt'), 'xhr', guest)).toBe(false)
+  })
+
+  it('keeps a separate folder per tab on one session', async () => {
+    const { guest: tabA, load, session } = await openedAt(at('A', 'index.html'))
+    const tabB = fakeGuest()
+    installPreviewFileScope(session)
+    expect(await load(at('B', 'page.html'), 'mainFrame', tabB)).toBe(true)
+    tabB.emit('did-navigate', {}, pathToFileURL(at('B', 'page.html')).href)
+
+    expect(await load(at('B', 'canary.txt'), 'xhr', tabB)).toBe(true)
+    expect(await load(at('A', 'style.css'), 'xhr', tabB)).toBe(false)
+    expect(await load(at('A', 'style.css'), 'xhr', tabA)).toBe(true)
+    expect(await load(at('B', 'canary.txt'), 'xhr', tabA)).toBe(false)
+  })
+
+  it('refuses loads with no committed document or no tab', async () => {
+    const { load, session } = fakeSession()
+    installPreviewFileScope(session)
+    const guest = fakeGuest()
+
+    expect(await load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+    expect(await load(at('A', 'style.css'), 'script')).toBe(false)
+  })
+
+  it('forgets a tab when it is destroyed', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+
+    guest.emit('destroyed')
+    expect(await load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+  })
+})
+
+describe('pages opened from a shared folder load only themselves', () => {
+  let home: string
+  let hermesHome: string
+
+  beforeAll(() => {
+    home = at('home')
+    hermesHome = at('home', '.hermes')
+
+    for (const rel of [
+      'home/report.html',
+      'home/notes.txt',
+      'home/docs/a.txt',
+      'home/.hermes/cache/documents/mail.html',
+      'home/.hermes/cache/documents/other-chat.pdf',
+      'home/.hermes/profiles/work/cache/documents/mail.html',
+      'home/.hermes/profiles/work/cache/documents/other.txt',
+      'home/.hermes/cache/scratch/page.html',
+      'home/.hermes/cache/scratch/other.txt'
+    ]) {
+      write(rel)
+    }
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    setSensitiveHermesHome(null)
+  })
+
+  it.each([
+    ['home folder', 'home', 'report.html', 'notes.txt'],
+    ['attachment cache', 'home/.hermes/cache/documents', 'mail.html', 'other-chat.pdf'],
+    ['profile attachment cache', 'home/.hermes/profiles/work/cache/documents', 'mail.html', 'other.txt'],
+    ['scratch folder', 'home/.hermes/cache/scratch', 'page.html', 'other.txt']
+  ])('%s', async (_label, dir, page, neighbour) => {
+    vi.stubEnv('HOME', home)
+    setSensitiveHermesHome(hermesHome)
+    const { guest, load } = await openedAt(path.join(fixture, dir, page))
+
+    expect(await load(path.join(fixture, dir, page), 'subFrame', guest)).toBe(true)
+    expect(await load(path.join(fixture, dir, neighbour), 'xhr', guest)).toBe(false)
+  })
+
+  it('home subfolders and the temp folder', async () => {
+    vi.stubEnv('HOME', home)
+    const fromHome = await openedAt(at('home', 'report.html'))
+    expect(await fromHome.load(at('home', 'docs', 'a.txt'), 'xhr', fromHome.guest)).toBe(false)
+
+    const tmpPage = path.join(os.tmpdir(), `preview-file-scope-${process.pid}.html`)
+    fs.writeFileSync(tmpPage, 'x')
+
+    try {
+      const fromTmp = await openedAt(tmpPage)
+      expect(await fromTmp.load(at('A', 'style.css'), 'xhr', fromTmp.guest)).toBe(false)
+      expect(await fromTmp.load(tmpPage, 'subFrame', fromTmp.guest)).toBe(true)
+    } finally {
+      fs.rmSync(tmpPage, { force: true })
+    }
+  })
+
+  it('a listing of the filesystem root', async () => {
+    const { guest, load } = await openedAt(path.parse(fixture).root)
+
+    expect(await load(at('A', 'style.css'), 'xhr', guest)).toBe(false)
+  })
+})
+
+describe('previewFileVerdict on Windows paths', () => {
+  const pin = (root: string, fileOnly = false): PreviewFilePin => ({ file: `${root}\\index.html`, fileOnly, root })
+
+  it.each([
+    ['C:\\Users\\Ana\\Site\\css\\app.css', pin('c:\\users\\ana\\site'), true],
+    ['C:\\Users\\Ana\\Other\\x.txt', pin('C:\\Users\\Ana\\Site'), false],
+    ['D:\\Users\\Ana\\Site\\x.txt', pin('C:\\Users\\Ana\\Site'), false],
+    ['\\\\server\\share\\site\\app.js', pin('\\\\server\\share\\site'), true],
+    ['\\\\server\\share\\other\\app.js', pin('\\\\server\\share\\site'), false],
+    ['\\\\wsl.localhost\\Ubuntu\\home\\u\\site\\a.css', pin('\\\\wsl.localhost\\Ubuntu\\home\\u\\site'), true],
+    ['C:\\Users\\Ana\\Site\\.env', pin('C:\\Users\\Ana\\Site'), false],
+    ['C:\\Users\\Ana\\notes.txt', pin('C:\\Users\\Ana', true), false],
+    ['c:\\users\\ana\\INDEX.HTML', pin('C:\\Users\\Ana', true), true]
+  ])('%s', (target, scope, allowed) => {
+    expect(previewFileVerdict(target, 'xhr', scope, 'win32')).toBe(allowed)
+  })
+})
+
+describe('installPreviewFileScope wiring', () => {
+  it('gates file:// once per preview session, and never a non-preview partition', () => {
+    const preview = fakeSession()
+    const other = fakeSession()
+    const attach = (partition: string, gate: ReturnType<typeof fakeSession>) =>
+      applyPreviewGuestAttachPrefs({}, partition, '/preload.js', () => installPreviewFileScope(gate.session))
+
+    attach('persist:other', other)
+    attach(PREVIEW_GUEST_PARTITION, preview)
+    attach(PREVIEW_GUEST_PARTITION, preview)
+
+    expect(other.onBeforeRequest).not.toHaveBeenCalled()
+    expect(preview.onBeforeRequest).toHaveBeenCalledTimes(1)
+    expect(preview.onBeforeRequest.mock.calls[0][0]).toEqual({ urls: ['file://*/*'] })
+
+    const sibling = fakeSession()
+    attach(previewPartitionForProfile('work'), sibling)
+    expect(sibling.onBeforeRequest).toHaveBeenCalledTimes(1)
+  })
+})

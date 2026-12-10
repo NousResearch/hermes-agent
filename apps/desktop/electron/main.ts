@@ -456,6 +456,7 @@ import { onPreviewWatchOwnerDestroyed, sendPreviewFileChangedToOwner } from './p
 import { previewGuestInputAction } from './preview-guest-escape'
 import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
+import { installPreviewFileScope } from './preview-file-scope'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
@@ -11458,10 +11459,9 @@ function installPreviewGuestEscapeHatch() {
 }
 
 /**
- * Give the preview pane's `<webview>` guests a preload — and ONLY those
- * guests. The pane's webview is the one `webview` tag in the app and it
- * always carries the `persist:hermes-preview` partition, so the partition is
- * the ownership key: any future webview that does not opt into that partition
+ * Give the preview pane's `<webview>` guests a preload and a file:// gate (preview-file-scope.ts) — and ONLY
+ * those guests. The pane's webview is the one `webview` tag in the app and it always carries a preview-family
+ * partition, so the partition is the ownership key: any future webview that does not opt into that partition
  * inherits nothing from this mechanism.
  *
  * The preload (preview-guest-preload-entry.ts) never opens anything itself.
@@ -11480,7 +11480,7 @@ function installPreviewGuestPreload() {
 
     contents.on('will-attach-webview', (_attachEvent, webPreferences, params) => {
       applyPreviewGuestAttachPrefs(webPreferences, params.partition, PREVIEW_GUEST_PRELOAD_PATH, p =>
-        session.fromPartition(p)
+        installPreviewFileScope(session.fromPartition(p))
       )
     })
   })

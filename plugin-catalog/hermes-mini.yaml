@@ -1,6 +1,6 @@
 name: hermes-mini
 repo: https://github.com/ieatcode4breakfast/hermes-mini
-sha: d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab
+sha: 4124b2de164dba00afbd88106b06ce66fe066c67
 title: Hermes Mini
 description: "A mobile-first chat app for your own Hermes agent, served from the Hermes dashboard or unified gateway Webapp and installable to the home screen: multiple chats, an inbox for scheduled-job results, search, bookmarks, to-dos, scheduled jobs and slash-triggered skills, collapsible live activity trees with inline thumbnails, opened links, and a compact watch-only inline Remote Computer preview during desktop/browser turns, a model/provider picker with synced model favorites and approval-mode selector, profile editing, inline prompt and app-connection cards, Android share-sheet support, dictation through Hermes' speech-to-text, an optional self-contained Remote Computer Chrome browser viewer on Linux, and opt-in Web Push. Disclosure — serves a web app and routes from the Hermes dashboard/Webapp behind its login (no own port); registers an in-process `hermes-mini` gateway platform for job delivery; in app chats only, adds a turn rule and job-delivery default to the prompt, injects Remote Computer browser helper instructions only when installed, appends a once-per-turn foreground-tab reminder to desktop/browser tool results while the browser is running, and blocks edits to its own files; reads Hermes' state.db read-only for Inbox, Search, and activity reconciliation; writes live activity-tree narration with small auxiliary-model calls on the user's provider; activity-tree thumbnails load https images named in tool calls and results straight from their hosts in the app's browser (no referrer); writes `platforms.hermes-mini.home_channel` to config.yaml once; only on explicit user action, calls Hermes' gateway methods to edit profile name/avatar, save/remove provider API keys, or change `approvals.mode` (with confirmation before switching to Off; never auto-approves), and renders Hermes' own password/secret prompt cards (never runs sudo itself); lets the user answer an approval from a push notification; runs ffmpeg for audio metadata, `hermes gateway restart -y --detach` plus a dashboard restart from its Restart button, and, only after explicit opt-in setup on Linux for the optional Remote Computer viewer, TigerVNC (`Xvnc`), Chrome/Chromium, `xclip` for clipboard sync (gated by control lease), and bundled `browser_cli.mjs`; uses read-only internal Hermes modules for provider inventory metadata (`hermes_cli.auth.PROVIDER_REGISTRY`) and local terminal backend detection (`tools.terminal_scope`), with all `tools.bot_desktop` imports removed; opt-in Web Push to FCM/Mozilla/Apple/Windows push services; no telemetry."
 maintainer: ieatcode4breakfast
@@ -8,15 +8,15 @@ tier: community
 category: web
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/ieatcode4breakfast/hermes-mini#readme
-version: "0.5.2"
-image: https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/banner.png
+version: "0.5.3"
+image: https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/phone-01-chat.png
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/phone-02-working.png
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/phone-04-inbox.png
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/phone-05-todo.png
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/phone-07-models.png
-  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/d2c5ec360baeaca6bdf5f75522a6e7b5fa1175ab/docs/media/desktop-01-computer.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/phone-01-chat.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/phone-02-working.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/phone-04-inbox.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/phone-05-todo.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/phone-07-models.png
+  - https://raw.githubusercontent.com/ieatcode4breakfast/hermes-mini/4124b2de164dba00afbd88106b06ce66fe066c67/docs/media/desktop-01-computer.png
 platforms: []
 known_issues:
   - Tested on Android Chrome (installed to the home screen) and desktop Chrome; not yet tested on iPhone or iPad.

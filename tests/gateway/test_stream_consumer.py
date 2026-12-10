@@ -1592,3 +1592,274 @@ class TestFlushPendingSync:
         consumer.finish()
         await task
 
+
+# ── Mattermost: configured post length and lost acknowledgements ──────────
+
+
+def _mattermost_stream(outcomes, *, cursor=""):
+    """A real MattermostAdapter (max_post_length 500, thread replies) over a fake HTTP session whose
+    n-th POST answers ``outcomes[n]`` (an int status or a body-read exception), else 201 + id."""
+    from gateway.config import PlatformConfig
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    adapter = MattermostAdapter(PlatformConfig(extra={"max_post_length": 500, "reply_mode": "thread"}))
+    adapter._api_get = AsyncMock(return_value={"root_id": "root"})
+    posts, edits = [], []
+
+    def respond(status, body, failure=None):
+        resp = AsyncMock()
+        resp.status, resp.json.return_value, resp.text.return_value = status, body, "invalid message"
+        if failure is not None:
+            resp.json.side_effect = failure
+        resp.__aenter__.return_value = resp
+        resp.__aexit__.return_value = False
+        return resp
+
+    def post(url, **kwargs):
+        posts.append(kwargs["json"])
+        outcome = outcomes.get(len(posts))
+        if isinstance(outcome, BaseException):
+            return respond(201, None, outcome)
+        return respond(outcome or 201, {"id": f"post-{len(posts)}"})
+
+    def put(url, **kwargs):
+        edits.append(kwargs["json"])
+        return respond(200, {"id": url.split("/")[-2]})
+
+    adapter._session = MagicMock()
+    adapter._session.post.side_effect, adapter._session.put.side_effect = post, put
+    consumer = GatewayStreamConsumer(adapter, "channel", metadata={"thread_id": "root"}, config=StreamConsumerConfig(
+        cursor=cursor, edit_interval=0.01, buffer_threshold=1))
+    return adapter, consumer, posts, edits
+
+
+@pytest.mark.parametrize("cursor", [" ▉", "▉▉"])
+@pytest.mark.parametrize("inline_prefix", ["", "Inline `open\n"])
+@pytest.mark.asyncio
+async def test_mattermost_minimum_post_length_fits_frame_cursor_and_fence(cursor, inline_prefix):
+    from tests.waiting import async_wait_until
+
+    adapter, consumer, posts, edits = _mattermost_stream({}, cursor=cursor)
+    _, budget = consumer._resolve_length_budget()
+    opening = inline_prefix + "```\n"
+    frame = opening + ("abc def " * 2000)[:budget - len(opening) - 1] + " "
+    closure = "\n```" + ("`" if inline_prefix else "")
+    delta = "Next delta. "
+    streamed = frame
+    consumer.on_delta(frame)
+    task = asyncio.create_task(consumer.run())
+    try:
+        await async_wait_until(lambda: consumer.message_id is not None, timeout=5, what="the first preview")
+        assert len(posts) == 1, "a streamed frame at the configured limit spilled into a second post"
+        assert posts[0]["message"] == frame + cursor + closure
+        consumer.on_delta(delta)
+        streamed += delta
+        await async_wait_until(lambda: consumer.message_id == "post-2" and consumer._turn_split_delivery,
+                               timeout=5, what="the tail preview after sealing the first post")
+        assert len(posts) == 2, "the next preview spilled into extra posts"
+        assert posts[1]["message"] == delta + cursor, "the sealed frame was repeated in the tail"
+        assert [e["message"] for e in edits] == [frame + closure]
+    finally:
+        consumer.finish(streamed)
+        await asyncio.wait_for(task, 5)
+
+    assert len(posts) == 2 and [e["message"] for e in edits] == [frame + closure, delta]
+    assert all(len(m["message"]) <= 500 for m in posts + edits)
+    assert all(p["root_id"] == "root" for p in posts)
+    await _assert_gateway_does_not_replay(adapter, consumer, posts, edits, streamed)
+
+
+@pytest.mark.parametrize("scenario", ["extends", "changed", "changed_lost", "tail_rejected", "transformed"])
+@pytest.mark.asyncio
+async def test_mattermost_lost_interim_ack_sends_only_unattempted_text(scenario):
+    """The first preview's acknowledgement is lost: collecting continues, the final sends only text
+    past the attempted prefix (or ONE labelled correction when the final rewrote it), and neither the
+    consumer nor the gateway replays the uncertain prefix."""
+    from gateway.session import SessionSource
+    from tests.gateway.test_stale_finalize_suppression import _make_runner
+    from tests.waiting import async_wait_until
+
+    outcomes = {1: TimeoutError(), 2: {"changed_lost": TimeoutError(), "tail_rejected": 400}.get(scenario)}
+    adapter, consumer, posts, edits = _mattermost_stream(outcomes)
+    prefix, tail = "a" * 200, "b" * 100
+    changed = scenario.startswith("changed") or scenario == "transformed"
+    final = ("replacement " + "z" * 180 + tail) if changed else prefix + tail
+    consumer.on_delta(prefix)
+    task = asyncio.create_task(consumer.run())
+    await async_wait_until(lambda: consumer._preview_uncertain, timeout=5, what="the lost first acknowledgement")
+    consumer.on_delta(tail)
+    consumer.finish(final)
+    await asyncio.wait_for(task, 5)
+
+    correction = "Correction: Earlier text may appear again because delivery was not confirmed.\n\n"
+    assert [p["message"] for p in posts] == [prefix, correction + final if changed else tail]
+    assert all(p["root_id"] == "root" and p["props"]["disable_mentions"] for p in posts) and not edits
+    # Settled around the unconfirmed prefix; only a fully acknowledged correction confirms the answer.
+    assert consumer.owns_uncertain_final
+    assert consumer.delivery_uncertain is (scenario not in {"changed", "transformed"})
+
+    runner = _make_runner(adapter)
+    turn = SimpleNamespace(stream_consumer_holder=[consumer], session_key="mm-turn", source=SessionSource(
+        platform=adapter.platform, chat_id="channel", chat_type="group", thread_id="root"))
+    response = {"final_response": final, "messages": [{"role": "assistant", "content": final}],
+                "response_transformed": scenario == "transformed"}
+    for _ in range(2):
+        await runner._run_agent_mark_streamed_delivery(response, turn)
+    assert response["already_sent"] is True, "the gateway's full send would replay the uncertain prefix"
+    assert len(posts) == 2 and not edits
+    assert response["final_response"] == response["messages"][0]["content"] == final
+
+
+@pytest.mark.parametrize("scenario", ["extends", "rewritten", "transformed"])
+@pytest.mark.asyncio
+async def test_mattermost_overflow_head_lost_ack_owns_the_sealed_head(scenario):
+    """The stream overflows before its first preview and the sealed head's acknowledgement is lost:
+    a final that rewrites that head gets ONE labelled correction, and neither the consumer nor the
+    gateway replays the uncertain head through the full-response path."""
+    from gateway.session import SessionSource
+    from tests.gateway.test_stale_finalize_suppression import _make_runner
+    from tests.waiting import async_wait_until
+
+    adapter, consumer, posts, edits = _mattermost_stream({1: TimeoutError()})
+    streamed = " ".join(f"word{i:03d}" for i in range(90)) + "\n"  # overflows one 500-char post
+    final = streamed + "Done." if scenario == "extends" else "Rewritten opening. " + streamed[200:]
+    consumer.on_delta(streamed)
+    task = asyncio.create_task(consumer.run())
+    await async_wait_until(lambda: len(posts) >= 2, timeout=5, what="the sealed head and the live tail preview")
+    consumer.finish(final)
+    await asyncio.wait_for(task, 5)
+
+    correction = "Correction: Earlier text may appear again because delivery was not confirmed.\n\n"
+    assert posts[0]["message"].startswith("word000") and posts[1]["message"].strip().endswith("word089")
+    if scenario == "extends":
+        assert len(posts) == 2 and [e["message"] for e in edits][-1].endswith("Done.")
+    else:
+        assert posts[2]["message"].startswith(correction) and not edits
+        corrected = "".join(p["message"] for p in posts[2:])  # the whole labelled answer, exactly once
+        assert "".join(corrected.split()) == "".join((correction + final).split())
+        assert consumer.delivery_uncertain is False, "a fully acknowledged correction confirms the answer"
+    assert all(p["root_id"] == "root" and p["props"]["disable_mentions"] for p in posts)
+    assert consumer.owns_uncertain_final
+
+    sent, edited = len(posts), len(edits)
+    runner = _make_runner(adapter)
+    turn = SimpleNamespace(stream_consumer_holder=[consumer], session_key="mm-turn", source=SessionSource(
+        platform=adapter.platform, chat_id="channel", chat_type="group", thread_id="root"))
+    response = {"final_response": final, "messages": [{"role": "assistant", "content": final}],
+                "response_transformed": scenario == "transformed"}
+    for _ in range(2):
+        await runner._run_agent_mark_streamed_delivery(response, turn)
+    assert response["already_sent"] is True, "the gateway's full send would replay the uncertain head"
+    assert (len(posts), len(edits)) == (sent, edited)
+
+
+@pytest.mark.asyncio
+async def test_mattermost_done_tick_split_lost_head_ack_and_failed_tail_not_replayed():
+    """The whole answer overflows on the done tick: the sealed head's acknowledgement is lost and the
+    tail post is rejected. The turn stays settled and uncertain (the delivery ledger owns any marked
+    redelivery); the gateway's full send must not replay the unconfirmed head."""
+    from gateway.session import SessionSource
+    from tests.gateway.test_stale_finalize_suppression import _make_runner
+
+    adapter, consumer, posts, edits = _mattermost_stream({1: TimeoutError(), 2: 400})
+    final = " ".join(f"word{i:03d}" for i in range(90))  # overflows one 500-char post
+    consumer.on_delta(final)
+    consumer.finish(final)
+    await asyncio.wait_for(consumer.run(), 5)
+
+    assert len(posts) == 2 and not edits, "the head or the tail was sent again inside the consumer"
+    assert posts[0]["message"].startswith("word000") and posts[1]["message"].endswith("word089")
+    assert consumer.owns_uncertain_final and consumer.delivery_uncertain is True
+
+    runner = _make_runner(adapter)
+    turn = SimpleNamespace(stream_consumer_holder=[consumer], session_key="mm-turn", source=SessionSource(
+        platform=adapter.platform, chat_id="channel", chat_type="group", thread_id="root"))
+    response = {"final_response": final, "messages": [{"role": "assistant", "content": final}]}
+    await runner._run_agent_mark_streamed_delivery(response, turn)
+    assert response.get("already_sent") is True, "the gateway's full send would replay the uncertain head"
+    assert response["delivery_uncertain"] is True and len(posts) == 2
+
+
+@pytest.mark.parametrize("raw_limit", [500, 503])
+def test_small_limit_stream_budget_unchanged_without_adapter_opt_in(raw_limit):
+    """Only an adapter that opts in fits a frame plus cursor and fence under a limit near 500;
+    every other adapter keeps the generic 500-floor budget and its split boundaries."""
+    adapter = MagicMock()
+    adapter.MAX_MESSAGE_LENGTH = raw_limit
+    consumer = GatewayStreamConsumer(adapter, "chat", config=StreamConsumerConfig(cursor=" ▉"))
+
+    assert consumer._resolve_length_budget()[1] == max(500, raw_limit - len(" ▉") - 100) == 500
+
+
+
+async def _assert_gateway_does_not_replay(adapter, consumer, posts, edits, final):
+    from gateway.session import SessionSource
+    from tests.gateway.test_stale_finalize_suppression import _make_runner
+
+    sent, edited = len(posts), len(edits)
+    runner = _make_runner(adapter)
+    turn = SimpleNamespace(stream_consumer_holder=[consumer], session_key="mm-turn", source=SessionSource(
+        platform=adapter.platform, chat_id="channel", chat_type="group", thread_id="root"))
+    response = {"final_response": final, "messages": [{"role": "assistant", "content": final}]}
+    await runner._run_agent_mark_streamed_delivery(response, turn)
+    assert response.get("already_sent") is True, "the gateway's full send would replay the uncertain head"
+    assert (len(posts), len(edits)) == (sent, edited)
+
+
+@pytest.mark.asyncio
+async def test_mattermost_lost_first_head_then_rejected_head_sends_only_source_after_it():
+    """A final splitting into 3+ sealed heads: the first head's acknowledgement is lost, the second is
+    rejected, later sends work. Only source past the uncertain head follows, exactly once."""
+    import re
+
+    adapter, consumer, posts, edits = _mattermost_stream({1: TimeoutError(), 2: 400})
+    final = " ".join(f"word{i:03d}" for i in range(200))  # four chunks at max_post_length 500
+    consumer.on_delta(final)
+    consumer.finish(final)
+    await asyncio.wait_for(consumer.run(), 5)
+
+    head = " ".join(re.findall(r"word\d{3}", posts[0]["message"]))
+    assert len(posts) >= 3 and posts[1]["message"].startswith(final[len(head) + 1:][:7]), "head 2 was not the rejected one"
+    # The fallback continuation may cut mid-word; together its posts are exactly the source after the head.
+    assert "".join(p["message"] for p in posts[2:]) == final[len(head):].lstrip(), "head replayed or text lost"
+    assert all(p["root_id"] == "root" for p in posts) and not edits
+    assert consumer.owns_uncertain_final and consumer.delivery_uncertain is True
+    await _assert_gateway_does_not_replay(adapter, consumer, posts, edits, final)
+
+
+@pytest.mark.parametrize("shape", ["prose", "fenced", "fenced_sealed"])
+@pytest.mark.asyncio
+async def test_mattermost_lost_head_final_replacing_unattempted_suffix_edits_the_tail(shape):
+    """The sealed head's acknowledgement is lost, the tail preview is acknowledged, then a delta that
+    was never sent is replaced by the authoritative final: the tail is edited, no correction is sent.
+    A fence reopened by the splitter must not make the queued suffix count as attempted source."""
+    from tests.waiting import async_wait_until
+
+    adapter, consumer, posts, edits = _mattermost_stream({1: TimeoutError()})
+    streamed = " ".join(f"word{i:03d}" for i in range(90)) + "\n"  # overflows one 500-char post
+    if shape != "prose":
+        streamed = "```python\n" + streamed + "```\n"
+    consumer.on_delta(streamed)
+    task = asyncio.create_task(consumer.run())
+    await async_wait_until(lambda: consumer._message_id not in (None, "__no_edit__"), timeout=5,
+                           what="the acknowledged tail preview")
+    if shape == "fenced_sealed":
+        # Overflow the acknowledged tail once more before queuing the unattempted suffix.
+        growth = " ".join(f"word{i:03d}" for i in range(90, 135)) + "\n"
+        streamed += growth
+        consumer.on_delta(growth)
+        await async_wait_until(lambda: consumer._message_id == "post-3", timeout=5,
+                               what="the acknowledged tail after sealing the previous preview")
+    final = streamed + "Final suffix."
+    preview = posts[-1]["message"].rstrip()
+    sent = len(posts)
+    consumer.on_delta("draft suffix never sent")
+    consumer.finish(final)
+    await asyncio.wait_for(task, 5)
+
+    assert len(posts) == sent, "a labelled correction replayed the whole answer"
+    assert edits and edits[-1]["message"] == preview + "\nFinal suffix."
+    assert all(len(m["message"]) <= 500 for m in posts + edits)
+    assert not any("draft suffix" in m["message"] for m in posts + edits)
+    assert consumer.owns_uncertain_final
+    await _assert_gateway_does_not_replay(adapter, consumer, posts, edits, final)

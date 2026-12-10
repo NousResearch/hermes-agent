@@ -524,9 +524,26 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
             return {"error": f"Plugin platform send failed: {_bounded_send_error(e)}"}
         if isinstance(result, dict):
             return result
+        # An adapter that split the text acknowledges several messages (``message_id`` is the last):
+        # keep every one, also on a failure after some landed (``gateway.platforms._shared`` contract).
+        ids = [str(i) for i in (*(getattr(result, "continuation_message_ids", None) or ()),
+                                getattr(result, "message_id", None)) if i and isinstance(i, (str, int))]
         if result.success:
-            return {"success": True, "message_id": result.message_id}
-        return {"error": f"Adapter send failed: {_bounded_send_error(result.error)}"}
+            return {"success": True, "message_id": result.message_id,
+                    **({"delivered_message_ids": ids} if len(ids) > 1 else {})}
+        from gateway.platforms._shared import NONE, PARTIAL, UNCERTAIN, DeliveryOutcome  # health: allow PLC0415 -- lazy like _send_chunks: importing send_message must not load gateway.platforms
+        # An adapter that classified its own acknowledgement (``raw_response["delivery"]``) is projected
+        # like a standalone sender's result, so a known-not-sent send stays replayable and an uncertain one never.
+        raw = getattr(result, "raw_response", None)
+        known = raw.get("delivery") if isinstance(raw, dict) else None
+        error = {"error": f"Adapter send failed: {_bounded_send_error(result.error)}",
+                 **({"delivery": known} if known in (NONE, PARTIAL, UNCERTAIN) else {})}
+        if not ids and "delivery" not in error:
+            return error
+        outcome = DeliveryOutcome()
+        for message_id in ids:
+            outcome.landed(message_id)
+        return outcome.failure(error)
     try:
         # Discover first: a fresh process (cron/CLI) has not registered plugin platforms yet.
         sender, _ = _plugin_standalone_sender(platform_name)

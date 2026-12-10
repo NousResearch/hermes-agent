@@ -1847,8 +1847,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     _stale_finalized = _matcher(_final) is False
             if _stale_finalized:
                 _content_delivered = False
-        # Plugin hooks may append content after streaming finished — then send the final version.
-        _transformed = bool(response.get("response_transformed"))
+        # Plugin hooks may append content after streaming finished — then send the final version (never one the consumer settled around an unconfirmed prefix).
+        _transformed = bool(response.get("response_transformed")) and getattr(_sc, "owns_uncertain_final", False) is not True
         # Suppress the normal send only when the actual final reply reached the user.
         _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=_previewed)
         if _is_empty_sentinel:

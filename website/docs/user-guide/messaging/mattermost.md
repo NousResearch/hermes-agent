@@ -175,6 +175,41 @@ group_sessions_per_user: true
 
 - `group_sessions_per_user: true` keeps each participant's context isolated inside shared channels and threads
 
+### Post Length
+
+Set the outbound post limit in the active profile's `config.yaml`:
+
+```yaml
+mattermost:
+  max_post_length: 4000
+```
+
+The default is 4000 characters. Integer values from 500 through 16383 are
+accepted; invalid values or values below 500 fall back to 4000, and values above
+16383 are clamped. This YAML-only setting has no environment-variable override.
+It applies to gateway replies, streaming previews and progress messages,
+`send_message` deliveries and cron messages within that profile. Streaming
+reserves room for its cursor.
+
+Longer text is split into posts of at most this length, cut at a line or word
+boundary where possible. Oversized edits keep the first part in the edited post
+and send the rest as continuation posts. Delivery receipts keep every
+acknowledged post ID, with the last post as `message_id`.
+
+A post whose acknowledgement is lost (a 5xx answer, a reply without a post ID,
+or a lost response) may already be in the channel, so Hermes never sends it
+again. A rejected post (4xx) is known to be missing, so streaming can still send
+that missing tail, and a connection that failed before sending is retried. When
+a streamed post's acknowledgement is lost, Hermes keeps collecting later text and
+at completion sends only the text after the attempted part. If the final answer
+changed that part, Hermes sends one full correction labelled "Correction: Earlier
+text may appear again because delivery was not confirmed." A scheduled delivery
+whose live post was not acknowledged is not replayed through the standalone
+sender; its attachments are still sent and the job records the target as
+unverified. This does not guarantee exactly-once delivery: with
+`gateway.delivery_ledger` enabled, an unconfirmed final may later be redelivered
+once, marked as a possible duplicate.
+
 ### Start the Gateway
 
 Once configured, start the Mattermost gateway:

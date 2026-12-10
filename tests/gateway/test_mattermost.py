@@ -201,9 +201,7 @@ class TestMattermostSend:
         """Tool/status/progress bubbles must stay quiet when the thread is broken."""
         self.adapter._reply_mode = "thread"
         self.adapter._api_get = AsyncMock(return_value={"id": "bad_root", "root_id": ""})
-        self.adapter._last_post_status = 400
-        self.adapter._last_post_error = "api.context.invalid_param.app_error: invalid root_id"
-        self.adapter._api_post = AsyncMock(return_value={})
+        self.adapter._api_post = AsyncMock(return_value={"_post_broken_thread_root": True})
 
         result = await self.adapter.send(
             "channel_1",
@@ -221,9 +219,7 @@ class TestMattermostSend:
         """Notify-worthy replies may fall back flat so the answer is not lost."""
         self.adapter._reply_mode = "thread"
         self.adapter._api_get = AsyncMock(return_value={"id": "bad_root", "root_id": ""})
-        self.adapter._last_post_status = 400
-        self.adapter._last_post_error = "api.context.invalid_param.app_error: invalid root_id"
-        self.adapter._api_post = AsyncMock(side_effect=[{}, {"id": "flat_final"}])
+        self.adapter._api_post = AsyncMock(side_effect=[{"_post_broken_thread_root": True}, {"id": "flat_final"}])
 
         result = await self.adapter.send(
             "channel_1",
@@ -747,6 +743,178 @@ class TestMultiplexProfileScope:
             # skipped -- writing here would leak into every other profile's
             # os.environ.
             assert "MATTERMOST_REQUIRE_MENTION" not in os.environ
+
+
+# ---------------------------------------------------------------------------
+# Post length (mattermost.max_post_length) and delivery receipts
+# ---------------------------------------------------------------------------
+
+def _http_session(posts, outcomes=None, edits=None):
+    """aiohttp session double. The n-th POST (1-based) answers ``outcomes[n]``: an int status (a 4xx
+    body names an invalid root_id), a connector error raised before sending, another exception raised
+    while reading the body, or (absent) 201 with id ``post-<n>``. PUT echoes the edited id."""
+    import aiohttp
+    outcomes = outcomes or {}
+
+    def respond(status, body, failure=None):
+        resp = AsyncMock()
+        resp.status, resp.json.return_value = status, body
+        resp.text.return_value = "api.context.invalid_param.app_error: invalid root_id"
+        if failure is not None:
+            resp.json.side_effect = failure
+        resp.__aenter__.return_value = resp
+        resp.__aexit__.return_value = False
+        return resp
+
+    def post(url, **kwargs):
+        posts.append(kwargs["json"])
+        outcome, body = outcomes.get(len(posts)), {"id": f"post-{len(posts)}"}
+        if isinstance(outcome, aiohttp.ClientConnectorError):
+            raise outcome
+        if isinstance(outcome, BaseException):
+            return respond(201, None, outcome)
+        return respond(outcome or 201, body)
+
+    def put(url, **kwargs):
+        (edits if edits is not None else []).append(kwargs["json"])
+        return respond(200, {"id": url.split("/")[-2]})
+
+    session = MagicMock()
+    session.post.side_effect, session.put.side_effect = post, put
+    return session
+
+
+def _mm_adapter(limit=500, **extra):
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+    adapter = MattermostAdapter(PlatformConfig(extra={"max_post_length": limit, **extra}))
+    adapter._api_get = AsyncMock(return_value={"root_id": "root"})
+    return adapter
+
+
+class TestMattermostPostLength:
+    @pytest.mark.parametrize("raw, expected", [
+        (None, 4000), ("bad", 4000), (True, 4000), (499, 4000), (500.5, 4000),
+        (500, 500), ("8000", 8000), (16383, 16383), (20000, 16383),
+    ])
+    @pytest.mark.asyncio
+    async def test_configured_limit_bounds_every_gateway_post(self, raw, expected):
+        adapter, posts = _mm_adapter(raw), []
+        adapter._session = _http_session(posts)
+        text = "a" * (expected + 20)
+        result = await adapter.send("channel", text)
+        assert adapter.MAX_MESSAGE_LENGTH == expected and result.success
+        assert len(posts) == 2 and all(len(p["message"]) <= expected for p in posts)
+        assert "".join(p["message"] for p in posts) == text
+
+    @pytest.mark.parametrize("route", ["direct", "cron"])
+    def test_yaml_limit_is_profile_local_across_delivery(self, tmp_path, monkeypatch, route):
+        """config.yaml only: the env spelling is ignored, each profile keeps its own limit."""
+        import asyncio
+        from gateway.config import load_gateway_config
+        from gateway.outbound.send import _send_to_platform, prepare_send_message_platforms
+        from cron.scheduler_delivery_standalone import _standalone_send
+        from plugins.platforms.mattermost.adapter import MattermostAdapter, _apply_yaml_config
+
+        monkeypatch.setenv("MATTERMOST_TOKEN", "test-mattermost-token")
+        monkeypatch.setenv("MATTERMOST_URL", "https://mm.example.com")
+        monkeypatch.setenv("MATTERMOST_MAX_POST_LENGTH", "9000")
+        prepare_send_message_platforms()
+        assert _apply_yaml_config({}, {"max_post_length": 20000}) == {"max_post_length": 16383}
+        for name, limit in (("small", 500), ("large", 8000), ("default", 4000)):
+            home = tmp_path / name
+            home.mkdir()
+            (home / "config.yaml").write_text(
+                f"mattermost:\n  max_post_length: {limit}\n" if name != "default" else "{}\n")
+            monkeypatch.setenv("HERMES_HOME", str(home))
+            config = load_gateway_config().platforms[Platform.MATTERMOST]
+            posts = []
+            session = _http_session(posts)
+            session.__aenter__ = AsyncMock(return_value=session)
+            session.__aexit__ = AsyncMock(return_value=False)
+            with patch("aiohttp.ClientSession", return_value=session), patch(
+                    "gateway.outbound.send._live_adapter", return_value=(None, None)):
+                if route == "direct":
+                    result = asyncio.run(_send_to_platform(Platform.MATTERMOST, config, "channel", "x" * 6000))
+                else:
+                    target = SimpleNamespace(job={"id": "job"}, where="mattermost:channel", platform=Platform.MATTERMOST,
+                                             pconfig=config, chat_id="channel", thread_id=None,
+                                             notify_delivery=True, force_document=False)
+                    result, error = _standalone_send(target, "x" * 6000, [])
+                    assert error is None
+            assert result["success"] and MattermostAdapter(config).MAX_MESSAGE_LENGTH == limit
+            assert all(len(p["message"]) <= limit for p in posts)
+            assert "".join(p["message"] for p in posts) == "x" * 6000
+            assert len(posts) == -(-6000 // limit)
+
+
+class TestMattermostTextReceipts:
+    SOURCE = "a" * 500 + "b" * 500 + "c" * 300
+
+    @pytest.mark.parametrize("outcome", ["ok", "lost", "server_error", "rejected"])
+    @pytest.mark.asyncio
+    async def test_split_send_keeps_every_acknowledged_id(self, outcome):
+        adapter, posts = _mm_adapter(reply_mode="thread"), []
+        third = {"ok": None, "lost": TimeoutError(), "server_error": 503, "rejected": 400}[outcome]
+        adapter._session = _http_session(posts, {3: third})
+        result = await adapter.send("channel", self.SOURCE, metadata={"thread_id": "root"})
+        assert [p["message"] for p in posts] == ["a" * 500, "b" * 500, "c" * 300]
+        assert all(p["root_id"] == "root" and p["props"]["disable_mentions"] for p in posts)
+        if outcome == "ok":
+            assert result.success and (*result.continuation_message_ids, result.message_id) == (
+                "post-1", "post-2", "post-3")
+            return
+        raw = result.raw_response
+        assert not result.success and (*result.continuation_message_ids, result.message_id) == ("post-1", "post-2")
+        assert raw["partial_overflow"] and raw["last_message_id"] == "post-2"
+        uncertain = outcome != "rejected"
+        assert bool(raw.get("delivery_uncertain")) is uncertain
+        # A lost acknowledgement counts its slice as shown (never re-sent); a rejected one stays owed.
+        assert raw["delivered_prefix"] == (self.SOURCE if uncertain else self.SOURCE[:1000])
+
+    @pytest.mark.asyncio
+    async def test_oversized_edit_keeps_first_slice_and_posts_the_rest(self):
+        adapter, posts, edits = _mm_adapter(reply_mode="thread"), [], []
+        adapter._session = _http_session(posts, edits=edits)
+        result = await adapter.edit_message("channel", "original", self.SOURCE)
+        assert [e["message"] for e in edits] == ["a" * 500] and edits[0]["props"]["disable_mentions"]
+        assert [p["message"] for p in posts] == ["b" * 500, "c" * 300]
+        assert all(p["root_id"] == "root" for p in posts)
+        assert result.success and (*result.continuation_message_ids, result.message_id) == (
+            "original", "post-1", "post-2")
+
+    @pytest.mark.parametrize("first", [TimeoutError(), 502], ids=["lost-body", "server-error"])
+    @pytest.mark.asyncio
+    async def test_retry_never_replays_an_unacknowledged_post(self, first):
+        adapter, posts = _mm_adapter(), []
+        adapter._session = _http_session(posts, {1: first})
+        result = await adapter._send_with_retry("channel", "hello", base_delay=0)
+        assert not result.success and result.raw_response["delivery_uncertain"]
+        assert len(posts) == 1, "a possibly delivered post was retried or re-sent as plain text"
+
+    @pytest.mark.asyncio
+    async def test_retry_resends_after_connector_failure(self):
+        """A connection that never opened sent nothing: unlike a lost acknowledgement, it is retried."""
+        import aiohttp
+        adapter, posts = _mm_adapter(), []
+        key = SimpleNamespace(host="mm.example.com", port=443, ssl=True)
+        adapter._session = _http_session(posts, {1: aiohttp.ClientConnectorError(key, OSError("refused"))})
+        result = await adapter._send_with_retry("channel", "hello", base_delay=0)
+        assert result.success and result.message_id == "post-2"
+        assert [p["message"] for p in posts] == ["hello", "hello"]
+
+    @pytest.mark.parametrize("body", ["short answer", "x" * 500], ids=["fits", "fills-post"])
+    @pytest.mark.asyncio
+    async def test_thread_fallback_warning_never_exceeds_limit(self, body):
+        adapter, posts = _mm_adapter(reply_mode="thread"), []
+        adapter._session = _http_session(posts, {1: 400})
+        warning = "⚠️ Mattermost thread delivery failed; posting final reply in channel.\n\n"
+        result = await adapter.send("channel", body, metadata={"thread_id": "root", "notify": True})
+        flat = posts[1:]
+        assert posts[0]["root_id"] == "root" and all("root_id" not in p for p in flat)
+        assert all(len(p["message"]) <= 500 and p["props"]["disable_mentions"] for p in posts)
+        assert "".join(p["message"] for p in flat).replace(warning.rstrip(), "").lstrip("\n") == body
+        assert result.success and result.message_id == f"post-{len(posts)}"
+        assert len(flat) == (1 if body == "short answer" else 2)
 
 
 def test_bot_turn_does_not_publish_runtime_status():

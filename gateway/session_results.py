@@ -119,5 +119,5 @@ def admission_result(store, admission_id, *, persistence=None):
     if not hasattr(store, 'admissions'):
         from persistence.core.errors import StoreUnavailable
         raise StoreUnavailable('no storage interface handle for the admission result')
-    saved = store.admissions.settled_result(admission_id=admission_id)
-    return None if saved is None else _redacted(saved.result)
+    saved = store.admissions.settled_result(admission_id=admission_id, transform=_redacted)
+    return None if saved is None else saved.result

@@ -105,6 +105,25 @@ def test_a_referenced_field_is_redacted_on_reload(owner, monkeypatch):
     assert 'tool output' not in tool['content'] and 'REDACTED' in tool['content']
 
 
+def test_retry_readers_preserve_stored_reply_after_redactor_changes(owner):
+    from agent.redact import clear_vault_redaction_values, register_vault_redaction_value
+
+    row, result = _flushed_turn(owner, 'redactor-change')
+    retain_result(owner.persistence, epoch=owner.epoch, row=row, result=result)
+    try:
+        register_vault_redaction_value(REPLY)
+        register_vault_redaction_value('tool output')
+        saved = admission_result(owner.persistence, row['admission_id'])
+        tool = saved['result']['messages'][1]['content']
+        assert 'tool output' not in tool and '«redacted-vault-secret»' in tool
+        terminal_reply = finish_result(owner.persistence, epoch=owner.epoch, row=row,
+                                       response='ignored', outcome='completed')[1]
+        assert saved['result']['final_response'] == terminal_reply == REPLY
+        assert saved['result']['messages'][-1]['content'] == REPLY
+    finally:
+        clear_vault_redaction_values()
+
+
 def test_unknown_resolution_stores_a_captured_turn_by_reference(owner):
     from persistence.authority.admissions import CapturedResult
     row, result = _flushed_turn(owner, 'unknown')

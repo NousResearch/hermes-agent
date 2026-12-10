@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from persistence.authority.admissions import AdmissionRecord, AdmissionResult
 from persistence.core.canonical import canonical_json
@@ -79,7 +79,8 @@ class AdmissionReadsMixin:
         row = next((r for r in reversed(selected) if isinstance(r["payload"], dict) and payload_marker in r["payload"]), None)
         return rows.record(row) if row is not None else None
 
-    def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:
+    def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None,
+                       transform: Callable[[Any], Any] | None = None) -> AdmissionResult | None:
         if (epoch is None) != (generation is None):
             raise ValueError("settled_result takes epoch and generation together or not at all")
         authority = self._committed()

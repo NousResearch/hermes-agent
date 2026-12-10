@@ -223,7 +223,7 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
     return holder._execute_write(write)
 
 
-def finish_result_precheck(holder, *, epoch, admission_id, generation):
+def finish_result_precheck(holder, *, epoch, admission_id, generation, transform=None):
     """``(row, stored result)`` of this owner's claim: the result ``None`` while the row is not terminal."""
     with holder._read_ctx() as conn:
         _epoch(conn, epoch)
@@ -235,11 +235,11 @@ def finish_result_precheck(holder, *, epoch, admission_id, generation):
                                  (RESULT_PREFIX + admission_id,)).fetchone()
             if saved is None:
                 raise AuthorityRefusal('storage_unavailable')
-            return _row(current), load_result(saved[0], conn=conn)
+            return _row(current), load_result(saved[0], conn=conn, transform=transform)
         return _row(current), None
 
 
-def admission_result(holder, admission_id):
+def admission_result(holder, admission_id, *, transform=None):
     """``(row, stored result)`` of a terminal admission with a stored result, else ``None``."""
     with holder._read_ctx() as conn:
         row = _admission(conn, admission_id)
@@ -247,7 +247,7 @@ def admission_result(holder, admission_id):
             return None
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                              (RESULT_PREFIX + admission_id,)).fetchone()
-        return (_row(row), load_result(saved[0], conn=conn)) if saved else None
+        return (_row(row), load_result(saved[0], conn=conn, transform=transform)) if saved else None
 
 
 def match_admissions(holder, *, request_id=None, admission_id=None, principal_id=None, session_id=None,

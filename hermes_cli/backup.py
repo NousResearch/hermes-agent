@@ -32,7 +32,7 @@ from hermes_cli.config_backend import drop_other_access, require_file_tooling, s
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    profile_root_entry)
+    is_proxy_token_entry, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -126,7 +126,7 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
     the Hermes root, or is the bridge log."""
     parts = rel_path.parts
     root_entry = profile_root_entry(parts)
-    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS
+    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS or is_proxy_token_entry(root_entry)
             or parts[0] in HOST_MANAGED_ROOT_DIRS or is_profile_staging(parts)):
         return True
     if len(parts) >= 3 and parts[0] == "profiles":
@@ -619,7 +619,7 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 def _import_skipped(rel: str) -> bool:
     """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
+    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
     interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
@@ -628,7 +628,7 @@ def _import_skipped(rel: str) -> bool:
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
-            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
+            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_entry(profile_root_entry(parts)) or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
 

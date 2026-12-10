@@ -37,6 +37,9 @@ LEGACY_SECRET_CACHE_PATHS = (
 )
 # Credential stores for every guard that lists them.
 SECRET_CACHE_STORES = (*SECRET_CACHE_FILES, *LEGACY_SECRET_CACHE_PATHS)
+# `hermes proxy start`'s caller token and the ``.proxy_token.<random>.tmp`` file it stages beside it
+# (hermes_cli.proxy.cli). Valid only for the proxy that wrote it, so a backup neither archives nor restores them.
+PROXY_TOKEN_FILE = "proxy_token"
 # The home's dotenv files: provider secrets, and the 1Password service-account token that
 # load_hermes_dotenv() bootstraps from (it resolves every op:// reference the account can read).
 HOME_ENV_FILES = (".env", ".op.env")
@@ -76,3 +79,9 @@ def profile_root_entry(parts: tuple[str, ...]) -> str | None:
     if len(parts) >= 3 and parts[0] == "profiles":
         return parts[2]
     return parts[0] if parts else None
+
+
+def is_proxy_token_entry(name: str | None) -> bool:
+    """True for a home-root entry (see :func:`profile_root_entry`) that is the proxy token or its
+    staging file; other ``.tmp`` names are not matched."""
+    return name == PROXY_TOKEN_FILE or bool(name and name.startswith(f".{PROXY_TOKEN_FILE}.") and name.endswith(".tmp"))

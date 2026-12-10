@@ -18,12 +18,10 @@ from hermes_cli.proxy.server import (
     AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, PublicationError,
     proxy_token_is_sendable, run_server,
 )
+from hermes_cli.home_data_layout import PROXY_TOKEN_FILE  # under HERMES_HOME, owner-only
 from hermes_constants import display_hermes_home, get_hermes_home
 
 logger = logging.getLogger(__name__)
-
-# Under HERMES_HOME, owner-only: where clients/scripts read the running proxy's caller token.
-PROXY_TOKEN_FILE = "proxy_token"
 
 
 def _err(msg: str) -> None:

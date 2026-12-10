@@ -42,12 +42,12 @@ from tools.builtin.files.guards import (
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
-    _bump_consecutive, _cap_read_tracker_data, _carry_full_write_baselines, _check_file_staleness,
-    _check_not_found_cache, _dedup_lookup, _known_full_content_sha256,
-    _file_metadata, _file_version, _on_host,
-    _mark_full_write_baseline, _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
+    _bump_consecutive, _cap_read_tracker_data,
+    _check_not_found_cache, _dedup_lookup,
+    _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host,
+    _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
-    _record_patch_failure, _reset_patch_failures, _task_data, _update_read_timestamp, is_programmatic_read)
+    _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +124,30 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
 
 # Above this size, a wide read (limit > 200) gets a hint toward targeted reads.
 _LARGE_FILE_HINT_BYTES = 512_000
+
+def _current_version_for_ops(
+    resolved: str | None,
+    file_ops,
+    *,
+    expected_sha256: str | None = None,
+    snapshot: tuple | None = None,
+) -> file_state.Version | None:
+    """Mint the target backend's current Version for *resolved*.
+
+    Non-host backends return ``UNKNOWN`` without touching the controller host's disk.
+    Returns ``None`` when the path does not exist on the host or raced past *expected_sha256*.
+    """
+    if not resolved:
+        return None
+    if not _on_host(resolved) or not _file_ops_uses_host_paths(file_ops):
+        return file_state.UNKNOWN
+    snap = snapshot or _file_version(resolved)
+    if snap is None:
+        return None
+    if expected_sha256 is not None and snap[-1].hex() != expected_sha256:
+        return None
+    return file_state.version_from_snapshot(snap)
+
 
 def _file_ops_uses_host_paths(file_ops) -> bool:
     """True when *file_ops* targets the host filesystem (only then may we stat paths
@@ -525,15 +549,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
     if (offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
-        # The whole document was shown, so a text-authorable format (.ipynb)
-        # may later be overwritten by write_file; the binary-container guard
-        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
-        # database gets none: hashing it closes a descriptor, which drops this
+        # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
         # process's own locks on a database it has open (#162877).
-        if not is_sqlite_database(str(_resolved)):
-            _mark_full_write_baseline(str(_resolved), task_id)
-        _update_read_timestamp(str(_resolved), task_id)
-        file_state.record_read(task_id, str(_resolved))
+        resolved_str = str(_resolved)
+        _invalidate_dedup_for_path(resolved_str, task_id)
+        if is_sqlite_database(resolved_str):
+            version = file_state.UNKNOWN
+        else:
+            snap = _file_version(resolved_str)
+            version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
+        file_state.get_ledger().saw(task_id, resolved_str, version, complete=True)
     return json.dumps(result_dict, ensure_ascii=False)
 
 
@@ -573,66 +598,38 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
 def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_str: str,
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
-                            total_lines=None, version_before=None, snapshot=None) -> int:
-    """Bookkeeping after a real (non-stub) read; returns the consecutive-read count.
-
-    Per-task tracker under the lock (stub counter, history, consecutive count,
-    mtime for dedup + staleness, page coverage, and the write_file baseline once
-    the task has seen every line UNREDACTED — in one page or by paging
-    contiguously through a file too big for one; a redacted page returned a
-    non-round-trippable ``«redacted:…»`` sentinel, so it must not bless an
-    overwrite that would persist the sentinel into a credential file). Then
-    OUTSIDE our lock (no nested locking): the cross-agent registry, and the
-    background-review read-mark (a FULL read of a skill file counts like
-    skill_view so a follow-up skill_manage(patch) is accepted).
-    """
-    version = (snapshot or _file_version(resolved_str)) if version_before is not None else None
-    stable = version is not None and version[:-1] == version_before == _file_metadata(resolved_str)
+                            total_lines=None, version_before=None, snapshot=None,
+                            uses_host: bool = True) -> int:
+    """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
+    ledger = file_state.get_ledger()
+    snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
+    stable = snap is not None and snap[:-1] == version_before == _file_metadata(resolved_str)
+    ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
     with _read_tracker_lock:
         count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit)
         task_data["read_history"].add((path, offset, limit))
-        try:
-            if _on_host(resolved_str):
-                _mtime_now = os.path.getmtime(resolved_str)
-                task_data.setdefault("read_timestamps", {})[resolved_str] = _mtime_now
-        except OSError:
-            pass
-        baselines = task_data["full_write_baselines"]
-        if stable and version is not None and count < 4:
+        if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
-            # A narrower view does not undo knowledge of these same bytes. Do
-            # not revive a baseline after a partial read of a different version.
-            complete = baselines.get(resolved_str) == version
+            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
                 if partial and end_line is not None:
                     complete, redacted = _note_read_coverage(
-                        task_data, resolved_str, version, offset, end_line, total_lines, redacted)
+                        task_data, resolved_str, snap, offset, end_line, total_lines, redacted)
                 complete = complete and not redacted
-            if complete:
-                baselines[resolved_str] = version
-                task_data.setdefault("blind_patches", {}).pop(resolved_str, None)
-        if not complete:
-            baselines.pop(resolved_str, None)
+        elif not uses_host:
+            complete = not partial and not redacted
         if not stable or count >= 4:
             task_data["dedup"].pop(dedup_key, None)
             task_data["dedup_generation_reads"].discard(dedup_key)
         _cap_read_tracker_data(task_data)
 
-    try:
-        file_state.record_read(task_id, resolved_str, partial=not complete)
-    except Exception:
-        logger.debug("file_state.record_read failed", exc_info=True)
+    if ledger_version != file_state.UNKNOWN or not uses_host:
+        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
 
-    if complete:
+    if complete and uses_host:
         try:
-            # Background-review read-before-write guard integration (#61521): when the self-improvement
-            # review fork reads a skill file with read_file (now whitelisted dispatch-side), register the
-            # read the same way skill_view does, so a follow-up skill_manage(action='patch') on the loaded
-            # file is accepted. A partial read doesn't count — the guard requires the CURRENT full content
-            # to have been seen. No-op outside review forks (mark_background_review_skill_read gates on
-            # is_background_review).
             from tools.skill_manager_guards import mark_background_review_skill_read
             mark_background_review_skill_read(Path(resolved_str))
         except Exception:
@@ -805,7 +802,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                                         redacted=redacted or bool(result_dict.get("truncated_lines")),
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
-                                        snapshot=getattr(result, "_snapshot", None))
+                                        snapshot=getattr(result, "_snapshot", None),
+                                        uses_host=_file_ops_uses_host_paths(file_ops))
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
@@ -856,14 +854,26 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
             or _check_approval_required_write(paths, task_id))
 
 
-def _edit_warnings(paths: list[str], path_to_resolved: dict, task_id: str) -> list[str]:
-    """One pre-edit warning per path, in priority order: cross-agent registry
-    (names the sibling subagent) > per-task staleness > workspace divergence
-    (relative path resolving outside the terminal's cwd — the worktree-cwd bug)."""
+def _edit_warnings(
+    paths: list[str],
+    path_to_resolved: dict,
+    task_id: str,
+    *,
+    current_versions: dict[str, file_state.Version | None] | None = None,
+) -> list[str]:
+    """One pre-edit warning per path: ledger staleness (respecting kill switch) > workspace divergence."""
     warnings: list[str] = []
+    ledger = file_state.get_ledger()
+    disabled = file_state.guard_disabled()
     for p in paths:
         r = path_to_resolved.get(p)
-        w = (file_state.check_stale(task_id, r) if r else None) or _check_file_staleness(p, task_id)
+        w: str | None = None
+        if r and not disabled:
+            if current_versions is not None:
+                verdict = ledger.decide(task_id, r, current_versions.get(r), whole_file=False)
+                w = verdict[1] if verdict is not None else None
+            else:
+                w = file_state.check_stale(task_id, r)
         if not w and r:
             w = _path_resolution_warning(p, Path(r), task_id)
         if w:
@@ -871,14 +881,67 @@ def _edit_warnings(paths: list[str], path_to_resolved: dict, task_id: str) -> li
     return warnings
 
 
-def _note_edited(task_id: str, paths: list[str], path_to_resolved: dict, session_id: str | None) -> None:
-    """Post-success bookkeeping: verification-stale marker, then per path refresh
-    the read stamp (no false staleness on the next edit) and record the write."""
+def _record_patch_ledger_writes(
+    task_id: str,
+    known_sha: dict[str, str],
+    writes,
+    path_to_resolved: dict,
+    file_ops,
+) -> set[str]:
+    """Record post-patch versions in the ledger, carrying full views when pre-patch bytes were vouched."""
+    ledger = file_state.get_ledger()
+    lookup = {raw: r for raw, r in path_to_resolved.items() if r}
+    lookup.update({r: r for r in lookup.values()})
+    known: dict[str, str | None] = dict(known_sha)
+    written: dict[str, str | None] = {}
+    for path, read_sha, written_sha in writes:
+        resolved = lookup.get(path)
+        if resolved is None:
+            continue
+        vouched = read_sha == "" or (read_sha is not None and read_sha == known.get(resolved))
+        known[resolved] = written_sha if vouched else None
+        written[resolved] = written_sha
+    handled: set[str] = set()
+    for resolved, written_sha in written.items():
+        if written_sha is None:
+            continue
+        handled.add(resolved)
+        after_ver = _current_version_for_ops(resolved, file_ops, expected_sha256=written_sha)
+        if after_ver is None:
+            ledger.invalidate(task_id, resolved)
+            continue
+        if known[resolved] is not None:
+            ledger.wrote(task_id, resolved, after_ver)
+        else:
+            ledger.note_blind_patch(task_id, resolved, after_ver)
+    return handled
+
+
+def _note_edited(
+    task_id: str,
+    paths: list[str],
+    path_to_resolved: dict,
+    session_id: str | None,
+    *,
+    file_ops=None,
+    expected_sha256_by_resolved: dict[str, str | None] | None = None,
+    already_recorded: set[str] | None = None,
+) -> None:
+    """Post-success bookkeeping: verification-stale marker, dedup invalidation, and ledger writes."""
     _mark_verification_stale(task_id, [path_to_resolved.get(p) or p for p in paths], session_id=session_id)
+    ledger = file_state.get_ledger()
+    skip = already_recorded or set()
     for p in paths:
-        _update_read_timestamp(p, task_id)
-        if path_to_resolved.get(p):
-            file_state.note_write(task_id, path_to_resolved[p])
+        _invalidate_dedup_for_path(p, task_id)
+        resolved = path_to_resolved.get(p)
+        if not resolved or resolved in skip:
+            continue
+        expected_sha = (expected_sha256_by_resolved or {}).get(resolved)
+        after_ver = _current_version_for_ops(resolved, file_ops, expected_sha256=expected_sha)
+        if after_ver is not None:
+            ledger.wrote(task_id, resolved, after_ver)
+        elif expected_sha is not None:
+            ledger.invalidate(task_id, resolved)
 
 
 # Whole-file rewrite hint: an overwrite of an existing file this large whose new content keeps at least
@@ -955,36 +1018,44 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
         path_to_resolved = {path: _resolved}
         with ExitStack() as _lock:
             if _resolved:
-                # Per-path lock serializes read→modify→write across concurrent
-                # subagents; different paths stay fully parallel.
                 _lock.enter_context(file_state.lock_path(_resolved))
-            # A whole-file overwrite of content this task never saw, or that
-            # changed since, is refused HERE — before the write — instead of
-            # warning after the clobber (#65604). Nothing below runs.
-            blocker = _stale_overwrite_blocker(path, _resolved, task_id)
+            file_ops = _get_file_ops(task_id)
+            current_ver = _current_version_for_ops(_resolved, file_ops)
+            blocker = _stale_overwrite_blocker(path, _resolved, task_id, current_version=current_ver)
             if blocker:
                 return json.dumps(_stale_write_refusal(path, blocker, _resolved), ensure_ascii=False)
-            warnings = _edit_warnings([path], path_to_resolved, task_id)
+            warnings = _edit_warnings(
+                [path],
+                path_to_resolved,
+                task_id,
+                current_versions={_resolved: current_ver} if _resolved else None,
+            )
             rewrite_hint = _whole_file_rewrite_hint(task_id, _resolved, content)
-            result = _get_file_ops(task_id).write_file(_resolved or path, content)
+            result = file_ops.write_file(_resolved or path, content)
             result_dict = result.to_dict()
             if warnings:
                 result_dict["_warning"] = warnings[0]
             if rewrite_hint and not result_dict.get("error"):
                 result_dict["hint"] = rewrite_hint
             if _resolved:
-                # Always report the ABSOLUTE path written so a wrong-cwd mismatch
-                # is visible in the response instead of silently landing elsewhere.
                 result_dict["resolved_path"] = _resolved
             if result_dict.get("error"):
-                _update_read_timestamp(path, task_id)
+                _invalidate_dedup_for_path(path, task_id)
+                if _resolved:
+                    file_state.get_ledger().invalidate(task_id, _resolved)
             else:
                 if _resolved:
                     result_dict["files_modified"] = [_resolved]
-                    # Own write = current whole-file content: consecutive
-                    # same-task writes stay unblocked (patch_tool carries it).
-                    _mark_full_write_baseline(_resolved, task_id, getattr(result, "_content_sha256", None))
-                _note_edited(task_id, [path], path_to_resolved, session_id)
+                _note_edited(
+                    task_id,
+                    [path],
+                    path_to_resolved,
+                    session_id,
+                    file_ops=file_ops,
+                    expected_sha256_by_resolved=(
+                        {_resolved: getattr(result, "_content_sha256", None)} if _resolved else None
+                    ),
+                )
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         if _is_expected_write_exception(e):
@@ -1061,14 +1132,16 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         with ExitStack() as _locks:
             for _r in sorted({_r for _r in (*_path_to_resolved.values(), *_path_to_entry.values()) if _r}):
                 _locks.enter_context(file_state.lock_path(_r))
-            stale_warnings = _edit_warnings(_paths_to_check, _path_to_resolved, task_id)
             file_ops = _get_file_ops(task_id)
-            # Whole-file knowledge held BEFORE the patch reads, under the same locks. Like
-            # every baseline check it stats the host path, so a sandbox path carries nothing.
-            _known = _known_full_content_sha256(_path_to_resolved.values(), task_id)
+            _current_versions = {
+                _r: _current_version_for_ops(_r, file_ops)
+                for _r in {r for r in _path_to_resolved.values() if r}
+            }
+            stale_warnings = _edit_warnings(
+                _paths_to_check, _path_to_resolved, task_id, current_versions=_current_versions
+            )
+            _known = file_state.get_ledger().known_sha256(task_id, _current_versions)
 
-            # Hand the shell layer the RESOLVED targets so both layers agree on
-            # which file is edited even when the shell's cwd differs.
             if shape is PatchShape.REPLACE:
                 if not path:
                     return tool_error("path required")
@@ -1086,16 +1159,22 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             if stale_warnings:
                 result_dict["_warning"] = " | ".join(stale_warnings)
             if not result_dict.get("error"):
-                # Report the ABSOLUTE path(s) actually patched so a wrong-cwd
-                # mismatch is visible instead of silently landing elsewhere.
                 _resolved_modified = [_path_to_entry.get(_p) or _path_to_resolved.get(_p) or _p
                                       for _p in _paths_to_check]
                 result_dict["files_modified"] = _resolved_modified
                 if len(_resolved_modified) == 1:
                     result_dict["resolved_path"] = _resolved_modified[0]
-                _note_edited(task_id, _paths_to_check, _path_to_resolved, session_id)
-                _carry_full_write_baselines(task_id, _known, getattr(result, "_writes", ()), _path_to_resolved)
-                # Clear failure counters so a future miss starts a fresh count.
+                _recorded = _record_patch_ledger_writes(
+                    task_id, _known, getattr(result, "_writes", ()), _path_to_resolved, file_ops
+                )
+                _note_edited(
+                    task_id,
+                    _paths_to_check,
+                    _path_to_resolved,
+                    session_id,
+                    file_ops=file_ops,
+                    already_recorded=_recorded,
+                )
                 _reset_patch_failures(task_id, [_r for _r in _path_to_resolved.values() if _r])
         # old_string-not-found hint. Failure escalation is tracked for
         # find-and-replace only (V4A misses are rare); the generic hint is suppressed when

@@ -157,6 +157,7 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
     assert _status(style) == 200 and "body{}" in style, style
 
 
+@pytest.mark.platforms("posix")  # requests a POSIX absolute path under `/`
 def test_scrollcraft_serve_with_filesystem_root_serves_files(tmp_path):
     """`--root /` must still serve ordinary files, not refuse every path."""
     target = tmp_path / "page.html"
@@ -169,6 +170,7 @@ def test_scrollcraft_serve_with_filesystem_root_serves_files(tmp_path):
     assert _status(response) == 200 and "ROOTSERVED" in response, response
 
 
+@pytest.mark.platforms("posix")  # requests a POSIX absolute path under `/`
 @pytest.mark.parametrize("proxy", [_shipped_proxy, _skill_md_proxy], ids=["scripts-proxy.mjs", "SKILL.md-proxy"])
 def test_gitnexus_proxy_with_filesystem_root_serves_files(tmp_path, proxy):
     target = tmp_path / "page.css"

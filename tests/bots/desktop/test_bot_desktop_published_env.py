@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -92,8 +94,7 @@ def sandbox_screen(home, backend, monkeypatch):
 
 
 def _leaked(env: dict[str, str]) -> dict[str, str]:
-    sandbox = {k: v for k, v in LAUNCHER_VALUES.items() if k != "GDK_SCALE"}  # "1" is too generic to match by value
-    return {k: v for k, v in env.items() if v in sandbox.values() or v in EXTRA_LINES.values()}
+    return {k: v for k, v in env.items() if LAUNCHER_VALUES.get(k) == v or v in EXTRA_LINES.values()}
 
 
 # ---- read boundary ------------------------------------------------------------------------------------------
@@ -154,6 +155,15 @@ def test_every_line_the_launcher_writes_is_read_back(tmp_path, home, caplog):
         assert sandbox_host.parse_published(env_file.read_text(encoding="utf-8")) == written
     assert written["DISPLAY"] == ":99" and not caplog.records
     assert written["GDK_SCALE"] == "1"
+
+
+def test_launcher_pins_the_scale_and_scrubs_the_rest_of_a_hidpi_recipe():
+    """Platform-independent: the executing test above is linux-only, so this reads the script itself."""
+    text = Path(sandbox_host.__file__).with_name("launcher.sh").read_text(encoding="utf-8")
+    assert re.search(r"^export .*\bGDK_SCALE=1\b", text, re.MULTILINE)
+    unset = re.search(r"^unset ((?:.*\\\n)*.*)$", text, re.MULTILINE).group(1)
+    assert {"GDK_DPI_SCALE", "QT_SCALE_FACTOR", "QT_AUTO_SCREEN_SCALE_FACTOR"} <= set(unset.replace("\\", " ").split())
+    assert "GDK_SCALE=%s" in text  # published in the env file, read back via PUBLISHED_KEYS
 
 
 # ---- agent-machine sinks (sandbox-hosted screen) ------------------------------------------------------------
@@ -238,7 +248,7 @@ def test_processes_inside_the_backend_still_receive_the_published_values(sandbox
     (command, args), child_env = invocation
     assert command == "docker" and "cua-driver mcp" in args[-1]
     for key, value in LAUNCHER_VALUES.items():
-        assert f"export {key}=" in args[-1] and value in args[-1], key
+        assert f"export {key}={shlex.quote(value)};" in args[-1], key
     assert set(child_env) == {"PATH"}
 
 

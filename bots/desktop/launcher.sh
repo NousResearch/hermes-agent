@@ -33,7 +33,9 @@ export GDK_BACKEND=x11 GDK_SCALE=1 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=n
 export LANG="${LANG:-C.UTF-8}"
 # Inheriting a login session's bus/session manager yields "Another session manager is already
 # running" / "Unable to contact settings server".
-unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLAY
+# GDK_DPI_SCALE/QT_*: the other half of a HiDPI recipe (GDK_SCALE=2 GDK_DPI_SCALE=0.5); absent means 1.0.
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLAY \
+      GDK_DPI_SCALE QT_SCALE_FACTOR QT_AUTO_SCREEN_SCALE_FACTOR
 
 mkdir -p "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml" "$XDG_CONFIG_HOME/autostart" \
          "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$(dirname "$HERMES_BD_SOCKET")"

@@ -31,7 +31,20 @@ def _env_ref_lookup(name: str) -> Optional[str]:
         if ss is not None and ss.is_multiplex_active() and not is_global_env(name) and (
                 ss.override_names_routed_home()):
             return ss.override_home_secret(name)
-        return os.environ.get(name)
+        val = os.environ.get(name)
+        if val is not None:
+            return val
+        # Fall back to the .env file when os.environ does not carry the name yet:
+        # config expansion can run before load_hermes_dotenv() installs the .env into
+        # os.environ (version banners, gateway multiplexer config loads), which reported
+        # every ${env:...} ref as "not set (check ~/.hermes/.env)" even though its value
+        # resolves at runtime. The memoised loader is the same tokenizer the runtime
+        # reads through, so this fallback cannot drift from the scoped path.
+        try:
+            from hermes_cli.config import load_env
+            return load_env().get(name)
+        except Exception:
+            return None
     return ss.get_secret(name)
 
 

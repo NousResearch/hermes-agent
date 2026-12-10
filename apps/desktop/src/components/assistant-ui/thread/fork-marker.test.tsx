@@ -119,15 +119,27 @@ describe('resolveBranchForkIndex', () => {
 
   it('places the fork boundary using message timestamps against branch startedAt for legacy branches', () => {
     expect(
-      resolveBranchForkIndex(groups, [100, 110, 210, 220], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [100, 110, 210, 220], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(1)
     // All messages inherited -> sits after the last inherited assistant message.
     expect(
-      resolveBranchForkIndex(groups, [100, 110, 150, 160], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [100, 110, 150, 160], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(2)
     // No inherited messages loaded -> falls back cleanly to top of branch.
     expect(
-      resolveBranchForkIndex(groups, [210, 220, 250, 260], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [210, 220, 250, 260], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(0)
     expect(resolveBranchForkIndex([], [], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })).toBe(0)
   })
@@ -193,10 +205,7 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     })
     $sessions.set([parent, branch])
 
-    const messages = [
-      makeUserMsg('u1', 'First branch message only', 210),
-      makeAssistantMsg('a1', 'Branch answer', 220)
-    ]
+    const messages = [makeUserMsg('u1', 'First branch message only', 210), makeAssistantMsg('a1', 'Branch answer', 220)]
 
     const { container } = render(<ThreadHarness messages={messages} sessionId="branch-chat" />)
 
@@ -296,10 +305,7 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     })
     $sessions.set([parent, branch])
 
-    const messages = [
-      makeUserMsg('u10', 'Post-fork turn 10', 400, 80),
-      makeAssistantMsg('a10', 'Reply 10', 401, 81)
-    ]
+    const messages = [makeUserMsg('u10', 'Post-fork turn 10', 400, 80), makeAssistantMsg('a10', 'Reply 10', 401, 81)]
 
     const { container } = render(<ThreadHarness messages={messages} olderAvailable={true} sessionId="branch-win" />)
 

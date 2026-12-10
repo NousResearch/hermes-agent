@@ -118,7 +118,9 @@ describe('the portal favorite star', () => {
   it('marks an unstarred row as revealed-on-demand without moving the name', async () => {
     renderMenu()
 
-    const row = (await screen.findByText('Gemini 3.1 Pro')).closest('[data-slot="dropdown-menu-sub-trigger"]') as HTMLElement
+    const row = (await screen.findByText('Gemini 3.1 Pro')).closest(
+      '[data-slot="dropdown-menu-sub-trigger"]'
+    ) as HTMLElement
     const star = within(row).getByRole('button', { name: 'Add to favorites' })
 
     expect(star.dataset.favorite).toBe('false')
@@ -151,7 +153,9 @@ describe('the portal favorite star', () => {
   it('toggles the favorite and the star’s accessible state on click', async () => {
     renderMenu()
 
-    const row = (await screen.findByText('Gemini 3.1 Pro')).closest('[data-slot="dropdown-menu-sub-trigger"]') as HTMLElement
+    const row = (await screen.findByText('Gemini 3.1 Pro')).closest(
+      '[data-slot="dropdown-menu-sub-trigger"]'
+    ) as HTMLElement
     const star = within(row).getByRole('button', { name: 'Add to favorites' })
 
     fireEvent.click(star)

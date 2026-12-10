@@ -32,11 +32,7 @@ function isChromium(): boolean {
 const canWatch = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
 
 export function inChromiumAppWindow(): boolean {
-  return (
-    canWatch() &&
-    isChromium() &&
-    APP_WINDOW_QUERIES.some(query => window.matchMedia(query).matches)
-  )
+  return canWatch() && isChromium() && APP_WINDOW_QUERIES.some(query => window.matchMedia(query).matches)
 }
 
 /** `inChromiumAppWindow` as a store, for chrome that must follow a live window-kind change. */

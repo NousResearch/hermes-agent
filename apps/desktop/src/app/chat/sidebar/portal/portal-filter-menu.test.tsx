@@ -70,10 +70,9 @@ describe('portal-session-filter (HADESK-247)', () => {
   it('filters sessions by selected status buckets (folding background/stalled into working)', () => {
     expect(filterPortalSessions([s1, s2, s3], [], dots).map(s => s.id)).toEqual(['s1', 's2', 's3'])
     expect(filterPortalSessions([s1, s2, s3], ['unread', 'working'], dots).map(s => s.id)).toEqual(['s2', 's3'])
-    expect(filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)).toEqual([
-      's1',
-      's3'
-    ])
+    expect(
+      filterPortalSessions([s1, s2, s3], ['working'], { s1: 'background', s2: 'idle', s3: 'stalled' }).map(s => s.id)
+    ).toEqual(['s1', 's3'])
   })
 
   it('sorts sessions by created, status, tokens, and cost while preserving drag order on updated', () => {

@@ -47,8 +47,10 @@ INSTALL_RECIPES: dict[str, dict[str, Any]] = {
     # Python recipes follow the Python dependency release-age rule (pinned releases older than 3 days).
     "ty": _recipe("pip", "ty==0.0.112", "ty"),
     "pyright": _npm("pyright", "pyright-langserver"),
+    # Manual: tsrs is an npm beta (7.1.0-beta.tsrs3), so it is used only when already installed
+    # (``npm i -g tsrs@7.1.0-beta.tsrs3``); otherwise typescript-language-server serves TS/JS.
     # The launcher execs the @tsrs/<platform> binary npm installs beside it (servers._tsrs_native).
-    "tsrs": _npm("tsrs@7.1.0-beta.tsrs3", "tsrs"),
+    "tsrs": _manual("tsrs"),
     # tsserver must be importable from the same node_modules tree or
     # initialize() fails with "Could not find a valid TypeScript installation".
     "typescript-language-server": _npm("typescript-language-server", "typescript-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
@@ -76,9 +78,12 @@ INSTALL_RECIPES: dict[str, dict[str, Any]] = {
     "powershell": _manual("pwsh"),
 }
 
-_install_locks: dict[str, threading.Lock] = {}
 _install_results: dict[str, Optional[str]] = {}
-_install_lock_meta = threading.Lock()
+# ONE lock for every install, not one per package: every npm/pnpm/yarn recipe writes the
+# same <HERMES_HOME>/lsp prefix (package.json, lockfile, node_modules), so two installers
+# running at once race and one can prune what the other just installed. build_spawn runs
+# off the LSP loop in worker threads, so different packages can be resolved in parallel.
+_install_lock = threading.Lock()
 _WINDOWS_WRAPPER_SUFFIXES = (".cmd", ".exe", ".bat")
 
 
@@ -149,15 +154,13 @@ def try_install(pkg: str, strategy: str = "auto") -> Optional[str]:
     """Try to install ``pkg``; return the binary path or ``None``.
 
     Only ``"auto"`` installs; ``"manual"``/``"off"`` just probe for an existing
-    binary.  Results are cached per package and concurrent calls are serialized.
+    binary.  Results are cached per package; installs are serialized process-wide.
     """
     if strategy != "auto":
         return _existing_binary(INSTALL_RECIPES.get(pkg, {}).get("bin", pkg))
     if pkg in _install_results:
         return _install_results[pkg]
-    with _install_lock_meta:
-        lock = _install_locks.setdefault(pkg, threading.Lock())
-    with lock:
+    with _install_lock:
         if pkg not in _install_results:
             _install_results[pkg] = _do_install(pkg)
         return _install_results[pkg]

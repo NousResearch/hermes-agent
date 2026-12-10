@@ -43,7 +43,7 @@ def gateway_host(monkeypatch):
     monkeypatch.setattr(pr, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setattr(pr, "_systemd_run_user_scope_available", lambda: True)
     monkeypatch.setattr(pr, "_own_cgroup_v2_path", lambda: USER_UNIT_CGROUP.format(uid=os.getuid()))
-    monkeypatch.setattr(pr, "_own_cgroup_memory_max", lambda: 12 * 1024 ** 3)
+    monkeypatch.setattr(pr, "_worker_memory_max_bytes", lambda: 4 * 1024 ** 3)
     monkeypatch.setattr(pr, "_user_unit_active", lambda unit: True)
     monkeypatch.setattr(pr, "_MANAGED_WORKER_SCOPE_SUSPENDED_UNTIL", 0.0)
     monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
@@ -77,7 +77,7 @@ class TestManagedWorkerScopeArgv:
         assert argv[argv.index("--unit") + 1] == "hermes-worker-turn-1-abc"
         props = _properties(argv)
         assert "BindsTo=apollo-gateway.service" in props
-        assert f"MemoryMax={12 * 1024 ** 3}" in props  # the gateway's own headroom, not the 4 GiB fg cap
+        assert f"MemoryMax={4 * 1024 ** 3}" in props  # the per-worker bound, not the gateway's whole limit
         # The gateways' slice envelope bounds all turns together, not app.slice (no shared cap).
         assert "--slice=hermes-gateways.slice" in argv[:argv.index("--")]
         assert argv[argv.index("--") + 1:] == ARGV
@@ -108,10 +108,11 @@ class TestManagedWorkerScopeArgv:
         clock[0] += pr._SYSTEMD_SCOPE_PROBE_TTL_SECONDS + 1
         assert managed_worker_scope_argv(ARGV, unit_suffix="t") is not ARGV
 
-    def test_falls_back_to_the_default_bound_without_a_finite_gateway_limit(self, gateway_host, monkeypatch):
-        monkeypatch.setattr(pr, "_own_cgroup_memory_max", lambda: None)
+    def test_each_turn_gets_the_per_worker_bound_not_the_gateway_limit(self, gateway_host, monkeypatch):
+        """N concurrent turns must not each be allowed the gateway's whole memory.max."""
         monkeypatch.setattr(pr, "_worker_memory_max_bytes", lambda: 777)
-        assert "MemoryMax=777" in _properties(managed_worker_scope_argv(ARGV, unit_suffix="t"))
+        props = _properties(managed_worker_scope_argv(ARGV, unit_suffix="t"))
+        assert [p for p in props if p.startswith("MemoryMax=")] == ["MemoryMax=777"]
 
     @pytest.mark.parametrize("value", ["0", "false", "no", "off"])
     def test_operator_opt_out_keeps_the_plain_argv(self, gateway_host, monkeypatch, value):

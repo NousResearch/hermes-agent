@@ -710,7 +710,9 @@ class LSPService:
             env_overrides=self._env_overrides, init_overrides=self._init_overrides,
             trusted=trusted,
         )
-        spec = srv.build_spawn(root, ctx)
+        # build_spawn may auto-install the server (a blocking subprocess of up to minutes); run it
+        # off the loop so every other LSP request keeps being served meanwhile.
+        spec = await asyncio.to_thread(srv.build_spawn, root, ctx)
         if spec is None:
             # Binary not locatable (auto-install off, manual-only, or install failed) — surface once.
             eventlog.log_server_unavailable(srv.server_id, srv.server_id)

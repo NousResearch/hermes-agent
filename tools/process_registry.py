@@ -533,18 +533,6 @@ def managed_worker_scope_failed(spawn_env: Optional[dict[str, str]]) -> None:
     )
 
 
-def _own_cgroup_memory_max() -> Optional[int]:
-    """This process's finite cgroup ``memory.max`` in bytes, or None."""
-    path = _own_cgroup_v2_path()
-    if not path:
-        return None
-    try:
-        raw = (Path("/sys/fs/cgroup") / path.lstrip("/") / "memory.max").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return int(raw) if raw.isdigit() and int(raw) >= _MIN_WORKER_MEMORY_MAX_BYTES else None
-
-
 def managed_worker_scope_argv(argv: list[str], *, unit_suffix: str) -> list[str]:
     """Wrap a managed turn worker's argv in a transient scope bound to the gateway unit.
 
@@ -555,8 +543,8 @@ def managed_worker_scope_argv(argv: list[str], *, unit_suffix: str) -> list[str]
 
     The scope lands in the gateway's own parent slice (e.g. ``hermes-gateways.slice``), so the
     slice envelope bounds every turn together with the gateways. Its ``MemoryMax`` is the
-    gateway's own ``memory.max`` when finite (one turn keeps the headroom it had inside the
-    gateway), else the default per-worker bound.
+    per-worker bound (:func:`_worker_memory_max_bytes`), not the gateway's whole ``memory.max``,
+    so concurrent turns cannot each claim the full gateway limit.
 
     The bound unit must be ``active`` at spawn (a stopping gateway would stop the scope), and a
     scoped worker that died before hello (:func:`managed_worker_scope_failed`) suspends scoping
@@ -580,8 +568,7 @@ def managed_worker_scope_argv(argv: list[str], *, unit_suffix: str) -> list[str]
         if binary is None or not _user_unit_active(unit):
             return argv
         return _systemd_scope_argv(binary, f"hermes-worker-{unit_suffix}", *argv,
-                                   bind_to=unit, memory_max=_own_cgroup_memory_max(),
-                                   slice=_own_parent_slice())
+                                   bind_to=unit, slice=_own_parent_slice())
     except Exception as exc:  # isolation is best-effort, never fatal
         logger.debug("managed worker systemd scope unavailable: %s", exc)
         return argv

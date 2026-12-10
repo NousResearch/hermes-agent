@@ -153,7 +153,7 @@ lsp:
 | Language | Server | Auto-install |
 |----------|--------|--------------|
 | Python | `ty` (Astral), then `pyright-langserver` | pip (ty), npm (pyright) |
-| TypeScript / JavaScript / JSX / TSX | `tsrs` (TypeScript 7 checker in Rust), then `typescript-language-server` | npm |
+| TypeScript / JavaScript / JSX / TSX | `tsrs` (TypeScript 7 checker in Rust), then `typescript-language-server` | manual (tsrs), npm (typescript-language-server) |
 | Vue | `@vue/language-server` | npm |
 | Svelte | `svelte-language-server` | npm |
 | Astro | `@astrojs/language-server` | npm |
@@ -190,6 +190,13 @@ that project (crash, timeout). Pinning a server's binary with
 Disabling the second server turns the language off entirely:
 `lsp.servers.typescript.disabled: true` also stops tsrs, and
 `lsp.servers.pyright.disabled: true` also stops ty.
+
+tsrs is a beta release, so Hermes never installs it: it serves
+TypeScript only when its binary is already on PATH or in Hermes'
+`lsp/bin` directory (for example after
+`npm install -g tsrs@7.1.0-beta.tsrs3`). Without it,
+`typescript-language-server` serves the file and is auto-installed as
+before.
 
 The fast checker also steps aside for a project that depends on the
 old one, so that project is checked exactly as before:

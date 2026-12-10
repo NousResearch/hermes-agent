@@ -419,15 +419,22 @@ class GatewayBusySessionMixin:
         follow-up drops it. A normal one never sets it: after a private turn the transcript's
         unanswered tail is that turn's input until the follow-up's own is stored, and a resume
         would answer it in the channel. The token stays on the opener, whose cleanup clears it.
+        From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
+        both events carry it, the opener for the gap until the follow-up is the running event.
 
         False when the follow-up must not run in-band now: it is private and the opener's marker
-        may still stand (``_private_turn_may_start``). It goes back to the queue head, like one the
-        recursion cap refuses; a fresh turn passes the same check again."""
+        may still stand (``_private_turn_may_start``), or a shutdown already under way may have
+        marked the session for resume while the public opener ran. It goes back to the queue head,
+        like one the recursion cap refuses; a fresh turn passes the same check again."""
         state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         opener = state.turn.event if state is not None else None
+        opener_skipped = opener is not None and self._turn_resume_skipped(opener)
+        for event in (opener, follow_up):
+            if event is not None:
+                event._no_restart_resume = private or opener_skipped
         if opener is None or not private:
             return True
-        if await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if not (self._draining and not opener_skipped) and await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return True
         logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
         self._requeue_at_depth_cap(session_key, source, follow_up, pending)
@@ -451,6 +458,16 @@ class GatewayBusySessionMixin:
             return True
         owner._gateway_active_turn_session_key, owner._gateway_active_turn_token = held
         return False
+
+    def _turn_resume_skipped(self, event: Any) -> bool:
+        """Restart recovery skips *event*'s turn: its reply is private, or the in-band hand-off
+        judged it so (``_rotate_durable_active_turn``)."""
+        return getattr(event, "_no_restart_resume", False) is True or self._reply_is_private(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _restart_resume_skipped(self, session_key: str) -> bool:
+        """The shutdown resume mark skips *session_key* when its running turn is skipped."""
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._turn_resume_skipped(state.turn.running_event())
 
     def _turn_marker_stored(self, session_key: Optional[str], token: Optional[str]) -> bool:
         """The store's entry still names *token* as its active turn (a clear that raised published

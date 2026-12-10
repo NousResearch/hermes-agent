@@ -1065,29 +1065,24 @@ class TestSlashRestartRecovery:
         assert wire.out == [("public", "final")]
 
 
-async def _slash_turn_event(wire, adapter, command="/plan"):
-    """The event the real slash ingress hands the runner for *command* in channel C1."""
+async def _slash_turn_event(wire, adapter, command="/plan", channel="C1"):
+    """The event the real slash ingress hands the runner for *command* in *channel*."""
     seen = []
 
     async def dispatch(event):
         seen.append(event)
 
     adapter._message_handler = dispatch
-    await wire.slash(command)
+    await wire.slash(command, channel=channel)
     await wire.settle()
     return seen[0]
 
 
-def _record_ledger_rows(monkeypatch):
-    import gateway.delivery_ledger as ledger
-
-    rows = []
-    monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
-    monkeypatch.setattr(ledger, "record_obligation", lambda **kw: rows.append(kw["content"]))
-    for name in ("mark_attempting", "mark_delivered"):
-        monkeypatch.setattr(ledger, name, lambda _oid: None)
-    monkeypatch.setattr(ledger, "mark_failed", lambda _oid, _error: None)
-    return rows
+async def _turn_of(wire, adapter, kind):
+    """A normal channel message, a channel slash turn, or a DM slash turn from U1."""
+    if kind == "text":
+        return wire.message("U1", "ordinary text")
+    return await _slash_turn_event(wire, adapter, channel="D1" if kind == "dm-slash" else "C1")
 
 
 def _in_band_runner(store, adapter, opener):
@@ -1143,27 +1138,82 @@ class TestSlashInBandTurnRecovery:
     the terminal turn of a queued chain, and the queued-lane final sent for the running turn."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("private_opener", [False, True])
-    async def test_shutdown_mark_follows_the_in_band_follow_up(self, adapter, monkeypatch, private_opener):
-        """A channel slash follow-up running in a normal opener's task gets no shutdown resume
-        mark; a normal follow-up running in a channel slash opener's task gets one."""
+    @pytest.mark.parametrize("at", ["hand-off", "agent"])
+    @pytest.mark.parametrize(("opener_kind", "follow_kind", "marked"), [
+        ("slash", "text", False), ("text", "slash", False), ("text", "text", True), ("dm-slash", "text", True)])
+    async def test_shutdown_mark_takes_the_in_band_hand_off_verdict(
+            self, adapter, monkeypatch, tmp_path, opener_kind, follow_kind, marked, at):
+        """A shutdown while the opener's task hands the turn to an in-band follow-up (before that
+        follow-up is the running event) or runs it marks the session for resume only when its crash
+        marker would recover it: a channel slash turn on either side gets no mark, so a restart
+        never answers slash input in the channel; two normal turns and a DM slash opener keep it."""
         from gateway.config import Platform
-        from tests.gateway.restart_test_helpers import make_restart_runner
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
 
         wire = _SlashWire(adapter, monkeypatch)
-        private = await _slash_turn_event(wire, adapter)
-        normal = wire.message("U1", "ordinary text")
-        opener, follow_up = (private, normal) if private_opener else (normal, private)
-        runner, _ = make_restart_runner(adapter)
-        runner.adapters = {Platform.SLACK: adapter}
-        key = adapter._event_session_key(opener)
-        runner._running_agents[key] = MagicMock()
-        runner._session_state(key).turn.event = opener
-        marked = []
-        runner.session_store.mark_resume_pending = lambda sk, _why: marked.append(sk)
-        with runner._follow_up_turn_scope(key, opener.source, follow_up, follow_up.text):
+        opener, follow_up = [await _turn_of(wire, adapter, kind) for kind in (opener_kind, follow_kind)]
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        runner._restart_requested = True
+        runner._session_state(entry.session_key).turn.agent = object()
+        observed = []
+
+        async def shutdown(*_args, **_kwargs):
+            runner._draining = True
+            marks = await runner._mark_running_sessions_resume_pending("restart")
+            observed.append((marks, [row.session_key for row in runner._resume_pending_candidates(Platform.SLACK) or []]))
+            return {"final_response": "done", "messages": []}
+
+        runner._refresh_agent_cache_message_count = shutdown if at == "hand-off" else AsyncMock()
+        runner._run_agent = shutdown if at == "agent" else AsyncMock(return_value={"final_response": "done", "messages": []})
+        try:
+            await runner._mark_durable_active_turn(opener, entry.session_key)
+            await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, follow_up.text, follow_up, "", {"interrupted": True, "messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        keys = [entry.session_key] if marked else []
+        assert observed == [(keys, keys)], observed
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("opener_kind", "follow_kind", "runs"), [
+        ("text", "slash", False), ("slash", "slash", True), ("text", "text", True)])
+    async def test_private_follow_up_does_not_start_once_shutdown_may_have_marked_the_opener(
+            self, adapter, monkeypatch, tmp_path, opener_kind, follow_kind, runs):
+        """A shutdown that starts after a normal opener's turn but before the in-band hand-off may
+        already have marked the session for resume: a channel slash follow-up then does not run
+        in-band (it goes back to the queue head). A slash follow-up after a slash opener (no mark)
+        and two normal turns run as before."""
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        opener, follow_up = [await _turn_of(wire, adapter, kind) for kind in (opener_kind, follow_kind)]
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        runner._restart_requested = True
+        runner._session_state(entry.session_key).turn.agent = object()
+        ran = []
+
+        async def shutdown_before_hand_off(**kwargs):
+            runner._draining = True
             await runner._mark_running_sessions_resume_pending("restart")
-        assert marked == ([key] if private_opener else [])
+            return kwargs["event"].text
+
+        async def in_band_turn(**_kwargs):
+            ran.append(True)
+            return {"final_response": "done", "messages": []}
+
+        runner._prepare_profile_scoped_inbound_message_text = shutdown_before_hand_off
+        runner._run_agent = in_band_turn
+        follow_up._admitted_before_drain = True
+        try:
+            await runner._mark_durable_active_turn(opener, entry.session_key)
+            await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, follow_up.text, follow_up, "", {"interrupted": True, "messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        assert ran == ([True] if runs else [])
+        assert (adapter._pending_messages.get(entry.session_key) is follow_up) is not runs
 
     @pytest.mark.asyncio
     async def test_private_follow_up_held_back_by_a_marker_it_cannot_clear_does_not_start_fresh(

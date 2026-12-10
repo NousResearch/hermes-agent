@@ -777,6 +777,13 @@ def profile_scoped_chore(runner, chore):
     return lambda: _for_each_served_profile(runner, lambda _label: chore())
 
 
+def return_routines_chore(runner):
+    """One presence sample per housekeeping tick; fires "on return" routines in each served profile
+    (``cron/return_trigger.py``)."""
+    from cron.return_trigger import housekeeping_chore
+    return housekeeping_chore(runner, lambda body: _for_each_served_profile(runner, body))
+
+
 def _identity_verb_error(exc: Exception) -> str:
     """``<class>: <message>`` for a failed identity verb, naming the class the store raised underneath: a
     collision is a ``ValueError``, a store failure the SQLite error the contract error chains."""

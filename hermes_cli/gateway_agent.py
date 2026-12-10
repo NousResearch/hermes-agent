@@ -341,7 +341,12 @@ class GatewayAgent:
         A guarded target the owner refuses with ``confirmation_required`` is re-sent with its token
         only on the user's yes to ``model_confirm_callback``: a no returns False with nothing
         written; with no prompt the refusal raises. Any refusal raises: main's callers roll their
-        own fields back."""
+        own fields back.
+
+        A pick on a busy session comes back ``deferred``: the owner keeps it durably and commits it
+        at the next turn boundary. It is recorded on ``deferred_model_switch`` so callers report it
+        as queued instead of switched."""
+        self.deferred_model_switch = False
         if once or restore:
             # ``alias``: the ``model_aliases`` entry a ``--once`` pick resolved through (``_route_off_session``).
             self._turn_route = None if restore else self._route_off_session(new_model, new_provider, alias)
@@ -372,6 +377,9 @@ class GatewayAgent:
                                           payload={**payload, "confirm": result["confirm"]}, **fence) or {}
             if result.get("status") == "confirmation_required":
                 raise GatewayClientError(model_refusal_text(result, confirmed=True))
+        # Queued behind the running turn: the owner commits it at the next boundary, so nothing
+        # has switched yet.
+        self.deferred_model_switch = result.get("status") == "deferred"
         state = self._state()
         try:
             state.adopt_snapshot(self.connection.call("session.resume", session_id=self.session_id))

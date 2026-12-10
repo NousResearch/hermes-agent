@@ -2090,6 +2090,7 @@ cli:
   model:
     # /model switch summary (labels shared with the gateway live under gateway.model.*)
     switched: "✓ Model switched: {model}"
+    switch_queued: "◷ Model switch queued: {model} applies from your next message."
     acting_model: "Acting model (billed for the run): {model}"
     reasoning_effort: "Reasoning effort: {effort}"
     reasoning_effort_saved: "Reasoning effort: {effort} (saved to config)"

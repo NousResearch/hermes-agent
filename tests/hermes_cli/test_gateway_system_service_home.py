@@ -456,3 +456,49 @@ def test_uninstall_leaves_the_callers_home_after_checking_the_system_unit(servic
     uninstall._remove_systemd_gateway()  # non-root: checks the system unit, then skips its removal
 
     assert "HERMES_HOME" not in os.environ
+
+
+def _draining_on_cron_job(home: Path) -> None:
+    """The service home's gateway is draining on a cron job; the home has no cron store."""
+    import json
+    from datetime import UTC, datetime
+
+    (home / "gateway_state.json").write_text(json.dumps({
+        "pid": 4242, "gateway_state": "draining", "updated_at": datetime.now(UTC).isoformat(),
+        "active_work": [{"kind": "cron", "job_id": "nightly"}]}), encoding="utf-8")
+
+
+def test_status_of_a_draining_service_names_its_cron_job_without_touching_the_cron_store(service_account,
+                                                                                       monkeypatch, capsys):
+    _install(False)
+    _draining_on_cron_job(service_account.target_home)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    before = service_account.snapshot()
+
+    _cli("status", "--system")
+
+    assert "cron job nightly" in capsys.readouterr().out
+    assert service_account.snapshot() == before
+    assert not (service_account.target_home / "cron").exists()
+
+
+def test_restart_left_pending_names_the_services_cron_job_without_touching_the_cron_store(service_account,
+                                                                                        monkeypatch, capsys):
+    from hermes_cli import update_cmd_drain_report
+
+    _install(False)
+    _draining_on_cron_job(service_account.target_home)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: 1)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 4242)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid, **k: None)
+    monkeypatch.setattr(gw, "_graceful_restart_via_sigusr1", lambda pid, budget, **k: False)
+    monkeypatch.setattr(update_cmd_drain_report, "restart_left_pending", lambda *a, **k: True)
+    before = service_account.snapshot()
+
+    _cli("restart", "--system", "--yes")
+
+    assert "cron job nightly" in capsys.readouterr().out
+    assert service_account.snapshot() == before
+    assert not (service_account.target_home / "cron").exists()

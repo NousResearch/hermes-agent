@@ -27,11 +27,17 @@ def _fmt_elapsed(seconds: object) -> str:
 
 
 def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
-    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it)."""
+    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it).
+
+    None in another account's adopted service home: ``load_jobs`` creates and repairs the cron store.
+    """
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+        from hermes_cli.gateway_service_owner import foreign_service_home_account
         from cron.jobs import load_jobs
 
+        if foreign_service_home_account(home or get_hermes_home()):
+            return None
         token = set_hermes_home_override(home) if home else None
         try:
             for job in load_jobs():

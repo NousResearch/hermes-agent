@@ -1,7 +1,10 @@
 from persistence_assembly import open_persistence, profile_scope
 """Tests for gateway /status behavior and token persistence."""
 
+import asyncio
 from datetime import datetime
+import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,7 +330,10 @@ async def test_status_command_keeps_occupancy_only_for_unknown_model_window():
 
     runner = _runner_with_session_override(
         {"model": "grok-4", "provider": "xai", "base_url": ""}, last_prompt_tokens=4_321)
+    # No real credential resolution inside the bounded lookup: a slow host must not hide the window.
     with patch("gateway.run._load_gateway_config", return_value={}), patch(
+        "gateway.run._resolve_runtime_agent_kwargs", return_value={}
+    ), patch(
         "agent.model_metadata.get_model_context_length", return_value=DEFAULT_FALLBACK_CONTEXT
     ):
         result = await runner._handle_message(_make_event("/status"))
@@ -336,8 +342,8 @@ async def test_status_command_keeps_occupancy_only_for_unknown_model_window():
 
 @pytest.mark.asyncio
 async def test_status_command_default_route_keeps_runtime_endpoint_and_context_pin():
-    """No /model switch and no resident agent (first /status after a restart): the winner is the
-    persisted route or the session row, which carry no endpoint of their own. The window must then
+    """No /model switch and no resident agent (first /status after a restart): when the winning
+    persisted route or session row carries no endpoint of its own, the window must
     be resolved against the default runtime route (custom base_url + key, ``model.context_length``
     pin intact) exactly as /context does, not against an empty endpoint that drops the pin."""
     config = {"model": {"default": "my-local-model", "provider": "custom",
@@ -373,6 +379,192 @@ async def test_status_command_default_route_keeps_runtime_endpoint_and_context_p
         kwargs = lookup.call_args.kwargs
         assert (kwargs["base_url"], kwargs["api_key"], kwargs["config_context_length"]) == (
             runtime["base_url"], runtime["api_key"], 32_768)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_source", ["recent_usage", "session_row"])
+async def test_status_command_preserves_persisted_endpoint_in_source_profile(
+    tmp_path, monkeypatch, route_source,
+):
+    """A persisted endpoint must keep its own capacity and never receive the default route's key."""
+    from hermes_constants import get_hermes_home
+
+    root = tmp_path / ".hermes"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    endpoint_a, endpoint_b = "https://a.example/v1", "https://b.example/v1"
+    default_runtime = MagicMock(return_value={
+        "provider": "custom:proxy", "base_url": endpoint_a, "api_key": "key-only-for-a",
+    })
+    monkeypatch.setattr("gateway.run._resolve_runtime_agent_kwargs", default_runtime)
+    monkeypatch.setattr("hermes_cli.auth.resolve_provider", lambda *_: "custom:proxy")
+    lookup = MagicMock(side_effect=lambda _model, **kw: kw["config_context_length"] or 8_192)
+    monkeypatch.setattr("agent.model_metadata.get_model_context_length", lookup)
+
+    # Real profile/config readers must still resolve current and legacy provider pins.
+    for i, (profile, capacity) in enumerate((("current", 65_536), ("legacy", 98_304), ("current", 65_536))):
+        home = root / "profiles" / profile
+        home.mkdir(parents=True, exist_ok=True)
+        config: dict = {"model": {"default": "proxy-model", "provider": "custom:proxy",
+                                  "base_url": endpoint_a, "context_length": 32_768}}
+        if profile == "current":
+            config["providers"] = {"proxy": {"api": endpoint_b, "context_length": capacity}}
+        else:
+            config["custom_providers"] = [
+                {"name": "proxy", "base_url": endpoint_b, "context_length": capacity}]
+        (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+        event = _make_event("/status")
+        event.source.profile = profile
+        session_id = f"sess-{profile}-{i}"
+        entry = SessionEntry(
+            session_key=build_session_key(event.source), session_id=session_id,
+            created_at=datetime.now(), updated_at=datetime.now(),
+            platform=Platform.TELEGRAM, chat_type="dm", last_prompt_tokens=9_000,
+        )
+        runner = _make_runner(entry)
+        runner.config.multiplex_profiles = True
+        runner.persistence = db = open_persistence(profile_scope(home=home))
+        try:
+            seed_session(db, session_id, "telegram", model="proxy-model")
+            if route_source == "recent_usage":
+                db.usage.queue_usage(session_id, UsageDelta(
+                    tokens=TokenCounts(input_tokens=1_000), api_call_count=1,
+                    route=BillingRoute(model="proxy-model", billing_provider="custom:proxy",
+                                       billing_base_url=endpoint_b),
+                ))
+                db.usage.flush_usage()
+                recent = db.usage.recent_route(session_id)
+                assert recent is not None and recent.route.billing_base_url == endpoint_b
+                # The older session summary must not replace the winning usage endpoint.
+                db.usage.set_billing_route(session_id, provider="custom:proxy", base_url=endpoint_a)
+            else:
+                db.usage.set_billing_route(session_id, provider="custom:proxy", base_url=endpoint_b)
+                assert db.usage.recent_route(session_id) is None
+                assert db.sessions.get(session_id).billing_base_url == endpoint_b
+
+            result = await runner._handle_status_command(event)
+
+            assert "**Model:** `proxy-model` (custom:proxy)" in result
+            assert f"/ {capacity:,} (" in result
+            assert "32,768" not in result
+            kwargs = lookup.call_args.kwargs
+            assert (kwargs["base_url"], kwargs["api_key"], kwargs["provider"]) == (
+                endpoint_b, "", "custom:proxy")
+            assert kwargs["config_context_length"] == capacity
+            assert get_hermes_home() == root
+        finally:
+            db.close()
+
+
+@pytest.mark.asyncio
+async def test_status_command_default_replacement_drops_stale_recorded_endpoint():
+    """A recorded route replaced by the chat's default must not keep the old route's endpoint:
+    the window is looked up on the default runtime route (its key and context pin), never on the
+    stale endpoint without credentials."""
+    config = {"model": {"default": "my-local-model", "provider": "custom",
+                        "base_url": "http://127.0.0.1:1/v1", "context_length": 32_768}}
+    runtime = {"model": "my-local-model", "provider": "custom",
+               "base_url": "http://127.0.0.1:1/v1", "api_key": "local-key"}
+    stale = {"model": "old-model", "billing_provider": "old-provider",
+             "billing_base_url": "https://old.example/v1"}
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-1",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    session_entry.last_prompt_tokens = 9_000
+    runner = _make_runner(session_entry)
+    runner.persistence.aio.sessions.get.return_value = _row(**stale)
+    runner.persistence.aio.usage.recent_route.return_value = _route(**stale)
+    runner.session_store.get_model_override.return_value = None  # no /model pin: the default runs next
+
+    with patch("gateway.run._load_gateway_config", return_value=config), patch(
+        "gateway.run._resolve_runtime_agent_kwargs", return_value=runtime
+    ), patch(
+        "agent.model_metadata.get_model_context_length",
+        side_effect=lambda _model, **kw: kw["config_context_length"] or 8_192,
+    ) as lookup:
+        result = await runner._handle_message(_make_event("/status"))
+
+    assert "**Model:** `my-local-model` (custom)" in result
+    assert "**Context:** 9,000 / 32,768 (27%)" in result
+    kwargs = lookup.call_args.kwargs
+    assert (kwargs["base_url"], kwargs["api_key"], kwargs["config_context_length"]) == (
+        runtime["base_url"], runtime["api_key"], 32_768)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome, capacity", [
+    pytest.param("timeout", None, id="timeout"),
+    pytest.param("cancel", None, id="cancellation"),
+    pytest.param("return", True, id="boolean"),
+    pytest.param("return", "65536", id="numeric-string"),
+    pytest.param("return", 65_536.5, id="float"),
+    pytest.param("return", -1, id="negative"),
+    pytest.param("return", 0, id="zero"),
+    pytest.param("return", None, id="missing"),
+    pytest.param("return", 65_536, id="positive-integer"),
+])
+async def test_status_command_optional_context_preserves_response(monkeypatch, outcome, capacity):
+    """Optional metadata cannot stall /status or turn invalid capacity into a fake limit."""
+    runner = _runner_with_session_override(
+        {"model": "proxy-model", "provider": "custom:proxy", "base_url": "https://b.example/v1"},
+        last_prompt_tokens=4_321,
+    )
+    runner.persistence.aio.sessions.get.return_value = _row(input_tokens=1_000, output_tokens=250)
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda *_a, **_k: {})
+    monkeypatch.setattr("hermes_cli.auth.resolve_provider", lambda *_: "custom:proxy")
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def metadata_lookup(*_args, **_kwargs):
+        loop.call_soon_threadsafe(started.set)
+        try:
+            if outcome in {"timeout", "cancel"}:
+                release.wait(10)
+            return capacity
+        finally:
+            finished.set()
+
+    monkeypatch.setattr("agent.model_metadata.get_model_context_length", metadata_lookup)
+    deadlines = []
+
+    async def observe_deadline(awaitable, timeout):
+        deadlines.append(timeout)
+        return await asyncio.wait_for(awaitable, timeout=timeout)
+
+    # Observe only this module's time boundary; the real resolver, worker and cancellation run.
+    monkeypatch.setattr("gateway.slash_commands_status.asyncio", SimpleNamespace(
+        to_thread=asyncio.to_thread, wait_for=observe_deadline,
+    ))
+    task = asyncio.create_task(runner._handle_status_command(_make_event("/status")))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=6)
+        if outcome == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            return
+        result = await asyncio.wait_for(task, timeout=6)
+        if outcome == "timeout":
+            assert deadlines == [3.0]
+        assert "**Lifetime tokens billed:** 1,250" in result
+        if type(capacity) is int and capacity > 0:
+            assert f"4,321 / {capacity:,}" in result
+        else:
+            assert "**Context:** ~4,321 tokens" in result
+            assert "4,321 /" not in result
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert await asyncio.to_thread(finished.wait, 6)
 
 
 @pytest.mark.asyncio

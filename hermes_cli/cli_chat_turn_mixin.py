@@ -966,10 +966,16 @@ def print_reply_box(cli, response, *, mode=None):
         _resp_color = _maybe_remap_for_light_mode("#CD7F32")
         _resp_text = _maybe_remap_for_light_mode("#FFF8DC")
     if getattr(cli, "_modern_layout", False):
+        from rich.markdown import Markdown
         from hermes_cli.cli_modern_layout import answer_label, closing_separator
         _cprint(answer_label())
-        ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                            style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+        _body = _render_final_assistant_content(response, mode=mode)
+        # Rich only soft-wraps Markdown paragraphs; ListItem/BlockQuote go through
+        # render_lines() and get cropped at the console width instead, with no
+        # ellipsis. Hard-wrap Markdown bodies; plain Text (strip/raw modes) still
+        # soft-wraps so the terminal re-flows it on resize.
+        ChatConsole().print(_body, style=_resp_text, soft_wrap=not isinstance(_body, Markdown),
+                            width=cli._scrollback_box_width())
         _cprint(closing_separator(True))
         return
     ChatConsole().print(Panel(

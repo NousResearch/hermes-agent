@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $committedDraftOwner, _resetDraftUrlSyncForTests } from '@/store/draft-url-sync'
+import type * as ProfileStore from '@/store/profile'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  rotateFreshDraftKey,
+  setActiveSessionId,
+  setSelectedStoredSessionId
+} from '@/store/session'
+import { deferred } from '@/test/deferred'
+
+const ensureGatewayAgent = vi.hoisted(() => vi.fn())
+const notifyError = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/profile', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileStore>()),
+  ensureGatewayAgent: (...args: unknown[]) => ensureGatewayAgent(...args)
+}))
+
+vi.mock('@/store/notifications', () => ({
+  notifyError: (...args: unknown[]) => notifyError(...args)
+}))
+
+import { pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+
+import { adoptRoutedNewChatOwner } from './routed-draft-owner'
+
+beforeEach(() => {
+  _resetDraftUrlSyncForTests()
+  ensureGatewayAgent.mockReset()
+  notifyError.mockReset()
+  setSelectedStoredSessionId(null)
+  setActiveSessionId(null)
+})
+
+afterEach(() => {
+  _resetDraftUrlSyncForTests()
+  setSelectedStoredSessionId(null)
+  setActiveSessionId(null)
+})
+
+describe('adoptRoutedNewChatOwner', () => {
+  it('aborts an in-flight cold draft dial when a newer draft replaces it without selecting a session', async () => {
+    const dial = deferred<void>()
+    let capturedSignal: AbortSignal | undefined
+
+    ensureGatewayAgent.mockImplementationOnce(
+      async (_conn: string, _profile: string, options?: { beforeActivate?: () => boolean; signal?: AbortSignal }) => {
+        expect(options?.beforeActivate?.()).toBe(true)
+        capturedSignal = options?.signal
+        await dial.promise
+      }
+    )
+
+    adoptRoutedNewChatOwner({ connectionId: 'hosted', profile: 'Reviewer' })
+    expect(capturedSignal?.aborted).toBe(false)
+
+    rotateFreshDraftKey()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    dial.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect($committedDraftOwner.get()).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
+  it('aborts an in-flight dial immediately when another agent or profile intent is pinned', async () => {
+    const firstDial = deferred<void>()
+    let firstSignal: AbortSignal | undefined
+    ensureGatewayAgent.mockImplementationOnce(
+      async (_conn: string, _profile: string, options?: { signal?: AbortSignal }) => {
+        firstSignal = options?.signal
+        await firstDial.promise
+      }
+    )
+
+    adoptRoutedNewChatOwner({ connectionId: 'hosted', profile: 'Reviewer' })
+    expect(firstSignal?.aborted).toBe(false)
+
+    pinNewChatRoute({ connectionId: 'local', profile: 'work' })
+    expect(firstSignal?.aborted).toBe(true)
+
+    firstDial.resolve()
+    await Promise.resolve()
+
+    const secondDial = deferred<void>()
+    let secondSignal: AbortSignal | undefined
+    ensureGatewayAgent.mockImplementationOnce(
+      async (_conn: string, _profile: string, options?: { signal?: AbortSignal }) => {
+        secondSignal = options?.signal
+        await secondDial.promise
+      }
+    )
+
+    adoptRoutedNewChatOwner({ connectionId: 'hosted', profile: 'ReviewerMain' })
+    expect(secondSignal?.aborted).toBe(false)
+
+    pinNewChatProfile('notes')
+    expect(secondSignal?.aborted).toBe(true)
+
+    secondDial.resolve()
+    await Promise.resolve()
+  })
+
+  it('records a committed local draft owner when the routed adoption finishes uncontested', async () => {
+    ensureGatewayAgent.mockResolvedValueOnce(undefined)
+
+    adoptRoutedNewChatOwner({ connectionId: 'local', profile: 'work' })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect($committedDraftOwner.get()?.route).toEqual({ connectionId: 'local', profile: 'work' })
+    expect(notifyError).not.toHaveBeenCalled()
+    expect($selectedStoredSessionId.get()).toBeNull()
+    expect($activeSessionId.get()).toBeNull()
+  })
+})

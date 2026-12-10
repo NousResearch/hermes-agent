@@ -105,8 +105,8 @@ async def test_same_sender_split_chunks_still_batch():
 
 @pytest.mark.asyncio
 async def test_flushing_one_members_batch_leaves_the_other_pending():
-    """Taking a member's batch by its key (``/mute`` flushes the sender's pending text now) takes
-    that member's text only."""
+    """Taking one member's batch by its key takes that member's text only; the other member's batch
+    keeps waiting (``/mute`` flushes every batch in the chat: test_chat_mute.py)."""
     adapter = _make_simplex_adapter()
     alice, bob = _group_event("hi from alice", "alice-member-id"), _group_event("hi from bob", "bob-member-id")
     adapter._enqueue_text_event(alice)

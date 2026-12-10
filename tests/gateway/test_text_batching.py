@@ -175,8 +175,8 @@ class TestMatrixTextBatching:
 
     @pytest.mark.asyncio
     async def test_flushing_one_senders_batch_leaves_the_other_pending(self):
-        """A caller that takes a sender's batch by its key (``/mute`` flushes the sender's pending
-        text now) gets that sender's text only; the other participant's batch keeps waiting."""
+        """A caller that takes one sender's batch by its key gets that sender's text only; the other
+        participant's batch keeps waiting (``/mute`` flushes every batch in the chat: test_chat_mute.py)."""
         adapter = _make_matrix_adapter()
         alice, bob = _thread_event("alice text", "@alice:matrix.org"), _thread_event("bob text", "@bob:matrix.org")
         adapter._enqueue_text_event(alice)

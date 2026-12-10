@@ -1686,22 +1686,40 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             await asyncio.sleep(interval)
 
     async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:
-        """Deliver each route group as one turn; a refused or failed group goes back on the queue."""
+        """Deliver each route group as one turn; a refused or failed group goes back on the queue,
+        except a completion past the ledger's replay age (``_past_replay_age``)."""
+        def requeue(group):
+            for evt in group:
+                if not self._past_replay_age(evt):
+                    _pr.completion_queue.put(evt)
         for group in groups.values():
             if any(evt.get("_watch_next_retry_at", 0) > time.monotonic() for evt in group):
-                for evt in group:
-                    _pr.completion_queue.put(evt)
+                requeue(group)
                 continue
             try:
                 delivered = await self._deliver_async_delegation_group(group)
                 if delivered is False:
                     self._back_off_refused_completions(group)
-                    for evt in group:
-                        _pr.completion_queue.put(evt)
+                    requeue(group)
             except Exception as e:
-                for evt in group:
-                    _pr.completion_queue.put(evt)
+                requeue(group)
                 logger.error("Async delegation injection error: %s", e, exc_info=True)
+
+    @staticmethod
+    def _past_replay_age(evt: dict) -> bool:
+        """Past the ledger's replay cap (``DELEGATION_REPLAY_MAX_AGE_SECONDS``): a non-permanent refusal never
+        spends a delivery attempt, so the in-memory copy would cycle for days and hold a restart-when-idle
+        wait. Dropped here, the still-pending row has no live copy and the orphan sweep drops it as too old."""
+        from persistence.authority.coordination import DELEGATION_REPLAY_MAX_AGE_SECONDS
+        basis = evt.get("completed_at") or evt.get("dispatched_at")
+        try:
+            past = bool(basis) and time.time() - float(basis) > DELEGATION_REPLAY_MAX_AGE_SECONDS
+        except (TypeError, ValueError):
+            return False
+        if past:
+            logger.warning("Async delegation %s: completion still undelivered past the replay age; dropping "
+                           "the in-memory retry (result remains queryable).", evt.get("delegation_id") or "?")
+        return past
 
     @staticmethod
     def _back_off_refused_completions(group: list[dict]) -> None:

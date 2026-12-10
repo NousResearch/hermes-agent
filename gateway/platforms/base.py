@@ -440,7 +440,7 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
@@ -1849,8 +1849,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Consecutive in-band drains per session of the just-dispatched event bouncing straight
         # back into the queue (session busy elsewhere); drives the drain back-off (#123229).
         self._requeue_counts: dict[str, int] = {}
-        self._pending_text_batches: dict[str, MessageEvent] = {}
-        self._pending_text_batch_tasks: dict[str, asyncio.Task] = {}
+        self._pending_text_batches: dict[TextBatchKey, MessageEvent] = {}
+        self._pending_text_batch_tasks: dict[TextBatchKey, asyncio.Task] = {}
         self._session_tasks: dict[str, asyncio.Task] = {}
         # Busy-text policy is a per-profile config decision the runner installs after construction
         # (``_wire_adapter_handlers``); a constructor-time process-env read would freeze the launch
@@ -2436,7 +2436,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         last_len = getattr(pending, "_last_chunk_len", 0) if pending is not None else 0
         return self._text_batch_split_delay_seconds if last_len >= self._SPLIT_THRESHOLD else self._text_batch_delay_seconds
 
-    def _pop_text_batch(self, key: str) -> Optional[MessageEvent]:
+    def _pop_text_batch(self, key: TextBatchKey) -> Optional[MessageEvent]:
         """Remove and return the pending batch for ``key`` (adapters with side tables override)."""
         return self._pending_text_batches.pop(key, None)
 
@@ -2444,12 +2444,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Hand a flushed batch to the pipeline (adapters with per-chat guards override)."""
         await self.handle_message(event)
 
-    def _flush_text_batch_now(self, key: str) -> Awaitable[None]:
+    def _flush_text_batch_now(self, key: TextBatchKey) -> Awaitable[None]:
         """Take the pending batch for ``key`` NOW (no quiet period); await or schedule its dispatch."""
         event = self._pop_text_batch(key)
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
-    async def _flush_text_batch(self, key: str) -> None:
+    async def _flush_text_batch(self, key: TextBatchKey) -> None:
         """Wait for the quiet period, then dispatch the batch for ``key``.
 
         Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task

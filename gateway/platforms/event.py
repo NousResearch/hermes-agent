@@ -353,18 +353,14 @@ def shared_sender_suffix(event: MessageEvent) -> str:
     return f":from:{actor}" if actor else ""
 
 
-def text_batch_slot(pending: dict[str, MessageEvent], key: str, event: MessageEvent) -> str:
-    """The pending-batch key *event* joins: the slot among *key* and its alternates whose held
-    batch is this sender's, else the first free one. A different sender's batch is never joined,
-    even under an adapter key that omits the sender, and a sender already holding an alternate
-    keeps using it after *key* empties. Every candidate's occupant is checked, so a key that
-    happens to spell another slot's alternate cannot merge two senders."""
+TextBatchKey = str | tuple[str, str]
+
+
+def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
+    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
     sender = shared_sender_suffix(event)
-    alternate = key + (sender or ":from:")
-    # len(pending) + 2 candidates: at least one of them is free.
-    slots = [key, alternate, *(f"{alternate}#{n}" for n in range(2, len(pending) + 2))]
-    for slot in slots:
-        held = pending.get(slot)
-        if held is not None and shared_sender_suffix(held) == sender:
-            return slot
-    return next(slot for slot in slots if slot not in pending)
+    alternate = (key, sender)
+    if alternate in pending:
+        return alternate
+    held = pending.get(key)
+    return alternate if held is not None and shared_sender_suffix(held) != sender else key

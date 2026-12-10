@@ -235,6 +235,17 @@ class TestMatrixTextBatching:
             ("@alice:matrix.org", "alice text"), ("@bob:matrix.org", "bob text"), ("@carol:matrix.org", "carol text")]
 
     @pytest.mark.asyncio
+    async def test_same_sender_in_distinct_adapter_lanes_dispatches_separately(self):
+        adapter = _make_matrix_adapter()
+        adapter._text_batch_key = lambda event: event.source.thread_id
+        for lane in ("topic:from:alice", "topic"):
+            event = _thread_event(lane, "alice")
+            event.source.thread_id = lane
+            adapter._enqueue_text_event(event)
+
+        assert await _dispatched_after_flush(adapter) == [("alice", "topic"), ("alice", "topic:from:alice")]
+
+    @pytest.mark.asyncio
     async def test_allowlisted_members_turn_never_carries_another_members_text(self, monkeypatch):
         """With only alice allowlisted, each flushed batch goes through the gateway's receive gate:
         alice's batch is admitted holding only her text, and bob's text reaches the gate as his own

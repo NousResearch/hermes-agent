@@ -194,6 +194,9 @@ export function secretKit(): SecretKit {
   // id can make the lookup throw. Walks up the tree stop after `reach` steps.
   const ties = (doc: Document): SecretTies => {
     const reach = 256
+    // An id list is split on ASCII whitespace only, as the browser splits it:
+    // any other space, a no-break space for one, is part of an id.
+    const spaces = /[ \t\n\f\r]+/
     const none: never[] = []
     let marked: Map<Element, Element[]> | undefined
     const around = new Map<Element, Element[]>()
@@ -249,7 +252,7 @@ export function secretKit(): SecretKit {
         mark(node.closest('label'), node)
 
         for (const attr of ['aria-labelledby', 'aria-describedby']) {
-          for (const id of (node.getAttribute(attr) || '').split(/\s+/)) {
+          for (const id of (node.getAttribute(attr) || '').split(spaces)) {
             mark(doc.getElementById(id), node)
           }
         }
@@ -266,7 +269,7 @@ export function secretKit(): SecretKit {
       }
 
       for (const node of guarded.size ? doc.querySelectorAll('output[for]') : none) {
-        for (const id of (node.getAttribute('for') || '').split(/\s+/)) {
+        for (const id of (node.getAttribute('for') || '').split(spaces)) {
           const field = doc.getElementById(id)
 
           if (field && guarded.has(field)) {

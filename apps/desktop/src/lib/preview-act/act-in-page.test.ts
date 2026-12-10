@@ -239,7 +239,38 @@ describe('elements tied to a password field by markup', () => {
       expect(listed.success).toBe(true)
       expect(leaks(listed)).toBe(false)
       expect(listed.elements?.map(e => e.value)).toContain('filled')
-      expect(leaks(engine(document, {}, { kind: 'locate', selector: '#target' }))).toBe(false)
+    }
+  })
+
+  it.each(ties)('keeps the contents out of the description when locating %s', (_kind, html) => {
+    show(html, held)
+
+    for (const engine of [actInPage, injected()]) {
+      const located = engine(document, {}, { kind: 'locate', selector: '#target' })
+
+      expect(located.acted).toMatch(/^looking at \w+/)
+      expect(leaks(located)).toBe(false)
+    }
+  })
+
+  // An id list is split on ASCII whitespace only, as the browser does, so a
+  // no-break space is part of an id.
+  it('follows an id that contains a no-break space as one id', () => {
+    const odd = 'target\u00a0hint'
+    show(`<button title="Check">${held}</button><output tabindex="0">${held}</output><input id="pw" type="password" />`, held)
+    document.querySelector('button')!.id = odd
+    document.getElementById('pw')!.id = odd + '\u00a0pw'
+    document.querySelector('input')!.setAttribute('aria-describedby', `gone\t${odd}\n`)
+    document.querySelector('output')!.setAttribute('for', `gone\f${odd}\u00a0pw\r`)
+
+    for (const engine of [actInPage, injected()]) {
+      const listed = engine(document, {}, { kind: 'elements', full: true })
+
+      // The output has nothing left to be listed under.
+      expect(listed.elements?.map(e => [e.role, e.label, e.value])).toEqual([
+        ['button', 'Check', undefined],
+        ['input:password', '', 'filled']
+      ])
     }
   })
 

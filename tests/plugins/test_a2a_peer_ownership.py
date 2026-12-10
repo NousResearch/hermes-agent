@@ -119,8 +119,10 @@ def test_push_config_sent_with_the_message_belongs_to_the_sender(monkeypatch):
         try:
             tasks = wait_until(lambda: _rpc(base, _ALICE, "ListTasks", {})["result"]["tasks"], timeout=10)
             tid = tasks[0]["id"]
-            return (_rpc(base, _ALICE, "GetTaskPushNotificationConfig", {"taskId": tid}),
-                    _rpc(base, _BOB, "GetTaskPushNotificationConfig", {"taskId": tid}))
+            # The task is listed before its inline config is stored: wait for the config itself.
+            alice = wait_until(lambda: (r := _rpc(base, _ALICE, "GetTaskPushNotificationConfig",
+                                                  {"taskId": tid})).get("result") and r, timeout=10)
+            return alice, _rpc(base, _BOB, "GetTaskPushNotificationConfig", {"taskId": tid})
         finally:
             release.set()
             sender.join(30)

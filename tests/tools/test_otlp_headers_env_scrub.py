@@ -17,8 +17,8 @@ import pytest
 
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from tests.tools._child_env_fixtures import observe_child, observe_terminal
-from tools.environments import local
-from tools.environments.local_env_policy import _is_hermes_internal_secret
+from terminal_backends import local
+from terminal_backends.local_env_policy import _is_hermes_internal_secret
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def test_collector_header_vars_never_reach_children(isolated_home, monkeypatch, 
 
 
 def test_passthrough_cannot_re_allow_a_collector_header(isolated_home, monkeypatch):
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
 
     _write_config(isolated_home / "hermes", monkeypatch)
     _set_all(monkeypatch)
@@ -157,7 +157,7 @@ _CONFIGURED_BODIES = {
 
 @pytest.mark.parametrize("plane", list(_CONFIGURED_BODIES))
 def test_a_configured_plane_strips_the_standard_names_even_with_passthrough(isolated_home, monkeypatch, plane):
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
 
     _unconfigured(isolated_home, monkeypatch, _CONFIGURED_BODIES[plane])
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", USER_OWN)
@@ -169,8 +169,8 @@ def test_a_configured_plane_strips_the_standard_names_even_with_passthrough(isol
 
 
 def test_remote_backends_never_forward_the_standard_header_implicitly(isolated_home, monkeypatch):
-    from tools.env_passthrough import register_env_passthrough
-    from tools.environments.remote_common import resolve_passthrough_env
+    from terminal_backends.env_passthrough import register_env_passthrough
+    from terminal_backends.remote_common import resolve_passthrough_env
 
     (isolated_home / "hermes").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(isolated_home / "hermes"))

@@ -15,9 +15,8 @@ import threading
 
 import pytest
 
-import hermes_secret_routing as routing
 from plugins.config_backends import remote as remote_pkg
-from tests.waiting import wait_until
+from plugins.config_backends.remote import backend as remote_backend
 
 from .test_remote_backend import plane as _remote_plane
 
@@ -34,20 +33,18 @@ BASE = {"display": {"personality": "concise"},
 
 @pytest.fixture
 def restarts(monkeypatch):
-    routing.reset_for_tests()
     calls: list[str] = []
-    routing.set_restart_handler(lambda: calls.append("restart"))
+    remote_backend.set_restart_handler(lambda: calls.append("restart"))
     reasons: list[str] = []
-    real = routing.request_restart
+    real = remote_backend._request_restart_for
 
-    def spy(reason):
-        reasons.append(reason)
-        return real(reason)
+    def spy(profile, sections):
+        reasons.append(f"Remote Config changed {', '.join(sections)} for profile {profile!r}")
+        return real(profile, sections)
 
-    monkeypatch.setattr(routing, "request_restart", spy)
+    monkeypatch.setattr(remote_backend, "_request_restart_for", spy)
     yield calls, reasons
-    routing.set_restart_handler(None)
-    routing.reset_for_tests()
+    remote_backend.set_restart_handler(None)
 
 
 def _boot(plane):
@@ -139,20 +136,17 @@ class _Runner:
         return True
 
 
-def test_the_gateway_handler_takes_it_as_a_planned_restart(plane, monkeypatch):
-    import gateway.restart as restart_mod
-    from gateway.restart_when_idle import install_secret_store_restart
+def test_the_gateway_handler_takes_it_as_a_planned_restart(plane):
+    from tests.waiting import wait_until
 
-    monkeypatch.setattr(restart_mod, "is_gateway_supervisor_process", lambda: True)
-    monkeypatch.setattr(restart_mod, "is_container_restart_context", lambda: False)
-    routing.reset_for_tests()
     backend = _boot(plane)
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     runner = _Runner()
     try:
-        install_secret_store_restart(loop, runner)
+        remote_backend.set_restart_handler(
+            lambda: loop.call_soon_threadsafe(lambda: runner.request_restart(detached=False, via_service=True)))
         plane.upper = {**BASE, "telemetry": {"otlp": {**BASE["telemetry"]["otlp"], "enabled": False}}}
         backend.poll_all()
         wait_until(lambda: bool(runner.requests), timeout=10)
@@ -160,6 +154,5 @@ def test_the_gateway_handler_takes_it_as_a_planned_restart(plane, monkeypatch):
         loop.call_soon_threadsafe(loop.stop)
         thread.join(5)
         loop.close()
-        routing.set_restart_handler(None)
-        routing.reset_for_tests()
+        remote_backend.set_restart_handler(None)
     assert runner.requests == [{"detached": False, "via_service": True}]

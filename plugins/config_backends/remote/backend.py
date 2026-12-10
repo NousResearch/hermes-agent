@@ -955,16 +955,42 @@ def _start_only_sections(doc: Any) -> dict[str, Any]:
     return out
 
 
-def _request_restart_for(profile: str, sections: list[str]) -> None:
+_RESTART_HANDLER_LOCK = threading.Lock()
+_RESTART_HANDLER: Optional[Callable[[], Any]] = None
+
+
+def set_restart_handler(handler: Optional[Callable[[], Any]]) -> None:
+    """Register (or clear) the process restart callback invoked when a start-only Remote Config
+    section (``telemetry.otlp`` / ``monitoring.export.otlp``) changes."""
+    global _RESTART_HANDLER
+    with _RESTART_HANDLER_LOCK:
+        _RESTART_HANDLER = handler
+
+
+def _request_restart_for(profile: str, sections: list[str]) -> bool:
     """Ask the process for its graceful restart (the gateway restarts when idle). The reason names
     the sections, never a value. Never raises: a poll must keep running."""
+    reason = f"Remote Config changed {', '.join(sections)} for profile {profile!r}, which apply at start"
+    with _RESTART_HANDLER_LOCK:
+        handler = _RESTART_HANDLER
+    if handler is not None:
+        try:
+            handler()
+            logger.warning("Remote Config changed start-only settings (%s); restarting gracefully", reason)
+            return True
+        except Exception:
+            logger.warning("Remote Config: restart handler failed for %s", ", ".join(sections), exc_info=True)
+            return False
     try:
-        import hermes_secret_routing
+        import hermes_secret_routing  # optional: present when the remote secret-store stack is installed
 
-        hermes_secret_routing.request_restart(
-            f"Remote Config changed {', '.join(sections)} for profile {profile!r}, which apply at start")
+        return bool(hermes_secret_routing.request_restart(reason))
+    except ImportError:
+        logger.warning("%s; changes apply when Hermes next starts", reason)
+        return False
     except Exception:
         logger.warning("Remote Config: could not request a restart for %s", ", ".join(sections), exc_info=True)
+        return False
 
 
 def managed_config_file() -> Optional[Path]:

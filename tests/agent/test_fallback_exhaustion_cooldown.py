@@ -194,8 +194,12 @@ class TestRateLimitBackoffEscalation:
         assert agent._rate_limited_until == frozen + 14400
 
     def test_backoff_counter_resets_on_successful_primary_restore(self):
-        """A successful restore_primary_runtime resets the backoff counter,
-        so the next rate-limit starts back at the 60s base."""
+        """A successful primary API call (not restore_primary_runtime) resets
+        the backoff counter, so the next rate-limit starts back at the 60s
+        base. restore_primary_runtime alone does NOT reset — it only swaps
+        the runtime back to the primary; the counter must survive until the
+        primary actually succeeds. See #167369.
+        """
         fbs = [{"provider": "openai", "model": "gpt-4o"}]
         agent = _make_agent(fallback_model=fbs)
         snapshot = (agent.provider, agent.model, agent.base_url)
@@ -214,13 +218,16 @@ class TestRateLimitBackoffEscalation:
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
             assert agent._rate_limit_backoff_count == 2
 
-        # Cooldown expired; the primary restores successfully.
+        # Cooldown expired; restore_primary_runtime swaps back to primary
+        # but does NOT reset the backoff counter — only a successful primary
+        # API call does. The counter must survive restore so exponential
+        # backoff keeps accumulating across turns. See #167369.
         agent._fallback_activated = True
         agent._rate_limited_until = 0
         assert agent._restore_primary_runtime() is True
-        assert agent._rate_limit_backoff_count == 0
+        assert agent._rate_limit_backoff_count == 2
 
-        # The next rate-limit is treated as a fresh first failure: 60s.
+        # The next rate-limit continues the escalation (240s), not 60s.
         with (
             patch("hermes_time.deadline_clock", return_value=frozen),
             patch(
@@ -229,4 +236,5 @@ class TestRateLimitBackoffEscalation:
             ),
         ):
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
-        assert agent._rate_limited_until == frozen + 60
+        assert agent._rate_limited_until == frozen + 240
+        assert agent._rate_limit_backoff_count == 3

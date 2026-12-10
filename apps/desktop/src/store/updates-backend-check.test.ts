@@ -102,6 +102,13 @@ describe('mapBackendCheck', () => {
     expect(legacy.branch).toBeUndefined()
     expect(legacy.sourceVersion).toBeUndefined()
     expect(legacy.aheadOfRelease).toBeUndefined()
+    expect(legacy.channelSelectable).toBeUndefined()
+
+    const selectable = mapBackendCheck(response({ channel: 'canary', channel_selectable: true }))
+    expect(selectable.channelSelectable).toBe(true)
+
+    const notSelectable = mapBackendCheck(response({ channel: 'canary', channel_selectable: false }))
+    expect(notSelectable.channelSelectable).toBeUndefined()
   })
 
   it('names a held backend instead of calling it the latest version', () => {

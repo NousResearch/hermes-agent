@@ -169,6 +169,7 @@ export const arRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'قناة تحديث الجهاز',
         heldBody: (v: string) =>
           `هذا الإصدار أحدث من الإصدار المستقر ${v}، ومحادثاتك تستخدم بالفعل بيئة تشغيل Hermes الخاصة به التي لا يستطيع ${v} فتحها. سيبقى Hermes على هذا الإصدار حتى يصدر إصدار مستقر أحدث.`
       }

@@ -1,6 +1,8 @@
 export const esUpdateChannel = {
   title: 'Canal de actualizaciones',
-  description: 'Estable instala solo versiones publicadas. Cada commit sigue la rama main a medida que llegan cambios.',
+  backendTitle: 'Canal de actualizaciones del backend',
+  description:
+    'Estable instala solo versiones publicadas. Canary sigue las compilaciones preliminares nocturnas. Cada commit sigue la rama main a medida que llegan cambios.',
   stable: 'Versiones estables',
   main: 'Cada commit',
   stableConfirmTitle: '¿Cambiar a versiones estables?',

@@ -3490,7 +3490,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     updateHandoffDwellMs: UPDATE_HANDOFF_DWELL_MS,
     readSourceUpdate: async (
       updateRoot: string,
-      opts: { force?: boolean; setChannel?: 'main' | 'stable' }
+      opts: { force?: boolean; setChannel?: 'stable' | 'canary' | 'main' }
     ): Promise<SourceUpdate | null> =>
       readSourceUpdate({
         python: await findPythonForRoot(updateRoot),

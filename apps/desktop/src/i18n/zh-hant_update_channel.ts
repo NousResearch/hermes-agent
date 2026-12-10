@@ -1,6 +1,7 @@
 export const zhHantUpdateChannel = {
   title: '更新頻道',
-  description: '穩定版只安裝已發布的版本。每個提交會隨 main 分支的變更持續更新。',
+  backendTitle: '後端更新頻道',
+  description: '穩定版只安裝已發布的版本。預覽版追蹤每夜預覽版組建。每個提交會隨 main 分支的變更持續更新。',
   stable: '穩定版發布',
   main: '每個提交',
   stableConfirmTitle: '切換到穩定版發布？',

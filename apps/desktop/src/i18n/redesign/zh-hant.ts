@@ -187,6 +187,7 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '機器更新頻道',
         heldBody: (v: string) =>
           `此版本比穩定版 ${v} 更新，且你的對話已在使用 ${v} 無法開啟的 Hermes 執行環境。在更新的穩定版發布前，Hermes 會維持目前版本。`
       }

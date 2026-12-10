@@ -58,15 +58,19 @@ def test_reload_env_keeps_config_backend_over_a_stale_dotenv_value():
     assert terminal_tool._get_env_config()["env_type"] == "ssh"
 
 
-@pytest.mark.parametrize(("gateway_process", "expected"), [(False, "/home/me/project"), (True, "/srv/workdir")])
-def test_reload_env_leaves_terminal_cwd_to_its_owner(monkeypatch, gateway_process, expected):
-    """Outside a gateway, TERMINAL_CWD is the folder the CLI selected (its launch dir for a local backend, ``-w``,
-    ``/resume``): ``/reload`` must not move it, or the next ``/new`` session, to ``terminal.cwd``. Inside one the
-    config bridge owns it, as ``cli_config_load._mirror_config_to_env`` decides."""
-    if gateway_process:
-        monkeypatch.setitem(sys.modules, "gateway.run", sys.modules.get("gateway.run") or types.ModuleType("gateway.run"))
-    else:
+@pytest.mark.parametrize(("gateway_run", "expected"), [
+    (None, "/home/me/project"),  # a CLI before its first chat turn
+    (types.SimpleNamespace(_gateway_runner_ref=lambda: None), "/home/me/project"),  # chat() imported gateway.run
+    (types.SimpleNamespace(_gateway_runner_ref=object), "/srv/workdir"),  # a gateway runner lives here
+], ids=["cli", "cli-after-a-turn", "gateway"])
+def test_reload_env_leaves_terminal_cwd_to_its_owner(monkeypatch, gateway_run, expected):
+    """Without a gateway runner in the process, TERMINAL_CWD is the folder the CLI selected (its launch dir for a
+    local backend, ``-w``, ``/resume``): ``/reload`` must not move it, or the next ``/new`` session, to
+    ``terminal.cwd``, even after a chat turn imported ``gateway.run``. With a runner the config bridge owns it."""
+    if gateway_run is None:
         monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
+    else:
+        monkeypatch.setitem(sys.modules, "gateway.run", gateway_run)
     env_path = get_env_path()
     (env_path.parent / "config.yaml").write_text("terminal:\n  backend: local\n  cwd: /srv/workdir\n", encoding="utf-8")
     env_path.write_text("", encoding="utf-8")

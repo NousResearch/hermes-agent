@@ -453,6 +453,11 @@ const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.c
 // completion receipt. The live copy of a turn binds stored ids to few of its
 // bubbles (a stopped turn to none), so this is what ties it to the stored copy a
 // newest-page re-read brings in its place (thread/row-keys.ts `receiptRows`).
+/** A delivery Hermes opened as its own turn (ChatMessage.turnStart), read by the response grouping. */
+function turnStartMeta(message: ChatMessage): { turnStart: true } | Record<string, never> {
+  return message.turnStart ? { turnStart: true } : {}
+}
+
 function turnRowsMeta(
   message: ChatMessage
 ): { turnRowIds: number[]; turnUserRowIds: number[] } | Record<string, never> {
@@ -535,6 +540,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
         ...(message.interim ? { interim: true } : {}),
+        ...turnStartMeta(message),
         ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),

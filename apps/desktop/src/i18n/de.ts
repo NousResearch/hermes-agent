@@ -2,6 +2,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { deApproval } from './de_approval'
+import { deAwareness } from './de_awareness'
 import { deBoot } from './de_boot'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
@@ -36,6 +37,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  awareness: deAwareness,
   catalog: {
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,

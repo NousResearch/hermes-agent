@@ -23,7 +23,7 @@ from hermes_time import now as _hermes_now
 
 __all__ = ["Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
     "change_of", "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
-    "has_rows_in_flight", "hold_untriaged", "known_item_ids", "latest_of_app", "list_changes",
+    "has_rows_in_flight", "hold_untriaged", "known_item_ids", "last_event_at", "latest_of_app", "list_changes",
     "list_in_states", "prune", "read_cursor", "read_state", "recent_changes", "record_event", "rekey_account", "resume_key",
     "retire_account", "set_states", "take_for_triage", "transaction", "write_state"]
 
@@ -440,6 +440,15 @@ def events_since(since_iso: str) -> list[dict]:
         rows = conn.execute("SELECT * FROM awareness_events WHERE julianday(at) >= julianday(?) ORDER BY at",
                             (since_iso,)).fetchall()
     return [dict(row) for row in rows]
+
+
+def last_event_at(kind: str) -> dict[str, str]:
+    """Each account's latest ``kind`` event stamp (a watcher records ``tick`` only for a read that worked)."""
+    with _transaction() as conn:
+        rows = conn.execute(
+            "SELECT account, at FROM awareness_events WHERE kind=? AND account!='' "
+            "GROUP BY account HAVING julianday(at) = MAX(julianday(at))", (kind,)).fetchall()
+    return {row["account"]: row["at"] for row in rows}
 
 
 def count_changes_since(since_iso: str) -> dict[str, int]:

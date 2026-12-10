@@ -218,7 +218,49 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
 
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
+// awareness/session.py::TURN_START_KEY: a hidden row that opens a delivery as its own turn.
+const TURN_START_METADATA_KEY = 'awareness_turn_start'
+// gateway/session_completion_notes.py: a message the profile posted between turns (an awareness wake
+// or digest in main Hermes's chat) is a note row carrying its admission identities under this key.
+const POSTED_NOTE_METADATA_KEY = 'completion_note'
+
+function opensTurn(message: SessionMessage): boolean {
+  const metadata = parseDisplayMetadata(message.display_metadata)
+
+  if (message.display_kind === 'hidden') {
+    return metadata?.[TURN_START_METADATA_KEY] === true
+  }
+
+  // Posted as the profile's own message: its own turn, never folded into the reply before it.
+  return message.role === 'assistant' && Array.isArray(metadata?.[POSTED_NOTE_METADATA_KEY])
+}
+
+/** The first assistant bubble after each opener starts its own turn (no person's row in between). */
+function markTurnStarts(result: ChatMessage[], openers: readonly number[]) {
+  for (const at of openers) {
+    const first = result.slice(at).find(message => message.role !== 'system')
+
+    if (first?.role === 'assistant') {
+      first.turnStart = true
+    }
+  }
+}
+
+// A hidden tool call and its result are model scaffolding (awareness/wake.py stages the flagged mail
+// that way), never a tool row. Other hidden rows still run and draw nothing themselves: a hidden user row
+// can open a turn (opensTurn), an empty hidden assistant row carries a stopped turn's mark.
+function isHiddenToolRow(message: SessionMessage): boolean {
+  return (
+    message.display_kind === 'hidden' &&
+    (message.role === 'tool' || (Array.isArray(message.tool_calls) && message.tool_calls.length > 0))
+  )
+}
+
 function isPainted(message: SessionMessage): boolean {
+  if (isHiddenToolRow(message)) {
+    return false
+  }
+
   return parseDisplayMetadata(message.display_metadata)?.model_only !== true
 }
 
@@ -649,7 +691,22 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // `index` stays the stored row position (it keys tool-part and message ids), so skipped merges shift nothing.
   const painted = messages.flatMap((message, index) => (isPainted(message) ? [{ index, message }] : []))
 
+  // Where in ``result`` each delivery Hermes opened as its own turn begins (opensTurn).
+  const turnOpeners: number[] = []
+
+  const noteTurnOpener = (message: SessionMessage, index: number) => {
+    if (!opensTurn(message)) {
+      return
+    }
+
+    flushPendingTools(index)
+    activeAssistantIndex = null
+    turnOpeners.push(result.length)
+  }
+
   painted.forEach(({ message, index }) => {
+    noteTurnOpener(message, index)
+
     if (message.role === 'assistant') {
       nearestAssistant = message
     } else if (message.role === 'user' || message.role === 'system') {
@@ -866,6 +923,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     drawnRow(result[result.length - 1])
   })
   flushPendingTools(messages.length)
+  markTurnStarts(result, turnOpeners)
 
   const withoutGeneratedImageEchoes = result.map(message =>
     message.role === 'assistant'

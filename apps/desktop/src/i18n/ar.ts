@@ -1,5 +1,6 @@
 import { arArtifacts } from './ar_artifacts'
 import { arAssistant } from './ar_assistant'
+import { arAwareness } from './ar_awareness'
 import { arBoot } from './ar_boot'
 import { arCapabilities } from './ar_capabilities'
 import { arChat } from './ar_chat'
@@ -16,6 +17,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  awareness: arAwareness,
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

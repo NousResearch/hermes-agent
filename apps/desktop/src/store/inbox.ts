@@ -13,6 +13,14 @@
  * New-result notifications fire only for runs that FINISH after the first list
  * in a scope (the baseline): a run first seen while still running notifies
  * when it completes; nothing replays on launch, reconnect or profile switch.
+ *
+ * Two kinds of row. A `run` is the active profile's cron run session (opened
+ * as its own session). A `message` is a message a profile posted into an
+ * ongoing chat: main Hermes's awareness wakes and digests, a bot's routine
+ * results (`cron/inbox_messages.py`). Messages are gathered from EVERY profile
+ * on the connection, so the Inbox is one index of what is waiting across the
+ * user's bots; each carries the profile it came from. An older backend refuses
+ * `kinds` (unknown param), and then the Inbox lists runs exactly as before.
  */
 import { atom } from 'nanostores'
 
@@ -30,7 +38,7 @@ import {
 } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 export interface InboxItem {
@@ -42,6 +50,22 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  /** Absent from an older backend: a run. */
+  kind?: 'message' | 'run'
+  /** A message row's own id (what `inbox.read` marks). */
+  record_id?: null | string
+  /** The message's row in the chat's live tip; null once it is gone. */
+  message_id?: null | number
+  chat_title?: null | string
+  headline?: null | string
+  source?: null | string
+  /** The profile the row came from (set here, not by the backend). */
+  profile?: string
+}
+
+/** One row's identity across profiles: a run by its session, a message by its profile and record. */
+export function inboxItemKey(item: InboxItem): string {
+  return item.kind === 'message' ? `message:${item.profile ?? ''}:${item.record_id ?? ''}` : item.session_id
 }
 
 interface InboxListResponse {
@@ -58,6 +82,8 @@ interface InboxReadResponse {
 // runs (`LIST_MAX`, gateway/session_inbox.py) and counts `unread_count` over that same
 // window, so asking for all of it keeps every counted unread run listed.
 const INBOX_LIST_LIMIT = 200
+// Messages per other profile: what is waiting there, not its whole history.
+const OTHER_PROFILE_LIMIT = 50
 // A cron run's finish moves state.db several times in a row; one list read
 // after the burst settles is enough.
 const TICK_COALESCE_MS = 1_500
@@ -79,11 +105,13 @@ interface ScopeState {
   scope: string
   /** Runs already seen FINISHED in this scope. Null = no baseline yet. */
   settled: null | Set<string>
-  /** session_id -> unread value we wrote and have not seen confirmed. */
+  /** inboxItemKey -> unread value we wrote and have not seen confirmed. */
   pendingWrites: Map<string, boolean>
+  /** False once this scope's backend refused `kinds` (it lists runs only). */
+  messages: boolean
 }
 
-let state: ScopeState = { scope: '', settled: null, pendingWrites: new Map() }
+let state: ScopeState = { scope: '', settled: null, pendingWrites: new Map(), messages: true }
 // Only one window per app raises new-result alerts; peers just mirror the list.
 let announces = true
 let inFlight: null | Promise<void> = null
@@ -113,7 +141,7 @@ function enterScope(scope: string): void {
     return
   }
 
-  state = { scope, settled: null, pendingWrites: new Map() }
+  state = { scope, settled: null, pendingWrites: new Map(), messages: true }
   $inboxItems.set([])
   $inboxUnreadCount.set(0)
   $inboxLoaded.set(false)
@@ -127,8 +155,10 @@ function announce(fresh: InboxItem[]): void {
 
   const [first] = fresh
   const single = fresh.length === 1
-  const title = single ? first.job_name : translateNow('inbox.newResultsTitle', fresh.length)
-  const body = single ? first.preview || translateNow('inbox.noPreview') : translateNow('inbox.newResultsBody')
+  const title = single ? first.headline || first.job_name : translateNow('inbox.newResultsTitle', fresh.length)
+  const body = single
+    ? (first.kind === 'message' ? first.source : first.preview) || translateNow('inbox.noPreview')
+    : translateNow('inbox.newResultsBody')
 
   notify({ icon: 'inbox', kind: 'info', message: body, title })
   // Global: a cron result belongs to no open chat. Fires only while Hermes is
@@ -138,21 +168,24 @@ function announce(fresh: InboxItem[]): void {
     body,
     global: true,
     kind: 'inbox',
-    tag: single ? `inbox:${first.session_id}` : 'inbox',
+    tag: single ? `inbox:${inboxItemKey(first)}` : 'inbox',
     title
   })
 }
 
 function commit(response: InboxListResponse): void {
-  const items = (response.items ?? []).map(item => {
-    const written = state.pendingWrites.get(item.session_id)
+  const listedItems = response.items ?? []
+
+  const items = listedItems.map(item => {
+    const key = inboxItemKey(item)
+    const written = state.pendingWrites.get(key)
 
     if (written === undefined) {
       return item
     }
 
     if (written === item.unread) {
-      state.pendingWrites.delete(item.session_id)
+      state.pendingWrites.delete(key)
     }
 
     return { ...item, unread: written }
@@ -160,8 +193,8 @@ function commit(response: InboxListResponse): void {
 
   let unreadCount = response.unread_count ?? items.filter(item => item.unread).length
 
-  for (const [id, written] of state.pendingWrites) {
-    const listed = response.items.find(item => item.session_id === id)
+  for (const [key, written] of state.pendingWrites) {
+    const listed = listedItems.find(item => inboxItemKey(item) === key)
 
     if (listed && listed.unread !== written) {
       unreadCount += written ? 1 : -1
@@ -178,15 +211,68 @@ function commit(response: InboxListResponse): void {
       recordIaAction('ia.first_result.proactive', 'state')
     }
 
-    announce(finished.filter(item => item.unread && !settled.has(item.session_id)))
+    announce(finished.filter(item => item.unread && !settled.has(inboxItemKey(item))))
   }
 
-  state.settled = new Set([...(state.settled ?? []), ...finished.map(item => item.session_id)])
+  state.settled = new Set([...(state.settled ?? []), ...finished.map(inboxItemKey)])
   $inboxItems.set(items)
   $inboxUnreadCount.set(Math.max(0, unreadCount))
   $inboxAvailable.set(true)
   $inboxLoaded.set(true)
   $inboxLoadError.set(false)
+}
+
+function isInvalidParams(error: unknown): boolean {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown }
+
+  return code === 4001 || code === -32602 || (typeof message === 'string' && /invalid_params/.test(message))
+}
+
+/** The active profile's runs and messages; an older backend (no `kinds`) its runs only. */
+async function listActive(connectionId: null | string, profile: string): Promise<InboxListResponse> {
+  if (state.messages) {
+    try {
+      const response = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
+        kinds: ['run', 'message'],
+        limit: INBOX_LIST_LIMIT
+      })
+
+      return { ...response, items: (response.items ?? []).map(item => (item.kind === 'message' ? { ...item, profile } : item)) }
+    } catch (error) {
+      if (!isInvalidParams(error)) {
+        throw error
+      }
+
+      state.messages = false
+    }
+  }
+
+  return requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', { limit: INBOX_LIST_LIMIT })
+}
+
+/** Every other profile's messages (its runs stay its own Inbox's). One that fails is skipped. */
+async function listOthers(connectionId: null | string, active: string): Promise<InboxListResponse> {
+  const others = $profiles
+    .get()
+    .map(info => info.name)
+    .filter(name => name && name !== active)
+
+  const lists = await Promise.all(
+    others.map(name =>
+      requestGatewayForAgent<InboxListResponse>(connectionId, name, 'inbox.list', {
+        kinds: ['message'],
+        limit: OTHER_PROFILE_LIMIT
+      }).then(
+        response => ({ ...response, items: (response.items ?? []).map(item => ({ ...item, profile: name })) }),
+        () => ({ items: [], unread_count: 0 })
+      )
+    )
+  )
+
+  return {
+    items: lists.flatMap(list => list.items),
+    unread_count: lists.reduce((sum, list) => sum + (list.unread_count ?? 0), 0)
+  }
 }
 
 async function fetchOnce(): Promise<void> {
@@ -195,9 +281,13 @@ async function fetchOnce(): Promise<void> {
   enterScope(scope)
 
   try {
-    const response = await requestGatewayForAgent<InboxListResponse>(connectionId, profile, 'inbox.list', {
-      limit: INBOX_LIST_LIMIT
-    })
+    const active = await listActive(connectionId, profile)
+    const others = state.messages ? await listOthers(connectionId, profile) : { items: [], unread_count: 0 }
+
+    const response = {
+      items: [...active.items, ...others.items].sort((a, b) => b.delivered_at - a.delivered_at),
+      unread_count: (active.unread_count ?? 0) + others.unread_count
+    }
 
     if (isLive(scope)) {
       commit(response)
@@ -242,9 +332,9 @@ export function refreshInbox(): Promise<void> {
   return inFlight
 }
 
-function paintUnread(sessionId: string, unread: boolean): boolean {
+function paintUnread(key: string, unread: boolean): boolean {
   const items = $inboxItems.get()
-  const index = items.findIndex(item => item.session_id === sessionId)
+  const index = items.findIndex(item => inboxItemKey(item) === key)
 
   if (index === -1 || items[index].unread === unread) {
     return false
@@ -256,29 +346,38 @@ function paintUnread(sessionId: string, unread: boolean): boolean {
   return true
 }
 
-/** Mark one run read (or unread): paint now, write `inbox.read`, roll back if
- *  the backend refuses. No-op when the row is unknown or already in that state. */
-export async function markInboxItemRead(sessionId: string, read = true): Promise<void> {
+/** Mark one row read (or unread): paint now, write `inbox.read` to the row's
+ *  own profile, roll back if the backend refuses. No-op when the row is unknown
+ *  or already in that state. A run is named by its session id (as before); a
+ *  message by its item. */
+export async function markInboxItemRead(target: InboxItem | string, read = true): Promise<void> {
   const { connectionId, profile, scope } = currentScope()
+  const item = typeof target === 'string' ? $inboxItems.get().find(row => row.session_id === target && row.kind !== 'message') : target
+  const key = item ? inboxItemKey(item) : String(target)
 
-  if (state.scope !== scope || !paintUnread(sessionId, !read)) {
+  if (state.scope !== scope || !paintUnread(key, !read)) {
     return
   }
 
-  state.pendingWrites.set(sessionId, !read)
+  state.pendingWrites.set(key, !read)
+  const message = item?.kind === 'message'
 
   try {
-    await requestGatewayForAgent<InboxReadResponse>(connectionId, profile, 'inbox.read', {
-      read,
-      session_id: sessionId
-    })
+    await requestGatewayForAgent<InboxReadResponse>(
+      connectionId,
+      (message && item?.profile) || profile,
+      'inbox.read',
+      message
+        ? { kind: 'message', read, record_id: item?.record_id, session_id: item?.session_id }
+        : { read, session_id: item?.session_id ?? String(target) }
+    )
   } catch (error) {
     if (!isLive(scope)) {
       return
     }
 
-    state.pendingWrites.delete(sessionId)
-    paintUnread(sessionId, read)
+    state.pendingWrites.delete(key)
+    paintUnread(key, read)
     throw error
   }
 }
@@ -360,7 +459,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 
 /** @internal Tests: forget scope, baseline and in-flight bookkeeping. */
 export function _resetInboxForTests(): void {
-  state = { scope: '', settled: null, pendingWrites: new Map() }
+  state = { scope: '', settled: null, pendingWrites: new Map(), messages: true }
   inFlight = null
   rerunRequested = false
   announces = true

@@ -103,6 +103,18 @@ def aux_cost(store: Any, session_id: str) -> float:
 # its own turn with its own time and never continues an earlier reply.
 NOTE_TURN_PROMPT = ("[Awareness: Hermes itself posted the message below to the user, without a model turn. It is "
                     "Hermes's own text (not from any account), and what it offers the user is real.]")
+WAKE_TURN_PROMPT = "[Awareness: Hermes checked the user's accounts; what it found and told them follows.]"
+# display_metadata key on the row that opens each delivery: a surface that draws turns starts a new
+# one there (Desktop's transcript: its own turn and time, never the last reply's "Worked for").
+TURN_START_KEY = "awareness_turn_start"
+
+
+def turn_opener(prompt: str) -> Any:
+    """The hidden user row that opens a wake or a note as its own turn (a ``NewMessage``)."""
+    from persistence.conversation.messages import NewMessage
+
+    return NewMessage.from_live(
+        {"role": "user", "content": prompt, "display_kind": "hidden", "display_metadata": {TURN_START_KEY: True}})
 
 
 def append_to_turn(store: Any, session_id: str, text: str) -> None:
@@ -120,8 +132,7 @@ def append_note(store: Any, session_id: str, text: str) -> None:
 
     # One transaction: a tick's and the digest's notes never interleave, and no opener is left alone.
     store.messages.append_batch(session_id, [
-        NewMessage.from_live({"role": "user", "content": NOTE_TURN_PROMPT, "display_kind": "hidden"}),
-        NewMessage.from_live({"role": "assistant", "content": text})])
+        turn_opener(NOTE_TURN_PROMPT), NewMessage.from_live({"role": "assistant", "content": text})])
 
 
 def _has_inbox_client(store: Any) -> bool:

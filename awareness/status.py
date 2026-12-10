@@ -28,6 +28,8 @@ class AccountStatus:
     filtered: int = 0
     queued: int = 0
     triage_calls: set = field(default_factory=set)
+    # Items handed to triage (each call sorts a batch of them).
+    triaged: int = 0
     wakes: set = field(default_factory=set)
     cap_holds: int = 0
     over_triage_limit: int = 0
@@ -42,6 +44,9 @@ class StatusReport:
     triage_calls: int
     wakes: int
     wakes_today: int
+    # The profile's local day so far (what a "Today" view shows), next to the 24-hour totals.
+    triaged_today: int
+    cost_today_usd: float
     digest_cost_usd: float
     comeback_cost_usd: float
     total_cost_usd: float
@@ -63,6 +68,11 @@ def _tick(row: AccountStatus, event: dict) -> None:
     row.filtered += int(event["filtered"])
 
 
+def _triage(row: AccountStatus, event: dict) -> None:
+    row.triage_calls.add(event["ref"])
+    row.triaged += int(event["items"])
+
+
 def _cap_hold(row: AccountStatus, event: dict) -> None:
     row.cap_holds += int(event["items"])
 
@@ -82,7 +92,7 @@ def _notice(row: AccountStatus, event: dict) -> None:
 # event kind -> how it counts on its account's row (cost is summed for every kind).
 _COUNT = {
     "tick": _tick,
-    "triage": lambda row, event: row.triage_calls.add(event["ref"]),
+    "triage": _triage,
     "triage_failed": lambda row, event: row.triage_calls.add(event["ref"]),
     "wake": lambda row, event: row.wakes.add(event["ref"]),
     "cap_hold": _cap_hold,
@@ -138,8 +148,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         rows.setdefault(account, AccountStatus(account)).queued = n
     for row in rows.values():
         row.queued += row.dropped  # queued counts what arrived; dropped says how much was not kept
-    day = local_day_start(now).isoformat()
-    today = queue.events_since(day)
+    today = queue.events_since(local_day_start(now).isoformat())
     wakes_today = len({e["ref"] for e in today if e["kind"] == "wake"})
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
     settings = awareness_settings()
@@ -147,6 +156,9 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     wakes = set().union(*(r.wakes for r in accounts))
     return StatusReport(
         accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
+        # Sorted: by triage, or in code before it (clear machine mail, awareness.filters.automated_mail).
+        triaged_today=sum(int(e["items"]) for e in today if e["kind"] in ("triage", queue.EVENT_SORTED_IN_CODE)),
+        cost_today_usd=sum(float(e["cost_usd"] or 0.0) for e in today),
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),

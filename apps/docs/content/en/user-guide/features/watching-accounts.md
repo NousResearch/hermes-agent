@@ -21,6 +21,18 @@ hermes connectors watch mcp:mail on       # an MCP server configured in this pro
 hermes connectors watch gmail/work off    # stop
 ```
 
+An account can also be named by its Portal connection id (`hermes connectors watch gmail@conn_8f2c1 on`),
+which is how the Desktop addresses it.
+
+In the **Desktop** (the redesigned shell), open **Connections**, then a connected app or an MCP server
+you added: each account has a **Let Hermes watch this** switch, off until you turn it on. The
+**Awareness** panel at the bottom of the Connections page has two groups. **Today** (your local day)
+shows the times Hermes stepped in against the daily cap, the items sorted, today's cost, what is saved
+for your digest, and each watched account's last check with a notice when Hermes could not check it
+(the raw error is under **Details**). **Settings** changes quiet hours, the most times per day
+(`awareness.max_wakes_per_day`) and the daily digest time. The switch and the panel run the same code as the commands on this page, in
+the profile the window shows.
+
 Connecting an account in the CLI (`hermes connectors connect gmail`) asks **"Let Hermes watch this
 account?"** afterwards; the answer defaults to no. Pass `--watch` or `--no-watch` to answer up front.
 `hermes connectors list` and `hermes connectors accounts` show which accounts are watched.

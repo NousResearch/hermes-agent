@@ -30,6 +30,8 @@ const COMPARED_FIELDS = [
   'recovered',
   'asyncResult',
   'asyncResultKind',
+  // Splits a delivery from the reply before it, so learning it must repaint the turn grouping.
+  'turnStart',
   'pluginCard',
   'id',
   'role',

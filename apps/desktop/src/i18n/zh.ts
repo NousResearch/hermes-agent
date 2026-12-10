@@ -6,6 +6,7 @@ import { introZh } from './intro-zh'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhApproval } from './zh_approval'
+import { zhAwareness } from './zh_awareness'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
@@ -34,6 +35,7 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  awareness: zhAwareness,
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

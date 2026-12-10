@@ -145,6 +145,8 @@ export interface ConnectionsDirectoryRedesignProps {
   busyKey?: null | string
   cards: readonly ConnectorCardModel[]
   filter: ConnectionsFilterState
+  /** Rendered under the app sections (the Awareness panel). */
+  footer?: ReactNode
   hideHeader?: boolean
   hostedFailed?: boolean
   loading?: boolean
@@ -169,6 +171,7 @@ export function ConnectionsDirectoryRedesign({
   busyKey = null,
   cards,
   filter,
+  footer,
   hideHeader = false,
   hostedFailed = false,
   loading = false,
@@ -283,6 +286,8 @@ export function ConnectionsDirectoryRedesign({
           })}
         </div>
       )}
+
+      {footer}
     </div>
   )
 }

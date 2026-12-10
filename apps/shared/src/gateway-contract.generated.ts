@@ -1156,6 +1156,12 @@ export interface ConnectionOperationTarget {
   required_env?: ConnectionTargetEnvField[] | null
   launch?: ConnectionTargetLaunch | null
   tools?: string[] | null
+  tool_count?: number | null
+  tools_listing?: string | null
+  server_instructions?: string | null
+  update?: boolean | null
+  disabled?: boolean | null
+  removed?: boolean | null
   hint?: string | null
   display?: string | null
   description?: string | null
@@ -1179,7 +1185,7 @@ export interface ConnectionOperationTarget {
   upstream_repo?: string | null
 }
 export type ConnectionTargetKind = 'connector' | 'mcp' | 'plugin' | 'skill'
-export type ConnectionTargetAction = 'authorize' | 'connect' | 'enable' | 'install' | 'reconnect'
+export type ConnectionTargetAction = 'authorize' | 'connect' | 'disable' | 'enable' | 'install' | 'reconnect' | 'remove'
 /** ``tools/connectors/contract.py::TargetState``. */
 export type ConnectionTargetState = 'pending' | 'initiated' | 'connected' | 'skipped' | 'failed' | 'expired' | 'not_connected'
 /** One credential an MCP install still needs; the card renders a field per entry and sends the values back with the approval. */
@@ -1196,6 +1202,7 @@ export interface ConnectionTargetLaunch {
   target: string
   env?: string[] | null
   cwd?: string | null
+  previous_target?: string | null
 }
 export type ConnectionTargetLaunchKind = 'remote' | 'stdio'
 export type CatalogTier = 'official' | 'verified' | 'community'

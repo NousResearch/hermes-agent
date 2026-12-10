@@ -1377,6 +1377,9 @@ export const jaOverrides = {
       nousAuthDoneTitle: 'Nous Portal に接続しました',
       nousAuthDoneMessage: 'サブスクリプションのバックエンドが有効になりました。',
       nousAuthFailed: 'Nous Portal のサインインが完了しませんでした',
+      oauthAuthDoneTitle: provider => `${provider} に接続しました`,
+      oauthAuthDoneMessage: 'サインインが完了しました。このバックエンドを使用できます。',
+      oauthAuthFailed: provider => `${provider} のサインインが完了しませんでした`,
       noApiKeyRequired: 'API キーは不要です。',
       postSetupHint: step =>
         `このバックエンドは一度だけインストールが必要です (${step})。このマシン上で実行され、数分かかる場合があります。`,
@@ -3562,6 +3565,16 @@ export const jaOverrides = {
     mcpSetup: {
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
+      updateTitle: 'MCP サーバーを更新',
+      updated: server => `${server} を更新しました`,
+      disableTitle: 'MCP サーバーを無効化',
+      removeTitle: 'MCP サーバーを削除',
+      updateAction: '更新',
+      disableAction: '無効化',
+      removeAction: '削除',
+      disabled: server => `${server} を無効化しました`,
+      removed: server => `${server} を削除しました`,
+      launchPrevious: target => `変更前: ${target}`,
       launchEnv: keys => `環境変数: ${keys}`,
       launchCwd: dir => `作業ディレクトリ: ${dir}`
     },
@@ -3593,6 +3606,14 @@ export const jaOverrides = {
       showEarlier: '以前のメッセージを表示',
       showNewer: '新しいメッセージを表示',
       loadingResponse: 'Hermes が応答を読み込み中',
+      waitingForModel: model => `${model} を待機中`,
+      waitingForResponse: '応答を待機中',
+      waitingFirstToken: model => `${model} の初回トークンを待機中`,
+      waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
+      waitingSlowResponse: '通常より時間がかかっています',
+      stillThinking: '思考を継続中',
+      reviewingToolOutput: 'ツールの出力を確認中',
+      continuingWithModel: model => `${model} で継続中`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'

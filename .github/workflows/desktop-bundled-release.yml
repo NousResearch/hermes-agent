@@ -501,10 +501,40 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
-          fetch-depth: ${{ (inputs.build_commit != '' || needs.validate.outputs.channel-build != '') && 1 || 0 }}
+          # Only the admitted commit is checked out; required release tag refs are
+          # shallow-fetched explicitly below without moving HEAD.
+          fetch-depth: 1
           filter: blob:none
-          fetch-tags: ${{ inputs.build_commit == '' && needs.validate.outputs.channel-build == '' }}
+          fetch-tags: false
           persist-credentials: false
+
+      - name: Fetch admitted release tag ref
+        if: >-
+          inputs.build_commit == ''
+          && needs.validate.outputs.channel-build == ''
+          && (inputs.claim-tag != '' || (inputs.tag != '' && inputs.release-phase == ''))
+        shell: bash
+        env:
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_PHASE: ${{ inputs.release-phase }}
+          ADMITTED_SHA: ${{ needs.validate.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          fetch_tag() {
+            git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags --depth=1 --filter=blob:none -- origin "+refs/tags/$1:refs/tags/$1"
+          }
+          if [ -n "$RELEASE_CLAIM_TAG" ]; then
+            fetch_tag "$RELEASE_CLAIM_TAG"
+            test "$(git rev-parse "refs/tags/${RELEASE_CLAIM_TAG}")" = "$RELEASE_CLAIM_OBJECT"
+          fi
+          if [ -n "$RELEASE_TAG" ] && [ -z "$RELEASE_PHASE" ] && [ "$RELEASE_TAG" != "$RELEASE_CLAIM_TAG" ]; then
+            fetch_tag "$RELEASE_TAG"
+          fi
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
 
       - name: Check out trusted channel controller
         if: needs.validate.outputs.channel-build != ''
@@ -1095,12 +1125,40 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
-          # Channel/commit builds derive versions from the request/env, not
-          # git tags; tag builds need tags for the canary MSIX number.
-          fetch-depth: ${{ (inputs.build_commit != '' || needs.validate.outputs.channel-build != '') && 1 || 0 }}
+          # Only the admitted commit is checked out; required release tag refs are
+          # shallow-fetched explicitly below without moving HEAD.
+          fetch-depth: 1
           filter: blob:none
-          fetch-tags: ${{ inputs.build_commit == '' && needs.validate.outputs.channel-build == '' }}
+          fetch-tags: false
           persist-credentials: false
+
+      - name: Fetch admitted release tag ref
+        if: >-
+          inputs.build_commit == ''
+          && needs.validate.outputs.channel-build == ''
+          && (inputs.claim-tag != '' || (inputs.tag != '' && inputs.release-phase == ''))
+        shell: bash
+        env:
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_PHASE: ${{ inputs.release-phase }}
+          ADMITTED_SHA: ${{ needs.validate.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          fetch_tag() {
+            git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" \
+              fetch --no-tags --depth=1 --filter=blob:none -- origin "+refs/tags/$1:refs/tags/$1"
+          }
+          if [ -n "$RELEASE_CLAIM_TAG" ]; then
+            fetch_tag "$RELEASE_CLAIM_TAG"
+            test "$(git rev-parse "refs/tags/${RELEASE_CLAIM_TAG}")" = "$RELEASE_CLAIM_OBJECT"
+          fi
+          if [ -n "$RELEASE_TAG" ] && [ -z "$RELEASE_PHASE" ] && [ "$RELEASE_TAG" != "$RELEASE_CLAIM_TAG" ]; then
+            fetch_tag "$RELEASE_TAG"
+          fi
+          test "$(git rev-parse HEAD)" = "$ADMITTED_SHA"
 
       - name: Check out trusted channel controller
         # Release candidates take the notarization preflight from here too: the

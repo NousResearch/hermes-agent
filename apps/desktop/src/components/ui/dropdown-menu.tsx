@@ -10,7 +10,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
-import { layoutRect, layoutViewport } from '@/lib/browser-zoom'
+import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -310,6 +310,19 @@ function useComposedElementRef(
   )
 }
 
+function hasRunningTransformTransition(element: HTMLElement): boolean {
+  if (typeof element.getAnimations !== 'function') {
+    return false
+  }
+
+  return element.getAnimations().some(
+    animation =>
+      animation.playState === 'running' &&
+      'transitionProperty' in animation &&
+      (animation as CSSTransition).transitionProperty === 'transform'
+  )
+}
+
 function useViewportHorizontalClamp(
   node: HTMLDivElement | null,
   collisionPadding: CollisionPadding,
@@ -335,6 +348,7 @@ function useViewportHorizontalClamp(
     let appliedLeft: string | null = null
     let clampedWidth = false
     let lastAvailable = -1
+    let pendingFrame = 0
 
     const restoreLeft = () => {
       if (clampedShift && node.style.left === appliedLeft) {
@@ -347,7 +361,10 @@ function useViewportHorizontalClamp(
 
     const update = () => {
       // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
-      if (wrapper.style.transform.includes('-200%')) {
+      // Under prefers-reduced-motion (`transition-duration: 0.01ms !important` on `*`), the first
+      // mutation from `-200%` to the real coordinates starts a 0.01ms CSS transition whose initial
+      // getBoundingClientRect() is still at x=0, y=-200%; wait for transitionend / the next frame.
+      if (wrapper.style.transform.includes('-200%') || hasRunningTransformTransition(wrapper)) {
         return
       }
 
@@ -399,19 +416,41 @@ function useViewportHorizontalClamp(
       }
     }
 
+    const scheduleUpdate = () => {
+      update()
+
+      if (!pendingFrame) {
+        pendingFrame = win.requestAnimationFrame(() => {
+          pendingFrame = 0
+          update()
+        })
+      }
+    }
+
     update()
 
-    const mo = new MutationObserver(update)
+    const mo = new MutationObserver(scheduleUpdate)
     mo.observe(wrapper, { attributeFilter: ['style'], attributes: true })
 
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
     ro?.observe(node)
+    wrapper.addEventListener('transitionend', update)
+    wrapper.addEventListener('transitioncancel', update)
     win.addEventListener('resize', update)
+    const unsubscribeZoom = onBrowserZoomSettled(update)
 
     return () => {
+      if (pendingFrame) {
+        win.cancelAnimationFrame(pendingFrame)
+        pendingFrame = 0
+      }
+
       mo.disconnect()
       ro?.disconnect()
+      wrapper.removeEventListener('transitionend', update)
+      wrapper.removeEventListener('transitioncancel', update)
       win.removeEventListener('resize', update)
+      unsubscribeZoom()
       restoreLeft()
 
       if (clampedWidth) {

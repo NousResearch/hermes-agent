@@ -9,6 +9,7 @@ import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-si
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import { getSession } from '@/hermes'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
@@ -350,7 +351,7 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // before boot finished), or a hidden-then-shown window keeps its explicit
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
-  if (creatingSessionRef?.current || locationPathname !== NEW_CHAT_ROUTE) {
+  if (creatingSessionRef?.current || locationPathname !== NEW_CHAT_ROUTE || browserDraftOwnerFromHash()) {
     return true
   }
 

@@ -150,3 +150,41 @@ def test_cross_file_teardown_drops_check_fn_verdicts_incl_the_last_good_grace():
 
     reset_test_state_after_teardown(this_test, next_file)
     assert registry._check_fn_cached(probe) is False
+
+
+def test_cross_file_teardown_drops_a_previous_files_file_ops_and_its_cwd(tmp_path, monkeypatch):
+    """The file-ops wrapper a file's terminal env left cached must not hand its directory (often a
+    deleted one under that file's tmp_path) to the next file's first file tool call as its cwd."""
+    from terminal_backends.lifecycle import cleanup_vm
+    from tools import file_tools, terminal_tool
+
+    gone = tmp_path / "previous-file" / "gone"
+    monkeypatch.setitem(file_tools._file_ops_cache, terminal_tool._resolve_container_task_id("next-file-task"),
+                        types.SimpleNamespace(cwd=str(gone), env=object()))
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/tools/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/tools/test_b.py")))
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    try:
+        file_tools._get_file_ops("next-file-task")
+        assert terminal_tool.get_session_cwd("next-file-task") is None
+    finally:
+        terminal_tool.clear_session_cwd("next-file-task")
+        cleanup_vm(terminal_tool._resolve_container_task_id("next-file-task"))
+
+
+def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monkeypatch):
+    """A live-catalog fetch the network fence failed in one file must not make the next file's
+    catalog read as unreachable for the rest of the 60 s failure window."""
+    import time
+
+    from hermes_cli import plugin_catalog
+
+    # An hour out, so only the reset (not the window running out on a stalled runner) can clear it.
+    monkeypatch.setattr(plugin_catalog, "_live_fetch_failed_until", time.time() + 3600)
+    assert plugin_catalog.live_fetch_recently_failed()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    assert not plugin_catalog.live_fetch_recently_failed()

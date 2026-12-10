@@ -751,6 +751,7 @@ def _bot_relay_outbox_sig():
     """
     global _bot_relay_outbox_seen
     home = _watcher_home()
+    # Kept as text: the outbox is the sender's own folder, and profile_layout_root would move a `..` home off it.
     root = home.parent.parent if home.parent.name == "profiles" else home
     with contextlib.suppress(OSError):
         for entry in (root / "bot_relay" / "outbox").iterdir():

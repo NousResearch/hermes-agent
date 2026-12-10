@@ -78,6 +78,125 @@ describe('self-containment', () => {
   })
 })
 
+describe('secret-shaped fields', () => {
+  // An unlabelled control is named after its value and its ref is slugged from
+  // that name. Nothing the agent receives may carry what such a field holds,
+  // in any spelling — the slug is a lowercased, re-punctuated copy.
+  const leaks = (result: unknown) => /made-?up-?secret/i.test(JSON.stringify(result))
+
+  const fill = () => {
+    page(`
+      <input id="pw" type="password" />
+      <input name="api_token" />
+      <button>Sign in</button>
+    `)
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    pw.setAttribute('value', 'Made-Up-Secret-123')
+    ;(document.querySelector('[name="api_token"]') as HTMLInputElement).value = 'Made-Up-Secret-456'
+  }
+
+  it('lists a filled password box and a secret-named field without their contents', () => {
+    fill()
+    const holder: PreviewActHolder = {}
+    const result = inventory(holder)
+
+    expect(leaks(result)).toBe(false)
+    expect(result.elements?.map(e => [e.ref, e.value])).toEqual([
+      ['inp-filled', 'filled'],
+      ['inp-api-token', 'filled'],
+      ['btn-sign-in', undefined]
+    ])
+    expect(leaks(actInPage(document, holder, { kind: 'click', ref: 'inp-filled' }))).toBe(false)
+  })
+
+  it('applies the same rule in the injected engine', () => {
+    fill()
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+
+    expect(leaks(injected(document, {}, { kind: 'elements' }))).toBe(false)
+  })
+
+  it('lists data-secret native controls without their contents', () => {
+    page(`
+      <input data-secret value="Made-Up-Secret-1" />
+      <textarea data-secret>Made-Up-Secret-2</textarea>
+      <select data-secret><option value="Made-Up-Secret-3">Made-Up-Secret-3</option></select>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+  })
+
+  it('keeps a secret field out of the names of the elements around it', () => {
+    page(`
+      <div role="button">Row <textarea name="api_token">Made-Up-Secret-1</textarea></div>
+      <input id="pw" type="password" aria-labelledby="copy" />
+      <textarea id="copy" name="api_token">Made-Up-Secret-1</textarea>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+    expect(leaks(actInPage(document, {}, { kind: 'locate', selector: '#pw' }))).toBe(false)
+  })
+
+  it('never names a password box after metadata that repeats its contents', () => {
+    page('<input id="pw" type="password" /><button>Go</button>')
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    const holder: PreviewActHolder = {}
+    inventory(holder)
+
+    for (const attr of ['aria-label', 'placeholder', 'title']) {
+      pw.setAttribute(attr, pw.value)
+
+      expect(leaks(inventory({}))).toBe(false)
+      expect(leaks(inventory(holder))).toBe(false)
+      expect(leaks(actInPage(document, {}, { kind: 'locate', selector: '#pw' }))).toBe(false)
+      pw.removeAttribute(attr)
+    }
+  })
+
+  // Every trip into the page evaluates the engine afresh, so the memory of
+  // which boxes were passwords has to outlive one evaluation.
+  it('keeps a password box secret after a show-password toggle', () => {
+    page('<input id="pw" type="password" /><button>Show</button>')
+    const pw = document.getElementById('pw') as HTMLInputElement
+    pw.value = 'Made-Up-Secret-123'
+    const trip = () => (new Function('return ' + actEngineSource())() as typeof actInPage)(document, {}, { kind: 'elements' })
+
+    trip()
+    pw.type = 'text'
+
+    expect(leaks(trip())).toBe(false)
+    expect(leaks(inventory({}))).toBe(false)
+  })
+
+  it('lends no name from a labelling element inside a secret control', () => {
+    page(`
+      <button aria-labelledby="part">Go</button>
+      <div data-secret role="textbox"><span id="part">Made-Up-Secret-1</span></div>
+    `)
+
+    expect(leaks(inventory({}))).toBe(false)
+  })
+
+  it('still takes an inventory after the page overwrote the remembered password boxes', () => {
+    page('<input id="pw" type="password" /><button>Go</button>')
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+    const store = window as unknown as Record<symbol, unknown>
+    const key = Symbol.for('hermes.preview.password-boxes')
+
+    try {
+      store[key] = {}
+      const result = inventory({})
+
+      expect(result.success).toBe(true)
+      expect(leaks(result)).toBe(false)
+    } finally {
+      delete store[key]
+    }
+  })
+})
+
 describe('elements', () => {
   // The handle says what the thing is and which one it is, so a delta line the
   // agent reads ten turns later needs no lookup to make sense of.

@@ -306,6 +306,11 @@ def _reset_plugins_and_persistence() -> None:
     hc = sys.modules.get("hermes_constants")
     if hc is not None and hasattr(hc, "_scratch_pruned_roots"):
         hc._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
+    pc = sys.modules.get("hermes_cli.plugin_catalog")
+    if pc is not None and hasattr(pc, "_live_fetch_failed_until"):
+        # The test network fence fails every real live-catalog fetch, and the failure is remembered
+        # for 60 s: the next file would read "catalog unreachable" from a fetch it never made.
+        pc._live_fetch_failed_until = 0.0
 
 
 def _reset_relay_and_pools() -> None:
@@ -362,6 +367,12 @@ def _reset_relay_and_pools() -> None:
             envs = getattr(tt, name, None)
             if isinstance(envs, dict):
                 envs.clear()
+    ft = sys.modules.get("tools.file_tools")
+    if ft is not None:
+        # The file-ops wrapper cached for those envs outlives them: the next file's first file tool call
+        # finds it orphaned and "rescues" its cwd (a directory of the previous file's tmp_path, often
+        # deleted) into its own session record, so its commands run there.
+        ft.clear_file_ops_cache()
 
 
 def _reset_approval_state() -> None:

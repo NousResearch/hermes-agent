@@ -49,6 +49,7 @@ import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
+import { ArchivedChatBar } from './archived-chat-bar'
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
@@ -256,6 +257,7 @@ function ComposerSurfaceBanners({
 }) {
   return (
     <>
+      <ArchivedChatBar sessionId={sessionId} />
       <ComposerTopSlot sessionId={sessionId} />
       <RestoredDraftNotice
         freshDraft={activeQueueSessionKey === null}

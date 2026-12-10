@@ -5770,6 +5770,8 @@ export const deOverrides = {
     archiveFailed: 'Archivieren fehlgeschlagen',
     restored: 'Wiederhergestellt',
     unarchiveFailed: 'Archivierung aufheben fehlgeschlagen',
+    archivedChatNotice: 'Archiviert',
+    unarchiveChat: 'Archivierung aufheben',
     cwdChangeFailed: 'Arbeitsverzeichnis-Änderung fehlgeschlagen',
     cwdStagedTitle: 'Arbeitsverzeichnis bereitgestellt',
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diese aktive Session anzuwenden.',

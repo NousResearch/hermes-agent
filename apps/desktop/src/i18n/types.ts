@@ -4491,6 +4491,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     archiveFailed: string
     restored: string
     unarchiveFailed: string
+    archivedChatNotice: string
+    unarchiveChat: string
     cwdChangeFailed: string
     cwdStagedTitle: string
     cwdStagedMessage: string

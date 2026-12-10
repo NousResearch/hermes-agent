@@ -80,7 +80,7 @@ def _add_gateway_run_parser(gateway_subparsers) -> None:
         help=(
             "Bind the gateway HTTP/WS listener to HOST:PORT for this run "
             "(e.g. 127.0.0.1:9119, 0.0.0.0:9119, [::1]:9119) without modifying "
-            "config.yaml. Overrides HERMES_GATEWAY_LISTEN and webapp.host/webapp.port."
+            "config.yaml. Overrides webapp.host/webapp.port."
         ),
     )
     gateway_run.add_argument(

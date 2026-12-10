@@ -285,8 +285,8 @@ def _companion_socket(host: str, port: int, backlog: int) -> socket.socket:
 def _listener_public_url(webapp) -> str | None:
     """The public URL the listener answers to: the Webapp's own ``webapp.public_url`` ("" for none),
     never ``dashboard.public_url``, which describes ``hermes dashboard``. None leaves the listener
-    reading ``dashboard.public_url`` (main's private listener, or a runtime ``--listen`` /
-    ``HERMES_GATEWAY_LISTEN`` override when ``webapp.public_url`` is unset)."""
+    reading ``dashboard.public_url`` (main's private listener, or a runtime ``--listen`` override
+    when ``webapp.public_url`` is unset)."""
     return None if webapp is None else webapp.public_url
 
 

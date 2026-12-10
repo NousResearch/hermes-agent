@@ -4414,9 +4414,8 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     try:
         resolve_listen_override(listen)
     except ListenAddressError as exc:
-        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
         print(f"Error: {exc}", file=sys.stderr, flush=True)
-        sys.exit(2 if listen is not None else GATEWAY_FATAL_CONFIG_EXIT_CODE)
+        sys.exit(2)
     from hermes_cli.gateway_windows_unelevated import exit_if_handed_to_shell  # elevated logon task/UAC start
     exit_if_handed_to_shell(_make_exit_diag())
     from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one

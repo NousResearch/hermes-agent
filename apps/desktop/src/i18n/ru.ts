@@ -2738,6 +2738,7 @@ export const ruOverrides = {
     noMatch: query => `Нет сеансов по запросу «${query}».`,
     results: 'Результаты',
     pinned: 'Закреплённые',
+    resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
     sessions: 'Сеансы',
     terminal: 'Терминал',
     files: 'Файлы',

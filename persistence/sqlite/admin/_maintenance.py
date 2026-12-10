@@ -689,11 +689,15 @@ class MaintenanceAdmin(AdminFile):
         Needs ``auto_vacuum=INCREMENTAL``, which only a full VACUUM can switch an existing store
         to (:meth:`vacuum` does). A store still on NONE is left alone, with one INFO line naming
         the one-time ``hermes sessions optimize``. Never raises; returns ``{"incremental",
-        "reclaimed_pages", "batches"}``, plus ``"error"`` when a batch failed.
+        "reclaimed_pages", "batches"}``, plus ``"error"`` when the page read or a batch failed.
         """
         result: dict[str, Any] = {"incremental": False, "reclaimed_pages": 0, "batches": 0}
-        values = self._page_pragmas(("auto_vacuum", "freelist_count", "page_size"),
-                                    "Could not read auto_vacuum state: %s")
+        try:
+            values = self._read_page_pragmas(("auto_vacuum", "freelist_count", "page_size"))
+        except Exception as exc:  # health: allow BLE001 -- an unreadable store ends the pass with the cause reported
+            logger.debug("Could not read auto_vacuum state: %s", exc)
+            result["error"] = str(exc)
+            return result
         if values is None:
             return result
         mode, free_pages, page_size = values
@@ -736,13 +740,17 @@ class MaintenanceAdmin(AdminFile):
     def _page_pragmas(self, names: tuple[str, ...], fail_msg: str) -> Optional[list]:
         """Integer PRAGMAs over the store's connection (never a byte probe); None + debug log on failure."""
         try:
-            with self._reader() as holder, holder._read_ctx() as conn:
-                if holder._conn is None:
-                    return None
-                return [int(conn.execute(f"PRAGMA {name}").fetchone()[0]) for name in names]
+            return self._read_page_pragmas(names)
         except Exception as exc:  # health: allow BLE001 -- an unreadable store reports no page counts
             logger.debug(fail_msg, exc)
             return None
+
+    def _read_page_pragmas(self, names: tuple[str, ...]) -> Optional[list]:
+        """The read behind :meth:`_page_pragmas`, for a caller that reports the failure itself; None = closed handle."""
+        with self._reader() as holder, holder._read_ctx() as conn:
+            if holder._conn is None:
+                return None
+            return [int(conn.execute(f"PRAGMA {name}").fetchone()[0]) for name in names]
 
     def logical_size_bytes(self) -> Optional[int]:
         """``page_count * page_size``: main-file size once the WAL is checkpointed in. Prefer

@@ -161,6 +161,27 @@ def test_contended_reclaim_returns_error_with_completed_counts(tmp_path, monkeyp
         db.close()
 
 
+def test_reclaim_locked_out_of_its_page_read_returns_the_error(tmp_path):
+    path = tmp_path / 'state.db'
+    db = new_store(path)
+    _fill_and_prune(db)
+    assert _pragma(db, 'freelist_count') > 8
+    maintenance = admin(db)
+    db.close()
+    other = sqlite3.connect(path)
+    try:
+        assert other.execute('PRAGMA locking_mode=EXCLUSIVE').fetchone()[0] == 'exclusive'
+        other.execute('BEGIN EXCLUSIVE')
+        result = maintenance.reclaim_free_pages_incrementally(batch_pages=8)
+    finally:
+        other.close()
+
+    assert 'locked' in result['error']
+    assert result['batches'] == 0 and result['reclaimed_pages'] == 0
+    resumed = maintenance.reclaim_free_pages_incrementally(batch_pages=8)
+    assert 'error' not in resumed and resumed['reclaimed_pages'] > 0
+
+
 def test_a_legacy_store_is_left_alone_with_one_hint(tmp_path, caplog):
     path = tmp_path / "state.db"
     _legacy_store(path)

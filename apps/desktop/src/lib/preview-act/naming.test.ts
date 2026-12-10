@@ -241,6 +241,15 @@ describe('selectorFor', () => {
 })
 
 describe('valueOf', () => {
+  it('remembers an empty password box first seen during label lookup', () => {
+    document.body.innerHTML = '<button>Continue</button><input type="password" />'
+    const input = document.querySelector('input')!
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+    input.type = 'text'
+    expect(secretKit().isSecretControl(input)).toBe(true)
+  })
+
   it('reports what a control currently holds', () => {
     const input = el('<input value="shoes" />')
 

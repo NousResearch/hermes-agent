@@ -83,7 +83,7 @@ export function secretKit(): SecretKit {
     }
   }
 
-  const isSecretControl = (node: Element): boolean => {
+  const wasPasswordBox = (node: Element): boolean => {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
     const seen = passwordBoxes(node)
@@ -94,8 +94,15 @@ export function secretKit(): SecretKit {
       return true
     }
 
+    return has.call(seen, node)
+  }
+
+  const isSecretControl = (node: Element): boolean => {
+    const tag = node.tagName.toLowerCase()
+    const type = (node.getAttribute('type') || '').toLowerCase()
+
     if (
-      has.call(seen, node) ||
+      wasPasswordBox(node) ||
       (tag === 'input' && type === 'hidden') ||
       node.hasAttribute('data-secret') ||
       looksSecret(node.getAttribute('autocomplete') || '')
@@ -234,8 +241,7 @@ export function secretKit(): SecretKit {
         const input = node.tagName.toLowerCase() === 'input'
 
         const password =
-          (input && type === 'password') ||
-          has.call(passwordBoxes(node), node) ||
+          wasPasswordBox(node) ||
           node.hasAttribute('data-secret') ||
           looksSecret(node.getAttribute('autocomplete') || '')
 

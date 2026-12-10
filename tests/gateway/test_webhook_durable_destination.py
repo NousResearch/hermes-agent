@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import time
 
 import pytest
 from aiohttp import web
@@ -9,8 +10,50 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.webhook import WebhookAdapter
+from gateway.response_filters import display_kind_for_event
+from gateway.session_envelope import restore_native
 from tests.gateway.fixtures.webhook_route_authority import mount_authority
 from tests.fixtures.storage_holder import raw_holder
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("final_response", "silent"),
+    [("[SILENT]", True), ("NO_REPLY", True), ("Action needed", False)],
+)
+async def test_webhook_reply_policy_survives_durable_admission(final_response, silent):
+    # Exercise signed HTTP ingress and the persisted event, not a hand-built
+    # MessageEvent that would still pass if the adapter forgot its reply policy.
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={
+        "secret": "test-secret", "routes": {
+            "fixture": {"prompt": "{text}", "deliver": "telegram", "deliver_extra": {"chat_id": "12345"}},
+        },
+    }))
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = b'{"text":"check the event"}'
+        signature = hmac.new(b"test-secret", body, hashlib.sha256).hexdigest()
+        response = await client.post(
+            "/webhooks/fixture", data=body,
+            headers={"X-Hub-Signature-256": "sha256=" + signature, "X-GitHub-Delivery": "reply-policy"},
+        )
+        assert response.status == 202, await response.text()
+        runner = adapter._message_handler.__self__
+        row = raw_holder(runner.session_authority.persistence)._read_one(
+            "SELECT payload_json FROM session_admissions",
+        )
+        event = restore_native(json.loads(row["payload_json"]), runner)
+        shaped, intentional_silence, _ = await runner._hmwa_shape_agent_response(
+            {"final_response": final_response, "failed": False},
+            event.source, [], None, None, None, 1, None, "webhook", time.time(),
+            persist_user_display_kind=display_kind_for_event(event),
+            reply_expected=event.reply_expected,
+        )
+        assert intentional_silence is silent
+        if not silent:
+            assert shaped == final_response
 
 
 @pytest.mark.asyncio

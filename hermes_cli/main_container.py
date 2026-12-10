@@ -140,18 +140,18 @@ def _launch_home() -> Path | None:
     elsewhere (no ``.env`` may set ``HERMES_HOME`` itself). Started without ``HOME`` (``env -i``, a unit
     without one), the account's home from the password database stands in, as it does for the live home."""
     launch_env = environ_before_dotenv_all()
-    if not launch_env.get("HOME", "").strip():
-        launch_env["HOME"] = str(_account_home())
+    home = launch_env.get("HOME", "").strip() or str(_account_home())  # what ``~`` stands for
     raw = launch_env.get("HERMES_HOME", "").strip()
-    return _expand_in(raw, launch_env) if raw else hermes_root_for_environment(launch_env)
+    return _expand_in(raw, launch_env, home) if raw else hermes_root_for_environment({**launch_env, "HOME": home})
 
 
-def _expand_in(raw: str, environ: dict[str, str]) -> Path:
-    """``hermes_constants._expand_hermes_home`` (``expandvars``, then a leading ``~``) against *environ*."""
+def _expand_in(raw: str, environ: dict[str, str], home: str) -> Path:
+    """``hermes_constants._expand_hermes_home`` (``expandvars``, then a leading ``~``) against *environ*: an
+    unset ``$NAME`` (``$HOME`` included) stays literal, as ``expandvars`` leaves it, and ``~`` is *home*."""
     expanded = re.sub(r"\$(\w+|\{[^}]*\})", lambda m: environ.get(m.group(1).strip("{}"), m.group(0)), raw,
                       flags=re.ASCII)
     if expanded == "~" or expanded.startswith("~/"):
-        return Path(environ["HOME"] + expanded[1:])
+        return Path(home + expanded[1:])
     return Path(os.path.expanduser(expanded))  # ``~user`` comes from the password database, not HOME
 
 

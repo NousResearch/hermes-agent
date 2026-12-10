@@ -535,6 +535,26 @@ def test_started_without_home_a_dotenv_home_line_does_not_move_the_account_home_
 
 
 @pytest.mark.platforms("posix")
+def test_started_without_home_a_launch_dollar_home_is_judged_as_spelled(entry, tmp_path, monkeypatch):
+    """Started without ``HOME``, a launch ``HERMES_HOME`` of ``$HOME/.hermes`` keeps ``$HOME`` literal, as
+    ``expandvars`` does for the live home before the ``.env`` loads: the launch value is judged as spelled, not
+    as the account home that only a leading ``~`` stands for."""
+    from hermes_cli import main_container
+
+    account = tmp_path / "account"
+    account.mkdir()
+    (account / ".hermes").symlink_to(tmp_path / ".hermes")
+    _root_copy(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    launch_env = {"PATH": os.environ["PATH"], "HERMES_HOME": "$HOME/.hermes"}
+    monkeypatch.setattr(main_container, "environ_before_dotenv_all", lambda: dict(launch_env))
+    monkeypatch.setattr(main_container, "_account_home", lambda: account, raising=False)
+    monkeypatch.setenv("HERMES_HOME", "$HOME/.hermes")
+    monkeypatch.setenv("HOME", str(tmp_path / "other"))  # what a .env line published
+    assert main_container.read_root_copy() is None
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("home", ["the module home", "a link to it"])
 def test_a_swap_between_lookups_does_not_move_the_module_home_out_of_scope(entry, tmp_path, monkeypatch, capsys, home):
     """The container can replace ``<stateDir>/.hermes`` with a link at any moment, so two lookups through it may

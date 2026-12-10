@@ -8,6 +8,7 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_RECOVERY_KEY_OUTPUT_FILE (one-time 0600 write of a bootstrapped key), MATRIX_PROXY;
   MATRIX_ALLOWED_USERS, MATRIX_ALLOWED_ROOMS (whitelist; DMs exempt), MATRIX_IGNORE_USER_PATTERNS
   (regexes for bridge ghosts), MATRIX_HOME_ROOM (cron delivery), MATRIX_REACTIONS (default true);
+  MATRIX_REACTION_TRIGGERS (route user reactions to the agent; default off, see reaction_triggers.py);
   MATRIX_REQUIRE_MENTION (default true), MATRIX_THREAD_REQUIRE_MENTION, MATRIX_FREE_RESPONSE_ROOMS,
   MATRIX_PROCESS_NOTICES, MATRIX_ALLOW_ROOM_MENTIONS, MATRIX_ALLOW_PUBLIC_ROOMS (all default false);
   MATRIX_AUTO_THREAD (default true), MATRIX_DM_AUTO_THREAD, MATRIX_DM_MENTION_THREADS,
@@ -84,6 +85,7 @@ from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
+from plugins.platforms.matrix.reaction_triggers import MatrixReactionTriggers
 
 logger = logging.getLogger(__name__)
 
@@ -704,6 +706,8 @@ class MatrixAdapter(BasePlatformAdapter):
         self._process_notices: bool = self._extra_truthy(config, "process_notices", "MATRIX_PROCESS_NOTICES", "false")
         self._reactions_enabled: bool = str(_extra_or_secret(config.extra, "reactions", "MATRIX_REACTIONS", "true")).lower() not in {"false", "0", "no"}
         self._pending_reactions: dict[tuple[str, str], str] = {}
+        self._reaction_triggers = MatrixReactionTriggers(
+            _extra_or_secret(config.extra, "reaction_triggers", "MATRIX_REACTION_TRIGGERS", None))
         # Let the final message land before redacting reactions ("missing event" in some
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
@@ -1256,6 +1260,7 @@ class MatrixAdapter(BasePlatformAdapter):
         """Send one m.room.message event (45s cap) and return its event ID as str."""
         event_id = await asyncio.wait_for(
             self._client.send_message_event(RoomID(chat_id), EventType.ROOM_MESSAGE, msg_content), timeout=45)
+        self._reaction_triggers.remember_outbound(event_id, self._user_id, msg_content)
         return str(event_id)
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
@@ -1663,6 +1668,7 @@ class MatrixAdapter(BasePlatformAdapter):
         """Send a prebuilt m.room.message payload, mapping exceptions to SendResult."""
         try:
             event_id = await self._client.send_message_event(RoomID(room_id), EventType.ROOM_MESSAGE, msg_content)
+            self._reaction_triggers.remember_outbound(event_id, self._user_id, msg_content)
             return SendResult(success=True, message_id=str(event_id))
         except Exception as exc:
             return SendResult(success=False, error=str(exc))
@@ -2323,16 +2329,22 @@ class MatrixAdapter(BasePlatformAdapter):
         self._reaction_redaction_tasks.add(task)
         task.add_done_callback(self._reaction_redaction_tasks.discard)
 
+    @staticmethod
+    def _is_reaction_turn(event: MessageEvent) -> bool:
+        """A routed reaction's message_id is the reaction event: never annotate an annotation."""
+        return isinstance(event.raw_message, dict) and "_hermes_reaction" in event.raw_message
+
     async def on_processing_start(self, event: MessageEvent) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
-        if self._reactions_enabled and msg_id and room_id:
+        if self._reactions_enabled and msg_id and room_id and not self._is_reaction_turn(event):
             reaction_event_id = await self._send_reaction(room_id, msg_id, "\U0001f440")
             if reaction_event_id:
                 self._pending_reactions[(room_id, msg_id)] = reaction_event_id
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
-        if not self._reactions_enabled or not msg_id or not room_id or outcome == ProcessingOutcome.CANCELLED:
+        if (not self._reactions_enabled or not msg_id or not room_id or outcome == ProcessingOutcome.CANCELLED
+                or self._is_reaction_turn(event)):
             return
         eyes_event_id = self._pending_reactions.pop((room_id, msg_id), None)
         if eyes_event_id:
@@ -2364,6 +2376,44 @@ class MatrixAdapter(BasePlatformAdapter):
                         self._handle_choice_picker_reaction):
             if await handler(room_id, reacts_to, key, sender):
                 return
+        if self._reaction_triggers.admits_emoji(key) and reacts_to:
+            await self._route_reaction_to_agent(event, room_id, sender, reacts_to, key)
+
+    async def _route_reaction_to_agent(self, event: Any, room_id: str, sender: str, reacts_to: str, key: str) -> None:
+        """Deliver an unclaimed reaction as a ``reaction:added:<emoji>`` turn in the reacted-to
+        message's session (``matrix.reaction_triggers``). The reactor must pass the same sender,
+        room and user gates as a typed message; mention gating is skipped (a reaction can't mention)."""
+        event_ts = _matrix_event_timestamp_seconds(event)
+        if event_ts and event_ts < self._startup_ts - _STARTUP_GRACE_SECONDS:
+            return  # initial-sync replay of an old reaction
+        if (self._is_system_or_bridge_sender(sender)
+                or any(pattern.search(sender) for pattern in self._ignored_user_patterns)
+                or not await self._is_allowed_matrix_room_event(room_id)):
+            return
+        if not self._is_authorized_user(sender, room_id):
+            logger.info("Matrix: ignoring reaction trigger from unauthorized user %s", sender)
+            return
+        target = await self._reaction_triggers.resolve_target(self._client, room_id, reacts_to)
+        is_own = target is not None and self._is_self_sender(target.sender)
+        if not self._reaction_triggers.admits_target(target, is_own):
+            return
+        thread_id = (target.thread_id if target else None) or (reacts_to if reacts_to in self._threads else None)
+        identity = await self._resolve_room_identity(room_id)
+        is_dm = await self._is_dm_room(room_id)
+        display_name = await self._get_display_name(room_id, sender)
+        event_id = str(getattr(event, "event_id", ""))
+        source = self.build_source(
+            chat_id=room_id, chat_name=identity.display_name, chat_type="dm" if is_dm else "group", user_id=sender,
+            user_name=display_name, thread_id=thread_id, chat_topic=identity.room_topic,
+            guild_id=identity.server_name, parent_chat_id=room_id if thread_id else None, message_id=event_id)
+        members = getattr(identity, "joined_member_count", None)
+        source.shared_session = bool(is_dm and (members is None or members > 2))
+        await self.handle_message(MessageEvent(
+            text=f"reaction:added:{key}", source=source, message_id=event_id, message_type=MessageType.TEXT,
+            raw_message={"_hermes_reaction": {"key": key, "reacted_to": reacts_to}},
+            reply_to_message_id=reacts_to, reply_to_text=(target.summary or None) if target else None,
+            reply_to_author_id=target.sender if target else None, reply_to_is_own_message=is_own,
+            reply_anchor_override=reacts_to, user_id=sender, user_name=display_name))
 
     async def _claim_reaction_prompt(
         self, registry: dict, room_id: str, reacts_to: str, key: str, sender: str, label: str, invalid_text: str,
@@ -3102,6 +3152,7 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("allowed_users", "MATRIX_ALLOWED_USERS", "csv"), ("free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS", "csv"),
     ("allowed_rooms", "MATRIX_ALLOWED_ROOMS", "csv"), ("ignore_user_patterns", "MATRIX_IGNORE_USER_PATTERNS", "csv"),
     ("max_message_length", "MATRIX_MAX_MESSAGE_LENGTH", "str"),
+    ("reaction_triggers", "MATRIX_REACTION_TRIGGERS", "csv"),
 )
 
 

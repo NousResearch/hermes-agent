@@ -143,7 +143,8 @@ def _with_loopback_bypass(handler):
         proxy_http_open = cloned.http_open
 
         def http_open(request):
-            if is_loopback_host(urllib.parse.urlsplit(request.full_url).hostname):
+            # The normalized host, as the bearer gates read it (``localhost.`` is ``localhost``).
+            if is_loopback_host(url_origin(request.full_url)[1]):
                 return None
             return proxy_http_open(request)
 

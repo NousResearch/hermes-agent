@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import urllib.request
 
 import pytest
 
 from gateway import relay
+from gateway.relay.media import RelayMediaClient, media_base_url
 from gateway.relay.ws_transport import WEBSOCKETS_AVAILABLE, WebSocketRelayTransport
 
 
@@ -65,6 +67,30 @@ async def test_connector_post_to_loopback_plaintext_skips_the_installed_proxy(mo
 
     assert via_proxy == []
     assert len(direct) == 1 and b"Bearer sentinel-bearer" in direct[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["localhost", "localhost.", "LOCALHOST"])
+async def test_media_download_from_loopback_plaintext_skips_the_installed_proxy(monkeypatch, host):
+    # is_relay_media_url matches on the normalized origin, so every spelling it hands the
+    # bearer to must also skip the proxy.
+    proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
+    connector, connector_port, direct = await _capture_server(
+        b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\n\r\nmedia")
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
+    client = RelayMediaClient(media_base_url(f"ws://localhost:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
+    url = f"http://{host}:{connector_port}/relay/media/abc"
+    assert client.is_relay_media_url(url)
+    try:
+        path = await client.download(url)
+    finally:
+        proxy.close()
+        connector.close()
+
+    assert via_proxy == []
+    assert path and len(direct) == 1 and b"Authorization: Bearer " in direct[0]
+    os.unlink(path)
 
 
 @pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")

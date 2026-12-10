@@ -87,6 +87,8 @@ def clean_env(monkeypatch):
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     monkeypatch.delenv("HERMES_LOCAL_STT_COMMAND", raising=False)
     monkeypatch.delenv("HERMES_LOCAL_STT_LANGUAGE", raising=False)
+    # Stub host binary discovery; individual codec tests supply their own fake.
+    monkeypatch.setattr("speech.transcription.audio._find_ffmpeg_binary", lambda: None)
 
 
 # ============================================================================
@@ -515,7 +517,11 @@ class TestTranscribeLocalExtended:
             }
         }
 
+        from speech.transcription.local import _load_local_whisper_model
+
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
+             patch("speech.transcription.transcriber._load_local_whisper_model", wraps=_load_local_whisper_model) as mock_load, \
+             patch("speech.transcription.local._should_force_faster_whisper_cpu", return_value=False), \
              patch("faster_whisper.WhisperModel", mock_whisper_cls), \
              patch("speech.transcription.transcriber._local_model", None), \
              patch("speech.transcription.transcriber._local_model_name", None), \
@@ -524,6 +530,7 @@ class TestTranscribeLocalExtended:
             result = _transcribe_local(str(audio), "base")
 
         assert result["success"] is True
+        mock_load.assert_called_once_with("base", device="cpu", compute_type="float32")
         mock_whisper_cls.assert_called_once_with(
             "base", local_files_only=True, device="cpu", compute_type="float32"
         )

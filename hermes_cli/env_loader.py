@@ -29,6 +29,7 @@ from hermes_constants import hermes_home_key, is_launch_only_env_key
 from hermes_cli.left_core_migration import profile_env_names
 from pm.environments import remember_inherited_path
 from utils import atomic_replace, mkstemp_beside
+from hermes_cli.config_env_refs import refs_read_from
 from hermes_cli.profile_env import global_env_snapshot, is_global_env, is_process_home, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1091,13 +1092,15 @@ def load_hermes_dotenv(
 def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None = None) -> None:
     """Re-assert config.yaml's explicit ``terminal.*`` keys over reloaded .env via the single shared bridge
     ``apply_terminal_config_to_env`` (also used by terminal_tool and the TUI/dashboard launchers) so the
-    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``."""
+    semantics can't drift between sites. *env* is a staged mapping to settle instead of ``os.environ``;
+    config.yaml's ``${VAR}`` refs then read it too."""
     try:
         if Path(home_path).resolve() != _process_hermes_home().resolve():
             return
         from hermes_cli.config import apply_terminal_config_to_env
 
-        apply_terminal_config_to_env(env=env)
+        with refs_read_from(os.environ if env is None else env):
+            apply_terminal_config_to_env(env=env)
     except Exception:
         pass
 

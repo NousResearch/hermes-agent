@@ -38,6 +38,7 @@ def test_watchdog_falls_back_to_legacy_gateway_json(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("uid_offset", [0, 1], ids=["same-account", "another-account"])
+@pytest.mark.platforms("linux")
 def test_system_unit_reads_watchdog_from_target_home(tmp_path, monkeypatch, uid_offset):
     caller_home = tmp_path / "caller"
     target_home = tmp_path / "target"
@@ -128,6 +129,7 @@ def test_system_unit_writes_nothing_into_the_service_users_home(tmp_path, monkey
          "legacy-signal-extra-null-control", "env-write-rejects-nul", "env-write-rejects-nul-signal",
          "env-write-rejects-lone-surrogate", "env-write-rejects-surrogateescape-byte"],
 )
+@pytest.mark.platforms("linux")
 def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch, legacy, yaml_text, expected):
     """Another account's service home goes through the read-only reader; it must fall back as the loader does."""
     home, caller = tmp_path / "service", tmp_path / "caller"
@@ -150,6 +152,7 @@ def test_unit_watchdog_matches_the_gateway_loader_fallback(tmp_path, monkeypatch
         assert "WatchdogSec" not in unit and "Type=notify" not in unit
 
 
+@pytest.mark.platforms("linux")
 def test_another_accounts_unit_reads_the_bridged_settings_without_exporting_them(tmp_path, monkeypatch):
     """The reader runs the core bridge's seeding for its fallback decision but exports nothing into this process."""
     home, caller = tmp_path / "service", tmp_path / "caller"

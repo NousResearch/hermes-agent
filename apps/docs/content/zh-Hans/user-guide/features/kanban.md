@@ -435,6 +435,7 @@ hermes dashboard        # 导航栏中出现 "Kanban" 标签页，位于 "Skills
 | `auto_decompose_per_tick` | `3` | 每个调度器 tick 的分解上限。超出部分推迟到下一个 tick。 |
 | `orchestrator_profile` | `""` | 拥有分解权的智能体。空 = 回退到活动默认智能体。 |
 | `default_assignee` | `""` | LLM 选择未知智能体时子任务的落地位置。空 = 回退到活动默认智能体。 |
+| `default_completion_contract` | `""` | 省略 `--completion-contract` 时新卡片继承的契约：`local-only`（默认）、`OWNER/REPO` 或精确的 GitHub PR URL。显式传入的标志始终优先。当看板上的所有卡片都指向同一个仓库时，设置一次即可，避免漏传标志时静默跳过 PR 门禁。格式错误的值会被忽略并记录警告。 |
 | `auto_subscribe_on_create` | `true` | 当 `kanban_create` 在持久 gateway/TUI 会话中运行时，终止事件会通过合成状态回合恢复原始 agent。设为 `false` 可让完成保持被动，或要求显式调用 `kanban_notify-subscribe`。此设置独立于 `auto_decompose`。 |
 
 以及两个辅助 LLM 槽：

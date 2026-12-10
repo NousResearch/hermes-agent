@@ -1854,9 +1854,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Assignee when the orchestrator can't match one to an installed profile; "" = default
         # profile. A task never ends up with assignee=None.
         "default_assignee": "",
-        # Global cap: positive int = the HOST never has more than N tasks 'running' across all
-        # boards and both dispatch lanes. None = ~MemTotal / 512 MiB clamped to [2, 8]; where
-        # MemTotal is unreadable (macOS/Windows) None means no cap.
+        # Contract a new card inherits when --completion-contract is omitted ("local-only"
+        # (default) | OWNER/REPO | exact PR URL). An explicit flag always wins.
+        "default_completion_contract": "",
         # Global concurrency cap (#33488): when set to a positive int, the HOST never has more than N tasks
         # in 'running' at once — counted across every active board and across both the ready and review
         # dispatch lanes (workers are OS processes sharing one machine's memory, so the cap bounds the

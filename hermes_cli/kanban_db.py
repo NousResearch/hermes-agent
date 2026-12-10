@@ -1149,9 +1149,9 @@ def create_task(
     an explicit ``"scratch"`` or ``project_id=""`` is a request for no project.
     """
     from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin
-    from hermes_cli.kanban_pr_acceptance import validate_contract
-
-    completion_contract = validate_contract(completion_contract)
+    from hermes_cli.kanban_db_default_contract import resolve_completion_contract
+    # Omitted -> ``kanban.default_completion_contract``; explicit wins (#167149).
+    completion_contract = resolve_completion_contract(completion_contract)
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)
     assignee = _canonical_assignee(assignee)

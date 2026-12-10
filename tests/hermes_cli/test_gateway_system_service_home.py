@@ -597,23 +597,77 @@ def test_live_work_preflight_names_the_services_cron_job_without_touching_the_cr
     assert service_account.snapshot() == before
 
 
-@pytest.mark.parametrize("own", [True, False], ids=["own-account", "another-account"])
-def test_a_draining_cron_job_is_named_from_the_homes_jobs_file(tmp_path, monkeypatch, own):
-    """Another account's store is read as it is (no repair, no new directories); this account's own
-    store keeps the loader, which normalizes it."""
-    import json
+def _cron_store(home: Path, raw: str) -> Path:
+    store = home / "cron"
+    store.mkdir(parents=True)
+    (store / "jobs.json").write_text(raw, encoding="utf-8")
+    return store
 
+
+_BARE_LIST = '[{"id": "nightly", "name": "Daily Summary"}]'  # a bare list: the loader rewraps it
+
+
+def _describe_nightly(home: Path) -> str:
     from hermes_cli.update_cmd_drain_report import describe_active_work_unit
 
-    store = tmp_path / "cron"
-    store.mkdir()
-    raw = json.dumps([{"id": "nightly", "name": "Daily Summary"}])  # a bare list: the loader rewraps it
-    (store / "jobs.json").write_text(raw, encoding="utf-8")
-    if not own:
+    return describe_active_work_unit({"kind": "cron", "job_id": "nightly"}, home)
+
+
+def test_this_accounts_cron_store_names_the_job_through_its_loader(tmp_path):
+    store = _cron_store(tmp_path, _BARE_LIST)
+
+    assert _describe_nightly(tmp_path).startswith("cron job nightly (Daily Summary)")
+    assert (store / "jobs.json").read_text(encoding="utf-8") != _BARE_LIST  # normalized, as before
+    assert (store / "output").is_dir()
+
+
+@pytest.mark.parametrize("layout", ["another-uid", "another-uid-no-store", "cron-dir-link", "jobs-file-link"])
+def test_a_cron_store_this_account_does_not_own_is_named_by_id_and_left_alone(tmp_path, monkeypatch, layout):
+    """Another uid's home, or this account's home whose store is redirected by a link: the job id only,
+    nothing opened or created there and nothing read through the link."""
+    home, elsewhere = tmp_path / "home", tmp_path / "elsewhere"
+    home.mkdir()
+    unrelated = _cron_store(elsewhere, '[{"id": "nightly", "name": "Unrelated marker"}]')
+    if layout == "another-uid":
+        _cron_store(home, _BARE_LIST)
         _owned_by_another_uid(monkeypatch)
+    elif layout == "another-uid-no-store":  # the loader would create cron/ and cron/output/
+        _owned_by_another_uid(monkeypatch)
+    elif layout == "cron-dir-link":
+        (home / "cron").symlink_to(unrelated)
+    else:
+        (home / "cron").mkdir()
+        (home / "cron" / "jobs.json").symlink_to(unrelated / "jobs.json")
+    loads = []
+    monkeypatch.setattr("cron.jobs.load_jobs", lambda: loads.append(1) or [])
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
 
-    line = describe_active_work_unit({"kind": "cron", "job_id": "nightly"}, tmp_path)
+    assert _describe_nightly(home) == "cron job nightly in-process"
+    assert loads == []
+    assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before
 
-    assert line.startswith("cron job nightly (Daily Summary)")
-    assert ((store / "jobs.json").read_text(encoding="utf-8") == raw) is not own
-    assert (store / "output").exists() is own
+
+def test_live_work_preflight_classifies_a_unit_home_that_is_also_the_callers_selected_home(
+        service_account, monkeypatch, capsys):
+    """The caller selected the unit's pinned home itself (a directory it owns); the unit's User= is
+    another account. The candidate list holds the path once, and its job is still named by id."""
+    from gateway import control_socket
+
+    _install(False)
+    target = service_account.target_home
+    monkeypatch.setenv("HERMES_HOME", str(target))
+    monkeypatch.setattr(gso, "foreign_systemd_unit_home", lambda system: None)
+    monkeypatch.setattr(control_socket, "query_gateway_control", lambda home, verb, **kw: (
+        {"active_agents": 1, "active_work": [{"kind": "cron", "job_id": "nightly"}]}
+        if home == target and verb == "active-work" else None))
+    loads = []
+    monkeypatch.setattr("cron.jobs.load_jobs", lambda: loads.append(1) or [])
+    before = service_account.snapshot()
+
+    with pytest.raises(SystemExit) as exit_info:
+        _cli("restart", "--system")
+
+    assert exit_info.value.code == 1
+    assert "cron job nightly in-process" in capsys.readouterr().out
+    assert loads == []
+    assert service_account.snapshot() == before

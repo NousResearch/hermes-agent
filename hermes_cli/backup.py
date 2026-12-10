@@ -36,7 +36,7 @@ from hermes_cli.home_data_layout import (
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
-    ExternalRestoreRoots,
+    ExternalRestoreRoots, external_restore_roots,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -53,7 +53,6 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
-    external_restore_roots,
 )
 
 logger = logging.getLogger(__name__)
@@ -708,6 +707,8 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
+        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members))  # before any member lands
+        listed, members = members, external.restorable(members, _EXTERNAL_PREFIX)  # the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
@@ -727,7 +728,7 @@ def run_import(args) -> Optional[int]:
             with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
                 hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
-                    zf, members, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records)
+                    zf, listed, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records, external=external)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
@@ -822,7 +823,7 @@ def run_import(args) -> Optional[int]:
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalRestoreRoots,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -842,7 +843,7 @@ def _import_members(
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records)
+        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records, external=external)
 
 
 def _import_external_member(
@@ -874,7 +875,7 @@ def _import_external_member(
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalRestoreRoots,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
@@ -888,7 +889,6 @@ def _import_members_exclusive(
     skipped_runtime: list[str] = []
     db_shrunk: _ShrunkDbs = []
     kanban_shrunk: _ShrunkDbs = []
-    external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members))  # before any member lands
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()

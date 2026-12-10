@@ -373,6 +373,27 @@ def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monk
     assert external_file.read_text() == '{"memory": "cloud"}\n'
 
 
+@pytest.mark.platforms("posix")
+def test_keep_host_leaves_out_external_files_no_installed_provider_declares(homes, monkeypatch, capsys):
+    """Members the restore does not write are neither backed up into the undo point nor able to
+    refuse the import (here: a linked file they would otherwise replace)."""
+    src, dst, tmp = homes
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/notes/mine.txt", "from the archive\n")
+        zf.writestr("_external/linked.txt", "from the archive\n")
+    _write(tmp, "notes/mine.txt", "mine\n")
+    (tmp / "linked.txt").symlink_to(tmp / "notes/mine.txt")
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+
+    assert (tmp / "notes/mine.txt").read_text() == "mine\n"
+    assert (dst / "SOUL.md").read_text() == "source persona\n"
+    with zipfile.ZipFile(_undo_point(dst)) as zf:
+        assert not [n for n in zf.namelist() if n.startswith("_external/")]
+    assert "_external/linked.txt: no installed memory provider declares" in capsys.readouterr().out
+
+
 def test_a_retry_after_a_failed_restore_keeps_the_first_undo_point(homes, monkeypatch, capsys):
     """A restore that wrote files and failed names its undo point; the retry reuses it instead of
     backing up the half-restored agent, and the refusal message is never claimed."""

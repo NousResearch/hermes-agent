@@ -235,3 +235,32 @@ class TestMemoryProviderExternalPaths:
         assert (dst_home / ".linkedstore").is_symlink()
         out = capsys.readouterr().out
         assert "_external/.memstore/elsewhere/marker.txt: no installed memory provider declares" in out
+
+    def test_a_damaged_member_the_import_does_not_restore_does_not_block_it(
+            self, tmp_path, monkeypatch, capsys):
+        """The integrity check covers what the import writes: a damaged `_external/` member that no
+        installed provider declares is reported as not restored, and the rest is restored."""
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        zip_path = tmp_path / "backup.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("config.yaml", "model: restored\n")
+            zf.writestr("_external/notes.txt", "from the archive\n")
+        with zipfile.ZipFile(zip_path) as zf:
+            info = zf.getinfo("_external/notes.txt")
+        raw = bytearray(zip_path.read_bytes())
+        raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # CRC no longer matches
+        zip_path.write_bytes(bytes(raw))
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        from hermes_cli.backup import run_import
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) == 1
+
+        assert (hermes_home / "config.yaml").read_text() == "model: restored\n"
+        assert not (dst_home / "notes.txt").exists()
+        out = capsys.readouterr().out
+        assert "damaged" not in out
+        assert "_external/notes.txt: no installed memory provider declares" in out

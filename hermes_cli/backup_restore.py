@@ -491,6 +491,17 @@ class ExternalRestoreRoots:
                              "install the provider, then re-run the import")
         return target
 
+    def restorable(self, members: list[str], prefix: str) -> list[str]:
+        """``members`` without the ``prefix`` (``_external/``) ones :meth:`target` refuses: the restore
+        skips those, so the integrity check and ``--keep-host`` must not plan for them either."""
+        def refused(member: str) -> bool:
+            try:
+                self.target(member[len(prefix):])
+            except ValueError:
+                return True
+            return False
+        return [m for m in members if not (m.startswith(prefix) and refused(m))]
+
 
 def _declared_roots(declared: Any, home: Path) -> set[Path]:
     """A provider's ``backup_paths()`` resolved: each absolute path strictly under ``home`` (never home

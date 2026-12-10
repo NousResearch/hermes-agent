@@ -90,7 +90,7 @@ async def _cron_runs(family, requests):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("family, id_header", [
     ("v2", "X-Request-ID"), ("github", "X-GitHub-Delivery"), ("linear", "X-Request-ID"),
-    ("gitlab", "webhook-id"), ("standard", "X-GitHub-Delivery")])
+    ("gitlab", "webhook-id"), ("standard", "X-GitHub-Delivery"), ("standard", "webhook-id")])
 async def test_signed_request_resent_under_a_fresh_id_header_runs_once(family, id_header):
     """The id header is not covered by the signature, so changing it must not make the same signed
     request a new delivery; the identity comes from what the authenticated scheme signs."""
@@ -118,9 +118,10 @@ async def test_provider_redelivery_is_still_a_duplicate_and_distinct_events_stil
 @pytest.mark.asyncio
 async def test_v2_identity_is_the_signed_timestamp_and_body():
     """Generic V2 signs ``<timestamp>.<body>``: the same body signed at another time is another delivery,
-    and the exact signed pair stays one delivery whatever X-Request-ID it carries."""
+    and the exact signed pair stays one delivery. All three share one X-Request-ID, so only the signed
+    timestamp tells the first two apart (the parametrized test above covers a changed id header)."""
     body, now = b'{"k":1}', int(time.time())
     first, later = _family_headers("v2", body, str(now)), _family_headers("v2", body, str(now - 5))
     fired = await _cron_runs("v2", [(body, {**first, "X-Request-ID": "A"}), (body, {**later, "X-Request-ID": "A"}),
-                                    (body, {**first, "X-Request-ID": "B"})])
+                                    (body, {**first, "X-Request-ID": "A"})])
     assert len(fired) == 2, fired

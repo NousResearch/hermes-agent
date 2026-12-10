@@ -23,15 +23,6 @@ _STATUS_URL = "/api/audio/voice-live/status"
 _KEY_ENV_VARS = ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
 
 
-class _VendorResponse(io.BytesIO):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_exc):
-        self.close()
-        return False
-
-
 @pytest.fixture
 def homes(tmp_path, monkeypatch):
     root = tmp_path / "hermes_home"
@@ -65,7 +56,7 @@ def vendor_keys(monkeypatch):
 
     def fake_open(req, timeout=None, follow_redirects=True, **_kw):
         seen.append(req.get_header("X-goog-api-key"))
-        return _VendorResponse(json.dumps({"name": "auth_tokens/t"}).encode("utf-8"))
+        return io.BytesIO(json.dumps({"name": "auth_tokens/t"}).encode("utf-8"))
 
     monkeypatch.setattr("speech.voice.gemini_live.open_credentialed_url", fake_open)
     return seen

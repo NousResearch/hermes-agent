@@ -15,7 +15,7 @@ This guide is the practical companion to the [Voice Mode feature reference](../u
 If the feature page explains what voice mode can do, this guide shows how to actually use it well.
 
 :::tip
-[Nous Portal](../integrations/nous-portal.md) bundles both the LLM and TTS through one OAuth — voice mode works end-to-end with no extra credentials.
+[Nous Portal](../integrations/nous-portal.md) bundles both the LLM and TTS through one OAuth — chained voice mode (speech-to-text → Hermes → text-to-speech) works end-to-end with no extra credentials.
 :::
 
 ## What voice mode is good for
@@ -35,6 +35,8 @@ There are really three different voice experiences in Hermes.
 | Interactive microphone loop | Personal hands-free use while coding or researching | CLI |
 | Voice replies in chat | Spoken responses alongside normal messaging | Telegram, Discord |
 | Live voice channel bot | Group or personal live conversation in a VC | Discord voice channels |
+
+In the Desktop app and the Webapp, the voice conversation can also run on a full-duplex live engine instead of the chained loop. For Gemini Live, add a Gemini API key in Settings → Tools & Keys, pick **Gemini Live** under **Voice chat engine** in the composer's voice menu, and open remote browsers (such as an iPhone) over HTTPS. See [Using Gemini Live](../user-guide/features/voice-mode.md#using-gemini-live).
 
 A good path is:
 1. get text working first

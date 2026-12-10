@@ -4,6 +4,7 @@ The browser receives only connection facts; the locked setup (persona + seeded h
 the permanent key must never leave the host, in the response, in client errors or in logs.
 """
 
+import email.message
 import http.client
 import io
 import json
@@ -101,7 +102,11 @@ def mint(monkeypatch):
 def _http_error(code, message):
     body = json.dumps({"error": {"code": code, "message": message}}).encode()
     return urllib.error.HTTPError(
-        "https://generativelanguage.googleapis.com/v1beta/auth_tokens", code, "err", {}, io.BytesIO(body)
+        "https://generativelanguage.googleapis.com/v1beta/auth_tokens",
+        code,
+        "err",
+        email.message.Message(),
+        io.BytesIO(body),
     )
 
 

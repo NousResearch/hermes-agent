@@ -19,7 +19,9 @@ def _voice(**overrides):
 
 def _gemini(**overrides):
     voice = copy.deepcopy(VOICE_DEFAULTS)
-    voice["gemini_live"].update(overrides)
+    gemini_live = voice["gemini_live"]
+    assert isinstance(gemini_live, dict)
+    gemini_live.update(overrides)
     return voice
 
 

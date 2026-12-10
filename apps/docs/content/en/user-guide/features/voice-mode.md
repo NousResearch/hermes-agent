@@ -214,7 +214,7 @@ When Hermes Desktop is connected to a **remote machine**, audio does not need to
 
 There is nothing to configure on the client: the agent you're talking to is the single source of truth for providers and keys, exactly as if the machine had done the work itself. Keys are held in the desktop's memory for the session only — never written to disk on the client.
 
-Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. The Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. To force the relay for every provider, set:
+Providers that can only run on the machine (local whisper, `edge` TTS, command providers, plugins) automatically fall back to the relay path (`/api/audio/transcribe` and the speech WebSocket), as does any older backend without the endpoint. For chained STT/TTS, the Webapp (the desktop UI in a browser) always relays: a browser tab cannot call a provider that does not allow cross-origin requests (such as Nous-managed audio), and its keys stay on the host. (Gemini Live audio is different: the browser connects straight to Google with a single-use token; see below.) To force the relay for every provider, set:
 
 ```yaml
 voice:
@@ -243,7 +243,7 @@ Not supported in this mode: the Nous-managed audio proxy (direct key only), the 
 
 ### Desktop: Gemini Live voice chat mode (full duplex, delegates to Hermes)
 
-The third desktop voice chat mode runs on Google's Gemini Live API. The voice model, `gemini-4-live` by default, owns the microphone and the speaker: it listens while it speaks, handles interruptions and background noise itself, and has **no tools of its own**. Real work goes to Hermes through a `delegate_to_hermes` function call. Hermes runs it as a normal turn, with the session's model, the full toolset, memory and approvals, and the voice speaks the answer back. No OpenAI key is needed.
+The third desktop voice chat mode runs on Google's Gemini Live API. The voice model, `gemini-4-live` by default, owns the microphone and the speaker: it listens while it speaks and handles interruptions and background noise itself. It has **no native tools**; its only declared function is a `delegate_to_hermes` bridge. Hermes runs each delegation as a normal turn on the open chat, with the session's model and the tool access and approvals the chat is configured for, and the voice speaks the answer back. No OpenAI key is needed.
 
 ```yaml
 voice:
@@ -251,20 +251,49 @@ voice:
   gemini_live:
     model: gemini-4-live        # or gemini-3.8-live / gemini-3.1-flash-live-preview
     voice: Kore                 # any prebuilt Gemini voice name
-    thinking_level: auto        # auto | minimal (lowest latency) | low | medium | high
+    thinking_level: auto        # auto | minimal | low | medium | high (non-auto: gemini-4-live only)
     instructions: ""            # extra persona sentences
-    # base_url: https://...     # optional API root override (proxy)
+    # base_url: https://...     # optional API root override (trusted proxy only)
 ```
 
-Requirements: a Gemini API key, set in Settings → Tools & Keys. Hermes looks for `GEMINI_LIVE_API_KEY`, then `GEMINI_API_KEY`, then `GOOGLE_API_KEY` in the profile's environment (its `.env` or process environment, scoped to the profile), and only when none is set falls back to a `gemini` entry in the credential pool. The key is never read from `config.yaml`: settings saves that carry `voice.gemini_live.api_key` are refused, and the settings API never returns one.
+Requirements: a Gemini API key, set in Settings → Tools & Keys. Hermes checks `GEMINI_LIVE_API_KEY`, then `GEMINI_API_KEY`, then `GOOGLE_API_KEY` and uses the first one that resolves; empty and suppressed sources are skipped. The lookup is scoped to the agent's profile (its `.env` and environment; in a multi-profile backend, the bound profile's secret scope rather than the launch process's environment). Only when none resolves does it fall back to a `gemini` entry in the credential pool. The key is never read from `config.yaml`: settings saves that carry `voice.gemini_live.api_key` are refused, and the settings API never returns one.
 
-How it works: the host mints a single-use ephemeral token (`POST /api/audio/voice-live/gemini/token`, the v1beta `auth_tokens` endpoint) with the whole session setup locked server-side, so neither the key nor the persona leaves the host. The desktop receives only the token, the socket URL and the session settings, and it sends a minimal setup naming the model before the session starts. Each delegation becomes a normal turn on the open chat, and the final answer is spoken back. The mode is also in Settings → Voice → *Voice Chat Mode*; without a resolving key, its status reports it unavailable with the reason.
+How it works: the host keeps the permanent API key and mints a single-use ephemeral token (`POST /api/audio/voice-live/gemini/token`, the v1beta `auth_tokens` endpoint). The session setup (model, voice, persona and seeded history) is locked server-side in that token and isn't returned by the mint endpoint; it is still sent to Google as part of the token request. The browser receives only the token, the socket URL and the session settings, connects straight to Google, and sends a minimal setup naming the model. When the voice calls `delegate_to_hermes`, the client acknowledges an accepted call right away (the acknowledgement carries no `scheduling` field) and later delivers the Hermes result as guarded context; calls it can't accept get an error or refusal outcome. If Gemini Live is selected but unavailable when you press Start, the button falls back to the chained mode with a notice.
 
-- `voice.gemini_live.model`: the Live model id. The default `gemini-4-live` supports every feature. `gemini-3.8-live` has no thinking levels. `gemini-3.1-flash-live-preview` only supports blocking function calls, so the voice waits for Hermes to finish before it can answer.
+- `voice.gemini_live.model`: the Live model id. The default `gemini-4-live` enables all of the integration capabilities listed here. `gemini-3.8-live` has no thinking levels. `gemini-3.1-flash-live-preview` only supports a blocking function declaration; the client still acknowledges accepted calls before Hermes finishes, as with every model.
 - `voice.gemini_live.voice`: any prebuilt Gemini voice name, such as `Kore` (the default).
-- `voice.gemini_live.thinking_level`: `auto` (the default) sends no thinking setting. `minimal` gives the lowest latency. `low`, `medium` and `high` add background reasoning on gemini-4-live, which is slower and turns off response scheduling. Only gemini-4-live accepts a level other than `auto`; other models need `auto`.
-- `voice.gemini_live.instructions`: extra persona sentences (tone, pace, language), added to the built-in voice persona.
-- `voice.gemini_live.base_url`: optional API root for a proxy. It defaults to `https://generativelanguage.googleapis.com`. The key travels with every token request, so the override must be an `https` URL (plain `http` is accepted only on loopback).
+- `voice.gemini_live.thinking_level`: `auto` (the default) omits the thinking setting entirely. `minimal` is the lowest selectable level. `low`, `medium` and `high` add more reasoning at the cost of latency. Only `gemini-4-live` accepts a level other than `auto`; other models need `auto`.
+- `voice.gemini_live.instructions`: extra persona sentences (tone, pace, language), added to the built-in voice persona. You can also edit them in Settings.
+- `voice.gemini_live.base_url`: optional API root for a proxy. It defaults to `https://generativelanguage.googleapis.com`. A custom `base_url` is used for both the token mint and the WebSocket, and it receives your permanent API key on every mint, so only point it at a proxy you trust. It must be an `https` URL; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1`.
+
+#### Using Gemini Live
+
+- Pick it in the composer's voice menu (**Voice chat engine** → **Gemini Live**) or in **Settings → Voice → Voice conversation → Voice Chat Mode**. If the agent has no Gemini key, the Gemini Live option is disabled and a separate **Voice conversation** row links to that agent's **Tools & Keys** Gemini slot. Saving a key there refreshes the status without a restart; a saved key only proves itself once Google accepts it on first use.
+- Tap the voice button. The browser asks for microphone access the first time. The conversation pill shows *Listening*, *Thinking* or *Speaking*. **Interrupt** stops the reply that is playing; your next question is answered normally.
+- Real work runs as a normal Hermes turn in the open chat. The voice persona is told to give at most one short heads-up (an instruction to the model, not a hard guarantee). A delayed result is spoken once the model is idle, you have been quiet for about two seconds, the model has been quiet for about one second, and queued playback has drained.
+- If the system takes the audio away (a phone call, Siri, locking the screen, switching apps), the conversation pauses instead of ending: nothing is sent from the microphone and no reply plays. It tries to resume when the page comes back. If the browser needs a user gesture to restart audio, the pill shows "Tap to resume" (and doesn't show *Listening* while paused). The OS or browser can still suspend background audio.
+- "Allow speaker barge-in" in the voice menu decides whether your voice can interrupt a reply that plays on the speaker. It is off by default on touch devices with a coarse pointer (phones and most tablets): while a reply plays, plus a short echo tail, the client withholds outgoing microphone audio so the model doesn't hear its own voice through the speaker. The microphone itself isn't muted at the OS level. With headphones you can turn it on and talk over replies.
+- Google periodically asks the client to reconnect; Hermes hands the conversation over to a fresh connection, without a gap when it can. This is best-effort: an unexpected close may reconnect with a short gap, and if recovery fails the conversation ends. On a terminal loss an error toast appears; press the voice button again to start a new conversation.
+
+#### iPhone and iPad (Chrome or Safari) over Tailscale Serve
+
+iOS browsers such as Chrome and Safari only allow the microphone and live audio on a secure context (HTTPS, or `localhost`). If you open the web app at a plain `http://<LAN address>:9120` and try to start Gemini Live, it shows "Live voice needs a secure page". To use Gemini Live from a phone or tablet:
+
+1. On the Hermes host, start the Webapp on loopback and configure its HTTPS public URL as described in [Webapp Authentication](./webapp-auth.md#example-tailscale-serve).
+2. Publish it with Tailscale Serve:
+
+   ```bash
+   tailscale serve --bg http://127.0.0.1:9120
+   ```
+
+3. Install the Tailscale app on the iPhone or iPad and sign in to the same tailnet.
+4. Open `https://<device>.<tailnet>.ts.net` in Chrome or Safari and sign in to the web app if it asks.
+5. Tap the voice button. iOS only unlocks audio inside a tap, so a conversation started any other way (for example by the wake word) waits for one tap.
+
+Tips:
+
+- Keep the page in the foreground. Where the browser supports it, the screen stays awake during a conversation.
+- Use headphones if you want to talk over replies.
 
 ### Voice chat model
 
@@ -282,7 +311,7 @@ Reasoning is off on voice turns by default, also when the slot is left on `auto`
 
 It applies to every chained voice turn: CLI and TUI voice mode, the Desktop voice conversation, and voice notes on messaging platforms. The voice turn has the full toolset; only the model answering it changes. The next typed message goes back to the session's model, and so do memory and skill reviews after the turn. Usage is recorded under the `voice_chat` task, so the session keeps the model you picked as its own.
 
-The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. GPT-Live voice chat ignores this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
+The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. The live engines (GPT-Live and Gemini Live) bypass this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
 
 ### Barge-in
 

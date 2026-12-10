@@ -3740,7 +3740,7 @@ class TestSlashEphemeralAck:
 
         slash_ctx = {
             "response_url": "https://hooks.slack.com/commands/bad", "user_id": "U1",
-            "channel_id": "C1", "team_id": "", "posts": 0, "replied": False}
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_resp = AsyncMock()
         mock_resp.status = 500
@@ -3786,7 +3786,7 @@ class TestSlashEphemeralAck:
 
         slash_ctx = {
             "response_url": "https://hooks.slack.com/commands/bad", "user_id": "U1",
-            "channel_id": "C1", "team_id": "", "posts": 0, "replied": False}
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_resp = AsyncMock()
         mock_resp.status = 500
@@ -3828,7 +3828,7 @@ class TestSlashEphemeralAck:
 
         slash_ctx = {
             "response_url": "https://hooks.slack.com/commands/timeout", "user_id": "U1",
-            "channel_id": "C1", "team_id": "", "posts": 0, "replied": False}
+            "channel_id": "C1", "team_id": "", "posts": 0}
 
         mock_session = AsyncMock()
         mock_session.post = MagicMock(side_effect=Exception("connection timeout"))
@@ -3874,8 +3874,8 @@ class TestSlashEphemeralAck:
             "plugins.platforms.slack.adapter.aiohttp.ClientSession", return_value=mock_session
         ):
             result = await adapter._send_slash_reply("C1", {
-                "response_url": "https://hooks.slack.com/commands/long", "posts": 0,
-                "replied": False}, long_content, None)
+                "response_url": "https://hooks.slack.com/commands/long", "posts": 0},
+                long_content, None)
 
         assert result.success is True
         assert mock_session.post.call_count >= 2
@@ -3931,7 +3931,7 @@ class TestSlashEphemeralAck:
 
         slash_ctx = {
             "response_url": "https://hooks.slack.com/commands/oversized", "user_id": "U1",
-            "channel_id": "C1", "team_id": "", "posts": 0, "replied": False}
+            "channel_id": "C1", "team_id": "", "posts": 0}
         response = _FakeResponse(
             ("slack response_url failure " * 1000) + "tail-marker"
         )

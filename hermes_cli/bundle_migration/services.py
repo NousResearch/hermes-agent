@@ -36,6 +36,7 @@ _WIN_VBS_TARGET_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 _WIN_QUOTED_LAUNCHER_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"', re.IGNORECASE)
+_WIN_BARE_UNC_SLASH_RE = re.compile(r"^//[^/\s]+/[^/\r\n]+/")
 _WIN_LAUNCHER_PATH_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"|(\S+\.(?:vbs|cmd))', re.IGNORECASE)
 
 
@@ -312,6 +313,7 @@ def _launcher_ref_from_task_xml(xml_text: str) -> str | None:
             and (
                 re.match(r"^[A-Za-z]:[/\\]", cleaned)
                 or cleaned.startswith("\\\\")
+                or bool(_WIN_BARE_UNC_SLASH_RE.match(cleaned))
                 or (cleaned.startswith("/") and not cleaned.startswith("//"))
             )
         ):

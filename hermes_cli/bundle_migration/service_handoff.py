@@ -26,22 +26,24 @@ _STOP_GRACE_S = 8.0
 _STOP_FORCE_S = 4.0
 
 
-def _stop_and_remove_service(svc: SourceServiceRef, *, platform: str, warnings: list[str]) -> bool:
-    """Stop and remove one source-owned service definition."""
+def _stop_and_remove_service_checked(
+    svc: SourceServiceRef, *, platform: str, warnings: list[str]
+) -> tuple[bool, bool]:
+    """Return ``(removed_ok, refused_before_delete)`` for one source-owned service definition."""
     if svc.kind in {"systemd_user", "systemd_system"} and platform == "linux":
-        return _remove_systemd_service(svc, warnings)
+        return _remove_systemd_service_checked(svc, warnings)
     if svc.kind in {"launchd_gateway", "launchd_dashboard"} and platform == "darwin":
-        return _remove_launchd_service(svc, warnings)
+        return (_remove_launchd_service(svc, warnings), False)
     if svc.kind in {"windows_task", "windows_startup"} and platform == "win32":
-        return _remove_windows_service(svc, warnings)
-    return False
+        return _remove_windows_service_checked(svc, warnings)
+    return (False, True)
 
 
-def _remove_systemd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+def _remove_systemd_service_checked(svc: SourceServiceRef, warnings: list[str]) -> tuple[bool, bool]:
     is_system = svc.kind == "systemd_system"
     if is_system and os.geteuid() != 0:  # windows-footgun: ok — Linux-only systemd path
         warnings.append(f"System gateway unit {svc.path} requires root privileges to remove.")
-        return False
+        return (False, True)
     from hermes_cli.gateway import _systemctl_cmd
 
     cmd = _systemctl_cmd(is_system)
@@ -61,7 +63,7 @@ def _remove_systemd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
             Path(svc.path).unlink(missing_ok=True)
         except OSError as exc:
             warnings.append(f"Could not remove systemd unit {svc.path}: {exc}")
-            return False
+            return (False, False)
     with suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
             [*cmd, "daemon-reload"],
@@ -70,7 +72,7 @@ def _remove_systemd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
             timeout=_SUBPROCESS_TIMEOUT_S,
             check=False,
         )
-    return True
+    return (True, False)
 
 
 def _remove_launchd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
@@ -139,7 +141,7 @@ def _windows_task_exists(task_name: str) -> bool | None:
     return None
 
 
-def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+def _remove_windows_service_checked(svc: SourceServiceRef, warnings: list[str]) -> tuple[bool, bool]:
     if svc.kind == "windows_task":
         if svc.hermes_home:
             conflict = check_windows_task_ownership(svc.identifier, Path(svc.hermes_home))
@@ -149,7 +151,7 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
                     f"Refusing to remove Scheduled Task {svc.identifier}: live task belongs to another "
                     f"Hermes home ({foreign_home})."
                 )
-                return False
+                return (False, True)
         try:
             subprocess.run(
                 ["schtasks.exe", "/End", "/TN", svc.identifier],
@@ -158,6 +160,11 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
                 timeout=_SUBPROCESS_TIMEOUT_S,
                 check=False,
             )
+        except (OSError, subprocess.SubprocessError) as exc:
+            warnings.append(f"Could not stop Scheduled Task {svc.identifier}: {exc}")
+            # /Delete was never attempted, so the task remains intact (safe to roll back fresh WAL).
+            return (False, True)
+        try:
             delete_proc = subprocess.run(
                 ["schtasks.exe", "/Delete", "/TN", svc.identifier, "/F"],
                 stdin=subprocess.DEVNULL,
@@ -171,13 +178,13 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append(f"Could not remove Scheduled Task {svc.identifier}: {exc}")
             # Keep launcher files intact so a retry can still rediscover the Scheduled Task.
-            return False
+            return (False, False)
         if delete_proc.returncode != 0:
             still_exists = _windows_task_exists(svc.identifier)
             if still_exists is not False:
                 detail = (delete_proc.stderr or delete_proc.stdout or f"exit {delete_proc.returncode}").strip()
                 warnings.append(f"Could not remove Scheduled Task {svc.identifier}: {detail}")
-                return False
+                return (False, False)
     if svc.path:
         script = Path(svc.path)
         targets = [script.with_suffix(s) for s in (".vbs", ".cmd")] if svc.kind == "windows_task" else [script]
@@ -189,8 +196,13 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
                 warnings.append(f"Could not remove Windows launcher {target}: {exc}")
                 unlink_failed = True
         if unlink_failed:
-            return False
-    return True
+            return (False, False)
+    return (True, False)
+
+
+def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
+    removed_ok, _ = _remove_windows_service_checked(svc, warnings)
+    return removed_ok
 
 
 def _write_planned_stop_markers(pid: int, start_time: float | None, hermes_home: Path) -> None:
@@ -371,20 +383,6 @@ def _remove_source_services(
             continue
         is_gateway = svc.kind in GATEWAY_SERVICE_KINDS
         entry = (svc.profile, svc.kind == "systemd_system")
-        if (
-            remove_service_fn is None
-            and svc.kind == "windows_task"
-            and platform == "win32"
-            and svc.hermes_home
-        ):
-            conflict = check_windows_task_ownership(svc.identifier, Path(svc.hermes_home))
-            if conflict is not None:
-                _, foreign_home = conflict
-                warnings.append(
-                    f"Refusing to remove Scheduled Task {svc.identifier}: live task belongs to another "
-                    f"Hermes home ({foreign_home})."
-                )
-                continue
         already_present = False
         if is_gateway and re_register_service:
             # Write-ahead: persist re-registration obligation BEFORE deleting the old unit so a mid-run
@@ -397,17 +395,18 @@ def _remove_source_services(
                     f"preserving {svc.identifier}."
                 )
                 continue
-        removed_ok = (
-            remove_service_fn(svc, platform, warnings)
-            if remove_service_fn is not None
-            else _stop_and_remove_service(svc, platform=platform, warnings=warnings)
-        )
+        if remove_service_fn is not None:
+            removed_ok, refused_before_delete = (remove_service_fn(svc, platform, warnings), False)
+        else:
+            removed_ok, refused_before_delete = _stop_and_remove_service_checked(
+                svc, platform=platform, warnings=warnings
+            )
         if not removed_ok:
             if (
                 is_gateway
                 and re_register_service
                 and not already_present
-                and _service_still_present_after_failed_remove(svc, platform)
+                and (refused_before_delete or _service_still_present_after_failed_remove(svc, platform))
             ):
                 if not clear_pending_reregister_service(home, entry):
                     warnings.append(

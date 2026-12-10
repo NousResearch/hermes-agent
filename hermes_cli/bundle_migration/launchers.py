@@ -182,13 +182,27 @@ def _candidate_shim_paths(hermes_home: Path, platform: str) -> list[Path]:
     return paths
 
 
+try:
+    import psutil as _psutil
+
+    _PID_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (OSError, _psutil.Error)
+except ImportError:
+    _psutil = None
+    _PID_LOOKUP_ERRORS = (OSError,)
+
+
 def _process_argv(pid: int, platform: str) -> list[str]:
-    """Return exact argv elements when the OS exposes them (Linux `/proc/<pid>/cmdline`)."""
+    """Return exact argv elements when the OS exposes them (Linux `/proc`, psutil on macOS/Windows)."""
     if platform == "linux":
         try:
             raw = Path(f"/proc/{pid}/cmdline").read_bytes()
             return [part.decode("utf-8", errors="replace") for part in raw.split(b"\0") if part]
         except OSError:
+            return []
+    if _psutil is not None:
+        try:
+            return list(_psutil.Process(pid).cmdline())
+        except _PID_LOOKUP_ERRORS:
             return []
     return []
 
@@ -430,6 +444,17 @@ def find_stale_install_keys(source_root: Path, hermes_home: Path) -> list[str]:
     return matches
 
 
+_ARGV_HERMES_HOME_RE = re.compile(r"^HERMES_HOME=(.+)$", re.IGNORECASE)
+_WIN_ABS_TARGET_PATH_RE = re.compile(r"^(?:[A-Za-z]:[/\\]|(?:\\\\|//)[^/\\\s]+[/\\])")
+
+
+def _is_absolute_target_path(raw: str, platform: str) -> bool:
+    """True when *raw* is an absolute path for *platform* independent of the inspector's HOME/drive."""
+    if platform == "win32":
+        return bool(_WIN_ABS_TARGET_PATH_RE.match(raw))
+    return raw.startswith("/")
+
+
 def _linux_pid_hermes_home(pid: int) -> Path | None:
     try:
         raw = Path(f"/proc/{pid}/environ").read_bytes()
@@ -439,36 +464,50 @@ def _linux_pid_hermes_home(pid: int) -> Path | None:
     for entry in raw.split(b"\0"):
         if entry.startswith(b"HERMES_HOME="):
             val = entry[len(b"HERMES_HOME=") :].decode("utf-8", errors="replace").strip()
-            if val:
-                return Path(os.path.expanduser(val))
+            if val and _is_absolute_target_path(val, "linux"):
+                return Path(val)
+            return None
         elif entry.startswith(b"HOME="):
             val = entry[len(b"HOME=") :].decode("utf-8", errors="replace").strip()
-            if val:
+            if val and _is_absolute_target_path(val, "linux"):
                 home_val = val
-    return Path(os.path.expanduser(home_val)) / ".hermes" if home_val else None
+    return Path(home_val) / ".hermes" if home_val else None
+
+
+def _argv_hermes_home(argv: list[str], platform: str) -> Path | None:
+    """Extract the last absolute ``HERMES_HOME=...`` from discrete *argv* tokens (never flattened strings)."""
+    matches: list[str] = []
+    for tok in argv:
+        m = _ARGV_HERMES_HOME_RE.match(tok)
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
+            raw = raw[1:-1]
+        matches.append(raw.rstrip("/\\"))
+    if not matches:
+        return None
+    val = matches[-1]
+    if not val or not _is_absolute_target_path(val, platform):
+        return None
+    return Path(val)
 
 
 def _lexical_path_key(path: Path) -> str:
     return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
 
 
-def _pid_hermes_home(pid: int, cmd: str, platform: str) -> Path | None:
+def _pid_hermes_home(pid: int, argv: list[str], platform: str) -> Path | None:
     """Resolve a live gateway PID's owning HERMES_HOME across platforms, or None if unverifiable."""
-    with suppress(OSError):
-        resolved = _dashboard_procs._hermes_home_for_pid(pid)
-        if resolved:
+    with suppress(*_PID_LOOKUP_ERRORS):
+        resolved = _dashboard_procs._hermes_home_for_pid(pid, require_launch_identity=True)
+        if resolved and _is_absolute_target_path(resolved, platform):
             return Path(resolved)
     if platform == "linux":
         proc_home = _linux_pid_hermes_home(pid)
         if proc_home is not None:
             return proc_home
-    with suppress(ImportError, ValueError):
-        from gateway.status import hermes_home_assignments
-
-        assigned = hermes_home_assignments(cmd)
-        if assigned:
-            return Path(os.path.expanduser(assigned[-1]))
-    return None
+    return _argv_hermes_home(argv, platform)
 
 
 def find_running_source_gateway_pids(
@@ -496,7 +535,7 @@ def find_running_source_gateway_pids(
         for pid in find_gateway_pids(all_profiles=True):
             if not _process_matches_source(pid, source_root, hermes_home, plat):
                 continue
-            proc_home = _pid_hermes_home(pid, _process_cmdline(pid, plat), plat)
+            proc_home = _pid_hermes_home(pid, _process_argv(pid, plat), plat)
             if proc_home is None:
                 continue
             if (

@@ -1451,33 +1451,8 @@ def test_write_ahead_pending_reregister_persists_before_removal_and_aborts_on_wr
     assert saw_wal_before_delete is True
     assert not pending_reregister_path(hermes_home).exists()
 
-    # 3. If removal refuses without deleting the unit (e.g. non-root systemd_system), roll back the fresh WAL entry.
-    sys_unit = tmp_path / "hermes-gateway-system.service"
-    sys_unit.write_text(f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\n", encoding="utf-8")
-    sys_ref = handoff_mod.SourceServiceRef(
-        kind="systemd_system",
-        profile="default",
-        identifier="hermes-gateway",
-        path=str(sys_unit),
-        hermes_home=str(hermes_home),
-    )
-    if hasattr(handoff_mod.os, "geteuid"):
-        monkeypatch.setattr(handoff_mod.os, "geteuid", lambda: 1000)
-    warnings_sys: list[str] = []
-    removed_sys, to_rereg_sys = handoff_mod._remove_source_services(
-        (sys_ref,),
-        home=hermes_home,
-        platform="linux",
-        re_register_service=True,
-        remove_service_fn=None,
-        warnings=warnings_sys,
-    )
-    assert removed_sys == []
-    assert to_rereg_sys == []
-    assert sys_unit.exists()
-    assert not pending_reregister_path(hermes_home).exists()
-
-    # 4. If a Windows Scheduled Task is foreign-owned or unreadable, refusal must NOT leave an orphaned WAL entry.
+    # 3. If a Windows Scheduled Task is unreadable/foreign before delete, pre-delete refusal rolls back fresh WAL
+    #    even when a follow-up existence query is inconclusive (None); post-delete inconclusive retains WAL (A3).
     win_vbs = hermes_home / "gateway-service" / "Hermes_Gateway.vbs"
     win_vbs.parent.mkdir(parents=True, exist_ok=True)
     win_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{hermes_home}"\r\n'.encode("utf-16"))
@@ -1493,6 +1468,7 @@ def test_write_ahead_pending_reregister_persists_before_removal_and_aborts_on_wr
         "check_windows_task_ownership",
         lambda _name, _h: (Path("schtasks:Hermes_Gateway"), Path("<unreadable>")),
     )
+    monkeypatch.setattr(handoff_mod, "_windows_task_exists", lambda _name: None)
     warnings_win: list[str] = []
     removed_win, to_rereg_win = handoff_mod._remove_source_services(
         (win_ref,),
@@ -1505,6 +1481,81 @@ def test_write_ahead_pending_reregister_persists_before_removal_and_aborts_on_wr
     assert removed_win == []
     assert to_rereg_win == []
     assert win_vbs.exists()
+    assert not pending_reregister_path(hermes_home).exists()
+
+    # 4. If deletion WAS attempted and failed with an inconclusive existence query (None), retain WAL (A3).
+    import subprocess as _subproc
+
+    monkeypatch.setattr(handoff_mod, "check_windows_task_ownership", lambda _name, _h: None)
+    monkeypatch.setattr(
+        handoff_mod.subprocess,
+        "run",
+        lambda cmd, **_kw: _subproc.CompletedProcess(cmd, 1, stdout="", stderr="ERROR: Access is denied."),
+    )
+    removed_win2, to_rereg_win2 = handoff_mod._remove_source_services(
+        (win_ref,),
+        home=hermes_home,
+        platform="win32",
+        re_register_service=True,
+        remove_service_fn=None,
+        warnings=[],
+    )
+    assert removed_win2 == []
+    assert to_rereg_win2 == []
+    assert pending_reregister_path(hermes_home).exists()
+    pending_reregister_path(hermes_home).unlink()
+
+    # 5. If `schtasks /End` itself times out before `/Delete` is ever invoked, roll back fresh WAL even
+    #    when existence probe is inconclusive (A8).
+    def _timeout_on_end(cmd, **_kw):
+        if "/End" in cmd:
+            raise _subproc.TimeoutExpired(cmd, 30.0)
+        raise AssertionError("/Delete must not run after /End timed out")
+
+    monkeypatch.setattr(handoff_mod.subprocess, "run", _timeout_on_end)
+    removed_win3, to_rereg_win3 = handoff_mod._remove_source_services(
+        (win_ref,),
+        home=hermes_home,
+        platform="win32",
+        re_register_service=True,
+        remove_service_fn=None,
+        warnings=[],
+    )
+    assert removed_win3 == []
+    assert to_rereg_win3 == []
+    assert not pending_reregister_path(hermes_home).exists()
+
+
+@pytest.mark.platforms("linux")
+def test_non_root_systemd_system_refusal_rolls_back_fresh_wal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hermes_cli.bundle_migration.service_handoff as handoff_mod
+    from hermes_cli.bundle_migration.services import pending_reregister_path
+
+    _fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    sys_unit = tmp_path / "hermes-gateway-system.service"
+    sys_unit.write_text(f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\n", encoding="utf-8")
+    sys_ref = handoff_mod.SourceServiceRef(
+        kind="systemd_system",
+        profile="default",
+        identifier="hermes-gateway",
+        path=str(sys_unit),
+        hermes_home=str(hermes_home),
+    )
+    monkeypatch.setattr(handoff_mod.os, "geteuid", lambda: 1000)
+    warnings_sys: list[str] = []
+    removed_sys, to_rereg_sys = handoff_mod._remove_source_services(
+        (sys_ref,),
+        home=hermes_home,
+        platform="linux",
+        re_register_service=True,
+        remove_service_fn=None,
+        warnings=warnings_sys,
+    )
+    assert removed_sys == []
+    assert to_rereg_sys == []
+    assert sys_unit.exists()
     assert not pending_reregister_path(hermes_home).exists()
 
 
@@ -1751,10 +1802,15 @@ def test_astra_r2_partial_removal_retains_wal_query_access_denied_preserves_laun
 def test_find_running_source_gateway_pids_excludes_foreign_and_unverifiable_homes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from hermes_cli.bundle_migration.launchers import find_running_source_gateway_pids
+    import psutil
+    from hermes_cli.bundle_migration.launchers import (
+        _argv_hermes_home,
+        _is_absolute_target_path,
+        find_running_source_gateway_pids,
+    )
 
-    active_home = tmp_path / "active-hermes"
-    foreign_home = tmp_path / "foreign-hermes"
+    active_home = tmp_path / "ActiveHermes"
+    foreign_home = tmp_path / "ForeignHermes"
     active_home.mkdir()
     foreign_home.mkdir()
     source_root = active_home / "hermes-agent"
@@ -1763,21 +1819,64 @@ def test_find_running_source_gateway_pids_excludes_foreign_and_unverifiable_home
     monkeypatch.setattr(
         "hermes_cli.bundle_migration.launchers._source_root_from_active_gateways", lambda *_a, **_kw: (None, [])
     )
-    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **_kw: [81001, 81002, 81003])
     monkeypatch.setattr(
-        "hermes_cli.bundle_migration.launchers._process_argv",
-        lambda pid, _plat: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+        "hermes_cli.gateway.find_gateway_pids", lambda **_kw: [81001, 81002, 81003, 81004, 81005, 81006]
     )
+    argv_map = {
+        81001: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+        81002: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+        81003: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+        # A2/A7: Discrete argv token with mixed-case explicit HERMES_HOME= when env probes return None.
+        81004: [
+            f"HERMES_HOME={active_home}",
+            str(source_root / ".venv" / "bin" / "python"),
+            "-m",
+            "hermes_cli.main",
+            "gateway",
+            "run",
+        ],
+        # A1: Relative / tilde path must NOT expand using inspector's HOME.
+        81005: [
+            "HERMES_HOME=~/ActiveHermes",
+            str(source_root / ".venv" / "bin" / "python"),
+            "-m",
+            "hermes_cli.main",
+            "gateway",
+            "run",
+        ],
+        # A6: Vanished PID raising psutil.NoSuchProcess must skip cleanly without aborting remaining PIDs.
+        81006: [str(source_root / ".venv" / "bin" / "python"), "-m", "hermes_cli.main", "gateway", "run"],
+    }
+    monkeypatch.setattr("hermes_cli.bundle_migration.launchers._process_argv", lambda pid, _plat: argv_map[pid])
     monkeypatch.setattr(
         "hermes_cli.bundle_migration.launchers._process_cmdline",
-        lambda pid, _plat: f"{source_root}/.venv/bin/python -m hermes_cli.main gateway run",
+        lambda pid, _plat: " ".join(argv_map[pid]),
     )
     monkeypatch.setattr("hermes_cli.bundle_migration.launchers._linux_pid_hermes_home", lambda _pid: None)
-    monkeypatch.setattr(
-        "hermes_cli.dashboard_procs._hermes_home_for_pid",
-        lambda pid: str(active_home) if pid == 81001 else (str(foreign_home) if pid == 81002 else None),
-    )
+    require_flags: list[bool] = []
 
-    assert find_running_source_gateway_pids(source_root, active_home, platform="darwin") == [81001]
-    assert find_running_source_gateway_pids(source_root, active_home, platform="win32") == [81001]
-    assert find_running_source_gateway_pids(source_root, active_home, platform="linux") == [81001]
+    def _fake_home_for_pid(pid: int, *, require_launch_identity: bool = False):
+        require_flags.append(require_launch_identity)
+        if pid == 81006:
+            raise psutil.NoSuchProcess(pid)
+        if pid == 81001:
+            return str(active_home)
+        if pid == 81002:
+            return str(foreign_home)
+        return None
+
+    monkeypatch.setattr("hermes_cli.dashboard_procs._hermes_home_for_pid", _fake_home_for_pid)
+
+    assert find_running_source_gateway_pids(source_root, active_home, platform="darwin") == [81001, 81004]
+    assert find_running_source_gateway_pids(source_root, active_home, platform="linux") == [81001, 81004]
+    assert require_flags and all(require_flags)
+
+    # A1: Drive-less POSIX path `/Users/Jane/Hermes` must NOT count as absolute on win32.
+    assert _is_absolute_target_path("/Users/Jane/Hermes", "win32") is False
+    assert _is_absolute_target_path("C:\\Hermes", "win32") is True
+    assert _is_absolute_target_path("\\\\server\\share\\hermes", "win32") is True
+
+    # A7: Discrete Windows argv token `HERMES_HOME=C:\Hermes Team` keeps full space-containing value
+    #     so it never truncates to `C:\Hermes`; empty/flattened argv returns None.
+    assert _argv_hermes_home(["HERMES_HOME=C:\\Hermes Team", "python.exe"], "win32") == Path("C:\\Hermes Team")
+    assert _argv_hermes_home([], "win32") is None

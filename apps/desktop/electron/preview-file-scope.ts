@@ -81,9 +81,17 @@ function isSharedFolder(root: string): boolean {
     homes.push(home, ...profiles)
   }
 
-  const real = (list: string[]) => list.map(folder => realLocalPath(folder)).filter((folder): folder is string => Boolean(folder))
+  return folders.map(realFolder).includes(root) || homes.map(realFolder).some(home => pathIsWithin(root, home, process.platform))
+}
 
-  return real(folders).includes(root) || real(homes).some(home => pathIsWithin(root, home, process.platform))
+// These folders come from the app, not from a page: resolve them as they are on disk, without the
+// request parser (which trims, so a home named with a trailing space would never match).
+function realFolder(folder: string): string {
+  try {
+    return fs.realpathSync.native(folder)
+  } catch {
+    return path.resolve(folder)
+  }
 }
 
 /** The pin for a committed main-frame URL; null for non-file pages and files that no longer resolve. */

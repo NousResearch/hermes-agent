@@ -253,15 +253,21 @@ export function useProvisionalChats(): SessionInfo[] {
   ])
 }
 
-/** Whether a provisional row's draft tab has already sent: its live runtime
+/** Whether a provisional row's draft tab may have history: its live runtime
  *  holds messages or a turn. Some first sends (attachment-only, Bot Mode) do
  *  not list a real row, so the sidebar keeps painting "Untitled chat" until the
- *  next refresh even though the chat now has history. */
+ *  next refresh even though the chat now has history.
+ *
+ *  Unknown never reads as empty (same rule as `isUntouchedDraftTile`): a
+ *  reconnect or `session.reclaimed` unbinds the tab's runtime and drops its
+ *  state while the row stays provisional, so a tab with no bound runtime or no
+ *  state for it counts as having history. A freshly opened draft tab binds its
+ *  runtime with an empty state, so it still reads as unsent. */
 export function provisionalChatHasHistory(id: string): boolean {
   const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === id)?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
-  return Boolean(state && (state.messages.length > 0 || state.busy || state.awaitingResponse))
+  return !state || state.messages.length > 0 || state.busy || state.awaitingResponse
 }
 
 /** Delete a provisional chat from the sidebar.

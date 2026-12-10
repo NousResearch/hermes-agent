@@ -9,6 +9,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -18,7 +19,7 @@ import {
   $sessions,
   rotateFreshDraftKey
 } from '@/store/session'
-import { $sessionTiles, clearAllSessionStates } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, clearAllSessionStates } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { $dismissedMainDraftKey, collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID } from './provisional-chats'
@@ -348,6 +349,9 @@ describe('deleting a provisional new-chat row', () => {
 
   it('routes a minted draft tab through the ordinary delete with its own row (owner and all)', () => {
     const draft = mintedDraft()
+    // Its tab is open with a bound, empty runtime: nothing has been sent.
+    $sessionStates.set({ 'runtime-draft-tab-1': createClientSessionState('draft-tab-1') })
+    $sessionTiles.set([{ runtimeId: 'runtime-draft-tab-1', storedSessionId: 'draft-tab-1' }])
     const { container, onDeleteSession } = mount([draft])
 
     fireEvent.contextMenu(container.querySelector('.portal-session-row[data-provisional="true"]')!)

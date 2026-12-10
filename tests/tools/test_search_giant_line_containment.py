@@ -58,7 +58,7 @@ def giant_dir(tmp_path):
 def _ops(giant_dir, engine):
     env = RecordingEnv(str(giant_dir))
     ops = ShellFileOperations(env)
-    ops._has_command = lambda cmd: cmd == engine
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
     return ops, env
 
 

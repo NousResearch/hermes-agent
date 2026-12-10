@@ -76,7 +76,7 @@ def test_bounded_filename_total_is_serialized_as_a_lower_bound(engine, monkeypat
     env.execute = execute
     ops = ShellFileOperations(env)
     if engine == "find":
-        monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
 
     result = ops.search("*.py", path="/repo", target="files", limit=50)
     serialized = result.to_dict()
@@ -319,7 +319,7 @@ def test_resolved_executable_with_spaces_is_used_by_every_rg_invocation():
 
     assert ops.search("*.py", path="/repo", target="files").files
     assert ops.search("needle", path="/repo", target="content").matches
-    assert ops._zero_match_probe("absent", "/repo", None) is None
+    assert ops.searcher._zero_match_probe("absent", "/repo", None) is None
 
     invocations = [
         command for command in env.commands
@@ -350,14 +350,14 @@ def test_off_path_windows_rg_miss_is_reprobed_then_success_is_cached(
         from tools.builtin.files.operations import ExecuteResult
         return ExecuteResult(stdout="", exit_code=1)
 
-    monkeypatch.setattr(ops, "_exec", command_v_miss)
+    monkeypatch.setattr(ops.shell, "run", command_v_miss)
 
-    assert ops._resolve_command("rg") is None
+    assert ops.shell.resolve_command("rg") is None
     candidate.parent.mkdir(parents=True)
     candidate.write_text("")
     expected = str(candidate).replace("\\", "/")
-    assert ops._resolve_command("rg") == expected
-    assert ops._resolve_command("rg") == expected
+    assert ops.shell.resolve_command("rg") == expected
+    assert ops.shell.resolve_command("rg") == expected
     assert probes == ["command -v rg 2>/dev/null", "command -v rg 2>/dev/null"]
 
 
@@ -373,7 +373,7 @@ def test_remote_resolution_never_probes_controller_host_paths(tmp_path, monkeypa
     env.execute = miss
     ops = ShellFileOperations(env)
 
-    assert ops._resolve_command("rg") is None
+    assert ops.shell.resolve_command("rg") is None
     assert env.commands == ["command -v rg 2>/dev/null"]
     assert str(tmp_path) not in env.commands[0]
 
@@ -405,13 +405,13 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
 def test_every_windows_drive_root_is_broad_even_when_home_is_on_another_drive(
     tmp_path, monkeypatch
 ):
-    from tools.builtin.files import operations as file_operations
+    from tools.builtin.files import search as file_search
 
-    monkeypatch.setattr(file_operations, "_HOME", "C:/Users/alice")
+    monkeypatch.setattr(file_search, "_HOME", "C:/Users/alice")
     ops = ShellFileOperations(LocalEnvironment(str(tmp_path)))
 
-    assert ops._is_broad_local_search_root("D:/") is True
-    assert ops._is_broad_local_search_root("D:/repo") is False
+    assert ops.searcher._is_broad_local_search_root("D:/") is True
+    assert ops.searcher._is_broad_local_search_root("D:/repo") is False
 
 
 def test_modified_multi_path_search_preserves_exact_order_request():

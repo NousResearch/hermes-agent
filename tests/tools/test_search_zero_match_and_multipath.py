@@ -162,7 +162,7 @@ class TestZeroMatchProbeEngineParity:
         ops = _get_file_ops(task_id=f"t-parity-{engine}")
         if not ops._has_command(engine):
             pytest.skip(f"{engine} not installed")
-        real = ops._has_command
+        real = ops.shell.has_command
 
         def only(cmd, _real=real, _keep=engine):
             # Forces which engine `search` picks; other lookups pass through.
@@ -170,8 +170,8 @@ class TestZeroMatchProbeEngineParity:
                 return _real(cmd) if cmd == _keep else False
             return _real(cmd)
 
-        monkeypatch.setattr(ops, "_has_command", only)
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops.shell, "has_command", only)
+        monkeypatch.setattr(ops.searcher, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
         r = ops.search("token_alpha", path=str(proj / "proj"), target="content")
         assert r.total_count == 0
         assert "SENTINEL_HINT" in (r.warning or ""), (
@@ -182,7 +182,7 @@ class TestZeroMatchProbeEngineParity:
         from tools.builtin.files.tool import _get_file_ops
 
         ops = _get_file_ops(task_id="t-parity-hit")
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops.searcher, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
         r = ops.search("TOKEN_ALPHA", path=str(proj / "proj"), target="content")
         assert r.total_count > 0
         assert "SENTINEL_HINT" not in (r.warning or "")
@@ -229,14 +229,14 @@ class TestSymlinkedRootOnTheFilesLane:
     @staticmethod
     def _pin_engine(monkeypatch, ops, keep):
         """Force ``keep`` as the engine so a host that also has rg exercises find."""
-        real = ops._has_command
+        real = ops.shell.has_command
 
         def only(cmd, _real=real, _keep=keep):
             if cmd in ("rg", "grep"):
                 return _real(cmd) if cmd == _keep else False
             return _real(cmd)
 
-        monkeypatch.setattr(ops, "_has_command", only)
+        monkeypatch.setattr(ops.shell, "has_command", only)
 
     @pytest.mark.parametrize("engine", ["find", "rg"])
     @pytest.mark.parametrize("lane", ["linkdir", "link.md"])
@@ -304,7 +304,9 @@ class TestSymlinkedRootOnTheFilesLane:
         home = tmp_path / "home"
         home.mkdir()
         (tmp_path / "link-to-home").symlink_to(home)
-        monkeypatch.setattr(file_operations, "_HOME", str(home))
+        from tools.builtin.files import search as file_search
+
+        monkeypatch.setattr(file_search, "_HOME", str(home))
         ops = ShellFileOperations(LocalEnvironment(str(tmp_path)))
 
-        assert ops._is_broad_local_search_root(str(tmp_path / "link-to-home")) is True
+        assert ops.searcher._is_broad_local_search_root(str(tmp_path / "link-to-home")) is True

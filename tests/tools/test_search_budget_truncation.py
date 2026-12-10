@@ -56,7 +56,7 @@ def test_timeout_helper_strips_only_trailing_marker():
 )
 def test_rg_timeout_returns_partial_results_without_marker(ops, monkeypatch, target, output_mode, raw, expected):
     ops.env.execute.side_effect = path_exists_or(raw)
-    monkeypatch.setattr(ops, "_has_command", lambda cmd: cmd == "rg")
+    monkeypatch.setattr(ops.shell, "has_command", lambda cmd, cwd=None: cmd == "rg")
 
     result = ops.search("foo", path="/big", target=target, output_mode=output_mode)
 
@@ -71,7 +71,7 @@ def test_rg_timeout_returns_partial_results_without_marker(ops, monkeypatch, tar
 
 def test_real_rg_error_still_hard_fails(ops, monkeypatch):
     ops.env.execute.side_effect = path_exists_or("rg: regex parse error:", returncode=2)
-    monkeypatch.setattr(ops, "_has_command", lambda cmd: cmd == "rg")
+    monkeypatch.setattr(ops.shell, "has_command", lambda cmd, cwd=None: cmd == "rg")
 
     result = ops.search("[", path="/big", target="content")
 
@@ -123,7 +123,7 @@ class MultiRootFindEnvironment(FindRecordingEnvironment):
 
 def test_find_discovery_is_one_unsorted_pruned_bounded_scan():
     env = FindRecordingEnvironment("/narrow/a.py\n/narrow/b.py\n/narrow/c.py\n/narrow/d.py\n")
-    result = ShellFileOperations(env)._search_files(
+    result = ShellFileOperations(env).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=1, order="discovery"
     )
     assert result.files == ["/narrow/b.py", "/narrow/c.py"]
@@ -139,7 +139,7 @@ def test_find_discovery_is_one_unsorted_pruned_bounded_scan():
 
 def test_find_modified_is_one_exact_scan_without_bsd_retry():
     env = FindRecordingEnvironment("30 /narrow/new.py\n20 /narrow/mid.py\n10 /narrow/old.py\n")
-    result = ShellFileOperations(env)._search_files(
+    result = ShellFileOperations(env).searcher._search_files(
         "*.py", "/narrow", limit=1, offset=1, order="modified"
     )
     assert result.files == ["/narrow/mid.py"]
@@ -190,17 +190,17 @@ def test_find_dash_prefixed_relative_root_is_an_explicit_operand(
     (ordinary_root / "plain.py").write_text("", encoding="utf-8")
 
     ops = ShellFileOperations(LocalEnvironment(str(tmp_path)))
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
     executed = []
-    real_exec = ops._exec
+    real_exec = ops.shell.run
 
     def recording_exec(command, **kwargs):
         if command.startswith("set -o pipefail; find "):
             executed.append(command)
         return real_exec(command, **kwargs)
 
-    monkeypatch.setattr(ops, "_exec", recording_exec)
-    result = ops._search_files(
+    monkeypatch.setattr(ops.shell, "run", recording_exec)
+    result = ops.searcher._search_files(
         "*.py", ["--version", "ordinary"], limit=10, offset=0
     )
 
@@ -215,7 +215,7 @@ def test_find_dash_prefixed_relative_root_is_an_explicit_operand(
 
 def test_find_modified_capability_failure_is_actionable_without_retry():
     env = FindRecordingEnvironment("", code=1)
-    result = ShellFileOperations(env)._search_files(
+    result = ShellFileOperations(env).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=0, order="modified"
     )
     assert "modification-time" in (result.error or "")
@@ -236,7 +236,7 @@ def test_find_modified_capability_failure_is_actionable_without_retry():
     ],
 )
 def test_find_sigpipe_is_benign_only_after_fetch_limit_rows(order, output):
-    result = ShellFileOperations(FindRecordingEnvironment(output, code=141))._search_files(
+    result = ShellFileOperations(FindRecordingEnvironment(output, code=141)).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=1, order=order
     )
 
@@ -255,7 +255,7 @@ def test_find_sigpipe_is_benign_only_after_fetch_limit_rows(order, output):
 def test_find_sigpipe_with_fewer_than_fetch_limit_rows_fails_closed(
     order, output, error_fragment
 ):
-    result = ShellFileOperations(FindRecordingEnvironment(output, code=141))._search_files(
+    result = ShellFileOperations(FindRecordingEnvironment(output, code=141)).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=1, order=order
     )
 
@@ -274,7 +274,7 @@ def test_find_sigpipe_with_fewer_than_fetch_limit_rows_fails_closed(
 def test_find_hard_error_discards_partial_output(order, output, error_fragment):
     env = FindRecordingEnvironment(output, code=2)
 
-    result = ShellFileOperations(env)._search_files(
+    result = ShellFileOperations(env).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=0, order=order
     )
 
@@ -286,7 +286,7 @@ def test_find_hard_error_discards_partial_output(order, output, error_fragment):
 def test_find_timeout_preserves_partial_results_and_limit_reason():
     env = FindRecordingEnvironment(timeout_output("/narrow/partial.py"), code=124)
 
-    result = ShellFileOperations(env)._search_files(
+    result = ShellFileOperations(env).searcher._search_files(
         "*.py", "/narrow", limit=2, offset=0, order="discovery"
     )
 
@@ -295,7 +295,7 @@ def test_find_timeout_preserves_partial_results_and_limit_reason():
 
 
 def test_find_zero_match_exit_zero_is_success():
-    result = ShellFileOperations(FindRecordingEnvironment("", code=0))._search_files(
+    result = ShellFileOperations(FindRecordingEnvironment("", code=0)).searcher._search_files(
         "*.missing", "/narrow", limit=2, offset=0, order="discovery"
     )
 
@@ -307,7 +307,9 @@ def test_local_broad_no_rg_refuses_before_find(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     ops = ShellFileOperations(LocalEnvironment(str(home)))
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    from tools.builtin.files import search as file_search
+
+    monkeypatch.setattr(file_search, "_HOME", str(home))
     monkeypatch.setattr(file_operations.os.path, "isfile", lambda path: False)
     commands = []
 
@@ -319,7 +321,7 @@ def test_local_broad_no_rg_refuses_before_find(monkeypatch, tmp_path):
             return ExecuteResult("yes\n", 0)
         raise AssertionError(f"broad fallback must not execute: {command}")
 
-    monkeypatch.setattr(ops, "_exec", fake_exec)
-    result = ops._search_files("*.py", str(home), 10, 0, "discovery")
+    monkeypatch.setattr(ops.shell, "run", fake_exec)
+    result = ops.searcher._search_files("*.py", str(home), 10, 0, "discovery")
     assert "ripgrep" in (result.error or "").lower()
     assert not any(command.startswith("find ") for command, _ in commands)

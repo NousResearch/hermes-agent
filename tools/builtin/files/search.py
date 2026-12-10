@@ -1,7 +1,7 @@
-"""Content/file search tier for ``tools.builtin.files.operations``.
+"""Content/file search collaborator for ``tools.builtin.files.operations``.
 
-``ShellFileOperations`` inherits ``SearchMixin``; module-level helpers are pure
-(no I/O).
+``Searcher`` takes a ``Shell`` collaborator (no mixin inheritance); module-level
+helpers are pure (no I/O).
 """
 
 import base64
@@ -17,8 +17,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
+from gateway.status import get_process_start_time
+from terminal_backends.local import (
+    _IS_WINDOWS,
+    _kill_process_group_posix,
+    _make_run_env,
+    _msys_to_windows_path,
+)
 from tools import context as tool_interrupt
-from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult
+from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
+
+if TYPE_CHECKING:
+    from tools.builtin.files.operations import Shell
+
+_HOME = str(Path.home())
 
 _MACOS_TCC_PROTECTED_HOME_DIRS = (
     "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
@@ -570,78 +582,49 @@ def _find_literal_path_expressions(roots: list[str]) -> list[str]:
     return [re.sub(r"([*?\[\]])", r"\\\1", root) for root in roots]
 
 
-class SearchMixin:
-    """File-name and content search via rg with find/grep fallbacks. Requires
-    ``_exec``, ``_has_command``, ``_expand_path``, ``_escape_shell_arg``,
-    ``_escape_native_tool_arg``, ``env``, ``cwd``, ``_command_cache``,
-    ``_rg_resolution_cache`` and ``_rg_modified_capability`` from the host class."""
+class Searcher:
+    """File-name and content search via rg with find/grep fallbacks, backed by a ``Shell``."""
 
-    if TYPE_CHECKING:
-        env: Any
-        cwd: str
-        _rg_resolution_cache: dict[str, str]
-        _rg_modified_capability: dict[str, Optional[str]]
+    def __init__(self, shell: "Shell") -> None:
+        self.shell = shell
+        self._rg_modified_capability: dict[str, Optional[str]] = {}
 
-        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
-                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
-        def _has_command(self, cmd: str, cwd: Optional[str] = None) -> bool: ...
-        def _expand_path(self, path: str) -> str: ...
-        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
-        def _escape_native_tool_arg(self, arg: str) -> str: ...
-        def _native_read_enabled(self) -> bool: ...
-        def _fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]: ...
-
-    # --- rg resolution --------------------------------------------------------
-
-    def _resolve_command(self, cmd: str) -> Optional[str]:
-        """Resolve an executable in the command host's namespace. Ordinary commands
-        keep the bool hit/miss cache; rg alone caches successful resolved paths and
-        re-probes misses so a mid-session install becomes visible (with off-PATH
-        Windows candidates: cargo, scoop, winget)."""
-        if cmd != "rg":
-            return cmd if self._has_command(cmd) else None
-        cached = self._rg_resolution_cache.get(cmd)
-        if cached:
-            return cached
-        from terminal_backends.environment import env_uses_host_filesystem
-        from terminal_backends.local import _IS_WINDOWS
-
-        # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
-        # first rg on the terminal PATH, where the user's tools come first.
-        on_host = env_uses_host_filesystem(self.env)
-        bundled = _bundled_rg() if on_host else None
-        if bundled:
-            self._rg_resolution_cache[cmd] = bundled
-            return bundled
-        lookup_cwd = self._lookup_cwd()
-        result = self._exec("command -v rg 2>/dev/null", cwd=lookup_cwd)
-        if result.exit_code == 0 and result.stdout.strip():
-            resolved = result.stdout.strip().splitlines()[0]
-            if resolved == "yes":  # compatibility with old boolean-probe fakes
-                resolved = "rg"
-            # Looked up from "/" because the session directory is gone, a relative PATH entry
-            # answers relative to "/": right for this search, which also starts there, and wrong
-            # for every later one once the session has a directory again. Do not remember it.
-            if not lookup_cwd or os.path.isabs(resolved):
-                self._rg_resolution_cache[cmd] = resolved
-            return resolved
-
-        if _IS_WINDOWS and on_host:
-            user_profile = os.environ.get("USERPROFILE") or str(Path.home())
-            local_app_data = os.environ.get("LOCALAPPDATA")
-            scoop = os.environ.get("SCOOP") or os.path.join(user_profile, "scoop")
-            candidates = [
-                os.path.join(user_profile, ".cargo", "bin", "rg.exe"),
-                os.path.join(scoop, "shims", "rg.exe"),
-            ]
-            if local_app_data:
-                candidates.append(os.path.join(local_app_data, "Microsoft", "WinGet", "Links", "rg.exe"))
-            for candidate in candidates:
-                if os.path.isfile(candidate):
-                    resolved = candidate.replace("\\", "/")
-                    self._rg_resolution_cache[cmd] = resolved
-                    return resolved
-        return None
+    def search(self, pattern: str, path: str = ".", target: str = "content",
+               file_glob: Optional[str] = None, limit: int = 50, offset: int = 0,
+               output_mode: str = "content", context: int = 0,
+               order: str = "discovery") -> SearchResult:
+        """Search for content (regex, ``target="content"``) or files (glob,
+        ``target="files"``)."""
+        offset, limit = normalize_search_pagination(offset, limit)
+        if target == "files" and order not in {"discovery", "modified"}:
+            return SearchResult(
+                error=(f"Invalid file search order {order!r}; expected "
+                       "'discovery' or 'modified'."))
+        path = self.shell.expand_path(path)
+        probe = self._path_exists_probe(path)
+        exists_probe = probe.stdout
+        if probe.cwd_error:
+            return SearchResult(error=probe.cwd_error)
+        if "exists" not in exists_probe and "not_found" not in exists_probe:
+            return SearchResult(error=(f"Terminal environment unavailable: could not stat {path} "
+                                       "(the sandbox may still be starting or was removed). Retry shortly."))
+        if "not_found" in exists_probe:
+            multi = self._try_multi_path_search(
+                pattern, path, target, file_glob, limit, offset, output_mode, context, order)
+            if multi is not None:
+                return multi
+            return self._path_not_found_result(path)
+        result = self._dispatch_search(pattern, path, target, file_glob, limit, offset,
+                                       output_mode, context, order)
+        exclusions = self._macos_search_exclusions(path)
+        if exclusions and not result.error:
+            skipped = ", ".join(item.split("/")[-1] for item in exclusions)
+            protected = (
+                "Skipped macOS protected folders during broad search to avoid "
+                f"an unattended privacy prompt: {skipped}. Search a protected "
+                "folder directly when access is intentional.")
+            result.warning = f"{result.warning} {protected}" if result.warning else protected
+        return result
 
     _RG_VERSION_RE = re.compile(
         r"(?m)^ripgrep\s+((?:0|[1-9]\d*))\."
@@ -656,7 +639,7 @@ class SearchMixin:
         """Cached actionable error unless rg can sort exactly (full SemVer, >= 14)."""
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
-        result = self._exec(f"{self._quote_executable(executable)} --version", cwd=self._lookup_cwd(), timeout=10)
+        result = self.shell.run(f"{self._quote_executable(executable)} --version", cwd=self.shell.lookup_cwd(), timeout=10)
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -668,34 +651,9 @@ class SearchMixin:
 
     # --- native rg transport (local POSIX) --------------------------------------
 
-    def _session_cwd_usable(self) -> tuple[str, bool]:
-        """The session's working directory, and whether a child can be started in it: it exists
-        and is enterable. A removed worktree or an ``rm -rf`` of the cwd leaves it remembered."""
-        from terminal_backends.local import _cwd_usable  # health: allow PLC0415 -- measured: at module top it adds ~175 ms to importing tools.builtin.files.operations
-        cwd = getattr(self.env, "cwd", None) or self.cwd
-        return cwd, _cwd_usable(cwd)
-
-    def _lookup_cwd(self) -> Optional[str]:
-        """Where a command whose answer does not depend on the session directory runs (``echo
-        $HOME``, ``command -v``, ``rg --version``, ``find``/``stat`` over absolute paths): None,
-        the session directory, while it can be entered, so nothing changes for a live session;
-        ``/`` once it is gone on a host backend, where the search itself needs no shell and the
-        wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
-        run the search through the wrapper, which reports the missing directory itself."""
-        if not self._native_read_enabled():
-            return None
-        _cwd, usable = self._session_cwd_usable()
-        return None if usable else "/"
-
     def _rg_spawn_cwd(self, args: list[str]) -> tuple[str, Optional[str]]:
-        """Where a native rg starts, and the refusal when there is no right place: the session
-        directory while it can be entered (Popen would fail in a missing one before rg starts).
-        Once it is gone, roots (they follow the last ``--``) decide: absolute ones do not need it
-        and run from "/"; a relative one is refused here as well as in ``_path_exists_probe``,
-        because the directory can vanish between that probe and this spawn (a filename search
-        waits for its root in between), and it must never be searched under "/" or an ancestor,
-        where it would find a namesake."""
-        cwd, usable = self._session_cwd_usable()
+        """Where a native rg starts, and the refusal when there is no right place."""
+        cwd, usable = self.shell.session_cwd_usable()
         if usable:
             return cwd, None
         roots = args[len(args) - args[::-1].index("--"):] if "--" in args else []
@@ -717,14 +675,13 @@ class SearchMixin:
         stderr is drained on its own pipe so diagnostics never use up the
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
-        from terminal_backends.local import _kill_process_group_posix, _make_run_env
         args = shlex.split(" ".join(argv))
         cwd, refusal = self._rg_spawn_cwd(args)
         if refusal:
             return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
         try:
             proc = subprocess.Popen(
-                args, cwd=cwd, env=_make_run_env(self.env.env), stdin=subprocess.DEVNULL,
+                args, cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if merge_stderr else subprocess.DEVNULL,
                 # detached-spawn: ok — awaited rg under a deadline; the group is killed on timeout or interrupt
                 start_new_session=True)
@@ -733,7 +690,6 @@ class SearchMixin:
         # Record the group at spawn, as LocalEnvironment._run_bash does: rg can exit between the
         # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
         # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
-        from gateway.status import get_process_start_time
         proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
         proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
@@ -754,7 +710,7 @@ class SearchMixin:
                     bounded.set()
                     break
 
-        drainer = threading.Thread(target=_drain, daemon=True)
+        drainer = threading.Thread(target=_drain, daemon=True)  # health: allow HX012 -- pipe drainer, reads no profile-scoped state
         drainer.start()
         err_chunks: list[bytes] = []
         err_omitted = [0]
@@ -778,7 +734,10 @@ class SearchMixin:
                 break
         if proc.poll() is None:
             _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
-        proc.wait()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         drainer.join()
         stdout_pipe.close()
         stdout = "".join(row_mark + raw.decode("utf-8", errors="replace") for raw in lines)
@@ -805,20 +764,18 @@ class SearchMixin:
         lines: natively on a local POSIX host, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
-        if native_ok and self._native_read_enabled():
+        if native_ok and self.shell.native_read_enabled():
             return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        return self._exec(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+        return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
                           timeout=timeout)
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
         if re.fullmatch(r"[A-Za-z0-9_.-]+", executable):
             return executable
-        from terminal_backends.environment import env_uses_host_filesystem
-
-        if env_uses_host_filesystem(self.env):
-            return self._escape_native_tool_arg(executable)
+        if self.shell.host_fs:
+            return self.shell.quote_native(executable)
         return "'" + executable.replace("'", "'\"'\"'") + "'"
 
     # --- macOS protected-folder exclusions --------------------------------------
@@ -828,12 +785,11 @@ class SearchMixin:
         ``env.is_local``: ``sys.platform``/``_HOME`` describe the CONTROLLER, but the
         search runs on ``env``'s host. Envs without the flag default to local
         semantics; pruning is a warning-carrying skip, never data loss."""
-        env = getattr(self, "env", None)
+        env = self.shell.env
         if env is not None and getattr(env, "is_local", True) is False:
             return []
-        from tools.builtin.files import operations as _fo  # lazy: _HOME is monkeypatched there
-        cwd = getattr(self.env, "cwd", None) or self.cwd
-        return _macos_protected_search_exclusions(path, cwd=cwd, home=_fo._HOME, platform=sys.platform)
+        cwd = self.shell.cwd
+        return _macos_protected_search_exclusions(path, cwd=cwd, home=_HOME, platform=sys.platform)
 
     def _protected_prune_paths(self, path: str) -> list[str]:
         """Absolute-ish protected paths for find's ``-path ... -prune``."""
@@ -842,7 +798,7 @@ class SearchMixin:
     def _effective_macos_search_exclusions(self, roots: list[str]) -> list[tuple[str, str, str]]:
         """Unique ``(root, relative, absolute)`` exclusions across ``roots``, never
         pruning a root the caller chose explicitly."""
-        cwd = getattr(self.env, "cwd", None) or self.cwd
+        cwd = self.shell.cwd
         use_posix_paths = _posix_roots(roots)
 
         def normalized(root: str) -> str:
@@ -883,34 +839,34 @@ class SearchMixin:
 
     def _prune_expr(self, protected_paths: list[str]) -> str:
         """find ``\\( -path A -o -path B \\) -prune`` clause for the protected dirs."""
-        terms = " -o ".join(f"-path {self._escape_shell_arg(item)}" for item in protected_paths)
+        terms = " -o ".join(f"-path {self.shell.quote(item)}" for item in protected_paths)
         return f"\\( {terms} \\) -prune"
 
     def _root_under_hidden_dir(self, path: str) -> bool:
         """True when the search root or any ancestor is dot-named (``~/.hermes/skills``)."""
-        root = _normalized_filename_search_root(self.env, path or ".", self.cwd)
+        root = _normalized_filename_search_root(self.shell.env, path or ".", self.shell.init_cwd)
         return any(part.startswith(".") and part not in (".", "..") for part in root.replace("\\", "/").split("/"))
 
     def _rg_exclusion_globs(self, path: str) -> list[str]:
         """``--glob '!<dir>/**'`` pairs excluding protected dirs from an rg run."""
         out: list[str] = []
         for item in self._macos_search_exclusions(path):
-            out.extend(["--glob", self._escape_shell_arg(f"!{item}/**")])
+            out.extend(["--glob", self.shell.quote(f"!{item}/**")])
         return out
 
     def _path_exists_probe(self, path: str) -> ExecuteResult:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""
-        if self._native_read_enabled():
+        if self.shell.native_read_enabled():
             if os.path.isabs(path):
                 return ExecuteResult(stdout="exists" if os.path.exists(path) else "not_found")
-            cwd, usable = self._session_cwd_usable()
+            cwd, usable = self.shell.session_cwd_usable()
             if not usable:
                 # The shell transport reports this through ``_exec``; without it "." reads as
                 # "Path not found" and the model goes looking for a path that was never the fault.
                 return ExecuteResult(exit_code=126, cwd_error=_missing_session_cwd_error(cwd, path))
             return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
-        return self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
+        return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found")
 
     def _dispatch_search(self, pattern: str, path: str, target: str,
                          file_glob: Optional[str], limit: int, offset: int,
@@ -924,10 +880,10 @@ class SearchMixin:
         parent = os.path.dirname(path) or "."
         basename_query = os.path.basename(path)
         hint_parts = [f"Path not found: {path}"]
-        lookup_cwd = self._lookup_cwd()  # a missing absolute root: its parent listing needs no session directory
-        parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no", cwd=lookup_cwd)
+        lookup_cwd = self.shell.lookup_cwd()  # a missing absolute root: its parent listing needs no session directory
+        parent_check = self.shell.run(f"test -d {self.shell.quote(parent)} && echo yes || echo no", cwd=lookup_cwd)
         if "yes" in parent_check.stdout and basename_query:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20", cwd=lookup_cwd)
+            ls_result = self.shell.run(f"ls -1 -- {self.shell.quote(parent)} 2>/dev/null | head -20", cwd=lookup_cwd)
             if ls_result.exit_code == 0 and ls_result.stdout.strip():
                 lq = basename_query.lower()
                 candidates = [
@@ -953,7 +909,7 @@ class SearchMixin:
             return None
         existing, missing, unresolved = [], [], []
         for p in parts:
-            expanded = self._expand_path(p)
+            expanded = self.shell.expand_path(p)
             probe = self._path_exists_probe(expanded)
             # With the session directory gone a part that needs it is not "missing": it was never looked up.
             (unresolved if probe.cwd_error else existing if "exists" in probe.stdout else missing).append(expanded)
@@ -1003,7 +959,7 @@ class SearchMixin:
         globs = []
         for dirname in sorted(SEARCH_PRUNE_DIR_NAMES):
             for prefix in ("", "**/"):
-                globs.extend(("--glob", self._escape_shell_arg(f"!{prefix}{dirname}/**")))
+                globs.extend(("--glob", self.shell.quote(f"!{prefix}{dirname}/**")))
         return " ".join(globs)
 
     # (rg flags, message template) probes for a 0-match content search, in order.
@@ -1023,12 +979,12 @@ class SearchMixin:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
         hidden/ignored, fixed-string) and report the first that hits."""
-        rg_executable = self._resolve_command('rg')
+        rg_executable = self.shell.resolve_command('rg')
         if not rg_executable:
             return None
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
-        glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
@@ -1039,7 +995,7 @@ class SearchMixin:
             else:
                 glob_expr_probe = glob_expr
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
-                           "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
+                           "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
@@ -1058,14 +1014,14 @@ class SearchMixin:
         trees still pruned), from one bounded count-only rg run; None without rg or past the bound.
         A complete result compares it with its own files to say whether the default skip hid
         anything, the question models otherwise answer by re-running the search with grep."""
-        rg_executable = self._resolve_command('rg')
+        rg_executable = self.shell.resolve_command('rg')
         if not rg_executable:
             return None
-        path = self._expand_path(path)  # the same backend root the primary search used (~ included)
-        glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
+        glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",
-                 "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
+                 "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
         bound = 1000
         probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
         lines = (probe.stdout or "").splitlines()  # no strip: a name may begin with a space
@@ -1081,26 +1037,23 @@ class SearchMixin:
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
         unsafe for recursive find. Controller paths never classify remotes."""
-        from terminal_backends.environment import env_uses_host_filesystem
-        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
-        if not env_uses_host_filesystem(self.env):
+        if not self.shell.host_fs:
             return False
 
         def normalized(value: str) -> str:
             if _IS_WINDOWS:
                 value = _msys_to_windows_path(value).replace("\\", "/")
             if not os.path.isabs(value):
-                value = os.path.join(getattr(self.env, "cwd", None) or self.cwd, value)
+                value = os.path.join(self.shell.cwd, value)
             # Classify the linked target, not the link: ``find -H`` now follows an
             # operand symlink, so a link pointing at $HOME (or at the filesystem root)
             # must not slip a recursive find past this guard (#116270). Local-only by
             # the isinstance check above, so this resolves on the host that runs find.
             return os.path.normcase(os.path.realpath(value))
 
-        from tools.builtin.files import operations as _fo  # lazy: _HOME is monkeypatched there
         root = normalized(path)
-        home = normalized(_fo._HOME)
+        home = normalized(_HOME)
         drive = os.path.splitdrive(root)[0]
         anchor = drive + os.sep if drive else os.path.abspath(os.sep)
         if root == os.path.normcase(anchor):
@@ -1134,16 +1087,16 @@ class SearchMixin:
         if not paths:
             return paths
 
-        escaped_root = self._escape_shell_arg(root)
-        lookup_cwd = self._lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
-        probe = self._exec(
+        escaped_root = self.shell.quote(root)
+        lookup_cwd = self.shell.lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
+        probe = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
             cwd=lookup_cwd, timeout=10,
         )
         if probe.exit_code != 0:
             return paths
 
-        result = self._exec(
+        result = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
             stdin_data="\n".join(paths),
@@ -1163,7 +1116,7 @@ class SearchMixin:
             "printf '%s\\n' \"${mtime:-0}\"; "
             "done"
         )
-        result = self._exec(script, cwd=self._lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
+        result = self.shell.run(script, cwd=self.shell.lookup_cwd(), timeout=60, stdin_data="\n".join(paths))
 
         mtimes = []
         for line in result.stdout.splitlines()[:len(paths)]:
@@ -1192,16 +1145,16 @@ class SearchMixin:
         the matching directory entries so the tool honours its documented
         ls-replacement contract.
         """
-        lookup_cwd = self._lookup_cwd()
+        lookup_cwd = self.shell.lookup_cwd()
         if lookup_cwd and not os.path.isabs(path):
             return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
         # A live session keeps the plain lookup; only a deleted directory needs it run from "/".
-        has_find = self._has_command("find", cwd=lookup_cwd) if lookup_cwd else self._has_command("find")
+        has_find = self.shell.has_command("find", cwd=lookup_cwd) if lookup_cwd else self.shell.has_command("find")
         if fetch_limit <= 0 or not has_find:
             return [], None
 
-        escaped_path = self._escape_shell_arg(path)
-        escaped_pattern = self._escape_shell_arg(pattern)
+        escaped_path = self.shell.quote(path)
+        escaped_pattern = self.shell.quote(pattern)
         q_roots = [escaped_path]
         hidden_prune = self._hidden_prune_expr(q_roots)
         cmd = (
@@ -1209,7 +1162,7 @@ class SearchMixin:
             f"! -name '.*' -name {escaped_pattern} -printf '%T@ %p\\n' "
             f"2>/dev/null | sort -rn"
         )
-        result = self._exec(cmd, cwd=lookup_cwd, timeout=30)
+        result = self.shell.run(cmd, cwd=lookup_cwd, timeout=30)
         if result.cwd_error:  # find never ran: the wrapper's message is not a list of directories
             return [], None
         stdout, limit_reason = _search_stdout_and_limit(result)
@@ -1220,7 +1173,7 @@ class SearchMixin:
                 f"find -H {escaped_path} -mindepth 1 {hidden_prune} -o -type d "
                 f"! -name '.*' -name {escaped_pattern} -print 2>/dev/null"
             )
-            result = self._exec(cmd_simple, cwd=lookup_cwd, timeout=30)
+            result = self.shell.run(cmd_simple, cwd=lookup_cwd, timeout=30)
             stdout, limit_reason = _search_stdout_and_limit(result)
 
         dirs = []
@@ -1255,13 +1208,13 @@ class SearchMixin:
         # Prefer ripgrep: bounded parallel traversal with ignore semantics. Resolve
         # the engine and exact-order capability BEFORE admission so a queued request
         # does not occupy a root while doing command discovery.
-        if self._has_command("rg"):
-            rg_executable = self._resolve_command("rg") or "rg"
+        if self.shell.has_command("rg"):
+            rg_executable = self.shell.resolve_command("rg") or "rg"
             if order == "modified":
                 capability_error = self._modified_rg_capability_error(rg_executable)
                 if capability_error:
                     return SearchResult(error=capability_error)
-            keys = _filename_search_root_keys(self.env, roots, self.cwd)
+            keys = _filename_search_root_keys(self.shell.env, roots, self.shell.init_cwd)
             if not _acquire_filename_search_roots(keys):
                 return SearchResult(error=_ADMISSION_INTERRUPTED_ERROR)
             try:
@@ -1277,7 +1230,7 @@ class SearchMixin:
                 "Broad local file search without ripgrep is disabled because "
                 "find cannot keep this traversal safely bounded. Install "
                 "ripgrep or search a narrower directory."))
-        if not self._has_command("find"):
+        if not self.shell.has_command("find"):
             return SearchResult(
                 error="File search requires 'rg' (ripgrep) or 'find'. "
                       "Install ripgrep for best results: "
@@ -1287,7 +1240,7 @@ class SearchMixin:
         # still allowing an explicitly selected hidden root; dash-prefixed roots get
         # ``./`` so find doesn't parse them as options.
         find_roots = [f"./{root}" if root.startswith("-") else root for root in roots]
-        q_roots = [self._escape_shell_arg(root) for root in find_roots]
+        q_roots = [self.shell.quote(root) for root in find_roots]
         hidden_prune = f" {self._hidden_prune_expr(q_roots)} -o"
         protected_paths = [absolute for _r, _rel, absolute in self._effective_macos_search_exclusions(roots)]
         protected_prune = f" {self._prune_expr(protected_paths)} -o" if protected_paths else ""
@@ -1306,12 +1259,12 @@ class SearchMixin:
         # path as find echoes it, which is the operand verbatim, so the operand needs
         # its glob metacharacters escaped.
         root_exemptions = "".join(
-            f" ! -path {self._escape_shell_arg(root)}"
+            f" ! -path {self.shell.quote(root)}"
             for root in _find_literal_path_expressions(find_roots)
         )
         base = (f"find -H {' '.join(q_roots)}{protected_prune}{hidden_prune} "
                 f"\\( -type f -o \\( -type d{root_exemptions} \\) \\) "
-                f"! -name '.*' -name {self._escape_shell_arg(search_pattern)}")
+                f"! -name '.*' -name {self.shell.quote(search_pattern)}")
         # find's stderr is not piped into sort/head, so ``find: '<dir>': Permission
         # denied`` lines reach the merged output without using up result rows.
         if order == "modified":
@@ -1319,11 +1272,11 @@ class SearchMixin:
         else:
             cmd = "set -o pipefail; " + base + f" -print | head -n {fetch_limit}"
 
-        keys = _filename_search_root_keys(self.env, roots, self.cwd)
+        keys = _filename_search_root_keys(self.shell.env, roots, self.shell.init_cwd)
         if not _acquire_filename_search_roots(keys):
             return SearchResult(error=_ADMISSION_INTERRUPTED_ERROR)
         try:
-            result = self._exec(cmd, timeout=60)
+            result = self.shell.run(cmd, timeout=60)
         finally:
             _release_filename_search_roots(keys)
         stdout, limit_reason = _search_stdout_and_limit(result)
@@ -1334,9 +1287,7 @@ class SearchMixin:
         if failure is not None:
             return failure
 
-        from terminal_backends.environment import env_uses_host_filesystem
-        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
-        if _IS_WINDOWS and env_uses_host_filesystem(self.env):
+        if _IS_WINDOWS and self.shell.host_fs:
             raw_files = [_msys_to_windows_path(file_path) for file_path in raw_files]
         return SearchResult(
             files=raw_files[offset:offset + limit], total_count=len(raw_files),
@@ -1359,22 +1310,22 @@ class SearchMixin:
         if len(roots) > 1 and effective_exclusions and _posix_roots(roots):
             # Several roots: rg globs are root-relative, so cd to the common ancestor
             # and express roots + exclusions relative to it.
-            cwd = getattr(self.env, "cwd", None) or self.cwd
+            cwd = self.shell.cwd
             absolute_roots = [
                 posixpath.normpath(root if posixpath.isabs(root) else posixpath.join(cwd, root))
                 for root in roots]
             scoped_common = posixpath.commonpath(absolute_roots)
             command_roots = [posixpath.relpath(root, scoped_common) for root in absolute_roots]
             exclusion_terms = [
-                f"--glob {self._escape_shell_arg(f'!{posixpath.relpath(absolute, scoped_common)}/**')}"
+                f"--glob {self.shell.quote(f'!{posixpath.relpath(absolute, scoped_common)}/**')}"
                 for _r, _rel, absolute in effective_exclusions]
         else:
             exclusion_terms = [
-                f"--glob {self._escape_shell_arg(f'!{relative}/**')}"
+                f"--glob {self.shell.quote(f'!{relative}/**')}"
                 for _r, relative, _abs in effective_exclusions]
         exclusion_globs = " ".join(dict.fromkeys(exclusion_terms))
         exclusion_args = f" {exclusion_globs}" if exclusion_globs else ""
-        rg_executable = rg_executable or self._resolve_command("rg")
+        rg_executable = rg_executable or self.shell.resolve_command("rg")
         if not rg_executable:
             return SearchResult(error="File search requires ripgrep (rg).")
         if order == "modified":
@@ -1383,10 +1334,10 @@ class SearchMixin:
                 return SearchResult(error=capability_error)
         rg = self._quote_executable(rg_executable)
         sort_arg = " --sortr=modified" if order == "modified" else ""
-        root_args = " ".join(self._escape_native_tool_arg(root) for root in command_roots)
-        cd_prefix = f"cd {self._escape_shell_arg(scoped_common)} && " if scoped_common else ""
+        root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
+        cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
-        rg_cmd = (f"{rg} --files{sort_arg} -g {self._escape_shell_arg(glob_pattern)}"
+        rg_cmd = (f"{rg} --files{sort_arg} -g {self.shell.quote(glob_pattern)}"
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
@@ -1454,11 +1405,11 @@ class SearchMixin:
     def _search_content(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int) -> SearchResult:
         """Content search: rg, else grep; attaches zero-match steering hints."""
-        used_rg = self._has_command('rg')
+        used_rg = self.shell.has_command('rg')
         if used_rg:
             result = self._search_with_rg(pattern, path, file_glob, limit, offset, output_mode, context,
-                                          rg_executable=self._resolve_command("rg") or "rg")
-        elif self._has_command('grep'):
+                                          rg_executable=self.shell.resolve_command("rg") or "rg")
+        elif self.shell.has_command('grep'):
             result = self._search_with_grep(pattern, path, file_glob, limit, offset, output_mode, context)
         else:
             return SearchResult(
@@ -1468,7 +1419,7 @@ class SearchMixin:
                 and not result.matches and not result.files and not result.counts):
             try:
                 hint = self._zero_match_probe(pattern, path, file_glob)
-            except Exception:
+            except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:
                 result.warning = hint if not result.warning else f"{result.warning} {hint}"
@@ -1494,7 +1445,7 @@ class SearchMixin:
             parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self._exec("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
@@ -1504,7 +1455,7 @@ class SearchMixin:
                         limit: int, offset: int, output_mode: str, context: int,
                         rg_executable: Optional[str] = None) -> SearchResult:
         """Search using ripgrep."""
-        rg_executable = rg_executable or self._resolve_command("rg")
+        rg_executable = rg_executable or self.shell.resolve_command("rg")
         if not rg_executable:
             return SearchResult(error="Content search requires ripgrep (rg).")
         cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename"]
@@ -1523,13 +1474,13 @@ class SearchMixin:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
-            cmd_parts.extend(["--glob", self._escape_shell_arg(file_glob)])
+            cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
-        cmd_parts.extend(["-e", self._escape_shell_arg(pattern, translate_path=False), "--"])
+        cmd_parts.extend(["-e", self.shell.quote(pattern, translate_path=False), "--"])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
-        cmd_parts.append(self._escape_native_tool_arg(path))
+        cmd_parts.append(self.shell.quote_native(path))
         ml_note = (
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
@@ -1553,15 +1504,15 @@ class SearchMixin:
             return
         half = (_PREVIEW_CHARS - 6) // 2
         span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
-        rg, pat = self._quote_executable(rg_executable), self._escape_shell_arg(pattern, translate_path=False)
+        rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
         for m in long_rows:
-            path, rg_path = self._escape_shell_arg(m.path), self._escape_native_tool_arg(m.path)  # rg is native
+            path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
             reads.append(
                 f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
-        segments, _, _ = self._fenced_read(*reads)
+        segments, _, _ = self.shell.fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
             window = _match_window(out, half, span)
             if window:
@@ -1579,11 +1530,11 @@ class SearchMixin:
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:
-            parts.extend(["--include", self._escape_shell_arg(file_glob)])
+            parts.extend(["--include", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Shared by ordinary recursion and find -exec's pruned search.
-        parts.extend(["-e", self._escape_shell_arg(pattern, translate_path=False), "--"])
+        parts.extend(["-e", self.shell.quote(pattern, translate_path=False), "--"])
         return parts
 
     def _search_with_grep(self, pattern: str, path: str, file_glob: Optional[str],
@@ -1605,12 +1556,12 @@ class SearchMixin:
         # anchor relative paths at the shell's live $PWD.
         is_absolute = path.startswith(("/", "\\\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", path))
         if is_absolute:
-            search_root = self._escape_shell_arg(path)
+            search_root = self.shell.quote(path)
         else:
             relative_path = path.removeprefix("./")
             search_root = '"$PWD"'
             if relative_path not in {"", "."}:
-                search_root += f"/{self._escape_shell_arg(relative_path)}"
+                search_root += f"/{self.shell.quote(relative_path)}"
         cmd_parts.append(search_root)
         return self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, line_cap=True)
 
@@ -1622,7 +1573,7 @@ class SearchMixin:
         (#18473: grep's ``--exclude-dir='.*'`` would drop the root). Trade-off: find folds
         grep's exit code, so a hard grep error surfaces as an empty result."""
         grep_parts = self._grep_cmd(["grep", "-nHE"], pattern, output_mode, context)
-        q_root = self._escape_shell_arg(path or ".")
+        q_root = self.shell.quote(path or ".")
         # ``-H``: follow a symlink handed in as the OPERAND (and only the operand). Without
         # it ``find <link> -type f`` tests the link itself and hands grep nothing, so a
         # symlinked root answered a confident ``total_count: 0`` on every platform (#116270).
@@ -1631,7 +1582,7 @@ class SearchMixin:
             find_parts.extend([self._prune_expr(protected_paths), "-o"])
         find_parts.extend([self._hidden_prune_expr([q_root]), "-o", "-type f"])
         if file_glob:
-            find_parts.extend(["-name", self._escape_shell_arg(file_glob)])
+            find_parts.extend(["-name", self.shell.quote(file_glob)])
         # stderr stays attached (``_exec`` merges it into stdout): find's
         # ``Permission denied`` lines must reach the parser so an unreadable
         # subtree beside a readable match is reported, not silently dropped.

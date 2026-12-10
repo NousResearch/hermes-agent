@@ -64,7 +64,7 @@ if shutil.which("rg"):
 
 
 def _search(ops, method, pattern, path, **kw):
-    fn = getattr(ops, method)
+    fn = getattr(ops.searcher, method)
     return fn(pattern, str(path), kw.get("file_glob"), kw.get("limit", 50),
               kw.get("offset", 0), kw.get("output_mode", "content"),
               kw.get("context", 0))

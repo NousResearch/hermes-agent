@@ -1,4 +1,4 @@
-"""Tests for edge cases in tools/builtin/files/operations.py.
+"""Tests for edge cases in tools/file_operations.py.
 
 Covers:
 - ``_is_likely_binary()`` content-analysis branch (dead-code removal regression guard)
@@ -70,18 +70,16 @@ class TestCheckLintBracePaths:
 
     @pytest.fixture()
     def ops(self):
-        obj = ShellFileOperations.__new__(ShellFileOperations)
-        obj._command_cache = {}
-        return obj
+        return ShellFileOperations(MagicMock(cwd="/tmp", is_local=False), cwd="/tmp")
 
 
     def test_path_with_curly_braces(self, ops):
         """Path containing ``{`` and ``}`` must not raise KeyError/ValueError."""
-        with patch.object(ops, "_has_command", return_value=True), \
-             patch.object(ops, "_exec") as mock_exec:
+        with patch.object(ops.shell, "has_command", return_value=True), \
+             patch.object(ops.shell, "run") as mock_exec:
             mock_exec.return_value = MagicMock(exit_code=0, stdout="")
             # This would raise KeyError with .format() but works with .replace()
-            result = ops._check_lint("/tmp/{test}_file.js")
+            result = ops.linter.check("/tmp/{test}_file.js")
 
         assert result.success is True
         cmd_arg = mock_exec.call_args[0][0]
@@ -90,24 +88,24 @@ class TestCheckLintBracePaths:
 
     def test_unsupported_extension_skipped(self, ops):
         """Extensions without a linter should return a skipped result."""
-        result = ops._check_lint("/tmp/file.unknown_ext")
+        result = ops.linter.check("/tmp/file.unknown_ext")
         assert result.skipped is True
 
     def test_missing_linter_skipped(self, ops):
         """When the linter binary is not installed, skip gracefully."""
-        with patch.object(ops, "_has_command", return_value=False):
-            result = ops._check_lint("/tmp/test.js")
+        with patch.object(ops.shell, "has_command", return_value=False):
+            result = ops.linter.check("/tmp/test.js")
         assert result.skipped is True
 
     def test_lint_failure_returns_output(self, ops):
         """When the linter exits non-zero, result should capture output."""
-        with patch.object(ops, "_has_command", return_value=True), \
-             patch.object(ops, "_exec") as mock_exec:
+        with patch.object(ops.shell, "has_command", return_value=True), \
+             patch.object(ops.shell, "run") as mock_exec:
             mock_exec.return_value = MagicMock(
                 exit_code=1,
                 stdout="SyntaxError: invalid syntax",
             )
-            result = ops._check_lint("/tmp/bad.js")
+            result = ops.linter.check("/tmp/bad.js")
 
         assert result.success is False
         assert "SyntaxError" in result.output
@@ -136,11 +134,11 @@ def test_local_js_lint_runs_pm_node_never_the_users(tmp_path, monkeypatch):
     target.write_text("x\n", encoding="utf-8")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
 
-    result = ops._check_lint(str(target))
+    result = ops.linter.check(str(target))
     assert result.output == f"pm-node --check {target}"
 
     store_dirs.clear()
-    result = ops._check_lint(str(target))
+    result = ops.linter.check(str(target))
     assert result.skipped and "Hermes-managed Node" in result.message
 
 
@@ -153,25 +151,23 @@ class TestCheckLintInproc:
 
     @pytest.fixture()
     def ops(self):
-        obj = ShellFileOperations.__new__(ShellFileOperations)
-        obj._command_cache = {}
-        return obj
+        return ShellFileOperations(MagicMock(cwd="/tmp", is_local=False), cwd="/tmp")
 
     def test_python_inproc_clean(self, ops):
         """Valid Python content passes in-process ast.parse."""
-        result = ops._check_lint("/tmp/ok.py", content="x = 1\n")
+        result = ops.linter.check("/tmp/ok.py", content="x = 1\n")
         assert result.success is True
         assert not result.skipped
         assert result.output == ""
 
 
     def test_json_inproc_clean(self, ops):
-        result = ops._check_lint("/tmp/a.json", content='{"a": 1}')
+        result = ops.linter.check("/tmp/a.json", content='{"a": 1}')
         assert result.success is True
 
 
     def test_toml_inproc_error(self, ops):
-        result = ops._check_lint("/tmp/b.toml", content='[section\nk = "v"')
+        result = ops.linter.check("/tmp/b.toml", content='[section\nk = "v"')
         assert result.success is False
         assert "TOMLDecodeError" in result.output
 
@@ -205,9 +201,7 @@ class TestCheckLintDelta:
 
     @pytest.fixture()
     def ops(self):
-        obj = ShellFileOperations.__new__(ShellFileOperations)
-        obj._command_cache = {}
-        return obj
+        return ShellFileOperations(MagicMock(cwd="/tmp", is_local=False), cwd="/tmp")
 
 
 
@@ -216,7 +210,7 @@ class TestCheckLintDelta:
         # Pre has line-1 error, post keeps it (and doesn't add anything new)
         pre = 'def a(:\n    pass\n'
         post = 'def a(:\n    pass\n\nprint(42)\n'  # still line 1 broken
-        r = ops._check_lint_delta("/tmp/d.py", pre_content=pre, post_content=post)
+        r = ops.linter.delta("/tmp/d.py", pre_content=pre, post_content=post)
         # File is still broken — don't lie and claim success — but flag it as pre-existing
         assert r.success is False
         assert "pre-existing" in (r.message or "").lower()
@@ -247,12 +241,12 @@ class TestSearchContextParsing:
         env.cwd = "/tmp"
         ops = ShellFileOperations(env)
 
-        with patch.object(ops, "_exec") as mock_exec:
+        with patch.object(ops.shell, "run") as mock_exec:
             mock_exec.return_value = MagicMock(
                 exit_code=0,
                 stdout="dir/file-12-name.py-8-context here\n",
             )
-            result = ops._search_with_grep(
+            result = ops.searcher._search_with_grep(
                 "needle",
                 path=".",
                 file_glob=None,

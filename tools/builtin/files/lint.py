@@ -1,17 +1,32 @@
-"""Syntax-lint and LSP-diagnostics tier for ``tools.builtin.files.operations``.
+"""Syntax-lint and LSP-diagnostics collaborator for ``tools.builtin.files.operations``.
 
-``ShellFileOperations`` inherits ``LintMixin``; module constants and in-process
-linters are pure functions importable from this module.
+``Linter`` takes a ``Shell`` collaborator (no mixin inheritance); module
+constants and in-process linters are pure functions importable from this module.
 """
 
 import ast
 import json
 import logging
 import os
+import shutil
+import subprocess
 import tomllib
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
+import agent.lsp as _agent_lsp
+from agent.lsp import deferred as _lsp_deferred
+from agent.lsp.manager import parse_trusted_workspaces
+from agent.lsp.servers import SERVERS as _LSP_SERVERS
+from agent.lsp.workspace import is_trusted_workspace, operator_workspace_roots
+from hermes_cli._subprocess_compat import windows_hide_flags
+import hermes_cli.config as _hermes_config
+import hermes_constants
+from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
 from tools.builtin.files.models import ExecuteResult, LintResult
+from utils.text import strip_ansi
+
+if TYPE_CHECKING:
+    from tools.builtin.files.operations import Shell
 
 logger = logging.getLogger(__name__)
 
@@ -137,40 +152,28 @@ LINTERS_INPROC: dict[str, Callable[[str], tuple[bool, str]]] = {
 _FAIL_CLOSED_INPROC_EXTS = frozenset({'.json', '.yaml', '.yml', '.toml'})
 
 
-class LintMixin:
-    """Post-write syntax lint + LSP diagnostics. Requires ``_exec``,
-    ``_has_command``, ``_escape_shell_arg``, ``_escape_native_tool_arg`` and
-    ``env`` from the host class."""
+class Linter:
+    """Post-write syntax lint and LSP diagnostics collaborator backed by a ``Shell``."""
 
-    if TYPE_CHECKING:
-        env: Any
-        cwd: str
+    def __init__(self, shell: "Shell") -> None:
+        self.shell = shell
 
-        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
-                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
-        def _has_command(self, cmd: str) -> bool: ...
-        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
-        def _escape_native_tool_arg(self, arg: str) -> str: ...
-
-    def _check_lint(self, path: str, content: Optional[str] = None) -> LintResult:
-        """Syntax-check ``path``: in-process linter when one matches the
-        extension (``content`` avoids a re-read), else the shell linter table."""
+    def check(self, path: str, content: Optional[str] = None) -> LintResult:
+        """Syntax-check ``path`` using in-process linters first, then the shell table."""
         ext = os.path.splitext(path)[1].lower()
         inproc = LINTERS_INPROC.get(ext)
         if inproc is not None:
             if content is None:
-                read_result = self._exec(f"cat {self._escape_shell_arg(path)} 2>/dev/null")
+                read_result = self.shell.run(f"cat {self.shell.quote(path)} 2>/dev/null")
                 if read_result.exit_code != 0:
                     return LintResult(skipped=True, message=f"Failed to read {path} for lint")
-                content = read_result.stdout
+                content = read_result.stdout or ""
             ok, err = inproc(content)
             if err == "__SKIP__":
                 return LintResult(skipped=True, message=f"No linter available for {ext} (missing dependency)")
             return LintResult(success=ok, output="" if ok else err)
         if ext not in LINTERS:
             return LintResult(skipped=True, message=f"No linter for {ext} files")
-        # Single-file tsc can't read tsconfig.json and floods phantom TS2307/TS2339
-        # errors the delta filter misreports as "pre-existing"; let the LSP tier speak.
         if ext == '.ts' and self._has_ancestor_tsconfig(path):
             return LintResult(skipped=True, message=(
                 "Project tsconfig.json detected — per-file tsc skipped "
@@ -191,56 +194,43 @@ class LintMixin:
         else:
             linter_cmd = LINTERS[ext]
             base_cmd = linter_cmd.split()[0]
-            if not self._has_command(base_cmd):
+            if not self.shell.has_command(base_cmd):
                 return LintResult(skipped=True, message=f"{base_cmd} not available")
-            # Native Windows binaries need C:/... not MSYS /c/... (→ phantom ENOENT).
-            result = self._exec(linter_cmd.replace("{file}", self._escape_native_tool_arg(path)), timeout=30)
+            result = self.shell.run(linter_cmd.replace("{file}", self.shell.quote_native(path)), timeout=30)
         if result.exit_code != 0 and _looks_like_linter_unusable(base_cmd, result.stdout):
-            from utils.text import strip_ansi
             cleaned = strip_ansi(result.stdout).strip()
-            # Collapse to one line — the npx banner is multi-line ASCII art.
             first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), cleaned[:120])
             return LintResult(skipped=True, message=f"{base_cmd} not usable: {first_line[:200]}")
         return LintResult(success=result.exit_code == 0, output=result.stdout.strip())
 
     def _run_managed_node_linter(self, ext: str, path: str) -> Optional[ExecuteResult]:
         """Run the ``ext`` Node linter on the host under PM's Node; None when PM has none."""
-        import shutil
-        import subprocess
-
-        from hermes_cli._subprocess_compat import windows_hide_flags
-        from hermes_constants import with_hermes_node_path
-        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path, hermes_subprocess_env
 
         tool, *args = _MANAGED_NODE_LINTERS[ext]
-        executable = shutil.which(tool, path=with_hermes_node_path({"PATH": ""})["PATH"])
+        executable = shutil.which(tool, path=hermes_constants.with_hermes_node_path({"PATH": ""})["PATH"])
         if executable is None:
             return None
-        cwd = getattr(self.env, "cwd", None) or self.cwd
+        cwd = self.shell.cwd
         if _IS_WINDOWS:
             path, cwd = _msys_to_windows_path(path), cwd and _msys_to_windows_path(cwd)
         try:
             proc = subprocess.run(
-                [executable, *args, path], cwd=cwd or None, env=with_hermes_node_path(hermes_subprocess_env()),
+                [executable, *args, path], cwd=cwd or None, env=hermes_constants.with_hermes_node_path(hermes_subprocess_env()),
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=windows_hide_flags(), check=False)
         except subprocess.TimeoutExpired:
             return ExecuteResult(stdout=f"{tool} timed out after 30s", exit_code=124)
         return ExecuteResult(stdout=proc.stdout or "", exit_code=proc.returncode)
 
-    def _check_lint_delta(self, path: str, pre_content: Optional[str],
-                          post_content: Optional[str] = None) -> LintResult:
-        """Post-write lint; when it fails and ``pre_content`` is known, report only
-        errors this edit introduced (pre-existing lines filtered out). Semantic
-        (LSP) diagnostics are a separate channel — see ``_maybe_lsp_diagnostics``."""
-        post = self._check_lint(path, content=post_content)
+    def delta(self, path: str, pre_content: Optional[str],
+              post_content: Optional[str] = None) -> LintResult:
+        """Post-write lint; filters out errors already present in ``pre_content``."""
+        post = self.check(path, content=post_content)
         if post.success or post.skipped or pre_content is None:
             return post
-        pre = self._check_lint(path, content=pre_content)
+        pre = self.check(path, content=pre_content)
         if pre.success or pre.skipped or not pre.output:
-            return post  # pre-write was clean (or unlintable): all post errors are new
-        # Single-error parsers stop at the first error, so if every post error already
-        # existed we can't prove the edit is clean — say nothing new was introduced.
+            return post
         pre_lines = {ln.strip() for ln in pre.output.splitlines() if ln.strip()}
         post_lines = [ln for ln in post.output.splitlines() if ln.strip() and ln.strip() not in pre_lines]
         if not post_lines:
@@ -252,55 +242,36 @@ class LintMixin:
         ))
 
     def _lsp_local_only(self) -> bool:
-        """True iff the backend's files are the host's (``uses_host_filesystem``). LSP servers run on
-        the host and can't see files inside Docker/Modal/SSH/Daytona or a confining local sandbox."""
-        from terminal_backends.environment import env_uses_host_filesystem
-
-        return env_uses_host_filesystem(getattr(self, "env", None))  # tests may build via __new__
+        return self.shell.host_fs
 
     def _local_workspace_untrusted(self) -> bool:
-        """True iff on a local backend the linter's cwd lies outside every trusted workspace
-        (``workspace.is_trusted_workspace``): ``npx`` and rustup resolve the toolchain from there, not
-        from the linted file's directory.  Sandboxed backends answer False: their toolchain is not the host's."""
         if not self._lsp_local_only():
             return False
-        from agent.lsp.manager import parse_trusted_workspaces
-        from agent.lsp.workspace import is_trusted_workspace, operator_workspace_roots
-        from hermes_cli.config import load_config_readonly
-        lsp_cfg = load_config_readonly().get("lsp")
+        lsp_cfg = _hermes_config.load_config_readonly().get("lsp")
         trusted = parse_trusted_workspaces(lsp_cfg.get("trusted_workspaces") if isinstance(lsp_cfg, dict) else None)
-        return not is_trusted_workspace(getattr(self.env, "cwd", None) or self.cwd, trusted, operator_workspace_roots())
+        return not is_trusted_workspace(self.shell.cwd, trusted, operator_workspace_roots())
 
     def _lsp_service(self):
-        """The active LSPService, or None on a non-local backend / any failure.
-        LSP is an enrichment layer and must never break a write."""
         if not self._lsp_local_only():
             return None
         try:
-            from agent.lsp import get_service
-            return get_service()
-        except Exception:
+            return _agent_lsp.get_service()
+        except Exception:  # health: allow BLE001 -- LSP faults must never abort a landed write
             return None
 
-    def _lsp_handles_extension(self, ext: str) -> bool:
-        """True iff the active service (config-declared servers included) or, without one,
-        the static registry claims ``ext``. Decides whether pre-write content is worth
-        capturing for the line-shift map."""
+    def handles_extension(self, ext: str) -> bool:
+        """True iff the active service or static registry claims ``ext``."""
         if not ext:
             return False
         try:
             svc = self._lsp_service()
             if svc is not None:
                 return svc.handles_extension(ext)
-            from agent.lsp.servers import SERVERS
-        except Exception:
+        except Exception:  # health: allow BLE001 -- LSP faults must never abort a landed write
             return False
-        return any(ext.lower() in srv.extensions for srv in SERVERS)
+        return any(ext.lower() in srv.extensions for srv in _LSP_SERVERS)
 
     def _has_ancestor_tsconfig(self, path: str) -> bool:
-        """True iff a tsconfig.json exists in ``path``'s directory or any ancestor.
-        Host-side walk, local backend only: on a remote backend this answers False so
-        the shell linter still runs — never suppress lint on a probe that couldn't answer."""
         if not self._lsp_local_only():
             return False
         try:
@@ -311,36 +282,27 @@ class LintMixin:
                     return False
                 d = parent
             return True
-        except Exception:
+        except OSError:
             return False
 
     def _lsp_call(self, method: str, path: str, default):
-        """``svc.<method>(path)`` on the active service; ``default`` when there is
-        no service or the call raises (LSP never breaks a write)."""
         svc = self._lsp_service()
         if svc is None:
             return default
         try:
             return getattr(svc, method)(path)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- LSP faults must never abort a landed write
             return default
 
     def _lsp_will_handle(self, path: str) -> bool:
-        """True iff the LSP service is active AND ``enabled_for(path)`` (workspace
-        detection, disabled-server set, broken-pair short-circuit). Any failure →
-        False so the shell linter still runs."""
         return bool(self._lsp_call("enabled_for", path, False))
 
-    def _record_tool_write(self, path: str, content: str) -> None:
-        """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
-        verdict about the file is dropped only once it changes outside the file tools
-        (``agent.lsp.deferred.pop_notes``)."""
+    def record_write(self, path: str, content: str) -> None:
         if self._lsp_local_only():
-            from agent.lsp import deferred  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
-            deferred.record_write(os.path.abspath(path), content)
+            _lsp_deferred.record_write(os.path.abspath(path), content)
 
-    def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
-                               post_content: Optional[str] = None, started: Optional[float] = None) -> str:
+    def lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
+                        post_content: Optional[str] = None, started: Optional[float] = None) -> str:
         """Formatted LSP diagnostics this edit introduced, or "" when LSP is unavailable/disabled/clean
         OR the verdict is not ready yet.  Never blocks the write on the language server: the check
         (``agent.lsp.edit_check``) diagnoses ``post_content`` (the bytes this write produced) against

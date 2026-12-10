@@ -66,13 +66,12 @@ describe('PortalDictationTranscript', () => {
   })
 
   it('keeps the newest words scrolled into view on update and container resize', () => {
-    let resizeCallback: ResizeObserverCallback | null = null
+    const resizeCallbacks: ResizeObserverCallback[] = []
 
     class StubResizeObserver {
       constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback
+        resizeCallbacks.push(callback)
       }
-
       disconnect = vi.fn()
       observe = vi.fn()
       unobserve = vi.fn()
@@ -96,7 +95,7 @@ describe('PortalDictationTranscript', () => {
     view.rerender(<PortalDictationTranscript live={false} partial="one two three" />)
     pane.scrollTop = 40
     scrollHeight = 320
-    resizeCallback?.([], {} as ResizeObserver)
+    resizeCallbacks.at(-1)?.([], {} as ResizeObserver)
     expect(pane.scrollTop).toBe(320)
   })
 

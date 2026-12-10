@@ -43,15 +43,15 @@ def _preflight_service_removability(
             if os.geteuid() != 0:  # windows-footgun: ok — Linux-only systemd path
                 warnings.append(f"System gateway unit {svc.path} requires root privileges to remove.")
                 blockers.append(f"{svc.kind}:{svc.identifier}")
-            continue
-        if svc.kind in {"systemd_user", "launchd_gateway", "launchd_dashboard"} and svc.path and os.name != "nt":
+                continue
+        if (
+            svc.kind in {"systemd_system", "systemd_user", "launchd_gateway", "launchd_dashboard"}
+            and svc.path
+            and os.name != "nt"
+        ):
             unit_path = Path(svc.path)
-            if (
-                unit_path.exists()
-                and os.geteuid() != 0  # windows-footgun: ok — POSIX-only branch guarded by os.name != "nt"
-                and not os.access(unit_path.parent, os.W_OK)
-            ):
-                warnings.append(f"Service definition {svc.path} requires elevated privileges to remove.")
+            if unit_path.exists() and not os.access(unit_path.parent, os.W_OK):
+                warnings.append(f"Service definition {svc.path} is in a read-only or unwritable directory.")
                 blockers.append(f"{svc.kind}:{svc.identifier}")
             continue
         if svc.kind == "windows_task" and platform == "win32" and svc.hermes_home:

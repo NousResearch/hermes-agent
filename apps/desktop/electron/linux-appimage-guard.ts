@@ -94,8 +94,11 @@ export interface LinuxAppImageGuardDeps {
   prepareNewPayload?: (opts?: { staged?: boolean }) => Promise<{ payloadRoot: string; buildDir: string } | null>
   /** Refresh ~/.local/bin CLI symlinks to point at the new verified payload. */
   refreshCliLinks?: (payloadRoot: string) => Promise<void> | void
-  /** Refresh a user systemd gateway service if it pointed at the previous bundle payload. */
-  refreshGatewayService?: (payloadRoot: string, previousPayloadDir?: string | null) => Promise<void> | void
+  /** Refresh a user systemd gateway service if it pointed at the previous bundle payload. Return false on failure. */
+  refreshGatewayService?: (
+    payloadRoot: string,
+    previousPayloadDir?: string | null
+  ) => Promise<boolean | void> | boolean | void
   /** Update complete.json's appImagePath and clear staged after adopting the target AppImage (overrideable in tests). */
   updateCompletedAppImagePath?: (buildDir: string, appImagePath: string) => Promise<boolean>
   /** Mark or unmark a build's complete.json as staged before stopping the prior AppImage (overrideable in tests). */
@@ -512,6 +515,42 @@ async function swapPreviousAppImage(
   }
 }
 
+async function runPendingUpgradeRefresh(
+  deps: LinuxAppImageGuardDeps,
+  payloadRoot: string,
+  previousPayloadDir: string | null,
+  contextLabel: string
+): Promise<LinuxAppImageGuardResult | null> {
+  try {
+    await deps.refreshCliLinks?.(payloadRoot)
+    const svcResult = await deps.refreshGatewayService?.(payloadRoot, previousPayloadDir)
+
+    if (svcResult === false) {
+      deps.log(`[install] ${contextLabel}: gateway systemd service refresh failed; keeping staged upgrade state`)
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'could not refresh gateway systemd unit'
+      }
+    }
+
+    return null
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
+    deps.log(`[install] ${contextLabel}: ${message}`)
+
+    return {
+      action: 'continue',
+      reason: 'upgrade-failed',
+      suppressCliProvision: true,
+      error: message
+    }
+  }
+}
+
 async function finalizeLinuxUpgradeAfterSwap(
   deps: LinuxAppImageGuardDeps,
   env: NodeJS.ProcessEnv,
@@ -520,10 +559,24 @@ async function finalizeLinuxUpgradeAfterSwap(
     runningVersion: string
     activeAppImage: string
     prepared: { payloadRoot: string; buildDir: string }
-    stagedUpgradeMeta: StagedUpgradeMeta
   }
 ): Promise<LinuxAppImageGuardResult | null> {
-  const { existing, runningVersion, activeAppImage, prepared, stagedUpgradeMeta } = opts
+  const { existing, runningVersion, activeAppImage, prepared } = opts
+
+  // Refresh CLI links and gateway services WHILE staged + stagedUpgrade stay durable on disk,
+  // so a crash or unit-write failure before activation is always retried on the next launch.
+  if (prepared.payloadRoot) {
+    const refreshFailure = await runPendingUpgradeRefresh(
+      deps,
+      prepared.payloadRoot,
+      existing.payloadDir,
+      `Linux AppImage post-upgrade refresh failed (${existing.version} -> ${runningVersion})`
+    )
+
+    if (refreshFailure) {
+      return refreshFailure
+    }
+  }
 
   if (prepared.buildDir) {
     const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
@@ -539,7 +592,7 @@ async function finalizeLinuxUpgradeAfterSwap(
         message: `Could not finalize ${deps.appName} ${runningVersion} metadata`,
         detail:
           `Could not update the runtime marker for ${deps.appName} ${runningVersion}. ` +
-          'Existing CLI links and prior payload files were kept intact. Try launching the new AppImage again.',
+          'Prior payload files were kept intact. Try launching the new AppImage again.',
         buttons: ['Continue'],
         defaultId: 0,
         cancelId: 0,
@@ -555,33 +608,8 @@ async function finalizeLinuxUpgradeAfterSwap(
     }
   }
 
-  if (prepared.payloadRoot) {
-    try {
-      await deps.refreshCliLinks?.(prepared.payloadRoot)
-      await deps.refreshGatewayService?.(prepared.payloadRoot, existing.payloadDir)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-
-      deps.log(
-        `[install] Linux AppImage post-upgrade refresh failed (${existing.version} -> ${runningVersion}): ${message}`
-      )
-
-      if (prepared.buildDir) {
-        const markStaged = deps.setCompletedBuildStaged ?? setCompletedBuildStaged
-        await markStaged(prepared.buildDir, true, stagedUpgradeMeta).catch(() => false)
-      }
-
-      return {
-        action: 'continue',
-        reason: 'upgrade-failed',
-        suppressCliProvision: true,
-        error: message
-      }
-    }
-
-    if (deps.pruneStalePayloads) {
-      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
-    }
+  if (prepared.payloadRoot && deps.pruneStalePayloads) {
+    await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
   }
 
   return null
@@ -686,8 +714,7 @@ async function performLinuxUpgrade(
       existing,
       runningVersion,
       activeAppImage,
-      prepared,
-      stagedUpgradeMeta
+      prepared
     })
 
     if (finalizeFailure) {
@@ -738,20 +765,15 @@ async function adoptStagedSoleInstall(
       }
     }
 
-    try {
-      await deps.refreshCliLinks?.(payloadRoot)
-      await deps.refreshGatewayService?.(payloadRoot, stagedUpgrade.previousPayloadDir)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+    const refreshFailure = await runPendingUpgradeRefresh(
+      deps,
+      payloadRoot,
+      stagedUpgrade.previousPayloadDir,
+      'staged sole AppImage upgrade resume failed before activation'
+    )
 
-      deps.log(`[install] staged sole AppImage upgrade resume failed before activation: ${message}`)
-
-      return {
-        action: 'continue',
-        reason: 'upgrade-failed',
-        suppressCliProvision: true,
-        error: message
-      }
+    if (refreshFailure) {
+      return refreshFailure
     }
   }
 

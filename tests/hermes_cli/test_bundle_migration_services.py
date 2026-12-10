@@ -946,3 +946,46 @@ def test_unremovable_systemd_system_service_refuses_before_stopping_live_gateway
     assert stop_called == []
     assert sys_unit_path.exists()
     assert missing_checkout.exists()
+
+    # 3. A3 + A4: Even as root (euid == 0), a read-only unit directory MUST refuse BEFORE stopping live gateways
+    #    for both systemd_system and systemd_user units; delegate all other os.access calls to real os.access so
+    #    git discovery stays intact and verify the refusal cites the exact unremovable service.
+    real_access = os.access
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    user_unit_path = tmp_path / "ro-user-units" / "hermes-gateway.service"
+    user_unit_path.parent.mkdir(parents=True)
+    user_unit_path.write_text("[Service]\nExecStart=/tmp/missing\n", encoding="utf-8")
+    user_service = SourceServiceRef(
+        kind="systemd_user",
+        profile="default",
+        identifier="hermes-gateway",
+        path=str(user_unit_path),
+        hermes_home=str(hermes_home),
+        source_root=str(missing_checkout),
+    )
+    for ro_svc, ro_parent in ((sys_service, sys_unit_path.parent), (user_service, user_unit_path.parent)):
+        ro_parent_resolved = ro_parent.resolve()
+
+        def _scoped_access(p, mode, _ro=ro_parent_resolved):
+            if mode == os.W_OK and Path(p).resolve() == _ro:
+                return False
+            return real_access(p, mode)
+
+        monkeypatch.setattr(os, "access", _scoped_access)
+        monkeypatch.setattr(
+            "hermes_cli.bundle_migration.inspect.discover_source_services_with_foreign",
+            lambda _sr, _hh, platform=None, _s=ro_svc: ([_s], False),
+        )
+        res_ro = migrate_from_source(
+            hermes_home=hermes_home,
+            running_bundle_root=bundle_root,
+            delete_checkout=True,
+            force_stop=True,
+            platform="linux",
+            stop_pids_fn=lambda pids, _h, _w: (stop_called.append(pids) or list(pids)),
+        )
+        assert res_ro.ok is False
+        assert res_ro.status == "refused"
+        assert f"{ro_svc.kind}:{ro_svc.identifier}" in (res_ro.error or "")
+        assert any("read-only or unwritable directory" in w for w in res_ro.warnings)
+        assert stop_called == []

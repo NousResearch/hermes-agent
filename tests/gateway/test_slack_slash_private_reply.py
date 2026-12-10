@@ -1118,19 +1118,21 @@ class TestSlashInBandTurnRecovery:
         assert marked == ([key] if private_opener else [])
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("private_follow_up", [True, False])
+    @pytest.mark.parametrize(("private_opener", "private_follow_up", "resumed"), [
+        (False, True, 0), (True, False, 0), (False, False, 1)])
     async def test_durable_marker_follows_the_in_band_follow_up(
-            self, adapter, monkeypatch, tmp_path, private_follow_up):
+            self, adapter, monkeypatch, tmp_path, private_opener, private_follow_up, resumed):
         """An unclean restart while the opener's task runs an in-band follow-up recovers the
-        session only when that follow-up answers publicly, whatever the opener was."""
+        session only when the opener and that follow-up both answer publicly: a normal follow-up
+        after a channel slash opener is not recovered (the user sends it again), so the slash
+        input is never resumed into the channel; two normal turns recover as before."""
         from gateway.config import Platform
         from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
         from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
 
         wire = _SlashWire(adapter, monkeypatch)
-        private = await _slash_turn_event(wire, adapter)
-        normal = wire.message("U1", "ordinary text")
-        opener, follow_up = (normal, private) if private_follow_up else (private, normal)
+        opener = await _slash_turn_event(wire, adapter) if private_opener else wire.message("U1", "ordinary text")
+        follow_up = await _slash_turn_event(wire, adapter) if private_follow_up else wire.message("U1", "next text")
         runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(None)
         runner.session_store = store = _make_db_store(tmp_path)
         runner.adapters = {Platform.SLACK: adapter}
@@ -1154,7 +1156,45 @@ class TestSlashInBandTurnRecovery:
                 runner, turn_ctx, adapter, follow_up.text, follow_up, "first", {"messages": []}, None)
         finally:
             _close_store_handles(store)
-        assert recovered[0][0] == (0 if private_follow_up else 1), recovered
+        assert recovered[0][0] == resumed, recovered
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private_opener", [True, False])
+    async def test_normal_follow_up_after_a_slash_opener_never_resumes_the_slash_input(
+            self, adapter, monkeypatch, tmp_path, private_opener):
+        """An unclean restart after a normal follow-up starts in-band but before its own input is
+        stored leaves the opener's input as the transcript's unanswered tail: after a channel slash
+        opener nothing is resumed; after a normal opener its marker recovers the session as before."""
+        from gateway.config import Platform
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        opener = await _slash_turn_event(wire, adapter) if private_opener else wire.message("U1", "ordinary text")
+        follow_up = wire.message("U1", "next text")
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(None)
+        runner.session_store = store = _make_db_store(tmp_path)
+        runner.adapters = {Platform.SLACK: adapter}
+        runner._intake_adapter_for = runner._delivery_adapter_for = lambda source: adapter
+        entry = store.get_or_create_session(opener.source)
+        runner._session_key_for_source = lambda _source: entry.session_key
+        turn_ctx.source, turn_ctx.session_key, turn_ctx.session_id = opener.source, entry.session_key, entry.session_id
+        recovered = []
+
+        async def process_dies_at_the_cache_rebaseline(*_args):
+            recovered.append(await runner._recover_unclean_sessions())
+
+        try:
+            runner._session_state(entry.session_key).turn.event = opener
+            assert await runner._mark_durable_active_turn(opener, entry.session_key) is not private_opener
+            store.append_to_transcript(entry.session_id, {"role": "user", "content": "opener prompt"})
+            runner._refresh_agent_cache_message_count = process_dies_at_the_cache_rebaseline
+            runner._run_agent = AsyncMock(return_value={"final_response": "done", "messages": []})
+            await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, follow_up.text, follow_up, "", {"interrupted": True, "messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        assert recovered == [(0 if private_opener else 1, 0)], recovered
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("private_terminal", [True, False])

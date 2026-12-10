@@ -415,8 +415,9 @@ class GatewayBusySessionMixin:
             follow_up: MessageEvent, pending: Optional[str]) -> bool:
         """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
         on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
-        follow-up drops it, a normal one after a private opener sets it. The token stays on the
-        opener, whose cleanup clears it.
+        follow-up drops it. A normal one never sets it: after a private turn the transcript's
+        unanswered tail is that turn's input until the follow-up's own is stored, and a resume
+        would answer it in the channel. The token stays on the opener, whose cleanup clears it.
 
         False when the follow-up must not run in-band now: it is private and the store raised on
         every clear attempt, so the opener's marker may still be stored and an unclean restart would
@@ -425,14 +426,10 @@ class GatewayBusySessionMixin:
         store answers False (a newer turn owns the marker, or the entry is gone) does not hold it."""
         state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         opener = state.turn.event if state is not None else None
-        if opener is None:
+        if opener is None or not private:
             return True
         held = (getattr(opener, "_gateway_active_turn_session_key", None),
                 getattr(opener, "_gateway_active_turn_token", None))
-        if not private:
-            if not held[1]:
-                await self._mark_durable_active_turn(opener, session_key, private=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return True
         if not held[1] or await self._clear_durable_active_turn(opener) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return True
         opener._gateway_active_turn_session_key, opener._gateway_active_turn_token = held

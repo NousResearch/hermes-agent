@@ -1025,3 +1025,41 @@ class TestSlashRestartRecovery:
         await record_final_obligation(adapter, event, sk, "final", adapter, False)
 
         assert marks == ([] if row == "channel-slash" else ["active", "shutdown", "ledger"])
+
+    @pytest.mark.asyncio
+    async def test_a_failing_private_reply_hook_skips_only_that_turns_recovery(self, adapter, monkeypatch):
+        """A raising ``reply_is_private`` counts its event as private: the shutdown pre-mark loop
+        still marks the other running session, and the live final is sent but not ledgered."""
+        import gateway.delivery_ledger as ledger
+        from gateway.config import Platform
+        from tests.gateway.restart_test_helpers import make_restart_runner
+
+        wire = _SlashWire(adapter, monkeypatch)
+        broken, normal = (MessageEvent(text=text, raw_message={"type": "message"}, source=adapter.build_source(
+            chat_id=chat, chat_type="group", user_id="U1", scope_id="T1"))
+            for chat, text in (("C1", "broken hook"), ("C2", "working hook")))
+
+        def check(event):
+            if event is broken:
+                raise RuntimeError("hook failed")
+            return False
+
+        monkeypatch.setattr(adapter, "reply_is_private", check)
+        gateway, _ = make_restart_runner(adapter)
+        gateway.adapters = {Platform.SLACK: adapter}
+        marks = []
+        gateway.session_store.mark_resume_pending = lambda sk, _why: marks.append(sk)
+        monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
+        monkeypatch.setattr(ledger, "record_obligation", lambda **kw: marks.append(kw["content"]))
+        monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
+        keys = {}
+        for event in (broken, normal):
+            keys[event.text] = sk = adapter._event_session_key(event)
+            gateway._running_agents[sk] = MagicMock()
+            gateway._session_state(sk).turn.event = event
+
+        await gateway._mark_running_sessions_resume_pending("restart")
+        await adapter.send_final_ledgered(broken, keys["broken hook"], "final", {}, reply_to=None)
+
+        assert marks == [keys["working hook"]]
+        assert wire.out == [("public", "final")]

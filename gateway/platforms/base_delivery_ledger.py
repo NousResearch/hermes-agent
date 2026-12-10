@@ -46,9 +46,16 @@ async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str
 def reply_is_private(adapter: Any, event: Any) -> bool:
     """True when *adapter* says *event*'s replies reach only its sender through a lane this process
     holds (Slack's native slash response_url, ``SlackAdapter.reply_is_private``). The delivery ledger
-    and restart auto-resume deliver through the public lane, so both skip such a turn."""
-    check = getattr(adapter, "reply_is_private", None)
-    return bool(check is not None and check(event))
+    and restart auto-resume deliver through the public lane, so both skip such a turn. An adapter
+    without the hook answers False; a hook that raises answers True for that event (no recovery, the
+    live send and the shutdown loop go on)."""
+    try:
+        check = getattr(adapter, "reply_is_private", None)
+        return bool(check is not None and check(event))
+    except Exception:
+        logger.warning("%s.reply_is_private failed; this turn gets no restart recovery",
+                       type(adapter).__name__, exc_info=True)
+        return True
 
 
 async def record_final_obligation(adapter: Any, event: Any, session_key: str, text_content: str,

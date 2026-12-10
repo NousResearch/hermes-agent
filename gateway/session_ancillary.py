@@ -157,12 +157,10 @@ async def attach_file(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     from gateway.session_policy import policy_for_source
     authority = connection.authority
-    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
-    if policy is None:
-        raise AuthorityRefusal('permission_denied')
+    source = authority.sessions[ref.session_id].source
+    policy = policy_for_source(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
-    session = {'cwd': policy.cwd, 'profile_home': authority.profile_id}
 
     def stage():
         if staged_upload is not None:
@@ -172,7 +170,11 @@ async def attach_file(connection, ref, params):
             session, raw_path=params.get('path', ''), data_url=params.get('data_url', ''),
             name=params.get('name', ''))
     try:
+        cwd = policy.cwd if policy is not None else await asyncio.to_thread(_messaging_attachment_cwd, authority, source)
+        session = {'cwd': cwd, 'profile_home': authority.profile_id}
         stored, uploaded = await asyncio.to_thread(stage)
+    except AuthorityRefusal:
+        raise
     except (ValueError, OverflowError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
     except OSError as exc:
@@ -180,6 +182,32 @@ async def attach_file(connection, ref, params):
     ref_path = server._attachment_ref_path(session, stored)
     return {'attached': True, 'name': stored.name, 'path': str(stored), 'ref_path': ref_path,
             'ref_text': f'@file:{server._format_ref_value(ref_path)}', 'uploaded': uploaded}
+
+
+def _messaging_attachment_cwd(authority, source) -> str:
+    """Use the same workspace as inbound references, never a client-supplied cwd.
+
+    Messaging sessions have no local launch receipt. Resolve their owning home before binding
+    its terminal scope; a missing owner/workspace must not borrow the daemon's working directory.
+    Local sessions still require their restored launch policy.
+    """
+    from gateway.session_route_recovery import _messaging_platform
+    from gateway.session_context_refs import _inbound_cwd
+    from gateway.run_profile_home import resolve_profile_home_for_source
+    from gateway.run import _profile_runtime_scope
+
+    if source is None or _messaging_platform(source.platform.value) is None:
+        raise AuthorityRefusal('permission_denied')
+    home = Path(authority.profile_id).resolve()
+    if resolve_profile_home_for_source(authority.runner, source).resolve() != home:
+        raise AuthorityRefusal('profile_mismatch')
+    if not home.is_dir():
+        raise AuthorityRefusal('storage_unavailable')
+    with _profile_runtime_scope(home, hydrate_secrets=False):
+        cwd = _inbound_cwd(authority.runner, source)
+    if not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        raise AuthorityRefusal('storage_unavailable')
+    return cwd
 
 
 def _reachable_upload_home(connection, raw_home) -> bool:

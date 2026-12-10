@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import stat
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -141,6 +142,8 @@ class _ServiceOperation:
     caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
     adopted: bool = False  # True once any sync adopted a unit home during this operation
     foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
+    write_accounts: dict[str, str] = field(default_factory=dict)  # HERMES_HOME as adopted -> ``_write_account``
+    noted: set[str] = field(default_factory=set)  # ``skips_write`` notes already printed
 
 
 _operation: ContextVar[_ServiceOperation | None] = ContextVar("gateway_service_operation", default=None)
@@ -232,18 +235,108 @@ def note_system_unit_home(unit_home: str | Path) -> None:
         return
     prior_home = (operation.caller_env or "").strip()
     home = Path(unit_home).expanduser().resolve()
+    own = {account_default_hermes_home().resolve()}
+    if prior_home:
+        own.add(Path(prior_home).expanduser().resolve())
     account = _system_unit_account()
     if account is not None:
         owner = None if account[1] == os.geteuid() else account[0]  # windows-footgun: ok — systemd only
     else:
-        own = {account_default_hermes_home().resolve()}
-        if prior_home:
-            own.add(Path(prior_home).expanduser().resolve())
         owner = None if home in own else "the service's account"
     if owner:
         operation.foreign_homes[home] = owner
     else:
         operation.foreign_homes.pop(home, None)
+    # Keyed by the home as adopted: a link retargeted later cannot turn it into a lookup miss.
+    operation.write_accounts[str(unit_home)] = _write_account(home in own) or ""
+
+
+def _write_account(own_home: bool) -> str | None:
+    """The account whose unit home this process must not write in. None only for a root service or this
+    uid as systemd reports it (drop-ins included), or, without that answer, this process's own home."""
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    from hermes_cli import gateway as gw
+    shown = gw._systemctl_show(("User", "DynamicUser"), system=True)
+    user = shown.get("User")
+    if user is None or shown.get("DynamicUser", "no") != "no":
+        return None if own_home else "the unit's account"
+    try:
+        uid = (int(user) if user.isdigit() else pwd.getpwnam(user).pw_uid) if user else 0  # windows-footgun: ok
+    except KeyError:
+        return user
+    return None if uid in (0, os.geteuid()) else user  # windows-footgun: ok — systemd only
+
+
+def write_account_here() -> str | None:
+    """``_write_account`` for the process home, when this operation adopted it."""
+    operation = _operation.get()
+    return (operation.write_accounts.get(os.environ.get("HERMES_HOME", "")) or None) if operation else None
+
+
+def skips_write(what: str, instead: str) -> bool:
+    """True, after one note naming *instead*, when this process must not write *what* here."""
+    operation = _operation.get()
+    if operation is None or (account := write_account_here()) is None:
+        return False
+    if what not in operation.noted:
+        operation.noted.add(what)
+        print(f"  ⚠ Not writing {what} in {os.environ['HERMES_HOME']}, the service home of {account}. "
+              + instead.format(account=account))
+    return True
+
+
+def running_gateway_pid() -> int | None:
+    """``gateway.status.get_running_pid()``, leaving a stale ``gateway.pid`` where ``skips_write``."""
+    from gateway import status
+    from hermes_constants import get_process_hermes_home
+    if write_account_here() is None:
+        return status.get_running_pid()
+    pid = status.get_running_pid(cleanup_stale=False)
+    if pid is None and (get_process_hermes_home() / "gateway.pid").exists():
+        skips_write("the stale gateway.pid removal", "{account}'s gateway replaces it when it starts.")
+    return pid
+
+
+def refuse_unconfirmed_stop(service: str) -> None:
+    """Exit 1 for a failed or timed-out stop where ``skips_write``: no manual stop writes there."""
+    if (account := write_account_here()) is not None:
+        print(f"✗ {service} did not confirm the stop, and its gateway runs as {account}: no manual stop "
+              f"from here. Left to systemd; check `systemctl status {service}`.")
+        sys.exit(1)
+
+
+def launcher_controlled_by(directory: Path, owner: tuple[int, str] | None) -> bool:
+    """Whether *owner* ``(uid, name)``, another account, can change *directory* or one above it: one
+    not root's or this process's, or one it can write (sticky only where the rest is still missing)."""
+    if owner is None or owner[0] == os.geteuid():  # windows-footgun: ok — owner is set for systemd units only
+        return False
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
+    directory, missing = directory.resolve(), False
+    for part in (directory, *directory.parents):
+        try:
+            info = os.lstat(part)
+        except FileNotFoundError:
+            missing = True
+            continue
+        writable = info.st_mode & (0o002 | (0o020 if info.st_gid in groups else 0))
+        if info.st_uid not in (0, os.geteuid()) or (writable and (missing or not info.st_mode & stat.S_ISVTX)):  # windows-footgun: ok
+            return True
+        missing = False
+    return False
+
+
+def keep_account_launcher(root: Path, account: str) -> None:
+    """Name the command publishing *root*'s launcher as *account*; RuntimeError if it has none yet."""
+    from hermes_cli._launchers import resolve_store_python
+    local = root / ".hermes" / "bin"
+    python = resolve_store_python(root, publication=True) or "python3"
+    command = f"sudo -u {account} {python} -I {root / 'hermes_cli' / '_launchers.py'} {local}"
+    if not (local / "hermes").exists():
+        raise RuntimeError(f"Not publishing the gateway launcher into {local}, which {account} can change. "
+                           f"Run `{command}`, then retry.")
+    print(f"  ⚠ Not refreshing the gateway launcher in {local}, which {account} can change. "
+          f"To refresh it, run `{command}`.")
 
 
 def adopted_foreign_service_account() -> str | None:

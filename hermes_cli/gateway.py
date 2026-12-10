@@ -1208,8 +1208,7 @@ def _wait_for_systemd_service_restart(
         active_state = props.get("ActiveState", "")
         sub_state = props.get("SubState", "")
         try:
-            from gateway.status import get_running_pid
-            new_pid = get_running_pid()
+            new_pid = gateway_service_owner.running_gateway_pid()
         except Exception:
             new_pid = None
         new_pid = new_pid or _systemd_main_pid_from_props(props)
@@ -3019,15 +3018,16 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         if not publishes_service_launcher(root):
             return  # Externally owned Nix/developer runtime, or a macOS app's own signed launcher.
         local = root / ".hermes" / "bin"
+        if gateway_service_owner.launcher_controlled_by(local, owner):
+            return gateway_service_owner.keep_account_launcher(root, owner[1])
         paths = ensure_install_launchers(root, local)
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")
-        if owner is not None:
+        if owner is not None and owner[0] == os.geteuid():  # windows-footgun: ok — another account's stays root's
             import pwd
-            uid, username = owner
-            gid = pwd.getpwnam(username).pw_gid
+            gid = pwd.getpwnam(owner[1]).pw_gid
             for path in (local.parent, local, *map(Path, paths)):
-                os.chown(path, uid, gid)
+                os.chown(path, owner[0], gid)
     finally:
         reset_hermes_home_override(token)
 
@@ -3577,7 +3577,7 @@ def systemd_stop(system: bool = False):
             f"Gateway {_service_scope_label(system)} service is still stopping after 90s; "
             "check `hermes gateway status` or logs for final shutdown state."
         )
-        return
+        return gateway_service_owner.refuse_unconfirmed_stop(get_service_name())  # not a confirmed stop
     print(f"✓ {_service_scope_label(system).capitalize()} service stopped")
 
 
@@ -3587,8 +3587,7 @@ def systemd_restart(system: bool = False):
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
     # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; it lasts for the PID/drain reads below.
     refresh_systemd_unit_if_needed(system=system)
-    from gateway.status import get_running_pid
-    pid = get_running_pid() or _systemd_main_pid(system=system)
+    pid = gateway_service_owner.running_gateway_pid() or _systemd_main_pid(system=system)
     if pid is not None and probe_gateway_loop_liveness(pid) == GATEWAY_LOOP_WEDGED:
         # Event loop provably dead: SIGUSR1 can't drain it, so bounded SIGTERM → SIGKILL and let systemd relaunch.
         print(
@@ -3828,13 +3827,13 @@ _resolved_launchd_domain: str | None = None
 def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.0) -> bool:
     """Wait up to ``timeout`` s for the gateway (by gateway.pid, not launchd labels, so multiple
     HERMES_HOMEs work) to exit; SIGKILL it after ``force_after`` s of graceful waiting."""
-    from gateway.status import get_process_start_time, get_running_pid
+    from gateway.status import get_process_start_time
     deadline = time.monotonic() + timeout
     force_deadline = (time.monotonic() + force_after) if force_after is not None else None
     force_sent = False
 
     while time.monotonic() < deadline:
-        pid = get_running_pid()
+        pid = gateway_service_owner.running_gateway_pid()
         if pid is None:
             return True  # Process exited cleanly.
 
@@ -3850,7 +3849,7 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         time.sleep(0.3)
 
     # Timed out even after force-kill.
-    remaining_pid = get_running_pid()
+    remaining_pid = gateway_service_owner.running_gateway_pid()
     if remaining_pid is not None:
         print(f"⚠ Gateway PID {remaining_pid} still running after {timeout}s — restart may fail")
         return False
@@ -4850,7 +4849,7 @@ def _stop_installed_service(system: bool) -> bool:
         _service_call(kind, "stop", system)
         return True
     except stop_errors:
-        return False
+        return gateway_service_owner.refuse_unconfirmed_stop(get_service_name()) or False  # before any manual stop
 
 
 def _refuse_from_inside_gateway(verb: str, reason: str) -> None:

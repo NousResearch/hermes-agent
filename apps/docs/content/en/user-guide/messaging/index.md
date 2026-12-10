@@ -193,6 +193,20 @@ standalone profiles); run `hermes gateway status` as that account for them. Inst
 unit, or `uninstall --decline`, does not record `gateway.service_install_choice` in that
 account's config either.
 
+The command also writes nothing into that account's tree, and prints a note for each step it skips.
+`stop` writes no planned-stop marker: the `ExecStop=` hook of units installed by current Hermes
+writes it as the service's account (reinstall an older unit to get that hook). `restart --all`
+writes no restart marker, so that gateway comes back without its online notice to home channels.
+A stale `gateway.pid` there is left for the gateway to replace when it starts. A `--system` install
+does not publish the launcher into a checkout that account can change (one it owns or can write);
+the note names the command that publishes it as that account,
+`sudo -u <user> <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
+install stops when no launcher is there yet. A checkout only root
+controls is published as before, and stays root's. If stopping such a unit fails or times out, `stop`,
+`stop --all` and `restart --all` exit with an error and leave the gateway to systemd instead of
+stopping the process themselves. When systemd does not report the unit's account (or it uses
+`DynamicUser=`), all of this applies to any service home other than your own.
+
 ### Stack dump on demand (`SIGUSR2`)
 
 On Linux and macOS, `kill -USR2 <gateway pid>` appends a dump of every thread's

@@ -23,6 +23,8 @@ from hermes_cli import gateway_service_owner as gso
 from hermes_cli.subcommands.gateway import build_gateway_parser
 
 SERVICE_USER = "hermes-test-svc"
+_REAL_PREPARE_LAUNCHER = gw._prepare_service_launcher
+_REAL_RESTART_WAIT = gw._wait_for_systemd_service_restart
 
 pytestmark = pytest.mark.platforms("linux")  # system units and the pwd account lookup are Linux-only
 
@@ -59,9 +61,16 @@ def service_account(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gw, "_run_systemctl", systemctl)
     monkeypatch.setattr(gw, "supports_systemd_services", lambda: True)
-    manager = SimpleNamespace(user="")  # the service manager's User= (drop-ins included)
-    monkeypatch.setattr(gw, "_systemctl_show",
-                        lambda props, **k: {"User": manager.user} if props == ("User",) else {})
+    # The service manager's User= (drop-ins included); None: the unit file's, as for a loaded unit.
+    manager = SimpleNamespace(user=None, answers=True, dynamic="no")
+
+    def show(props, **k):
+        if not manager.answers or "User" not in props:
+            return {}
+        unit_user = gw._read_systemd_user_from_unit(unit_dir / "hermes-gateway.service") or ""
+        return {"User": unit_user if manager.user is None else manager.user, "DynamicUser": manager.dynamic}
+
+    monkeypatch.setattr(gw, "_systemctl_show", show)
     monkeypatch.setattr(gw, "find_gateway_pids", lambda *a, **k: [])
     monkeypatch.setattr(gw, "_prepare_service_launcher", lambda **k: None)
     monkeypatch.setattr(gw, "_wait_for_systemd_service_restart", lambda **k: True)
@@ -709,3 +718,265 @@ def test_live_work_preflight_classifies_the_installed_units_pinned_home_not_a_re
     assert exit_info.value.code == 1
     assert "cron job nightly in-process" in capsys.readouterr().out
     assert loads == []
+
+
+def _without_unit_user(monkeypatch=None) -> None:
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", ""))
+
+
+def _live_stop(service_account, monkeypatch) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: 4242)  # the live gateway
+    _cli("stop", "--system")
+
+
+def test_live_stop_leaves_the_planned_stop_marker_to_the_service_account(service_account, monkeypatch, capsys):
+    from gateway import status
+
+    _install(False)
+    before = service_account.snapshot()
+
+    _live_stop(service_account, monkeypatch)
+
+    assert service_account.snapshot() == before
+    assert not (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).exists()
+    assert f"ExecStop writes it as {SERVICE_USER}" in capsys.readouterr().out
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
+
+
+@pytest.mark.parametrize("manager_user", [None, ""], ids=["no-user-anywhere", "manager-reports-no-user"])
+def test_live_stop_of_a_root_service_writes_the_marker_as_this_process(service_account, monkeypatch,
+                                                                      manager_user):
+    """systemd runs a unit whose effective ``User=`` is empty as root: the stopping process writes the
+    marker, as before. The manager's empty ``User=`` wins over the unit file's."""
+    from gateway import status
+
+    _install(False)
+    if manager_user is None:
+        _without_unit_user()
+    service_account.manager.user = manager_user
+
+    _live_stop(service_account, monkeypatch)
+
+    assert (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).is_file()
+
+
+@pytest.mark.parametrize("unit_user", [None, "root", lambda: str(os.geteuid())],
+                         ids=["no-user", "root", "this-account"])
+@pytest.mark.parametrize("manager", ["no-answer", "dynamic-user"])
+def test_a_unit_whose_account_systemd_did_not_confirm_gets_no_writes_in_its_home(service_account, monkeypatch,
+                                                                              unit_user, manager):
+    """A drop-in may name any account: without the manager's answer the unit file's ``User=`` does not
+    let this process write there, whatever it names."""
+    from gateway import status
+
+    _install(False)
+    user = unit_user() if callable(unit_user) else unit_user
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", f"User={user}\n" if user else ""))
+    if manager == "no-answer":
+        service_account.manager.answers = False
+    else:
+        service_account.manager.user, service_account.manager.dynamic = "", "yes"
+    pid_file = service_account.target_home / "gateway.pid"
+    pid_file.write_text('{"pid": 4194000}', encoding="utf-8")  # no gateway holds the home's lock
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
+
+    _cli("restart", "--system", "--yes")
+    assert pid_file.read_text(encoding="utf-8") == '{"pid": 4194000}'
+
+    _live_stop(service_account, monkeypatch)
+    assert not (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).exists()
+
+
+@pytest.mark.parametrize("failure", ["exit-status", "timeout"])
+@pytest.mark.parametrize("argv", [("stop", "--system"), ("stop", "--all", "--system", "--yes"),
+                                  ("restart", "--all", "--system", "--yes")], ids=["stop", "stop-all", "restart-all"])
+def test_an_unconfirmed_service_stop_leaves_the_service_accounts_gateway_to_systemd(
+        service_account, monkeypatch, capsys, argv, failure):
+    from gateway import status
+
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root",
+                        lambda: service_account.caller_home)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    systemctl = gw._run_systemctl
+
+    def failing_stop(args, **kwargs):
+        if args[0] == "stop":
+            raise (subprocess.TimeoutExpired(args, 90) if failure == "timeout" else
+                   subprocess.CalledProcessError(1, args))
+        return systemctl(args, **kwargs)
+
+    monkeypatch.setattr(gw, "_run_systemctl", failing_stop)
+    monkeypatch.setattr(status, "get_running_pid", lambda *a, **k: 4242)
+    monkeypatch.setattr(gw, "stop_profile_gateway", lambda: pytest.fail("manual stop in the service's home"))
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **kw: pytest.fail("manual stop after the service's"))
+
+    with pytest.raises(SystemExit) as exit_info:
+        _cli(*argv)
+
+    assert exit_info.value.code == 1
+    assert "Left to systemd" in capsys.readouterr().out
+    assert not (service_account.target_home / status._PLANNED_STOP_MARKER_FILENAME).exists()
+
+
+def _restart_all(service_account, monkeypatch) -> None:
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root",
+                        lambda: service_account.target_home)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **k: 0)
+    monkeypatch.setattr(gw, "_discard_dead_host_record", lambda: None)
+    _cli("restart", "--all", "--system", "--yes")
+
+
+def test_restart_all_leaves_the_online_notice_marker_out_of_the_service_home(service_account, monkeypatch,
+                                                                            capsys):
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: True)
+
+    _restart_all(service_account, monkeypatch)
+
+    assert not (service_account.target_home / ".restart_pending.json").exists()
+    assert "starts without its online notice" in capsys.readouterr().out
+
+
+def test_restart_all_waits_without_removing_the_service_homes_stale_pid_file(service_account, monkeypatch):
+    pid_file = service_account.target_home / "gateway.pid"
+    pid_file.write_text('{"pid": 4194000}', encoding="utf-8")  # no gateway holds the home's lock
+
+    _restart_all(service_account, monkeypatch)  # the real exit wait
+
+    assert pid_file.read_text(encoding="utf-8") == '{"pid": 4194000}'
+    assert not (service_account.target_home / "gateway.lock").exists()
+
+
+@pytest.mark.parametrize("real_wait", [False, True], ids=["restart", "restart-and-its-relaunch-wait"])
+def test_restart_leaves_a_stale_pid_file_in_the_service_home_to_the_service(service_account, monkeypatch,
+                                                                             capsys, real_wait):
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    if real_wait:
+        monkeypatch.setattr(gw, "_wait_for_systemd_service_restart", _REAL_RESTART_WAIT)
+        monkeypatch.setattr(gw, "_systemd_restart_wait_timeout", lambda **k: 0.05)
+        monkeypatch.setattr(gw.time, "sleep", lambda seconds: None)
+    pid_file = service_account.target_home / "gateway.pid"
+    pid_file.write_text('{"pid": 4194000}', encoding="utf-8")  # no gateway holds the home's lock
+
+    _cli("restart", "--system", "--yes")
+
+    assert pid_file.read_text(encoding="utf-8") == '{"pid": 4194000}'
+    assert f"{SERVICE_USER}'s gateway replaces it" in capsys.readouterr().out
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
+
+
+def test_restart_of_a_unit_naming_no_account_still_clears_a_stale_pid_file(service_account, monkeypatch):
+    """systemd runs a unit without ``User=`` as root: its stale PID file is cleared as before."""
+    _install(False)
+    _without_unit_user()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
+    pid_file = service_account.target_home / "gateway.pid"
+    pid_file.write_text('{"pid": 4194000}', encoding="utf-8")
+
+    _cli("restart", "--system", "--yes")
+
+    assert not pid_file.exists()
+
+
+def test_an_adopted_home_keeps_its_account_when_its_link_is_retargeted(service_account, monkeypatch, tmp_path):
+    """The service home is a link, pointed elsewhere after adoption: the skip stays with the home as
+    adopted."""
+    from gateway import status
+
+    _install(False)
+    target = service_account.target_home
+    real = target.parent / "real-home"
+    target.rename(real)
+    target.symlink_to(real)
+    elsewhere = tmp_path / "elsewhere-home"
+    elsewhere.mkdir()
+    sync = gw._sync_hermes_home_from_systemd_unit
+
+    def sync_then_retarget(*args, **kwargs):
+        result = sync(*args, **kwargs)
+        target.unlink()
+        target.symlink_to(elsewhere)
+        return result
+
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", sync_then_retarget)
+
+    _live_stop(service_account, monkeypatch)
+
+    assert not (elsewhere / status._PLANNED_STOP_MARKER_FILENAME).exists()
+    assert not (real / status._PLANNED_STOP_MARKER_FILENAME).exists()
+
+
+def _publishing_launchers(service_account, monkeypatch, tmp_path, *, tree: Path | None = None):
+    """A source checkout and runtime store as the system unit's launcher publication finds them: in the
+    service account's home (remapped from this account's), or at *tree*. The service account resolves
+    to another uid. Returns the checkout and the chown calls this process made."""
+    import pwd
+    import shutil
+
+    from tests.hermes_cli.test_source_launcher_publication import fixture_tree
+
+    account = service_account.target_home.parent
+    uid, gid = os.geteuid() + 1, 0o7654321  # a group no directory here has
+    real_getpwnam = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(
+        pw_name=name, pw_uid=uid, pw_gid=gid, pw_dir=str(account)) if name == SERVICE_USER else real_getpwnam(name))
+    repo, _home, _interpreter = fixture_tree(account, monkeypatch)  # store: the service home's tools/
+    if tree is not None:
+        repo, home, _interpreter = fixture_tree(tree, monkeypatch)
+        shutil.copytree(home / "tools", service_account.caller_home / "tools")  # this process's runtime store
+    monkeypatch.setenv("HOME", str(service_account.caller_home.parent))
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr(gw, "_prepare_service_launcher", _REAL_PREPARE_LAUNCHER)
+    monkeypatch.setattr(gw, "PROJECT_ROOT", repo if tree else service_account.caller_home.parent / repo.name)
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: (
+        SERVICE_USER, SERVICE_USER, str(account), uid))
+    monkeypatch.setattr("hermes_cli._launchers.publishes_service_launcher", lambda root: True)
+    chowns = []
+    monkeypatch.setattr(os, "chown", lambda *a, **k: chowns.append(a))
+    return repo, chowns
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["no-launcher-yet", "launcher-present"])
+def test_system_install_leaves_the_launcher_in_a_tree_the_service_account_can_change(
+        service_account, monkeypatch, tmp_path, capsys, published):
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path)
+    repo.chmod(0o777)  # the service account can write the checkout
+    launcher = repo / ".hermes" / "bin" / "hermes"
+    if published:
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text("#!/bin/sh\n# published by the service account\n", encoding="utf-8")
+
+    if published:
+        _install(False)
+        assert launcher.read_text(encoding="utf-8").endswith("by the service account\n")
+        assert sorted(p.name for p in launcher.parent.iterdir()) == ["hermes"]
+    else:
+        with pytest.raises(RuntimeError, match=f"sudo -u {SERVICE_USER} "):
+            _install(False)
+        assert not (repo / ".hermes").exists()
+    assert chowns == []
+    assert published is (f"run `sudo -u {SERVICE_USER} " in capsys.readouterr().out)
+
+
+def test_system_install_publishes_into_a_tree_only_this_process_controls(service_account, monkeypatch, tmp_path):
+    """A checkout the service account cannot change (an administrator's shared install) is published
+    as before, and left this process's: chowning it to the account would hand it the next publication."""
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    repo, chowns = _publishing_launchers(service_account, monkeypatch, tmp_path, tree=shared)
+    repo.chmod(0o755)
+
+    _install(False)
+
+    assert sorted(p.name for p in (repo / ".hermes" / "bin").iterdir()) == ["hermes", "hermes-acp"]
+    assert chowns == []

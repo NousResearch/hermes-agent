@@ -163,3 +163,55 @@ async def test_busy_stop_preserves_confirmation_registered_during_stop_await():
     assert (slash_confirm.get_pending(session_key) or {}).get("confirm_id") == "c-new"
     assert await slash_confirm.resolve(session_key, "c-new", "once") == "new:once"
     assert calls == ["new:once"]
+
+
+@pytest.mark.asyncio
+async def test_fallback_stop_revokes_before_await_and_preserves_replacement(monkeypatch):
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "u1")
+    runner = GatewayRunner(
+        config=GatewayConfig(platforms={Platform.SLACK: PlatformConfig(enabled=True, token="x")})
+    )
+    channel_key = "agent:main:slack:channel:C1"
+    stop_source = SessionSource(
+        platform=Platform.SLACK, chat_id="C1", chat_type="thread",
+        thread_id="1700.1", user_id="u1", user_name="u1",
+    )
+    event = MessageEvent(text="/stop", message_type=MessageType.TEXT, source=stop_source)
+    assert runner._session_key_for_source(stop_source) != channel_key
+
+    runner._running_agents[channel_key] = object()
+    interrupted: list[tuple[str, str]] = []
+    calls: list[str] = []
+
+    async def original_handler(choice: str) -> str:
+        calls.append(f"orig:{choice}")
+        return "orig"
+
+    async def replacement_handler(choice: str) -> str:
+        calls.append(f"new:{choice}")
+        return f"new:{choice}"
+
+    async def _fake_interrupt(session_key: str, _source: SessionSource, *, interrupt_reason: str, invalidation_reason: str) -> None:
+        interrupted.append((session_key, invalidation_reason))
+        runner._running_agents.pop(session_key, None)
+
+    monkeypatch.setattr(runner, "_interrupt_and_clear_session", _fake_interrupt)
+    slash_confirm.register(channel_key, "c-orig", "new", original_handler)
+
+    orig_get_or_create = runner.async_session_store.get_or_create_session
+
+    async def _register_replacement_during_await(src: SessionSource):
+        assert slash_confirm.get_pending(channel_key) is None
+        slash_confirm.register(channel_key, "c-new", "reload", replacement_handler)
+        return await orig_get_or_create(src)
+
+    monkeypatch.setattr(runner.async_session_store, "get_or_create_session", _register_replacement_during_await)
+
+    reply = await runner._handle_stop_command(event)
+
+    assert str(reply) == t("gateway.stop.stopped")
+    assert interrupted == [(channel_key, "stop_command_chat_scope")]
+    assert await slash_confirm.resolve(channel_key, "c-orig", "once") is None
+    assert (slash_confirm.get_pending(channel_key) or {}).get("confirm_id") == "c-new"
+    assert await slash_confirm.resolve(channel_key, "c-new", "once") == "new:once"
+    assert calls == ["new:once"]

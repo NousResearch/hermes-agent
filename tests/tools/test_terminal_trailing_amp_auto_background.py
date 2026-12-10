@@ -119,23 +119,33 @@ _EXCUSED_WAIT_SHAPES = [
     "{j1} & {j2}; wait",
     "for i in 1 2; do {j1} & done; {j2} & wait;",
     "({j1}) & ({j2} 2>&1 | cat) &\nwait",
-    "cd . || exit 1; {j1} & {j2} && true & wait",
+    "cd . || exit 1; {j1} & {j2} || true & wait",
     "({j1} & {j2} & wait) 2>&1",
 ]
 
 
 @pytest.mark.parametrize("command, expected", [
     *[(shape, None) for shape in _EXCUSED_WAIT_SHAPES],
-    # Not a bare final wait: one job, a conditional wait, a backgrounded wait, or more work after it.
+    # Not a bare final wait that always runs: one job, conditional, backgrounded, or more after it.
     ("{j1} & {j2}; wait $!", "'&' backgrounding"),
     ("{j1} & {j2} && wait", "'&' backgrounding"),
+    ("{j1} & false &&\nwait", "'&' backgrounding"),
     ("{j1} & wait &", "'&' backgrounding"),
     ("{j1} & wait; {j2} &", "'&' backgrounding"),
-    # The shell could end before `wait`, or a job hides where this shell's wait cannot reach it.
+    # The shell could end before `wait`.
     ("{j1} & exit 0; wait", "'&' backgrounding"),
+    ("{j1} & command exit 0; wait", "'&' backgrounding"),
+    ("{j1} & true && exit 0; wait", "'&' backgrounding"),
     ("set -euo pipefail; {j1} & {j2}; wait", "'&' backgrounding"),
+    ("{j1} & echo ${{X:?}}; wait", "'&' backgrounding"),
+    ("{j1} &\nfi\nwait", "'&' backgrounding"),
+    # A job this shell's `wait` cannot reach: a subshell's, a pipeline stage's, a backgrounded group's.
     ("( {j1} & ); wait", "'&' backgrounding"),
     ("({j1} & wait) & {j2}", "'&' backgrounding"),
+    ("{{ {j1} & echo r; }} | cat; wait", "'&' backgrounding"),
+    ("for i in 1; do {j1} & done | cat; wait", "'&' backgrounding"),
+    ("{{ {j1} & }} & wait", "'&' backgrounding"),
+    # Hidden text: a substitution, a comment, a heredoc.
     ('x="$({j1} & echo 1)"; {j2} & wait', "'&' backgrounding"),
     ("{j1} & # ; wait", "'&' backgrounding"),
     ("bash <<EOF\n{j1} &\nEOF\nwait", "'&' backgrounding"),
@@ -147,6 +157,8 @@ def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expect
     foreground call. Only the provable shape is excused; every other spelling keeps the refusal."""
     from tools.terminal_tool_guards import _foreground_background_guidance
 
+    if expected is None and not shutil.which("bash"):
+        pytest.skip("the excuse needs bash -n")
     msg = _foreground_background_guidance(command.format(j1="sleep 0.1", j2="echo b"))
     if expected is None:
         assert msg is None
@@ -155,11 +167,18 @@ def test_jobs_awaited_by_a_final_bare_wait_run_in_the_foreground(command, expect
 
 
 @pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
-@pytest.mark.parametrize("shape", _EXCUSED_WAIT_SHAPES)
+@pytest.mark.parametrize("shape", [*_EXCUSED_WAIT_SHAPES, "{j1} & {j2} &"])
 def test_excused_command_returns_only_after_every_job_finished(tmp_path, shape):
-    """The excuse is sound only if bash returns after ALL jobs: each job sleeps, then writes its
-    marker; every marker must exist the moment the shell exits."""
-    jobs = {name: f"{{ sleep 0.3; echo {name} >> {tmp_path / name}; }}" for name in ("j1", "j2")}
-    subprocess.run(["bash", "-c", shape.format(**jobs)], cwd=tmp_path, check=True, timeout=20,
-                   capture_output=True)
-    assert all((tmp_path / name).exists() for name in jobs)
+    """The excuse is sound only if bash returns after ALL jobs. Each job sleeps, then creates its
+    marker; output goes to DEVNULL so a leaked job cannot hold a pipe open. Excused shapes have
+    every marker the moment bash exits; the no-`wait` control has none."""
+    from tools.terminal_tool_guards import _foreground_background_guidance
+
+    jobs = {name: f"sleep 0.4 && touch {tmp_path / name}" for name in ("j1", "j2")}
+    command = shape.format(**jobs)
+    excused = _foreground_background_guidance(command) is None
+    assert excused == (shape in _EXCUSED_WAIT_SHAPES)
+    subprocess.run(["bash", "-c", command], cwd=tmp_path, check=True, timeout=20,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    finished = [(tmp_path / name).exists() for name in jobs]
+    assert finished == ([True, True] if excused else [False, False])

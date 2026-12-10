@@ -801,9 +801,24 @@ function precheckMacApplicationsGuard(deps: MacApplicationsGuardDeps): MacGuardP
   const userDataDir = deps.app.getPath('userData')
 
   if (readMacApplicationsGuardPreference(userDataDir)?.dismissed) {
-    deps.log(`[install] /Applications move prompt suppressed by saved preference (${location}: ${bundlePath})`)
+    const stableDelta =
+      isStableBundledStamp(deps.installStamp) &&
+      (() => {
+        const readBundleVersion = deps.readBundleVersion ?? (target => readBundleShortVersion(target))
+        const runningVersion = readBundleVersion(bundlePath) ?? deps.app.getVersion()
+        const delta = detectMacInstalledBundleDelta(bundlePath, runningVersion, {
+          exists: deps.exists,
+          readBundleVersion
+        })
 
-    return { prompt: false, result: { action: 'continue', reason: 'dismissed', location } }
+        return delta.exists && delta.comparison !== 0
+      })()
+
+    if (!stableDelta) {
+      deps.log(`[install] /Applications move prompt suppressed by saved preference (${location}: ${bundlePath})`)
+
+      return { prompt: false, result: { action: 'continue', reason: 'dismissed', location } }
+    }
   }
 
   return { prompt: true, bundlePath, location, userDataDir }

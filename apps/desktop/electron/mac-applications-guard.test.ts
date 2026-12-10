@@ -932,4 +932,70 @@ describe('Stable bundled macOS upgrade-in-place and upfront downgrade refusal', 
       })
     )
   })
+
+  it('still prompts Stable DMG upgrades and blocks downgrades even when relocation was previously dismissed', async () => {
+    const upgradeHarness = makeDeps({
+      installStamp: STABLE_STAMP,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.25.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      }),
+      stopInstalledApp: async () => ({ stopped: true })
+    })
+
+    fs.writeFileSync(
+      macApplicationsGuardPreferencePath(upgradeHarness.userDataDir),
+      JSON.stringify({ dismissed: true }),
+      'utf8'
+    )
+    upgradeHarness.dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+
+    await expect(guardMacApplicationsLaunch(upgradeHarness.deps)).resolves.toEqual({
+      action: 'relaunching',
+      location: 'read-only-volume',
+      upgraded: true
+    })
+    expect(upgradeHarness.app.moveToApplicationsFolder).toHaveBeenCalledTimes(1)
+
+    const downgradeHarness = makeDeps({
+      installStamp: { ...STABLE_STAMP, tag: 'v0.22.0' },
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.22.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      })
+    })
+
+    fs.writeFileSync(
+      macApplicationsGuardPreferencePath(downgradeHarness.userDataDir),
+      JSON.stringify({ dismissed: true }),
+      'utf8'
+    )
+
+    await expect(guardMacApplicationsLaunch(downgradeHarness.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'conflict-newer-installed',
+      location: 'read-only-volume'
+    })
+    expect(downgradeHarness.app.moveToApplicationsFolder).not.toHaveBeenCalled()
+
+    const sameVersionHarness = makeDeps({
+      installStamp: STABLE_STAMP,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.24.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      })
+    })
+
+    fs.writeFileSync(
+      macApplicationsGuardPreferencePath(sameVersionHarness.userDataDir),
+      JSON.stringify({ dismissed: true }),
+      'utf8'
+    )
+
+    await expect(guardMacApplicationsLaunch(sameVersionHarness.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'dismissed',
+      location: 'read-only-volume'
+    })
+  })
 })

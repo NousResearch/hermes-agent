@@ -788,7 +788,8 @@ def _identity_verb_error(exc: Exception) -> str:
 
 def _refresh_live_local_policies(runner, profile_dir: Path, profile_store) -> None:
     """Refresh any cached LocalSessionAdapter policies for *profile_dir* after a live
-    ``migrate-profile-identity`` rekey so resumed chats see the updated ``config_secret_ref``."""
+    ``migrate-profile-identity`` rekey, serialized behind each session's ``mutation_lock`` on
+    the gateway event loop so a concurrent settings edit is never overwritten."""
     registry = getattr(runner, "session_authorities", None)
     authority = registry.for_home(profile_dir) if registry is not None else None
     if authority is None:
@@ -801,12 +802,34 @@ def _refresh_live_local_policies(runner, profile_dir: Path, profile_store) -> No
     policies = getattr(adapter, "policies", None)
     if not policies:
         return
-    for chat_id in list(policies):
+
+    def _apply_one(chat_id: str) -> None:
+        if chat_id not in policies:
+            return
         try:
             receipt = profile_store.bindings.receipt(chat_id)
         except (AuthorityRefusal, KeyError):
-            continue
+            return
         policies[chat_id] = restore_policy(receipt.policy)
+
+    loop = getattr(runner, "_loop", None)
+    if loop is not None and loop.is_running():
+        sessions = getattr(authority, "sessions", None) or {}
+
+        async def _apply_locked() -> None:
+            for chat_id in list(policies):
+                lock = getattr(sessions.get(chat_id), "mutation_lock", None)
+                if lock is not None:
+                    async with lock:
+                        _apply_one(chat_id)
+                else:
+                    _apply_one(chat_id)
+
+        asyncio.run_coroutine_threadsafe(_apply_locked(), loop).result(timeout=5.0)
+        return
+
+    for chat_id in list(policies):
+        _apply_one(chat_id)
 
 
 def migrate_profile_identity_verb(runner):

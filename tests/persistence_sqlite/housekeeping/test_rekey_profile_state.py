@@ -370,5 +370,36 @@ class TestRekeyProfileState:
             refreshed = adapter.policies["local-a"]
             assert refreshed != stale
             assert json.loads(refreshed.config_secret_ref[len(PREFIX):])["home"] == str(new_home)
+
+            # Concurrent settings edit holding mutation_lock on the live loop must not be overwritten.
+            import asyncio, threading
+            from gateway.run_profile_reconcile import _refresh_live_local_policies
+            loop = asyncio.new_event_loop()
+            loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+            loop_thread.start()
+            try:
+                lock = asyncio.run_coroutine_threadsafe(asyncio.sleep(0, result=asyncio.Lock()), loop).result(timeout=2)
+                asyncio.run_coroutine_threadsafe(lock.acquire(), loop).result(timeout=2)
+                authority.sessions = {"local-a": SimpleNamespace(mutation_lock=lock)}
+                runner._loop = loop
+
+                done = threading.Event()
+                worker = threading.Thread(
+                    target=lambda: (_refresh_live_local_policies(runner, new_home, pstore), done.set()),
+                    daemon=True,
+                )
+                worker.start()
+                assert not done.wait(0.05)  # blocked behind live.mutation_lock
+                edited = json.loads(pstore.holder().get_meta(POLICY_PREFIX + "local-a"))
+                edited["policy"]["model"] = "newer-model"
+                pstore.holder().set_meta(POLICY_PREFIX + "local-a", json.dumps(edited))
+                adapter.policies["local-a"] = restore_policy(edited["policy"])
+                loop.call_soon_threadsafe(lock.release)
+                assert done.wait(5.0)
+                assert adapter.policies["local-a"].model == "newer-model"
+            finally:
+                loop.call_soon_threadsafe(loop.stop)
+                loop_thread.join(timeout=5.0)
+                loop.close()
         finally:
             be.close()

@@ -28,11 +28,9 @@ def _codesign_proc(
     )
 
 
-def _patch_codesign(monkeypatch, proc, *, host_team=None):
+def _patch_codesign(monkeypatch, proc):
     monkeypatch.setattr(cua_backend_daemon.shutil, "which", lambda name: "/usr/bin/codesign")
     monkeypatch.setattr(cua_backend.subprocess, "run", lambda *args, **kwargs: proc)
-    # Pin the enclosing-bundle lookup: a test run from inside a signed .app must not change the outcome.
-    monkeypatch.setattr(cua_backend_daemon, "_host_app_team_id", lambda codesign: host_team)
 
 
 @pytest.mark.platforms("posix")  # macOS bundle paths use POSIX separators
@@ -85,59 +83,6 @@ def test_driver_signature_still_rejects_unrecognised_team(monkeypatch):
 
     with pytest.raises(RuntimeError, match="signed by team"):
         cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_driver_signature_accepts_team_of_enclosing_hermes_bundle(monkeypatch):
-    _patch_codesign(monkeypatch, _codesign_proc(team_id="HOST000000"), host_team="HOST000000")
-    monkeypatch.setattr(cua_backend, "_computer_use_cfg", dict)
-
-    cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_driver_signature_rejects_team_differing_from_enclosing_bundle(monkeypatch):
-    _patch_codesign(monkeypatch, _codesign_proc(team_id="EVIL000000"), host_team="HOST000000")
-    monkeypatch.setattr(cua_backend, "_computer_use_cfg", dict)
-
-    with pytest.raises(RuntimeError, match="HOST000000"):
-        cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_driver_signature_allows_any_team_with_opt_in(monkeypatch):
-    _patch_codesign(monkeypatch, _codesign_proc(team_id="OTHER00000"))
-    monkeypatch.setattr(cua_backend, "_computer_use_cfg", lambda: {"allow_unsigned_driver": True})
-
-    cua_backend_daemon._validate_cua_driver_app_signature("/Applications/CuaDriver.app")
-
-
-def test_host_app_team_id_reads_enclosing_bundle(monkeypatch):
-    seen = []
-
-    def fake_fields(codesign, path):
-        seen.append(path)
-        return {"TeamIdentifier": "HOST000000"}
-
-    monkeypatch.setattr(cua_backend_daemon, "__file__",
-                        "/Applications/Hermes Agent.app/Contents/Resources/x/cua_backend_daemon.py")
-    monkeypatch.setattr(cua_backend_daemon.os.path, "realpath", lambda path: path)
-    monkeypatch.setattr(cua_backend_daemon, "_codesign_fields", fake_fields)
-    cua_backend_daemon._host_app_team_id.cache_clear()
-    try:
-        assert cua_backend_daemon._host_app_team_id("/usr/bin/codesign") == "HOST000000"
-        assert seen == ["/Applications/Hermes Agent.app"]
-    finally:
-        cua_backend_daemon._host_app_team_id.cache_clear()
-
-
-def test_host_app_team_id_ignores_unbundled_or_adhoc_hosts(monkeypatch):
-    monkeypatch.setattr(cua_backend_daemon, "__file__", "/src/hermes-agent/tools/computer_use/cua_backend_daemon.py")
-    monkeypatch.setattr(cua_backend_daemon.sys, "executable", "/opt/Dev.app/Contents/MacOS/python3")
-    monkeypatch.setattr(cua_backend_daemon.os.path, "realpath", lambda path: path)
-    monkeypatch.setattr(cua_backend_daemon, "_codesign_fields", lambda codesign, path: {"TeamIdentifier": "not set"})
-    cua_backend_daemon._host_app_team_id.cache_clear()
-    try:
-        assert cua_backend_daemon._host_app_team_id("/usr/bin/codesign") is None
-    finally:
-        cua_backend_daemon._host_app_team_id.cache_clear()
 
 
 def test_driver_signature_still_requires_exact_bundle_identifier(monkeypatch):

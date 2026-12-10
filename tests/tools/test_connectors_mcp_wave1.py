@@ -285,3 +285,10 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
             ))
         assert oa_out["targets"][0]["state"] == TargetState.connected.value
         assert oa_out["targets"][0]["tool_count"] >= 1
+
+        from tools.connectors.mcp_ops import reconcile_and_register_server, set_plain_server_enabled
+
+        set_plain_server_enabled("argus", enabled=False)
+        assert reconcile_and_register_server("argus") is False
+        disabled_status = json.loads(manage_connections({"action": "status", "kind": "mcp", "connectors": ["argus"]}))
+        assert disabled_status["mcp_servers"][0]["state"] == "disabled"

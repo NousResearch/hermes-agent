@@ -465,7 +465,7 @@ class TestChromiumPostSetup:
         ), patch("hermes_cli.tools_config_post_setup._print_warning") as warn, patch(
             "hermes_cli.tools_config_post_setup._print_info"
         ) as info:
-            _run_post_setup("chromium")
+            assert _run_post_setup("chromium") is False
 
         assert any(str(error) in c.args[0] for c in warn.call_args_list)
         assert any("hermes tools post-setup chromium" in c.args[0] for c in info.call_args_list)
@@ -1083,3 +1083,63 @@ class TestLightpandaPostSetup:
         # Not in the forced-setup gate: a missing binary must not nag every
         # user who toggles the browser toolset.
         assert "lightpanda" not in _POST_SETUP_INSTALLED
+
+
+class TestToolsetReadiness:
+    """``_toolset_has_keys`` must report honest readiness: empty ``env_vars`` is not configured
+    when the row actually needs an account login, and keyless rows still count."""
+
+    @staticmethod
+    def _features():
+        return NousSubscriptionFeatures(
+            subscribed=False, nous_auth_present=False, provider_is_nous=False, features={},
+            account_info=NousPortalAccountInfo(logged_in=False, source="none", fresh=False, paid_service_access=None))
+
+    @staticmethod
+    def _logged_out(monkeypatch):
+        from hermes_cli import auth, tools_config
+
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        monkeypatch.setattr(auth, "get_codex_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr(auth, "get_xai_oauth_auth_status", lambda: {"logged_in": False})
+        monkeypatch.setattr("tools.toolsets._xai_credentials_present", lambda: False)
+
+    def test_logged_out_auth_rows_are_not_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+        features = self._features()
+
+        assert tools_config._toolset_has_keys("image_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("video_gen", {}, features=features) is False
+        assert tools_config._toolset_has_keys("x_search", {}, features=features) is False
+
+    def test_keyless_local_row_still_counts_as_configured(self, monkeypatch):
+        from hermes_cli import tools_config
+
+        self._logged_out(monkeypatch)
+
+        # Edge TTS needs no key and no login, so the TTS toolset stays usable.
+        assert tools_config._toolset_has_keys("tts", {}, features=self._features()) is True
+
+    def test_alias_env_names_satisfy_provider_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value", lambda name: None)
+        assert provider_readiness_status(row, {}) == "needs_keys"
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "sk-test" if name == "OPENAI_API_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"
+
+    def test_primary_voice_key_still_satisfies_readiness(self, monkeypatch):
+        from hermes_cli import tools_config
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        row = next(p for p in TOOL_CATEGORIES["tts"]["providers"] if p["name"] == "OpenAI TTS")
+        monkeypatch.setattr(tools_config, "get_env_value",
+                            lambda name: "set" if name == "VOICE_TOOLS_OPENAI_KEY" else None)
+
+        assert provider_readiness_status(row, {}) == "ready"

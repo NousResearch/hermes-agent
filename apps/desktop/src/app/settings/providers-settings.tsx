@@ -752,17 +752,20 @@ export function ProvidersSettings({
   const redesign = usePortalShell()
   const scopeProfile = useStore($settingsRequestProfile)
   const requestScope = useSettingsRequestScope(scopeProfile)
-  const { rowProps, vars } = useEnvCredentials(scopeProfile)
-  const [openProvider, setOpenProvider] = useState<null | string>(null)
-  const [disconnecting, setDisconnecting] = useState<null | string>(null)
-  // Free-text filter for the API-keys view (provider name / env-var key / desc).
-  const [keyQuery, setKeyQuery] = useState('')
   // The onboarding overlay owns the OAuth flow. Watch its `manual` flag so we
   // re-read connection state when the user finishes (or dismisses) a sign-in
   // they launched from this page — otherwise the cards keep their stale status.
   const onboardingActive = useStore($desktopOnboarding).manual
   const oauth = useOAuthProviders(requestScope, onboardingActive)
   const oauthProviders = oauth.providers
+  // Saving an env key can flip an account card's `logged_in` (env-backed
+  // providers report through the same list), so let the credential writes
+  // re-read it instead of leaving Accounts stale until the page remounts.
+  const { rowProps, vars } = useEnvCredentials(scopeProfile, { onCredentialsChanged: oauth.refresh })
+  const [openProvider, setOpenProvider] = useState<null | string>(null)
+  const [disconnecting, setDisconnecting] = useState<null | string>(null)
+  // Free-text filter for the API-keys view (provider name / env-var key / desc).
+  const [keyQuery, setKeyQuery] = useState('')
 
   const keyGroupByEnv = useMemo(() => {
     const byEnv = new Map<string, string>()

@@ -33,6 +33,11 @@ class CatalogEntry:
     source: str  # "mcp" | "plugin" | "other"
     source_name: str  # toolset name, e.g. "mcp-github" or "kanban"
     _tokens: list[str] = field(default_factory=list)  # pre-tokenized for BM25
+    _token_tf: dict[str, int] = field(default_factory=dict, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self._token_tf and self._tokens:
+            self._token_tf = dict(Counter(self._tokens))
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
@@ -115,31 +120,44 @@ def build_catalog(tool_defs: list[dict[str, Any]]) -> list[CatalogEntry]:
     return catalog
 
 
-def _bm25_score(query_tokens: list[str], doc_tokens: list[str], doc_lengths: list[int],
-                avg_dl: float, doc_freq: dict[str, int], n_docs: int, k1: float = 1.5,
-                b: float = 0.75) -> float:
-    """Standard BM25 for one query against one document (inlined; the catalog is bounded —
-    typically < 500 tools — so a dependency is not worth it)."""
+def _bm25_score(unique_query_tokens: tuple[str, ...], doc_tf: dict[str, int], dl: int,
+                avg_dl: float, idf_map: dict[str, float], k1: float = 1.5, b: float = 0.75) -> float:
+    """Standard BM25 over unique query terms using precomputed per-document TF and corpus IDF."""
     score = 0.0
-    dl = len(doc_tokens)
-    doc_tf = Counter(doc_tokens)
-    for q in query_tokens:
-        df, tf = doc_freq.get(q, 0), doc_tf.get(q, 0)
-        if df and tf:
-            idf = math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
-            score += idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / max(avg_dl, 1.0)))
+    norm = k1 * (1.0 - b + b * dl / max(avg_dl, 1.0))
+    for q in unique_query_tokens:
+        tf = doc_tf.get(q)
+        if tf:
+            idf = idf_map.get(q)
+            if idf:
+                score += idf * tf * (k1 + 1.0) / (tf + norm)
     return score
 
 
-_CorpusStats = tuple[list[int], float, dict[str, int], int]  # doc_lengths, avg_dl, df, n_docs
+# (avg_dl, doc_freq, idf_map, postings, exact_names)
+_CorpusStats = tuple[float, dict[str, int], dict[str, float], dict[str, tuple[int, ...]], dict[str, tuple[int, ...]]]
 
 
 def _corpus_stats(catalog: list[CatalogEntry]) -> _CorpusStats:
-    """Compute the BM25 statistics shared by every query over a catalog."""
-    doc_lengths = [len(entry._tokens) for entry in catalog]
-    avg_dl = sum(doc_lengths) / max(len(doc_lengths), 1)
-    doc_freq = Counter(tok for entry in catalog for tok in set(entry._tokens))
-    return doc_lengths, avg_dl, dict(doc_freq), len(catalog)
+    """Compute the BM25 statistics and inverted index shared by every query over a catalog."""
+    n_docs = len(catalog)
+    total_len = 0
+    postings_mut: dict[str, list[int]] = {}
+    exact_mut: dict[str, list[int]] = {}
+    for idx, entry in enumerate(catalog):
+        total_len += len(entry._tokens)
+        tf = entry._token_tf
+        if not tf and entry._tokens:
+            tf = entry._token_tf = dict(Counter(entry._tokens))
+        for tok in tf:
+            postings_mut.setdefault(tok, []).append(idx)
+        exact_mut.setdefault(entry.name.lower(), []).append(idx)
+    avg_dl = total_len / max(n_docs, 1)
+    doc_freq = {tok: len(idxs) for tok, idxs in postings_mut.items()}
+    idf_map = {tok: math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5)) for tok, df in doc_freq.items()}
+    postings = {tok: tuple(idxs) for tok, idxs in postings_mut.items()}
+    exact_names = {name: tuple(idxs) for name, idxs in exact_mut.items()}
+    return avg_dl, doc_freq, idf_map, postings, exact_names
 
 
 def _gate_tokens(query_tokens: list[str], doc_freq: dict[str, int]) -> frozenset[str]:
@@ -186,26 +204,30 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     query_tokens = _tokenize(query) if catalog and limit > 0 else []
     if not query_tokens:
         return []
-    corpus_stats = corpus_stats or _corpus_stats(catalog)
-    doc_freq = corpus_stats[2]
-    gates = _gate_tokens(query_tokens, doc_freq)
-    answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
+    avg_dl, doc_freq, idf_map, postings, exact_names = corpus_stats or _corpus_stats(catalog)
+    unique_query = tuple(dict.fromkeys(query_tokens))
+    gates = _gate_tokens(list(unique_query), doc_freq)
+    answerable = tuple(t for t in unique_query if doc_freq.get(t, 0) > 0)
     required_terms = _required_term_coverage(len(answerable))
     exact_name = query.strip().lower()
 
-    def _admitted(entry: CatalogEntry) -> bool:
-        """Carries the intent word AND enough of the answerable terms (exact name is exempt)."""
-        if entry.name.lower() == exact_name:
-            return True
-        tokens = set(entry._tokens)
-        return not gates.isdisjoint(tokens) and sum(1 for t in answerable if t in tokens) >= required_terms
+    # Candidate indices via the inverted index: only entries carrying a rarest gate token (or exact name).
+    exact_idxs = set(exact_names.get(exact_name, ()))
+    candidate_idxs: set[int] = set(exact_idxs)
+    for g in gates:
+        candidate_idxs.update(postings.get(g, ()))
 
-    scored = [
-        (float("inf") if entry.name.lower() == exact_name
-         else _bm25_score(query_tokens, entry._tokens, *corpus_stats), entry)
-        for entry in catalog if _admitted(entry)]
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [e for _, e in scored[:limit]]
+    scored: list[tuple[float, int, CatalogEntry]] = []
+    for idx in sorted(candidate_idxs):
+        entry = catalog[idx]
+        if idx in exact_idxs:
+            scored.append((float("inf"), idx, entry))
+            continue
+        tf = entry._token_tf
+        if sum(1 for t in answerable if t in tf) >= required_terms:
+            scored.append((_bm25_score(answerable, tf, len(entry._tokens), avg_dl, idf_map), idx, entry))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [e for _, _, e in scored[:limit]]
 
 
 # Sentence end: ., !, ? followed by whitespace/EOS, not inside e.g./i.e./etc.

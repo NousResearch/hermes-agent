@@ -431,22 +431,30 @@ def _unit_lines(text: str):
         yield pending.strip(), True
 
 
+# [Service] keys that pick the account a system unit runs as (systemd.exec(5)). Group=, SupplementaryGroups=,
+# PAMName= and PrivateUsers= leave the host uid alone; RootDirectory=/RootImage= do not change User=.
+_IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}
+_SYSTEMD_FALSE = ("0", "no", "false", "off")
+
+
 def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
     """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it
     (``_unit_lines``; whitespace around the key and ``=`` ignored, other sections skipped, the last
     assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file), with a
     cleanly parsed ``[Service]``. ``(False, hint)``: unreadable file, a ``[Service]`` line without
     ``=``, a user line this cannot interpret (another case or spacing of the key, quotes, whitespace,
-    escapes or ``%`` specifiers in the value), or no ``User=`` while some ``[Service]`` line ends in a
-    backslash: a continuation could hide one, so the account is unknown rather than root. *hint* is
-    the uninterpretable value without surrounding quotes, or None."""
+    escapes or ``%`` specifiers in the value), ``DynamicUser=`` other than a clean false (systemd then
+    allocates the account, named by ``User=`` or the unit, or uses a static one of that name if it
+    exists at start: no static account is known here), or no ``User=`` while some ``[Service]`` line
+    ends in a backslash: a continuation could hide one, so the account is unknown rather than root.
+    *hint* is an uninterpretable ``User=`` value without surrounding quotes, or None."""
     if not unit_path.exists():
         return True, None
     try:
         text = unit_path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return False, None
-    section, user, continued = None, None, False
+    section, user, dynamic, continued = None, None, None, False
     for line, marked in _unit_lines(text):
         if not line or line.startswith("["):
             section = line or section
@@ -456,12 +464,17 @@ def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
             continue
         continued = continued or marked
         key, value = key.strip(), value.strip()
-        if not sep or key.lower().replace(" ", "").replace("\t", "") == "user" and (
-                key != "User" or marked or set(value) & set(" \t\"'%\\")):
-            return False, value.strip("\"'") or None
+        ident = key.lower().replace(" ", "").replace("\t", "")
+        if not sep or ident in _IDENTITY_KEYS and (key != _IDENTITY_KEYS[ident] or marked) or (
+                key == "User" and set(value) & set(" \t\"'%\\")):
+            return False, (value.strip("\"'") or None) if ident == "user" else None
         if key == "User":
             user = value or None
-    return (False, None) if continued and user is None else (True, user)
+        elif key == "DynamicUser":
+            dynamic = value.lower()
+    if dynamic not in (None, *_SYSTEMD_FALSE) or continued and user is None:
+        return False, None
+    return True, user
 
 
 def refuse_unknown_unit_account(unit_path: Path) -> bool:
@@ -471,7 +484,8 @@ def refuse_unknown_unit_account(unit_path: Path) -> bool:
     if readable:
         return False
     named = hint if hint and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*\$?", hint) else None
-    print(f"✗ Not rewriting {unit_path}: its [Service] User= could not be read, so the account it runs as is "
+    print(f"✗ Not rewriting {unit_path}: its [Service] User= or DynamicUser= could not be read, so the "
+          "account it runs as is "
           "unknown. Fix that line, or reinstall the unit for its account:\n  sudo hermes gateway install "
           f"--system --force --run-as-user {shlex.quote(named) if named else '<account>'}")
     return True

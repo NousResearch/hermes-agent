@@ -1866,3 +1866,50 @@ def test_a_continued_or_dangling_service_line_leaves_the_account_unknown(tmp_pat
     unit.write_text(text, encoding="utf-8")
 
     assert gso.installed_unit_account(unit) is None
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("DynamicUser=yes\n", None),
+    ("DynamicUser=true\n", None),
+    ("DynamicUser=1\n", None),
+    ("DynamicUser=ON\n", None),
+    ("DynamicUser=maybe\n", None),
+    ("DynamicUser=\n", None),
+    ("dynamicuser=no\n", None),
+    ("DynamicUser=yes\nUser=nobody\n", None),
+    ("DynamicUser=yes\nDynamicUser=no\n", "root"),
+    ("DynamicUser=no\n", "root"),
+    ("DynamicUser=Off\nUser=nobody\n", "nobody"),
+], ids=["yes", "true", "1", "on", "unparseable", "empty", "other-case-key", "yes-with-user", "last-wins-no",
+        "no", "off-with-user"])
+def test_a_dynamic_user_is_not_a_static_account(tmp_path, service_lines, expected):
+    """``DynamicUser=`` other than a clean false: systemd 262's ``systemd-analyze verify`` reports
+    ``User: <unit name>`` (or the ``User=`` name) with ``DynamicUser: yes``. That account is allocated at
+    start, or a static one of that name is used if it exists then, so neither root nor the named
+    account is known to be the one the service runs as: unknown, never regenerated as static."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    assert gso.installed_unit_account(unit) == expected
+    if expected is None:
+        assert gso.unit_service_user(unit) == (False, None)
+
+
+def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_account, monkeypatch, capsys):
+    """A root operator without SUDO_USER: the installed DynamicUser= unit is neither compared nor
+    refreshed as a static root unit; refresh leaves it byte-identical with the repair note."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", "DynamicUser=yes\n"))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    monkeypatch.setenv("USER", "root")
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    generated = []
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: generated.append(k) or pytest.fail("generated"))
+
+    assert not gw.systemd_unit_is_current(system=True)
+    assert gw.refresh_systemd_unit_if_needed(system=True) is False
+    assert unit.read_text() == before and generated == []
+    assert "--force --run-as-user <account>" in capsys.readouterr().out

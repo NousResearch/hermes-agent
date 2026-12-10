@@ -7,61 +7,80 @@ responsible code for the job's whole life (#71206).
 """
 from __future__ import annotations
 
-import json
 import os
+import plistlib
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from hermes_cli import gateway_launchd_runtime as launchd_runtime
+from hermes_cli.gateway_launchd import launchd_program_arguments
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
-from tests.waiting import wait_until
-
-
-def _command_of(pid: int) -> str:
-    return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, encoding="utf-8",
-                          check=False, stdin=subprocess.DEVNULL).stdout.strip()
 
 
 @pytest.mark.platforms("macos")
-def test_gateway_job_is_a_launchd_osascript_child_that_reads_as_unsupervised(tmp_path):
-    report = tmp_path / "report.json"
-    release = tmp_path / "release"
-    child = (
-        "import json, os, pathlib, time; "
-        f"pathlib.Path({str(report)!r}).write_text(json.dumps({{'ppid': os.getppid(), "
-        "'xpc': os.environ.get('XPC_SERVICE_NAME'), 'marker': os.environ.get('PROBE_MARKER')})); "
-        f"[time.sleep(0.1) for _ in range(300) if not pathlib.Path({str(release)!r}).exists()]"
+def test_gateway_job_bootstraps_one_off_osascript_job_as_unsupervised(tmp_path, monkeypatch):
+    """Inspect the bootstrap contract without registering a job on the host's launchd."""
+    command = [sys.executable, "-c", "pass"]
+    env = {"PROBE_MARKER": "env-carried", "XPC_SERVICE_NAME": "caller-service"}
+    log_path = tmp_path / "gateway stdio.log"
+    domain = f"gui/{os.getuid()}"
+    captured = {}
+    calls = []
+    states = iter(["\tpid = 1234\n", "\tlast exit code = 0\n"])
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv == ["launchctl", "list"]:
+            stdout = "PID\tStatus\tLabel\n"
+        elif argv[:2] == ["launchctl", "bootstrap"]:
+            assert len(argv) == 4
+            assert argv[2] == domain
+            plist_path = Path(argv[3])
+            assert plist_path.parent == tmp_path
+            assert plist_path.stat().st_mode & 0o777 == 0o600
+            captured["path"] = plist_path
+            captured["definition"] = plistlib.loads(plist_path.read_bytes())
+            stdout = ""
+        elif argv == ["launchctl", "print", f"{domain}/{captured['definition']['Label']}"]:
+            stdout = next(states)
+        elif argv == ["pgrep", "-P", "1234"]:
+            stdout = "5678\n"
+        else:
+            raise AssertionError(f"unexpected process invocation: {argv}")
+        return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+    # Fake only process I/O: plist creation, wrapping, cleanup and polling stay real.
+    monkeypatch.setattr(launchd_runtime.subprocess, "run", run)
+    job = start_gateway_job(command, env=env, cwd=tmp_path, log_path=log_path)
+    assert job is not None
+    definition = captured["definition"]
+    assert definition["Label"].startswith("com.nousresearch.hermes.runtime.")
+    assert job.target == f"{domain}/{definition['Label']}"
+    assert definition["WorkingDirectory"] == str(tmp_path)
+    assert definition["EnvironmentVariables"] == env
+    assert definition["RunAtLoad"] is True
+    assert not definition.get("KeepAlive")
+    assert definition["ProgramArguments"][0] == "/usr/bin/osascript"
+    # /restart must see an unsupervised process: this one-off job has no respawn.
+    assert definition["ProgramArguments"] == launchd_program_arguments(
+        ["/usr/bin/env", "XPC_SERVICE_NAME=0", *command], log_path, log_path,
     )
-    job = start_gateway_job([sys.executable, "-c", child], env={**os.environ, "PROBE_MARKER": "env-carried"},
-                            cwd=tmp_path, log_path=tmp_path / "gateway-stdio.log")
-    assert job is not None, "launchd refused the job in this user's GUI domain"
-    try:
-        try:
-            wait_until(lambda: report.exists() or job.poll() is not None, timeout=30)
-        except AssertionError:
-            pass  # the assert below names what the job did instead
-        log = tmp_path / "gateway-stdio.log"
-        state = subprocess.run(["launchctl", "print", job.target], capture_output=True, text=True, encoding="utf-8",
-                               check=False, stdin=subprocess.DEVNULL).stdout
-        assert report.exists(), (f"tmp={tmp_path}\nlog={log.read_text(encoding='utf-8') if log.exists() else None!r}\n"
-                                 f"launchctl print:\n{state[:3000]}")
-        seen = json.loads(report.read_text(encoding="utf-8-sig"))
-        wrapper = seen["ppid"]
-        # The caller is not an ancestor: launchd (pid 1) spawned osascript, osascript the command.
-        assert _command_of(wrapper).startswith("/usr/bin/osascript"), _command_of(wrapper)
-        assert subprocess.run(["ps", "-o", "ppid=", "-p", str(wrapper)], capture_output=True, text=True, encoding="utf-8",
-                              check=False, stdin=subprocess.DEVNULL).stdout.strip() == "1"
-        assert seen["marker"] == "env-carried"
-        # Read as unsupervised, or /restart would exit for a respawn no KeepAlive provides.
-        assert seen["xpc"] == "0"
-        assert not list(tmp_path.glob(".*.plist")), "the plist holding the launch env must not stay on disk"
-        assert job.poll() is None
-    finally:
-        release.write_text("", encoding="utf-8")
-    assert wait_until(lambda: job.poll() is not None, timeout=30)
+    assert not captured["path"].exists(), "the plist holding the launch env must not stay on disk"
+    assert job.poll() is None
+    assert job.pid == 5678  # Report the gateway child, not osascript's PID.
+    job._checked = 0.0
     assert job.poll() == 0
+    assert job.poll() == 0  # The exit stays cached without another launchctl query.
+    assert calls == [
+        ["launchctl", "list"],
+        ["launchctl", "bootstrap", domain, str(captured["path"])],
+        ["launchctl", "print", job.target],
+        ["pgrep", "-P", "1234"],
+        ["launchctl", "print", job.target],
+    ]
 
 
 def test_a_job_keeps_reporting_its_exit_past_the_spawn_deadline_once_the_ensure_moves_it(monkeypatch):

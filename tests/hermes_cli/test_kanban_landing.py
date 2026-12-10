@@ -253,6 +253,31 @@ def test_landing_pass_never_runs_gates_on_the_dispatcher_thread(repo, monkeypatc
         assert called == [None]
 
 
+def test_landing_workers_are_profile_scoped(repo, monkeypatch):
+    import agent.memory_provider as mp
+
+    started = []
+
+    class _FakeThread:
+        def is_alive(self):
+            return True
+
+        def start(self):
+            started.append(True)
+
+    monkeypatch.setattr(mp, "spawn_context_thread", lambda target, *, args, name: _FakeThread())
+    monkeypatch.setattr(kl, "hermes_home_key", lambda: "home-a")
+    kl._LANDING_WORKERS.clear()
+    try:
+        assert kl.schedule_landing_pass("demo")
+        assert not kl.schedule_landing_pass("demo")
+        monkeypatch.setattr(kl, "hermes_home_key", lambda: "home-b")
+        assert kl.schedule_landing_pass("demo")
+        assert len(started) == 2
+    finally:
+        kl._LANDING_WORKERS.clear()
+
+
 def test_trunk_checkout_lives_under_the_main_repo(repo):
     with kbc.connect_closing() as conn:
         task_id = _card(conn, repo)

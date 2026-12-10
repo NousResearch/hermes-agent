@@ -233,6 +233,9 @@ def restore_provenance(runner, source, provenance):
     from gateway.session_identity import canonical_identity
     canonical_identity(source, runner=runner, adapter=adapter, transport_profile=provenance.get('transport_profile'))
     source._authorization_profile_home = home
+    # Wire-invisible: what was just verified, so a synthetic follow-up built from this source can be
+    # re-verified with this function if its adapter is retired mid-turn. Never a grant by itself.
+    source._verified_provenance = dict(provenance)
     return runtime_home
 
 

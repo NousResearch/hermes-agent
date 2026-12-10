@@ -205,6 +205,7 @@ export function secretKit(): SecretKit {
     // any other space, a no-break space for one, is part of an id.
     const spaces = /[ \t\n\f\r]+/
     const none: never[] = []
+    const up = Element.prototype.closest
     let marked: Map<Element, Element[]> | undefined
     const around = new Map<Element, Element[]>()
 
@@ -237,6 +238,12 @@ export function secretKit(): SecretKit {
       }
 
       const take = (node: Element) => {
+        // A form answers a property with its control of that name, so nothing
+        // can be read from one safely; a form is not a field either.
+        if (Object.prototype.toString.call(node) === '[object HTMLFormElement]') {
+          return
+        }
+
         const type = (node.getAttribute('type') || '').toLowerCase()
         const input = node.tagName.toLowerCase() === 'input'
 
@@ -263,7 +270,7 @@ export function secretKit(): SecretKit {
           }
         }
 
-        for (let set = node.closest('fieldset'); set; set = set.parentElement && set.parentElement.closest('fieldset')) {
+        for (let set: Element | null = node.closest('fieldset'); set; set = set.parentElement && up.call(set.parentElement, 'fieldset')) {
           mark(set.querySelector(':scope > legend'), node)
         }
       }

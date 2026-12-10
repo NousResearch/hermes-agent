@@ -250,6 +250,26 @@ describe('valueOf', () => {
     expect(secretKit().isSecretControl(input)).toBe(true)
   })
 
+  // Browsers answer a form's property with its control of that name; jsdom
+  // does not, so each row says it with defineProperty.
+  it.for(['labels', 'getAttribute', 'hasAttribute', 'tagName', 'textContent', 'closest'])(
+    'names elements on a page whose marked form has a control called %s',
+    prop => {
+      document.body.innerHTML = `<button>Continue</button><form data-secret>text<input name="${prop}" /></form>`
+      Object.defineProperty(document.querySelector('form')!, prop, { value: document.querySelector('input') })
+
+      expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+    }
+  )
+
+  it('names elements when a form around a password fieldset has a control called closest', () => {
+    document.body.innerHTML =
+      '<button>Continue</button><form><fieldset><input type="password" value="Sample-Value-42" /></fieldset><input name="closest" /></form>'
+    Object.defineProperty(document.querySelector('form')!, 'closest', { value: document.querySelector('[name=closest]') })
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+  })
+
   it('reports what a control currently holds', () => {
     const input = el('<input value="shoes" />')
 

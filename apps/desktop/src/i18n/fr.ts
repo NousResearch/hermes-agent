@@ -2414,6 +2414,9 @@ export const frOverrides = {
       nousAuthFailed: "La connexion au portail Nous n'a pas été terminée",
       nousAuthFailedMessage: 'Réessayez.',
       nousAuthTryAgain: 'Réessayer',
+      oauthAuthDoneTitle: provider => `${provider} connecté`,
+      oauthAuthDoneMessage: 'Connexion terminée. Ce backend est prêt à être utilisé.',
+      oauthAuthFailed: provider => `La connexion à ${provider} n’a pas abouti`,
       noApiKeyRequired: 'Aucune clé API requise.',
       postSetupHint: step =>
         `Ce backend nécessite une installation unique (${step}). S'exécute sur cette machine — peut prendre quelques minutes.`,

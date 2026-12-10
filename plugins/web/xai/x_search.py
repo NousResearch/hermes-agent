@@ -2,8 +2,9 @@
 """X Search tool backed by xAI's built-in ``x_search`` Responses API tool.
 
 Registers when either xAI credential path is available (``XAI_API_KEY`` or ``hermes auth add
-xai-oauth``). At call time an explicit ``XAI_API_KEY`` wins (``prefer_api_key=True``): x_search
-is API-metered and the subscription OAuth bearer answers ``/v1/responses`` without citations.
+xai-oauth``). When ``x_search.provider`` is unset or ``"xai"``, an explicit ``XAI_API_KEY`` wins
+(``prefer_api_key=True``) because OAuth answers ``/v1/responses`` without citations (#88040);
+setting ``x_search.provider: "xai-oauth"`` honors OAuth first.
 Date filters are validated client-side so malformed windows fail fast instead of burning a
 billable call. Results carry ``degraded``: True when a narrowing filter was active AND xAI
 returned no citations in either channel (answer came from model knowledge, not the X index).
@@ -37,7 +38,8 @@ MAX_HANDLES = 10
 def _load_x_search_config() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config
-        return load_config().get("x_search", {}) or {}
+        raw = load_config().get("x_search")
+        return raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
 

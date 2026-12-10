@@ -248,7 +248,7 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
         "icon": "🐦",
         "providers": [
             _row("xAI Grok OAuth (SuperGrok / Premium+)", "subscription", "Browser login at accounts.x.ai — no API key required",
-                 x_search_provider="xai-oauth", post_setup="xai_grok"),
+                 x_search_provider="xai-oauth", post_setup="xai_oauth"),
             _row("xAI API key", "paid", "Direct xAI API billing via XAI_API_KEY",
                  [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")],
                  x_search_provider="xai"),

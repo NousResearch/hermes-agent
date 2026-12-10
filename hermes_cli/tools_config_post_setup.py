@@ -181,6 +181,27 @@ def _post_setup_xai_grok() -> None:
         _print_info("    xAI will remain inactive until credentials are configured.")
 
 
+def _post_setup_xai_oauth() -> None:
+    """OAuth-only xAI bootstrap for rows dedicated to SuperGrok/Premium+ OAuth (x_search).
+    Never short-circuits on XAI_API_KEY — selecting the OAuth row means the user wants OAuth."""
+    if _xai_oauth_credentials_ready():
+        _print_success("    xAI Grok OAuth (SuperGrok / Premium+) is already connected")
+        return
+    try:
+        from hermes_cli.setup import is_noninteractive
+        from hermes_cli.setup_tts import _run_xai_oauth_login_from_setup
+    except Exception as exc:  # health: allow BLE001 -- optional interactive setup helper import boundary
+        _print_warning(f"    Could not load setup helpers: {exc}")
+        _info_lines("Run later: hermes auth add xai-oauth")
+        return
+    if is_noninteractive():
+        _info_lines("No terminal to sign in from. Run: hermes auth add xai-oauth")
+        return
+    if _run_xai_oauth_login_from_setup():
+        _print_success("    Logged in — xAI Grok OAuth credentials saved")
+    else:
+        _print_warning("    xAI Grok OAuth login did not complete. Run later: hermes auth add xai-oauth")
+
 def _codex_credentials_present() -> bool:
     """Cheap offline check for Codex/ChatGPT OAuth credentials (auth store + pool only)."""
     try:
@@ -246,6 +267,7 @@ def _xai_oauth_credentials_ready() -> bool:
 # side-effect; ``provider_readiness_status`` reports them ready/needs_auth from the auth store.
 _POST_SETUP_AUTH_READY: dict = {
     "xai_grok": _xai_credentials_ready,
+    "xai_oauth": _xai_oauth_credentials_ready,
     "openai_codex": _codex_credentials_present,
 }
 
@@ -258,6 +280,7 @@ _POST_SETUP_HOOKS: dict = {
     "browserbase": lambda: _ensure_browser_use_cli(),
     "cua_driver": lambda: install_cua_driver(upgrade=False),
     "xai_grok": _post_setup_xai_grok,
+    "xai_oauth": _post_setup_xai_oauth,
     "openai_codex": _post_setup_openai_codex,
     **{key: (lambda spec=spec: _post_setup_python(spec)) for key, spec in _PYTHON_POST_SETUP_HOOKS.items()},
 }

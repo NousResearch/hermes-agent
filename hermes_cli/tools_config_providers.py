@@ -200,9 +200,6 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
 
     post_setup = provider.get("post_setup")
     if post_setup:
-        if provider.get("x_search_provider") == "xai-oauth":
-            from hermes_cli.tools_config_post_setup import _xai_oauth_credentials_ready
-            return "ready" if _xai_oauth_credentials_ready() else "needs_auth"
         auth_predicate = _POST_SETUP_AUTH_READY.get(post_setup)
         if auth_predicate is not None:
             return "ready" if auth_predicate() else "needs_auth"
@@ -259,6 +256,9 @@ def _toolset_needs_configuration_prompt(ts_key: str, config: dict, *, force_fres
         return not fal_key_is_configured() and not _any_plugin_provider_available("agent.image_gen_registry")
     if ts_key == "video_gen":  # no in-tree fallback — every video backend is a plugin
         return not _any_plugin_provider_available("agent.video_gen_registry")
+    if ts_key == "x_search":
+        from tools.toolsets import _xai_credentials_present
+        return not _xai_credentials_present()
 
     return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
 
@@ -471,7 +471,7 @@ _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
-    ("x_search_provider", lambda p, c: cfg_get(c, "x_search", "provider") == p["x_search_provider"]),
+    ("x_search_provider", lambda p, c: str(cfg_get(c, "x_search", "provider") or "").strip().lower() == p["x_search_provider"]),
     ("imagegen_backend", _imagegen_backend_active))
 
 

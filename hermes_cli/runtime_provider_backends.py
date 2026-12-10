@@ -338,7 +338,8 @@ def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any],
             "Or run 'aws configure' to set up credentials.",
             code="no_aws_credentials",
         )
-    bedrock_cfg = load_config().get("bedrock", {})
+    snapshot = rp._EXPLICIT_RUNTIME_CONFIG.get()
+    bedrock_cfg = (load_config() if snapshot is None else snapshot).get("bedrock", {})
     current_model = str(target_model or model_cfg.get("default") or "").strip()
     region, base_url = _bedrock_endpoint(bedrock_cfg, current_model)
     auth_source = resolve_aws_auth_env_var() or "aws-sdk-default-chain"

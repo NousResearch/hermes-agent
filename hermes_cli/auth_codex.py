@@ -113,8 +113,9 @@ def _codex_pool_route_base_url(entry_base_url: Optional[str] = "") -> str:
     base = _stripped(entry_base_url).rstrip("/")
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
-        model_cfg = load_config_readonly().get("model")
+        from hermes_cli.runtime_provider import _FROZEN_RUNTIME_CONFIG, _pool_entry_mode_and_url
+        frozen = _FROZEN_RUNTIME_CONFIG.get()
+        model_cfg = (load_config_readonly() if frozen is None else frozen).get("model")
         return _pool_entry_mode_and_url(
             "openai-codex", None, model_cfg if isinstance(model_cfg, dict) else {}, "", base)[1]
     except Exception:

@@ -377,10 +377,12 @@ def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monk
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("active", [False, True], ids=["provider-installed", "provider-active"])
 def test_undo_brings_back_a_file_under_a_linked_provider_folder_whose_real_name_has_a_backslash(
-        homes, monkeypatch, install_memory_provider):
+        homes, monkeypatch, install_memory_provider, active):
     """A provider folder declared as a link to a folder named ``provider\\data``: the undo point names
-    the replaced file so that undoing writes its bytes back to that same file."""
+    the replaced file so that undoing writes its bytes back to that same file, also when the provider
+    is the active one and a full backup would name the file by its folder's real name."""
     src, dst, tmp = homes
     store = tmp / "provider\\data"
     store.mkdir()
@@ -389,6 +391,9 @@ def test_undo_brings_back_a_file_under_a_linked_provider_folder_whose_real_name_
     marker.write_text("original\n")
     for home in (src, dst):
         install_memory_provider(home, "provider-state")
+    if active:
+        with (dst / "config.yaml").open("a") as config:
+            config.write("memory:\n  provider: declaring\n")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     with zipfile.ZipFile(archive, "a") as zf:
         zf.writestr("_external/provider-state/marker.txt", "replacement\n")

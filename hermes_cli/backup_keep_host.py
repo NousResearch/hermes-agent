@@ -318,13 +318,18 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path]) -> Optio
     ``_external/`` members are written to, each under the name it maps from (one that restores to it).
     None when it could not be written whole."""
     from hermes_cli.backup import _collect_external_entries, _write_full_zip_backup
-    entries = {arcname: path for path, arcname in _collect_external_entries()[0]}
+    entries: dict[str, Path] = {}
     for name, target in external_targets.items():
         if target.is_symlink():
             logger.warning("Undo point cannot include linked external state: %s", target)
             return None
         if target.is_file():
-            entries.setdefault(name, target)
+            entries[name] = target
+    # A planned file is held once, under its planned name: the collector names it by its real path,
+    # which need not restore to it (a declared link to a folder named ``a\b``).
+    planned = {path.resolve() for path in entries.values()}
+    entries.update({arcname: path for path, arcname in _collect_external_entries()[0]
+                    if arcname not in entries and path.resolve() not in planned})
     from utils import atomic_write_text
     backups = root / "backups"
     backups.mkdir(parents=True, exist_ok=True, mode=0o700)

@@ -194,11 +194,11 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
 _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_CREDENTIAL_PATHS)
 
 # Copies Hermes' writers leave beside a store at the profile root, matched case-folded. Any
-# ``auth.json.*`` / ``.env.bak*`` is a credential store whoever named it; for config.yaml only the
+# ``auth.json.*`` / ``.env.bak*`` is a credential store whoever named it, as is the proxy token's ``.proxy_token.*.tmp`` staging file; for config.yaml only the
 # writers' formats match (post_update ``.bak-<stamp>[.N]``, config_backups' legacy siblings), because a
 # hand-named ``config.yaml.bak-my-note`` is the user's and ships through the export scrub instead.
 _STORE_COPY_RE = re.compile(
-    r"auth\.json\..+|\.env\.bak.*|gateway-connections?(?:-tokens)?\.json\..+"
+    r"auth\.json\..+|\.env\.bak.*|gateway-connections?(?:-tokens)?\.json\..+|\.proxy_token\..+\.tmp"
     r"|config\.yaml\.(?:bak-\d{8}t\d{6}z(?:\.\d+)?|bak\.\d+|corrupt\..*|bak-pre-migrate-.*)"
 )
 

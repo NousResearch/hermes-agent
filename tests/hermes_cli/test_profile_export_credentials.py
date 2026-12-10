@@ -191,12 +191,14 @@ class TestCredentialExclusion:
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
         (tmp_path / ".hermes").mkdir()
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-        stores = _seed_stores(tmp_path / "v1") | {"auth.json.corrupt", ".env.bak-20260928T084018Z",
-                                                  "config.yaml.bak-20260928T084018Z"}
-        for copy in ("auth.json.corrupt", ".env.bak-20260928T084018Z", "config.yaml.bak-20260928T084018Z"):
+        copies = ("auth.json.corrupt", ".env.bak-20260928T084018Z", "config.yaml.bak-20260928T084018Z",
+                  ".proxy_token.k2v9x1aq.tmp")  # the last: `hermes proxy start`'s staging file
+        stores = _seed_stores(tmp_path / "v1") | set(copies)
+        for copy in copies:
             (tmp_path / "v1" / copy).write_text("fake-credential")
+        (tmp_path / "v1" / "notes.tmp").write_text("distribution notes")  # any other .tmp still installs
         # PLATFORMS/PAIRING: on a case-insensitive filesystem that spelling IS the pairing store.
-        owned = sorted(stores | {r.split("/")[0] for r in stores} | {"SOUL.md", "PLATFORMS/PAIRING"}) if declare_owned else []
+        owned = sorted(stores | {r.split("/")[0] for r in stores} | {"SOUL.md", "PLATFORMS/PAIRING", "notes.tmp"}) if declare_owned else []
 
         def stage(label, soul):
             staged = tmp_path / label
@@ -207,6 +209,7 @@ class TestCredentialExclusion:
 
         installed = install_distribution(str(stage("v1", "v1")), name="dist").target_dir
         assert (installed / "platforms" / "keep.json").exists()
+        assert (installed / "notes.tmp").read_text() == "distribution notes"
         planted = sorted(r for r in stores if any(
             f.is_file() and f.read_text() == "fake-credential"
             for f in ((installed / r), *((installed / r).rglob("*") if (installed / r).is_dir() else ()))))

@@ -211,3 +211,36 @@ class TestSlashInvocationPrivateReply:
         }[row]
         assert wire.replaced[:1] == ([True] if wire.replaced else [])
         assert not any(wire.replaced[1:])
+
+
+class TestSlashOwnerScope:
+    @pytest.mark.asyncio
+    async def test_in_band_follow_up_reply_goes_to_its_own_sender(self, adapter, monkeypatch):
+        """A follow-up the runner drains in-band answers its own sender: its terminal reply, which
+        the adapter sends after the opening slash's handler returns, is not posted to the opening
+        slash's private lane once that slash's own answer was delivered."""
+        from tests.gateway.test_queued_final_ledger import _chain_runner_and_ctx
+
+        wire = _SlashWire(adapter, monkeypatch)
+        runner_type, runner, turn_ctx, _ = _chain_runner_and_ctx(
+            {"final_response": "reply to U2", "messages": []})
+        runner._intake_adapter_for = lambda source: adapter  # standalone: one adapter per platform
+        adapter.config.extra["group_sessions_per_user"] = False
+        turn_ctx._cleanup_adapter, turn_ctx._cleanup_msg_ids, turn_ctx._cleanup_progress = None, [], False
+
+        async def dispatch(opening):
+            turn_ctx.source = opening.source
+            pending = wire.message("U2", "follow-up")
+            pending.message_id = "200.002"
+
+            async def first_reply(*_args):
+                await adapter.send("C1", "reply to U1", metadata={"slack_team_id": "T1"})
+            runner._run_agent_deliver_first_response = first_reply
+            merged = await runner_type._run_agent_queued_followup(
+                runner, turn_ctx, adapter, pending.text, pending, "reply to U1", {"messages": []}, None)
+            return merged["final_response"]
+
+        adapter._message_handler = dispatch
+        await wire.slash("/plan")
+        await wire.settle()
+        assert wire.out == [("url", "plan", "reply to U1"), ("public", "reply to U2")]

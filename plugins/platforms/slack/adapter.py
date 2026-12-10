@@ -63,7 +63,8 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
-    from .adapter_slash_reply import attach_reply_owner, reply_owner_bound, slash_reply_owner
+    from .adapter_slash_reply import (
+        attach_reply_owner, bind_reply_owner, reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -83,7 +84,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
-    from adapter_slash_reply import attach_reply_owner, reply_owner_bound, slash_reply_owner  # type: ignore
+    from adapter_slash_reply import (  # type: ignore
+        attach_reply_owner, bind_reply_owner, reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -3186,7 +3188,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins."""
+        """Add an in-progress reaction when message processing begins, and route the replies of
+        the turn starting here to its own owner: a drain task or an in-band follow-up the runner
+        drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
+        will not admit, which a channel never answers."""
+        bind_reply_owner(event)
         target = self._reacting_target(event)
         if target is None:
             return
@@ -6231,11 +6237,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Covers live ingress, the runner's startup replay and inline (busy-bypass) dispatch.
         with reply_owner_bound(event):
             await super().handle_message(event)
-
-    async def _process_message_background(self, event: MessageEvent, session_key: str) -> None:
-        # A drain task inherits the previous turn's context: re-bind to the event it runs.
-        with reply_owner_bound(event):
-            await super()._process_message_background(event, session_key)
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

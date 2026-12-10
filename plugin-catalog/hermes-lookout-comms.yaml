@@ -1,7 +1,7 @@
 name: hermes-lookout-comms
 title: "Hermes Lookout Comms"
 repo: https://github.com/Cesarus85/hermes-lookout-comms
-sha: 2561fc104ce2b538739958316a4af29a392ea6a7
+sha: 8091d252cab9d910458c3706f30b0f3cfd93f82c
 description: >-
   Strictly read-only Email & Calendar companion plugin for Hermes Agent and
   hermes-lookout. Scans unread mail envelopes via verified-TLS stdlib IMAPS
@@ -40,8 +40,8 @@ tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Cesarus85/hermes-lookout-comms#readme
-version: "1.2.0"
-image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout-comms/2561fc104ce2b538739958316a4af29a392ea6a7/docs/banner.png
+version: "1.2.1"
+image: https://raw.githubusercontent.com/Cesarus85/hermes-lookout-comms/8091d252cab9d910458c3706f30b0f3cfd93f82c/docs/banner.png
 readme: true
 platforms: []
 capabilities:
@@ -50,3 +50,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+

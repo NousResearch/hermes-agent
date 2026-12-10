@@ -10,6 +10,8 @@ that into progress lines.
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,26 +28,49 @@ def _fmt_elapsed(seconds: object) -> str:
     return f"{total // 60}m{total % 60:02d}s" if total >= 60 else f"{total}s"
 
 
+def _own_home(home: Path) -> bool:
+    """Whether *home* is this account's: its directory is this process's uid's and it is not another
+    account's adopted service home."""
+    from hermes_cli.gateway_service_owner import foreign_service_home_account
+    euid = getattr(os, "geteuid", None)  # Windows has no uid: every home is the caller's
+    try:
+        owned = euid is None or home.stat().st_uid == euid()
+    except OSError:
+        owned = False
+    return owned and not foreign_service_home_account(home)
+
+
+def _read_jobs(jobs_file: Path) -> list:
+    """jobs.json's job list, read as is: no directory creation, no repair."""
+    try:
+        with open(jobs_file, encoding="utf-8-sig") as fh:
+            data = json.loads(fh.read(), strict=False)
+    except (OSError, ValueError):
+        return []
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    return jobs if isinstance(jobs, list) else []
+
+
 def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
     """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it).
 
-    None in another account's adopted service home: ``load_jobs`` creates and repairs the cron store.
+    ``load_jobs`` creates and repairs the cron store, so it runs only for this account's own home;
+    another account's (a system unit's home, adopted or not yet) is read without either.
     """
     try:
         from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-        from hermes_cli.gateway_service_owner import foreign_service_home_account
         from cron.jobs import load_jobs
 
-        if foreign_service_home_account(home or get_hermes_home()):
-            return None
+        target = home or get_hermes_home()
         token = set_hermes_home_override(home) if home else None
         try:
-            for job in load_jobs():
-                if str(job.get("id")) == job_id:
-                    return str(job.get("name") or "") or None
+            jobs = load_jobs() if _own_home(target) else _read_jobs(target / "cron" / "jobs.json")
         finally:
             if token is not None:
                 reset_hermes_home_override(token)
+        for job in jobs:
+            if isinstance(job, dict) and str(job.get("id")) == job_id:
+                return str(job.get("name") or "") or None
     except Exception:
         return None
     return None

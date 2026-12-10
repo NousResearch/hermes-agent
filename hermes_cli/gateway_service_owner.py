@@ -216,11 +216,20 @@ def note_adopted_system_home(unit_home: str) -> None:
     home, nor the host scope a ``--all`` verb sets later) or this account's own default home.
     Outside a ``service_operation`` nothing is recorded.
     """
+    operation = _operation.get()
+    if operation is not None:
+        operation.adopted = True
+        note_system_unit_home(unit_home)
+
+
+def note_system_unit_home(unit_home: str | Path) -> None:
+    """``note_adopted_system_home``'s account decision for the system unit's pinned *unit_home*, without
+    adopting it: a step that reads that home before the systemd verb adopts it (the live-work preflight)
+    then sees whose it is through ``foreign_service_home_account``."""
     from hermes_constants import account_default_hermes_home
     operation = _operation.get()
     if operation is None:
         return
-    operation.adopted = True
     prior_home = (operation.caller_env or "").strip()
     home = Path(unit_home).expanduser().resolve()
     account = _system_unit_account()

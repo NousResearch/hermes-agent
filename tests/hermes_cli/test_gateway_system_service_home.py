@@ -560,3 +560,60 @@ def test_restart_left_pending_names_the_services_cron_job_without_touching_the_c
     assert "cron job nightly" in capsys.readouterr().out
     assert service_account.snapshot() == before
     assert not (service_account.target_home / "cron").exists()
+
+
+def _owned_by_another_uid(monkeypatch) -> None:
+    """This process runs as a uid other than the one owning the scratch homes (root's view of them)."""
+    real = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real + 1)
+
+
+@pytest.mark.parametrize("verb,confirm", [("restart", False), ("restart", True), ("stop", False)],
+                         ids=["restart-refused", "restart-confirmed", "stop-refused"])
+def test_live_work_preflight_names_the_services_cron_job_without_touching_the_cron_store(
+        service_account, monkeypatch, capsys, verb, confirm):
+    """The preflight reads the unit's pinned home before any adoption (HERMES_HOME unset under sudo)."""
+    from gateway import control_socket
+
+    _install(False)
+    target = service_account.target_home
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setattr(gso, "foreign_systemd_unit_home", lambda system: None)
+    monkeypatch.setattr(control_socket, "query_gateway_control", lambda home, verb, **kw: (
+        {"active_agents": 1, "active_work": [{"kind": "cron", "job_id": "nightly"}]}
+        if home == target and verb == "active-work" else None))
+    before = service_account.snapshot()
+    if confirm:
+        restarted = []
+        monkeypatch.setattr(gw, "systemd_restart", lambda system: restarted.append(system))
+        _cli(verb, "--system", "--yes")
+        assert restarted == [True]
+    else:
+        with pytest.raises(SystemExit) as exit_info:
+            _cli(verb, "--system")
+        assert exit_info.value.code == 1
+
+    assert "cron job nightly" in capsys.readouterr().out
+    assert service_account.snapshot() == before
+
+
+@pytest.mark.parametrize("own", [True, False], ids=["own-account", "another-account"])
+def test_a_draining_cron_job_is_named_from_the_homes_jobs_file(tmp_path, monkeypatch, own):
+    """Another account's store is read as it is (no repair, no new directories); this account's own
+    store keeps the loader, which normalizes it."""
+    import json
+
+    from hermes_cli.update_cmd_drain_report import describe_active_work_unit
+
+    store = tmp_path / "cron"
+    store.mkdir()
+    raw = json.dumps([{"id": "nightly", "name": "Daily Summary"}])  # a bare list: the loader rewraps it
+    (store / "jobs.json").write_text(raw, encoding="utf-8")
+    if not own:
+        _owned_by_another_uid(monkeypatch)
+
+    line = describe_active_work_unit({"kind": "cron", "job_id": "nightly"}, tmp_path)
+
+    assert line.startswith("cron job nightly (Daily Summary)")
+    assert ((store / "jobs.json").read_text(encoding="utf-8") == raw) is not own
+    assert (store / "output").exists() is own

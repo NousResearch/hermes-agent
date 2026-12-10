@@ -104,3 +104,20 @@ WantedBy=default.target
         unit_file = tmp_path / "nonexistent.service"
         monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit_file)
         assert gw.systemd_unit_is_current(system=False) is False
+
+    def test_unit_resolving_into_the_nix_store_is_current(self, tmp_path, monkeypatch):
+        """NixOS's module owns a store unit; the CLI never regenerates it, so it is never "outdated"."""
+        from hermes_cli import gateway as gw
+
+        store = tmp_path / "nix" / "store"
+        store_unit = store / "abc-unit-hermes-agent.service" / "hermes-agent.service"
+        store_unit.parent.mkdir(parents=True)
+        store_unit.write_text("[Service]\nExecStart=/nix/store/abc-hermes/bin/hermes gateway\n")
+        unit_file = tmp_path / "hermes-gateway.service"
+        unit_file.symlink_to(store_unit)
+
+        monkeypatch.setattr(gw, "_NIX_STORE", store)
+        monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit_file)
+        monkeypatch.setattr(gw, "generate_systemd_unit", lambda system=False, run_as_user=None: "[Service]\n")
+
+        assert gw.systemd_unit_is_current(system=True) is True

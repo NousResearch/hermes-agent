@@ -2074,6 +2074,7 @@ _SERVICE_BASE = "hermes-gateway"
 SERVICE_DESCRIPTION = "Hermes Agent Gateway - Messaging Platform Integration"
 
 _SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
+_NIX_STORE = Path("/nix/store")
 
 
 def _profile_name_from_home(home: Path, default: Path) -> str | None:
@@ -3170,6 +3171,9 @@ def systemd_unit_is_current(system: bool = False) -> bool:
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
         return False
+    if _NIX_STORE in unit_path.resolve().parents:
+        # NixOS's module owns a unit that resolves into the store: there is nothing here to regenerate.
+        return True
 
     installed = unit_path.read_text(encoding="utf-8-sig")
     expected_user = _read_systemd_user_from_unit(unit_path) if system else None

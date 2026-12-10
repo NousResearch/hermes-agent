@@ -567,6 +567,8 @@
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway";
               wantedBy = [ "multi-user.target" ];
+              # The name `hermes gateway status` and the other service verbs look the gateway up by.
+              aliases = [ "hermes-gateway.service" ];
               # linger-users.service is the unit that runs `loginctl
               # enable-linger` for a declared `users.users.<name>.linger`.
               after = [

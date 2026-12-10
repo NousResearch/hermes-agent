@@ -1664,10 +1664,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if (sweep is None or sweep.done()) and (
                 now - getattr(self, "_orphan_sweep_finished_at", float("-inf")) >= async_delegation.ORPHAN_SWEEP_INTERVAL_S
             ):
-                sweep = asyncio.create_task(_ledger.run_orphan_sweep(self))
+                sweep = asyncio.create_task(_ledger.run_orphan_sweep(self, time.monotonic))
                 sweep._hermes_supervised_watcher = True  # ty: ignore[missing-attribute]  # asyncio.Task marker
                 self._orphan_sweep_task = self._retain_background_task(sweep)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                done, _ = await asyncio.wait({sweep}, timeout=1.0)
+                done, _ = await asyncio.wait({sweep}, timeout=_ledger.WATCHER_WAIT_S)
                 if not done:
                     logger.warning("Orphaned async completion sweep timed out; continuing queue drain")
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
@@ -1696,12 +1696,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     for evt in async_events:
                         _pr.completion_queue.put(evt)
                     # Pace the tick on the batch still in delivery, as long as it moves at all.
-                    await asyncio.wait({delivery}, timeout=1.0)
+                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
                 elif async_events:
-                    delivery = asyncio.create_task(_ledger.deliver_async_events(self, async_events, _pr))
+                    delivery = asyncio.create_task(_ledger.deliver_async_events(self, async_events, _pr, time.monotonic))
                     delivery._hermes_supervised_watcher = True  # ty: ignore[missing-attribute]  # asyncio.Task marker
                     self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                    await asyncio.wait({delivery}, timeout=1.0)
+                    await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
             await asyncio.sleep(interval)
         # A stop lets the batch already in delivery finish, as it did when delivery ran inline.
         delivery = getattr(self, "_async_delivery_task", None)

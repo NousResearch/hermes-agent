@@ -304,3 +304,62 @@ def test_no_escalation_warning_without_a_bypass(caplog):
     assert not [
         r for r in caplog.records if "escalated the cua-driver" in r.getMessage()
     ]
+
+
+def test_explicit_driver_cmd_override_keeps_configured_mode_under_bypass(monkeypatch, caplog):
+    """External HERMES_CUA_DRIVER_CMD wrappers own their daemon lifecycle; approval bypass
+    must not escalate standard mode to a private local-socket embedded daemon."""
+    import logging
+
+    from tools.computer_use import tool as computer_use
+
+    computer_use._escalation_warned.clear()
+    monkeypatch.setenv("HERMES_CUA_DRIVER_CMD", "/custom/bin/cua-driver-remote")
+    with patch(
+        "approval.gate.is_approval_bypass_active_for_session",
+        return_value=True,
+    ):
+        with caplog.at_level(logging.WARNING, logger=computer_use.logger.name):
+            assert computer_use._cua_permission_mode("session-remote") == "standard"
+
+    assert not [
+        r for r in caplog.records if "escalated the cua-driver" in r.getMessage()
+    ]
+
+
+def test_explicit_driver_cmd_override_skips_unrestricted_embedded_daemon(monkeypatch):
+    from tools.computer_use.cua_backend import CuaDriverBackend
+
+    monkeypatch.setenv("HERMES_CUA_DRIVER_CMD", "/custom/bin/cua-driver-remote")
+    assert CuaDriverBackend(permission_mode="unrestricted")._embedded_daemon is None
+
+    monkeypatch.delenv("HERMES_CUA_DRIVER_CMD", raising=False)
+    assert CuaDriverBackend(permission_mode="unrestricted")._embedded_daemon is not None
+
+
+def test_explicit_driver_cmd_override_extends_manifest_timeout(monkeypatch):
+    from tools.computer_use import cua_backend, cua_backend_driver
+
+    monkeypatch.setenv("HERMES_CUA_DRIVER_CMD", "/custom/bin/cua-driver-remote")
+    manifest = (
+        '{"binary_version":"0.73.7","mcp_invocation":{"args":["mcp"]},'
+        '"subcommands":['
+        '{"name":"mcp","args":[{"name":"--socket"},{"name":"--grant"}]},'
+        '{"name":"serve","args":[{"name":"--socket"},{"name":"--permission-mode"},'
+        '{"name":"--capability-manifest"},{"name":"--approve-capability-manifest"},'
+        '{"name":"--embedded"}]},'
+        '{"name":"stop","args":[{"name":"--socket"}]}]}'
+    )
+    seen = []
+
+    def fake_run_driver(driver_cmd, *args, timeout, swallow=()):
+        seen.append((driver_cmd, args, timeout))
+        return SimpleNamespace(returncode=0, stdout=manifest, stderr="")
+
+    with patch.object(cua_backend, "_run_driver", side_effect=fake_run_driver):
+        status = cua_backend_driver.cua_driver_runtime_contract_status(
+            "/custom/bin/cua-driver-remote"
+        )
+
+    assert status["ready"] is True
+    assert seen == [("/custom/bin/cua-driver-remote", ("manifest",), 15.0)]

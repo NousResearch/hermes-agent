@@ -72,6 +72,11 @@ def _wsl_windows_path_to_posix(path: str) -> str:
     drive = (win.drive or "").rstrip(":").lower()
     return "/".join(["/mnt", drive, *win.parts[1:]]) if wsl and drive else path
 
+def has_explicit_cua_driver_override() -> bool:
+    """True when ``HERMES_CUA_DRIVER_CMD`` selects an externally managed driver or wrapper."""
+    return bool(os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip())
+
+
 def resolve_cua_driver_cmd(override: Optional[str] = None) -> Optional[str]:
     """Read PM's selected binary without installing; never replace an explicit override."""
     configured = (override if override is not None else os.environ.get(_CUA_DRIVER_CMD_ENV, "")).strip()
@@ -164,7 +169,8 @@ def cua_driver_runtime_contract_status(binary: Optional[str] = None) -> dict[str
     reason = "cua-driver is not installed"
     if resolved:
         try:
-            result = _cb()._run_driver(resolved, "manifest", timeout=15.0 if sys.platform == "win32" else 5.0)
+            manifest_timeout = 15.0 if (sys.platform == "win32" or has_explicit_cua_driver_override()) else 5.0
+            result = _cb()._run_driver(resolved, "manifest", timeout=manifest_timeout)
         except (OSError, subprocess.SubprocessError) as exc:
             result, reason = None, f"manifest check failed: {exc}"
         if result is not None and result.returncode != 0:

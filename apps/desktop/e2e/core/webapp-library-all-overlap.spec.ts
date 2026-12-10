@@ -366,8 +366,14 @@ async function assertSidebarSectionsPreserved(page: Page, shotDir: string) {
   expect(agentOpen!.bottom, 'open sidebar agent-section stays contained in short viewport').toBeLessThanOrEqual(
     openReport.containerBottom + 1
   )
-  // Agents header is a plain caption (no collapse toggle, e032882f8a7), so its section stays open.
-  await expect(page.locator('.portal-sidebar [data-slot="agent-section"] .portal-section-title button')).toHaveCount(0)
+  // Agents header is a plain caption (no collapse toggle, e032882f8a7), so its section stays open. A toggle
+  // would be the title itself (`button.portal-section-title`), and the child combinators skip the
+  // collapsible Bot Mode section headers nested in the section's body.
+  const agentsTitle = page.locator(
+    '.portal-sidebar [data-slot="agent-section"] > .portal-section-header > .portal-section-title'
+  )
+  await expect(agentsTitle).toHaveCount(1)
+  await expect(agentsTitle).not.toHaveRole('button')
 }
 
 async function measureSiblingPageSections(page: Page): Promise<SiblingPageReport> {

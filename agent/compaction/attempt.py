@@ -1261,6 +1261,7 @@ class CompactionWindowMixin:
         _session_id: str
         tail_mode: str
         _verify_compaction_cleared_threshold: bool
+        _pending_history_compaction_verdict: bool
         _is_context_summary_message: Any
         _align_boundary_forward: Any
         _align_boundary_backward: Any
@@ -1530,7 +1531,7 @@ class CompactionWindowMixin:
         """The compacted thread/session was replaced: with the wait (``ContextEngine``) goes the armed
         ineffective-compaction strike, so the next thread's first reading is not judged against this compaction."""
         super().discard_pending_compaction_verdict()  # ty: ignore[unresolved-attribute]
-        self._verify_compaction_cleared_threshold = False
+        self._verify_compaction_cleared_threshold = self._pending_history_compaction_verdict = False
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""

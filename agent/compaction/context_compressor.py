@@ -522,6 +522,8 @@ class ContextCompressor(
         self._fallback_probe_at = 0.0
         # Armed at a completed boundary; consumed by the next real prompt count in update_from_response().
         self._verify_compaction_cleared_threshold, self._refill_watch = False, RefillWatch()
+        # A committed rewrite belongs to the turn, even if recovery changes the model before usage arrives.
+        self._pending_history_compaction_verdict = False
         # Lets the boundary wrapper tell a completed rewrite from a no-op without inferring from length.
         self._last_compression_made_progress = False
         # Transient summary errors must not block a fresh session.
@@ -719,7 +721,7 @@ class ContextCompressor(
         """Record one completed boundary; ``feasibility_skip`` is streak-neutral but still arms the real-usage verdict."""
         # A completed boundary proves compressibility: lift any structural no-op backoff.
         self._structural_no_op_backoff_until = 0.0
-        self._verify_compaction_cleared_threshold = True
+        self._verify_compaction_cleared_threshold = self._pending_history_compaction_verdict = True
         if feasibility_skip:
             # A deliberate pre-LLM summary skip (#60451, benched model) is not a summary-quality verdict: it must
             # neither extend a fallback streak (the streak decides whether the summary model is called)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, ContextManager, Generator, Iterator, Literal, Mapping, Optional, Sequence
 
 from persistence.sqlite._state.errors import classify_persistence_error
@@ -306,6 +307,58 @@ class SQLiteMessageRepository:
         self._store = store
 
     # ── writes ──
+
+    def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None) -> bool:
+        """Select and append under one SQLite write transaction; no session is created."""
+        if not chat_id:
+            return False
+        holder = self._store.holder()
+        def _append(conn):
+            if thread_id:
+                predicate = ("chat_id IN (?, ?) AND (thread_id = ? OR "
+                             "(thread_id IS NULL AND json_valid(origin_json) "
+                             "AND json_extract(origin_json, '$.prospective_thread_id') = ?))")
+                params = (str(chat_id), str(thread_id), str(thread_id), str(thread_id))
+            else:
+                predicate = ("(chat_id = ? AND (thread_id = ? OR (COALESCE(thread_id, '') = '' "
+                             "AND (origin_json IS NULL OR (json_valid(origin_json) "
+                             "AND COALESCE(json_extract(origin_json, '$.prospective_thread_id'), '') = ''))))) "
+                             "OR (COALESCE(thread_id, '') = '' AND json_valid(origin_json) "
+                             "AND json_extract(origin_json, '$.prospective_thread_id') = ?)")
+                params = (str(chat_id), str(chat_id), str(chat_id))
+            rows = conn.execute(
+                "SELECT id, user_id, session_key, chat_type FROM sessions WHERE LOWER(source)='discord' "
+                "AND session_key IS NOT NULL AND ended_at IS NULL AND (" + predicate + ")", params,
+            ).fetchall()
+            eligible = []
+            for row in rows:
+                sid, key = str(row['id']), str(row['session_key'])
+                if expected_session_id and sid != str(expected_session_id):
+                    continue
+                routing_scope = str((Path(self._store.scope.hermes_home_key) / 'sessions').resolve())
+                routes = conn.execute('SELECT entry_json FROM gateway_routing WHERE scope=? AND session_key=?',
+                                      (routing_scope, key)).fetchall()
+                try:
+                    route_ids = {json.loads(route['entry_json']).get('session_id') for route in routes}
+                except (ValueError, TypeError, AttributeError):
+                    return False
+                if not route_ids or route_ids != {sid}:
+                    continue
+                destination = str(thread_id or chat_id)
+                shared = row['chat_type'] == 'dm' or key.endswith(':' + destination)
+                if not shared and user_id and str(row['user_id'] or '') != str(user_id):
+                    continue
+                eligible.append(row)
+            rows = eligible
+            if len(rows) != 1:
+                return False
+            sid = str(rows[0]['id'])
+            if expected_session_id and sid != str(expected_session_id):
+                return False
+            _append_messages_in_transaction(holder, conn, sid, [_message_dict(message)])
+            return True
+        return holder._execute_write(_append, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
     def append(self, session_id: SessionId, message: NewMessage, *,
                turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> MessageId:

@@ -11,6 +11,7 @@ allows a lookup.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ntpath
 import os
 import subprocess
 import sys
@@ -119,11 +120,42 @@ def _lookup_context_for_env(env: Mapping[str, str] | None) -> LookupContext:
     return LookupContext(path=ABSENT if os.name == "nt" else os.defpath, pathext=pathext_val)
 
 
+def _lives_in_windows_apps(path: str) -> bool:
+    """True for a file in a package folder. Windows runs those only for processes carrying the package
+    identity, which a helper python started outside the package does not have (#154335) - it gets
+    WinError 5, exactly as ``pm/shell.py`` refuses WindowsApps bash for the same reason."""
+    return "windowsapps" in ntpath.normcase(os.path.abspath(os.fspath(path))).split(ntpath.sep)
+
+
+def _conventional_git_candidates(env: Mapping[str, str] | None) -> list[str]:
+    """Where a git an out-of-package process can start lives: the Hermes-managed tree first (the app's
+    tool env does not always carry ProgramFiles), then Git for Windows roots as in ``pm/shell.py``."""
+    env = env or os.environ
+    candidates = []
+    if env.get("LOCALAPPDATA"):
+        candidates.append(ntpath.join(env["LOCALAPPDATA"], "hermes", "git", "cmd", "git.exe"))
+    for base in (env.get("ProgramFiles") or "", env.get("ProgramFiles(x86)") or "", r"C:\Program Files"):
+        if base:
+            candidates.append(ntpath.join(base, "Git", "cmd", "git.exe"))
+    return candidates
+
+
+def _prefer_startable_git(hit: str | None, env: Mapping[str, str] | None) -> str | None:
+    """Keep a package git only for a process that itself lives in the package (so it carries the identity)."""
+    if hit is None or not _lives_in_windows_apps(hit):
+        return hit
+    if _lives_in_windows_apps(sys.executable):
+        return hit
+    return next((c for c in _conventional_git_candidates(env)
+                 if os.path.isfile(c) and os.access(c, os.X_OK)), hit)
+
+
 def _locate_git(env: Mapping[str, str] | None, cwd: str | os.PathLike[str] | None) -> str | None:
     ctx = _lookup_context_for_env(env)
     if cwd is None or os.name == "nt":
         res = locate_command("git", ctx)
-        return res.command[0] if res.found else None
+        hit = res.command[0] if res.found else None
+        return _prefer_startable_git(hit, env) if os.name == "nt" else hit
     path = ctx.effective_path()
     path = os.environ.get("PATH", os.defpath) if path is None else path
     if not path:

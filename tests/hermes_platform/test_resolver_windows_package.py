@@ -1,5 +1,8 @@
 """Package folder and app execution alias facts for a Microsoft Store (MSIX) install (#154335)."""
 
+import os
+import sys
+
 import pytest
 
 from hermes_platform.resolver import windows_package
@@ -65,3 +68,27 @@ def test_only_an_app_execution_link_is_an_alias(tmp_path, monkeypatch):
         assert not alias_present(str(path))
     monkeypatch.setattr(windows_package, "_reparse_tag", lambda path: APPEXECLINK_TAG)
     assert alias_present(str(marker))
+
+
+def test_a_process_without_the_identity_gets_a_git_it_can_start(tmp_path, monkeypatch):
+    """Windows runs files under WindowsApps only for processes carrying the package identity, so a helper
+    python outside the package must be handed a git it can start instead of a WinError 5."""
+    if os.name != "nt":
+        pytest.skip("candidate roots are Windows paths")  # the module is platforms("any"): one mark per test
+    from hermes_platform.resolver.git import _prefer_startable_git
+    package_git = rf"C:\Program Files\WindowsApps\{_FULL}\tools\git-2.56.1\cmd\git.exe"
+    managed = tmp_path / "hermes" / "git" / "cmd" / "git.exe"
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(b"git")
+    # An out-of-package process (the app's helper python) is the case that gets WinError 5.
+    monkeypatch.setattr(sys, "executable", r"C:\Users\Sam\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe")
+    assert _prefer_startable_git(package_git, dict(_ENV, LOCALAPPDATA=str(tmp_path))) == str(managed)
+    # A process that does carry the identity keeps the package git; and so does an out-of-package
+    # process when there is nothing outside the package to fall back on.
+    monkeypatch.setattr(sys, "executable", rf"C:\Program Files\WindowsApps\{_FULL}\app\resources\agent-payload\tools\python-3.14\python.exe")
+    assert _prefer_startable_git(package_git, dict(_ENV, LOCALAPPDATA=str(tmp_path))) == package_git
+    # Nothing outside the package to fall back on (an env whose roots hold no git - not a real
+    # machine's Program Files, which may well have one): the package git is kept.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert _prefer_startable_git(package_git, {"ProgramFiles": str(empty), "LOCALAPPDATA": str(empty)}) == package_git

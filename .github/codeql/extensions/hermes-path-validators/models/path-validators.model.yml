@@ -1,0 +1,16 @@
+# Functions whose return value is safe to use as a path component: each one
+# rejects anything that does not match an anchored identifier regex before
+# returning. CodeQL cannot see that from the code, so say it here.
+#
+# Only add a function here if it validates and RETURNS the validated value.
+# A validator called for its side effect (raises on bad input, result unused)
+# cannot be modelled this way.
+extensions:
+  - addsTo:
+      pack: codeql/python-all
+      extensible: barrierModel
+    data:
+      # hermes_cli.kanban_db._normalize_board_slug: _BOARD_SLUG_RE or ValueError.
+      - ["hermes_cli", "Member[kanban_db].Member[_normalize_board_slug].ReturnValue", "path-injection"]
+      # hermes_cli.profiles.get_profile_dir: PROFILE_ID_RE or ValueError, then profiles_root / id.
+      - ["hermes_cli", "Member[profiles].Member[get_profile_dir].ReturnValue", "path-injection"]

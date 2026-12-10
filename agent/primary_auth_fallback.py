@@ -13,6 +13,8 @@ import contextvars
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
 # Private runtime-dict key stamped by the resolution-time fallback walker.
 RUNTIME_KEY = "_primary_auth_failure"
 
@@ -25,11 +27,12 @@ class PrimaryAuthFailure:
     error: str
     relogin: str
     backup: str = ""
+    code: str = ""  # the AuthError code: tells a rejected grant from a local or network failure
 
 
 # AuthError codes whose fix is not a sign-in: an outage, a per-model cooldown, a CLI that is not installed,
 # or a configuration error (no provider, an unknown one, a custom route without a base URL).
-_NOT_A_LOGIN_PROBLEM = frozenset({"temporarily_unavailable", "model_rate_limited", "missing_external_process_cli",
+_NOT_A_LOGIN_PROBLEM = frozenset({"temporarily_unavailable", MODEL_RATE_LIMITED_CODE, "missing_external_process_cli",
                                   "no_provider_configured", "invalid_provider", "missing_base_url"})
 
 
@@ -48,8 +51,8 @@ def primary_auth_failure_from_exc(exc: Any, provider: Any, backup: Any = "") -> 
 
     slug = str(exc.provider or provider or "").strip().lower()
     slug = "" if slug == "auto" else slug
-    return PrimaryAuthFailure(provider=slug, error=short_detail(exc, 300),
-                              relogin=relogin_command_hint(slug), backup=str(backup or "").strip())
+    return PrimaryAuthFailure(provider=slug, error=short_detail(exc, 300), relogin=relogin_command_hint(slug),
+                              backup=str(backup or "").strip(), code=str(exc.code or ""))
 
 
 def attach_primary_auth_failure(agent: Any, failure: Optional[PrimaryAuthFailure]) -> None:
@@ -110,10 +113,29 @@ _BACKUP_PROBLEM = {
 }
 
 
+# AuthError codes where the provider itself refused the saved grant; every other code of a
+# discontinued login is a local file or network problem and must not read as a rejection.
+_REJECTED_GRANT_CODES = frozenset({"qwen_refresh_failed"})
+
+
+def _discontinued_login_lead(failure: PrimaryAuthFailure, *, primary: str, why: str, backup: str,
+                             problem: str, remedy: str) -> str:
+    """The lead for a primary whose sign-in can no longer be renewed: switching providers is the fix."""
+    from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
+
+    why = " ".join(why.replace(QWEN_OAUTH_DISCONTINUED, "").split())  # ``remedy`` already says it
+    what = (f"{primary} rejected its saved sign-in" if failure.code in _REJECTED_GRANT_CODES
+            else f"Hermes couldn't use your saved {primary} sign-in")
+    return (
+        f"⚠️ {what} ({why}), so Hermes switched to the backup provider ({backup or 'backup'}), and the "
+        f"backup {problem}. {remedy} Topping up the backup only keeps the fallback running."
+    )
+
+
 def primary_auth_lead(failure: PrimaryAuthFailure, *, backup: str, failure_reason: Any, error: Any) -> str:
     """Root cause first (re-login the primary, exact command), then the backup's own problem."""
     from agent.redact import redact_sensitive_text
-    from agent.turn_failure_copy import provider_label_for, short_detail
+    from agent.turn_failure_copy import discontinued_login_remedy, provider_label_for, short_detail
 
     primary = provider_label_for(failure.provider) if failure.provider else "your main AI provider"
     problem = _BACKUP_PROBLEM.get(str(failure_reason or ""))
@@ -121,6 +143,9 @@ def primary_auth_lead(failure: PrimaryAuthFailure, *, backup: str, failure_reaso
         detail = short_detail(error, 160) if error else "failed"
         problem = f"failed too ({detail})"
     why = redact_sensitive_text(failure.error, force=True)
+    if remedy := discontinued_login_remedy(failure.provider):
+        return _discontinued_login_lead(failure, primary=primary, why=why, backup=backup, problem=problem,
+                                        remedy=remedy)
     return (
         f"⚠️ {primary} needs you to sign in again: run `{failure.relogin}`. Its login failed "
         f"({why}), so Hermes switched to the backup provider ({backup or 'backup'}), and the "

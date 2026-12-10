@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import {
   type ComposerAttachment,
   draftHasTerminalChips,
+  isFreshDraftScope,
   revokeAttachmentPreviewUrls,
   revokeDiscardedAttachmentPreviews
 } from './composer'
@@ -234,6 +235,15 @@ const save = (state: QueueState) => {
 }
 
 export const $queuedPromptsBySession = atom<QueueState>(load())
+
+/** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
+export const isLostQueueEntry = (entry: Pick<QueuedPromptEntry, 'serverStatus'>): boolean =>
+  entry.serverStatus === 'unknown'
+
+/** Whether the owner FIFO behind this composer queue key is paused on a lost turn. */
+export function queuePausedOnLostTurn(queueKey: string): boolean {
+  return ($queuedPromptsBySession.get()[queueKey] ?? []).some(isLostQueueEntry)
+}
 
 /** Drop runtime payloads and rehydrate the atom from localStorage (renderer restart). */
 export const simulateComposerQueueReloadForTests = (): void => {
@@ -472,6 +482,21 @@ export const removeQueuedPrompt = (
   return true
 }
 
+/**
+ * Remove an entry its send has delivered. A new chat's queue (a fresh draft key) moves to the chat's
+ * stored id the moment `session.create` assigns it (use-composer-draft's announced handoff), while the
+ * send that creates the session is still in flight. When that send is the queue's own entry, the
+ * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
+ */
+export const removeSentQueuedPrompt = (
+  drainedFrom: string,
+  id: string,
+  options?: RemoveQueuedPromptOptions
+): boolean =>
+  isFreshDraftScope(drainedFrom)
+    ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
+    : removeQueuedPrompt(drainedFrom, id, options)
+
 /** Count one more rejected auto-drain attempt against a queued entry and
  *  persist it with the queue (#98015). The in-process retry ladder stays
  *  identical; only its budget survives restarts, so a session that is dead in
@@ -667,22 +692,57 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
   return true
 }
 
+// Sessions whose owner reports `queue_held` in its pending snapshots: it holds its own FIFO on a
+// Stop (`session.interrupt` `hold_queue`), so a server row can be shown paused. Sessions it holds now
+// are also in `ownerHeld`, so the owner's release (Resume or new input from any window) unparks here.
+const ownerHoldsQueue = new Set<string>()
+const ownerHeld = new Set<string>()
+
+/** Whether the session's owner holds its queue on a Stop (it has said so in a pending snapshot). */
+export const ownerHoldsQueueOf = (key: string | null | undefined): boolean => {
+  const sid = sidOf(key)
+
+  return Boolean(sid && ownerHoldsQueue.has(sid))
+}
+
 /**
  * Park a session's queue after an explicit user halt (Stop / Esc): entries stay
  * visible in the panel but neither auto-drain path sends them. No-op for a
  * session with nothing queued — parking exists to hold back queued turns, and
- * a park with no queue would only linger as a stale gate.
+ * a park with no queue would only linger as a stale gate. Also a no-op when
+ * every entry is an owner's queued row and that owner cannot hold its queue:
+ * it runs the next one after the Stop, and the panel must not say "paused".
  */
 export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
   const sid = sidOf(key)
+  const queue = sid ? queueFor(sid) : []
 
-  if (!sid || queueFor(sid).length === 0) {
+  if (!sid || queue.length === 0 || (!ownerHoldsQueue.has(sid) && queue.every(entry => entry.serverStatus))) {
     return false
   }
 
   setParked(sid, true)
 
   return true
+}
+
+/** Mirror the owner's `queue_held` (pending snapshots): its hold parks the panel, its release
+ *  lifts a park it made. A park this window made for local entries is left alone. */
+export const reconcileOwnerQueueHold = (key: string | null | undefined, held: unknown): void => {
+  const sid = sidOf(key)
+
+  if (!sid || typeof held !== 'boolean') {
+    return
+  }
+
+  ownerHoldsQueue.add(sid)
+
+  if (held) {
+    ownerHeld.add(sid)
+    setParked(sid, true)
+  } else if (ownerHeld.delete(sid)) {
+    setParked(sid, false)
+  }
 }
 
 /** Lift a park (user resumed the queue). Safe to call for any session. */

@@ -39,10 +39,17 @@ electron-runtime:
 check *args:
     scripts/hermes-python scripts/check "$@"
 
+# Desktop redesign design tokens: list findings, or regenerate DESIGN.md tables / the ratchet
+# (`just design-tokens --write-docs`, `just design-tokens --list`)
+[group('check')]
+[positional-arguments]
+design-tokens *args:
+    scripts/hermes-python scripts/check_desktop_design_tokens.py "$@"
+
 # Apply ruff and JS workspace autofixes to the tree
 [group('check')]
 fix:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check --fix .
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml --fix .
     pnpm -r fix
 
 # Run every JS workspace check
@@ -50,10 +57,11 @@ fix:
 check-js:
     pnpm -r check
 
-# Run every JS workspace check in parallel, as CI does (.github/scripts/run-workspace-checks.mjs)
+# Run every JS workspace check in parallel, as CI does (`--shard 1/2`: CI's first shard; `--list`)
 [group('check')]
-check-js-ci:
-    node .github/scripts/run-workspace-checks.mjs
+[positional-arguments]
+check-js-ci *args:
+    node .github/scripts/run-workspace-checks.mjs "$@"
 
 # Fail when the committed icons differ from the generator's output (scripts/ci/check_icons.sh)
 [group('check')]
@@ -143,41 +151,47 @@ sandbox *args:
 icons:
     node scripts/generate-icons.mjs
 
-# Install the website's npm dependencies
+# Install the docs app's npm dependencies (own lockfile, not a workspace)
 [group('docs')]
 docs-install:
-    npm ci --prefix website
+    npm ci --prefix apps/docs
 
-# Build the English docs site
+# Build the docs app (Next static export, both locales)
 [group('docs')]
 docs-build:
-    npm run build:fast --prefix website
+    npm run build --prefix apps/docs
+
+# Typecheck the docs site TypeScript sources
+[group('docs')]
+docs-typecheck:
+    npm run typecheck --prefix apps/docs
 
 # Regenerate the skills dashboard data and the per-skill docs pages
 [group('docs')]
 docs-generate:
-    scripts/hermes-python website/scripts/extract-skills.py
-    scripts/hermes-python website/scripts/generate-skill-docs.py
+    scripts/hermes-python apps/docs/scripts/extract-skills.py
+    scripts/hermes-python apps/docs/scripts/generate-skill-docs.py
 
 # Run every docs check CI runs, after regenerating the skill docs
 [group('docs')]
-docs-check: && docs-check-links docs-lint-diagrams
-    website/scripts/check_generated_skill_docs.sh {{ quote(just_executable()) }} docs-generate
+docs-check: && docs-check-links docs-lint-diagrams docs-typecheck
+    apps/docs/scripts/check_generated_skill_docs.sh {{ quote(just_executable()) }} docs-generate
 
 # Fail when the committed skill docs differ from the generator's output
 [group('docs')]
 docs-check-generated:
-    website/scripts/check_generated_skill_docs.sh
+    apps/docs/scripts/check_generated_skill_docs.sh
 
 # Fail on cross-page links that break on GitHub or on the site
 [group('docs')]
 docs-check-links:
-    scripts/hermes-python website/scripts/check_doc_links.py
+    scripts/hermes-python apps/docs/scripts/check_doc_links.py
+    node apps/docs/scripts/check-source-links.mjs
 
 # Lint docs for ASCII box diagrams (pm installs the pinned ascii-guard on first run)
 [group('docs')]
 docs-lint-diagrams:
-    scripts/hermes-python -m scripts.ci.python_packages ascii-guard==2.3.0 ruamel.yaml==0.18.17 -- -m ascii_guard.cli lint --exclude-code-blocks website/docs
+    scripts/hermes-python -m scripts.ci.python_packages ascii-guard==2.3.0 ruamel.yaml==0.18.17 -- -m ascii_guard.cli lint --exclude-code-blocks apps/docs/content/en
 
 # Stage pinned bionic pm packages and their runtime libraries into a Termux payload
 [group('dev')]
@@ -194,14 +208,21 @@ lock:
 [group('hooks')]
 [positional-arguments]
 ruff +files:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check "$@"
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml "$@"
 
-# Pre-commit: eslint on the given files, from the calling workspace
+# Pre-commit: oxlint on the given files, from the calling workspace. A commit whose staged files
+# are all ignored by the workspace's oxlint config (generated contracts) has nothing to lint.
 [group('hooks')]
 [no-cd]
 [positional-arguments]
-eslint +files:
-    pnpm exec eslint "$@"
+oxlint +files:
+    pnpm exec oxlint --no-error-on-unmatched-pattern "$@"
+
+# Pre-push: fast changed-files lint, typecheck (ruff, oxlint, tsrs) and diff guards
+[group('hooks')]
+[positional-arguments]
+pre-push *args:
+    scripts/hermes-python scripts/pre_push.py "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]
@@ -215,7 +236,7 @@ move-generate:
     scripts/gen_gateway_contracts.py
     scripts/gen_serve_handler_ledger.py
     scripts/gen_plugin_api_docs.py
-    scripts/hermes-python website/scripts/generate-skill-docs.py
+    scripts/hermes-python apps/docs/scripts/generate-skill-docs.py
     scripts/gen_gateway_command_parity.py --check
 
 # Build commit A (git mv + MOVES) and commit B (generated) of one chunk: NN-name ROOT... [--log-dir D] [--only-a] [--from-a]

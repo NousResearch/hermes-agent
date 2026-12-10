@@ -5,6 +5,7 @@ core coerces values, keeps secrets write-only, and never opens the file itself."
 import json
 
 import pytest
+from tests.fixtures.child_env import hermes_child_env
 
 _INIT = """
 import json
@@ -280,17 +281,7 @@ _NATIVE, _NATIVE_WORK, _CUSTOM, _CUSTOM_WORK, _LOOSE = (
     ".hermes", ".hermes/profiles/work", "custom", "custom/profiles/work", ".hermes/loose-home")
 
 
-@pytest.mark.parametrize(("inspected", "launch", "shell", "sticky"), [
-    (_NATIVE, _NATIVE_WORK, _NATIVE_WORK, None),  # a named launch inspecting default
-    (_NATIVE, _NATIVE, None, "work"),  # default home under a sticky secondary
-    (_NATIVE_WORK, _NATIVE, None, None),
-    (_CUSTOM, _CUSTOM, None, None),  # a custom root's notice run from a shell with HERMES_HOME unset
-    (_CUSTOM_WORK, _CUSTOM, _NATIVE, "work"),
-    (_LOOSE, _NATIVE, _NATIVE, "work"),  # a home that is no profile
-])
-def test_the_enable_command_run_from_another_shell_enables_only_the_inspected_home(
-        tmp_path, monkeypatch, inspected, launch, shell, sticky):
-    import os
+def run_enable_command_case(tmp_path, monkeypatch, inspected, launch, shell, sticky):
     import re
     import subprocess
     import sys
@@ -322,7 +313,7 @@ def test_the_enable_command_run_from_another_shell_enables_only_the_inspected_ho
 
     # A shell somewhere else follows the notice: its own HERMES_HOME (or none), with HERMES_HOME set when told to.
     repo = Path(__file__).resolve().parents[2]
-    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_")}
+    env = hermes_child_env(lambda k: not k.startswith("HERMES_"))
     env.update(HOME=str(tmp_path), PYTHONPATH=str(repo), **({"HERMES_HOME": str(tmp_path / shell)} if shell else {}))
     told = re.search(r"with HERMES_HOME set to (.+)\.$", notice)
     if told:

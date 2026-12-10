@@ -99,18 +99,19 @@ export class DialReadiness {
 
   /** Every transport transition, seen before any subscriber, so a subscriber's redial from its
    *  `closed` handler starts after the old dial has failed. */
-  trackTransport(state: ConnectionState): void {
+  trackTransport(state: ConnectionState, closeDetail?: string): void {
     if (state === 'open') { this.dial.opened = true }
 
-    if (state === 'closed' || state === 'error') { this.fail() }
+    if (state === 'closed' || state === 'error') { this.fail(closeDetail) }
   }
 
   /** Fail the current dial with one text whoever closed the socket; it names the closed
    *  connection, as the transport does. */
-  fail(): void {
+  fail(closeDetail?: string): void {
     const dial = this.dial
+    const base = dial.opened ? 'Hermes gateway connection closed before protocol readiness' : GATEWAY_NOT_CONNECTED_MESSAGE
 
-    this.settle(dial, new Error(dial.opened ? 'Hermes gateway connection closed before protocol readiness' : GATEWAY_NOT_CONNECTED_MESSAGE))
+    this.settle(dial, new Error(closeDetail ? `${base} (${closeDetail})` : base))
   }
 
   /** Fail the dial `promise` belongs to (a connect() whose transport rejected). */

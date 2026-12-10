@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 
-from agent.lsp import manager
+from agent.lsp import manager, servers
 from agent.lsp.manager import LSPService
 from agent.lsp.servers import ServerDef
 
@@ -47,7 +47,7 @@ def test_reused_multiroot_client_attaches_outside_state_lock(monkeypatch):
     service._clients[(server.server_id, "")] = client  # multi-root client key
     service._last_used[(server.server_id, "")] = 0.0
 
-    monkeypatch.setattr(manager, "find_server_for_file", lambda _path: server)
+    monkeypatch.setattr(servers, "SERVERS", [server])
     monkeypatch.setattr(
         manager,
         "resolve_workspace_for_file",

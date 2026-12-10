@@ -1,0 +1,49 @@
+name: shinjuku-ai
+title: Shinjuku private AI
+repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
+sha: 78d545fe641cb85f02f93aeb5fece562dca88aee
+description: >-
+  Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this
+  computer: no account and no card. Disclosure — sends
+  your prompts, tool definitions, tool results and SHINJUKU_API_KEY to the wallet's address on this
+  computer (127.0.0.1). Hermes holds the key and makes the requests; the plugin sets the address and
+  refuses when it sees a proxy variable without NO_PROXY=127.0.0.1, or a model.base_url that points
+  elsewhere. It cannot stop every Hermes setting that sends them elsewhere, such as a providers block
+  named shinjuku; the README lists them. The wallet, a separate closed-source program that you
+  install yourself, sends each request without that key to Shinjuku's server, which asks the AI
+  service Lyber; both read each question, and it is not end-to-end encryption. With Tor off in the
+  wallet, Shinjuku's server sees your IP address and keeps no log of it. Web search and page reads
+  (Exa, Parallel, Firecrawl or Keenable), links typed in the desktop app, browser tools and network
+  commands leave this path and show your IP address. Each request is paid in USDC from your own
+  wallet with no question before it, also in sub-agents and scheduled jobs. The wallet can first move
+  USDC into an AI credit (beta) that Shinjuku holds for you. The plugin reads the
+  wallet's model list with your key and keeps it in memory only. To make /retry a new answer, it adds an Idempotency-Key
+  header to a chat request that repeats one whose whole answer it saw, and keeps a hash of recent requests in memory only. Its hermes
+  model step saves your key, model, provider, address and chat mode, which makes Hermes sign out another
+  provider's login that was active, after a yes turns off outside tools in config.yaml, and after another yes sets auxiliary.title_generation.model_upgrade_enabled: false (a free chat title in place of a paid model call); nothing else writes files. It reads Hermes's config, read-only, for that check and for model.max_tokens.
+maintainer: Shinjuku Staition
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
+readme: true
+image: https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/hermes-ai-card.png
+screenshots:
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/1-provider-list.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/2-model-list.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/3-free-title-question.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/4-answer.png
+version: "1.0.2"
+platforms: [linux]
+known_issues:
+  - "With a proxy variable set (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY), the plugin refuses, and Hermes can show only 'Something went wrong'. Set NO_PROXY=127.0.0.1, then start Hermes again."
+  - "After a restart, check that the wallet's private AI address runs: type shinjuku in a terminal and press i. If it asks to start the private AI address, answer y; if it says the address runs, press Enter (a y there stops it)."
+  - "With tool search turned off and more than 32 tools, the wallet refuses the request and pays nothing."
+  - "With Hermes's provider set to auto (the default), the saved key can make Shinjuku the provider in place of the free model. Run hermes model and pick a private model before the first chat."
+  - "/retry gives one new, paid answer; a second /retry of the same message within 10 minutes shows that answer again, for free. This rule was checked against Hermes 0.23.6."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SHINJUKU_API_KEY

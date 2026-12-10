@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Any, Generator, Optional
 
-from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint
+from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
 from session_rules.results import compact_result
@@ -66,7 +67,7 @@ def _typed(exc: AuthorityRefusal) -> AuthorityRefusal:
 
 
 @contextmanager
-def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Iterator[None]:
+def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Generator[None, None, None]:
     """Raise these steps' refusals as the contract's typed refusals, and the conversation bodies' refusals and SQLite
     failures as the contract's errors (``holder`` and ``session_id`` as the conversation family's ``refusals``)."""
     try:
@@ -89,6 +90,37 @@ def _text(value):
 
 # The contract package keeps the one copy.
 _json = canonical_json
+
+
+def _sqlite_text(text: str) -> str:
+    """JSON text for a stored result or receipt, bindable by SQLite.
+
+    SQLite binds TEXT strictly as UTF-8, so a lone UTF-16 surrogate (tool output decoded with
+    ``surrogateescape``, a provider's split emoji) would fail the settlement write (#144413). A split
+    surrogate pair is re-joined into its character and an unpaired surrogate becomes U+FFFD; the
+    transcript store replaces both halves of a split pair instead. Text that encodes is returned as is."""
+    if text.isascii():
+        return text
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+    return text
+
+
+def _sqlite_payload_json(value: Mapping[str, Any]) -> str:
+    """``canonical_json(value)``, bindable by SQLite: when the canonical text holds a surrogate, the same
+    value is stored with every non-ASCII character escaped. ``json.loads`` of the stored row keeps a lone
+    surrogate and returns a split pair as its character; admission digests are derived from that decoded
+    value, so a pair and its character are one retry identity."""
+    encoded = canonical_json(value)
+    if encoded.isascii():
+        return encoded
+    try:
+        encoded.encode('utf-8')
+    except UnicodeEncodeError:
+        return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return encoded
 
 
 def _epoch(conn, epoch):
@@ -260,7 +292,7 @@ def retry_terminal_admission(holder, *, epoch, principal_id, session_id, request
     for value in (principal_id, session_id, request_id):
         _text(value)
     digest = admission_fingerprint(canonical_target=session_id,
-        payload={'input': json.loads(_json(payload)), 'intent': intent})
+        payload={'input': retry_input(json.loads(_sqlite_payload_json(payload))), 'intent': intent})
     with holder._read_ctx() as conn:
         _epoch(conn, epoch)
         from ..conversation._store.retirement import RETIRED_PREFIX

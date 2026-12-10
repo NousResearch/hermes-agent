@@ -281,12 +281,17 @@ it('keeps the same log array when a read brings nothing new', async () => {
   const render0 = vi.spyOn(History, 'CanonicalGroupHistory')
   render(<CanonicalGroupWorkspace binding={binding} />)
   await screen.findByText('m2')
-  const before = (render0.mock.calls.at(-1)?.[0] as { events: unknown }).events
+  const beforeProps = render0.mock.calls.at(-1)?.[0] as { events?: unknown } | undefined
+  expect(beforeProps).toBeDefined()
+  expect(Array.isArray(beforeProps?.events)).toBe(true)
+  const before = beforeProps?.events
   emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
   await waitFor(() => expect(stateReads()).toBeGreaterThanOrEqual(2))
   expect(logReads()).toEqual([0])  // a status-only read asks for no log page
   await act(async () => { await Promise.resolve() })
-  expect((render0.mock.calls.at(-1)?.[0] as { events: unknown }).events).toBe(before)
+  const afterProps = render0.mock.calls.at(-1)?.[0] as { events?: unknown } | undefined
+  expect(afterProps).toBeDefined()
+  expect(afterProps?.events).toBe(before)
   render0.mockRestore()
 })
 

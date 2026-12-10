@@ -10,9 +10,8 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
+import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
-import { installDesktopPluginFromGit, probePluginRepo } from './desktop-plugin-install'
-import { removeDesktopPlugin } from './desktop-plugin-remove'
 import {
   DESKTOP_PLUGINS_DIR,
   ensureDir,
@@ -27,15 +26,18 @@ import { registerPluginFilesIpc } from './plugin-files-ipc'
 
 export interface FsIpcDeps {
   hermesHome: string
+  /** A profile a plugin's launcher runs: its home never feeds the plugin root. */
+  isLaunchedProfile: (profile: string) => boolean
   readActiveDesktopProfile: () => null | string
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
-  resolveGitBinary: () => string
+  resolveGitBinary: () => string | null
 }
 
 export function registerFsIpc({
   hermesHome,
+  isLaunchedProfile,
   readActiveDesktopProfile,
   expandUserPath,
   resolveRequestedPathForIpc,
@@ -147,8 +149,8 @@ export function registerFsIpc({
   // moved up once so it does not silently vanish on a profile switch.
   async function desktopPluginsRoot(): Promise<string> {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
-    await migrateProfileScopedDesktopPlugins(hermesHome, root)
-    await reconcileUnifiedDesktopHalves(hermesHome, root)
+    await migrateProfileScopedDesktopPlugins(hermesHome, root, isLaunchedProfile)
+    await reconcileUnifiedDesktopHalves(hermesHome, root, isLaunchedProfile)
 
     return root
   }
@@ -162,7 +164,7 @@ export function registerFsIpc({
   ipcMain.handle('hermes:fs:reconcileDesktopPlugins', async () => {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
 
-    return reconcileDesktopHalvesReport(hermesHome, root)
+    return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
   })
 
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error
@@ -181,6 +183,8 @@ export function registerFsIpc({
       return { ok: false, error: 'identifier is required', agent: false, desktop: false, warnings: [] }
     }
 
+    const { probePluginRepo } = await import('./desktop-plugin-install')
+
     return probePluginRepo(resolveGitBinary(), identifier, {
       ref: typeof payload?.ref === 'string' ? payload.ref : undefined
     })
@@ -194,6 +198,7 @@ export function registerFsIpc({
     }
 
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
+    const { installDesktopPluginFromGit } = await import('./desktop-plugin-install')
 
     return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
@@ -205,9 +210,11 @@ export function registerFsIpc({
 
   // Uninstall a standalone desktop plugin by FOLDER NAME under the app-level
   // root. The renderer never passes a path; containment is re-checked inside.
-  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) =>
-    removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
-  )
+  ipcMain.handle('hermes:plugin:removeDesktop', async (_event, payload) => {
+    const { removeDesktopPlugin } = await import('./desktop-plugin-remove')
+
+    return removeDesktopPlugin(path.join(hermesHome, DESKTOP_PLUGINS_DIR), payload?.name)
+  })
 
   // Rename a file/folder in place. The renderer passes the existing path + a new
   // base name; the destination is resolved in the SAME parent dir so a rename can
@@ -258,7 +265,17 @@ export function registerFsIpc({
       throw new Error('Parent directory does not exist')
     }
 
-    await fs.promises.writeFile(resolved, text, 'utf8')
+    // Staged in a temp file first, so a save onto a full disk keeps the old text
+    // instead of emptying the file; then written in place, so hard links, ACLs
+    // and xattrs survive. A symlink keeps its link; the real file is written.
+    const target = await realSaveTarget(resolved)
+    const existing = await fs.promises.stat(target).catch(() => null)
+
+    if (existing && !existing.isFile()) {
+      throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')
+    }
+
+    await writeTextFileSafe(target, text)
 
     return { path: resolved }
   })

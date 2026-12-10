@@ -4,12 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The real namespaced plugin storage and connection store, so persistence and
 // per-connection scoping run their production path.
-// eslint-disable-next-line no-restricted-imports
 import { createPluginContext } from '@/contrib/plugin'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
-// eslint-disable-next-line no-restricted-imports
 import { setConnection } from '@/store/session'
 
 import type * as KanbanApi from './api'

@@ -15,7 +15,7 @@ import socket
 import urllib.parse
 from typing import Callable, Optional
 
-from tools.url_safety import (
+from utils.url_safety import (
     _BLOCKED_HOSTNAMES,
     _authority_ambiguity,
     _is_always_blocked_ip,
@@ -27,6 +27,7 @@ from tools.url_safety import (
     normalize_url_for_request,
 )
 from tools.website_policy import check_website_access
+from agent.redaction.url import url_carries_secret
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,7 @@ def url_is_private(url: str) -> bool:
             addr_info = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
         except socket.gaierror:
             return False
-        return any(_private_ip(sockaddr[0]) for *_, sockaddr in addr_info)
+        return any(_private_ip(str(sockaddr[0])) for *_, sockaddr in addr_info)
     except (ValueError, OSError, UnicodeError) as exc:
         logger.debug("URL-privacy check failed for %s: %s", url, exc)
         return False
@@ -95,8 +96,8 @@ def hybrid_routes_locally(url: str) -> bool:
     """True when ``url`` belongs on the hybrid LOCAL sidecar instead of the cloud provider: a provider
     configured, ``browser.auto_local_for_private_urls`` on, a private URL, and no CDP override (it owns
     the whole session)."""
-    from tools.browser_session_cdp import get_cdp_override_raw
-    from tools.browser_session_cloud import auto_local_for_private_urls, get_cloud_provider
+    from browser.session_cdp import get_cdp_override_raw
+    from browser.session_cloud import auto_local_for_private_urls, get_cloud_provider
     return (
         not get_cdp_override_raw()
         and get_cloud_provider() is not None
@@ -108,8 +109,7 @@ def hybrid_routes_locally(url: str) -> bool:
 def _secret_url_error(url: str) -> Optional[dict]:
     """Refuse URLs embedding an API key/token (raw and URL-decoded, catching ``%2D`` tricks): a prompt
     injection could otherwise exfiltrate secrets through the URL."""
-    from agent.redact import _PREFIX_RE
-    if _PREFIX_RE.search(url) or _PREFIX_RE.search(urllib.parse.unquote(url)):
+    if url_carries_secret(url):
         return _err("Blocked: URL contains what appears to be an API key or token. Secrets must not be sent in URLs.")
     return None
 
@@ -120,7 +120,7 @@ def _url_policy_error(url: str, *, auto_local: bool = False) -> Optional[dict]:
     Credential-NAMED query params (``?token=``, ``?signature=``) are deliberately not a floor: magic links,
     OAuth callbacks and signed CDN assets are how the agent signs in, and a cloud browser already sees every
     cookie of the session. Hermes' own secrets in a URL are caught by ``_secret_url_error``."""
-    from tools.browser_session_cloud import allow_private_urls, is_local_backend
+    from browser.session_cloud import allow_private_urls, is_local_backend
     if is_always_blocked_url(url):  # unconditional: IMDS via any browser exfiltrates host credentials (#16234)
         return _err("Blocked: URL targets a cloud metadata endpoint")
     if not is_local_backend() and not auto_local and not allow_private_urls() and not is_safe_url(url):
@@ -146,7 +146,7 @@ def eval_ssrf_guard_active() -> bool:
     """True when page-driven private-network access must be guarded: a non-local backend (cloud browser,
     off-host CDP, or a containerized terminal whose host browser reaches networks it can't) without
     ``browser.allow_private_urls``."""
-    from tools.browser_session_cloud import allow_private_urls, is_local_backend
+    from browser.session_cloud import allow_private_urls, is_local_backend
     return not is_local_backend() and not allow_private_urls()
 
 
@@ -165,7 +165,10 @@ def url_literals(text: str, *, protocol_relative: bool = False) -> list[str]:
     found = []
     for m in (_URL_OR_SCHEME_RELATIVE_RE if protocol_relative else _JS_URL_LITERAL_RE).finditer(text):
         found.append(m.group())
-        head = _LITERAL_HEAD_RE.match(m.group()).group()
+        head_match = _LITERAL_HEAD_RE.match(m.group())
+        if head_match is None:
+            continue
+        head = head_match.group()
         if any(c in "/?#\\" for c in m.group()[len(head):]):
             continue  # the authority ended inside the literal: its host is fixed
         tail = _USERINFO_TAIL_RE.match(text, m.end())

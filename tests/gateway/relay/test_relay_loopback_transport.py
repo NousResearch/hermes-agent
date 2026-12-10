@@ -166,6 +166,44 @@ async def test_media_redirect_on_localhost_keeps_the_bearer_and_skips_the_proxy(
     os.unlink(path)
 
 
+async def _redirecting_connector(target_host: str):
+    """A loopback connector whose every answer is a 302 to ``target_host`` on its own port."""
+    seen: list[bytes] = []
+    port: list[int] = []
+
+    async def handle(reader, writer):
+        seen.append(await reader.read(65536))
+        location = f"http://{target_host}:{port[0]}/relay/media/moved"
+        writer.write(f"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port.append(server.sockets[0].getsockname()[1])
+    return server, port[0], seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("base_host, target_host", [("127.0.0.1", "127.0.0.1."), ("localhost", "localhost..")])
+async def test_media_redirect_to_a_proxied_spelling_of_loopback_drops_the_bearer(monkeypatch, base_host, target_host):
+    # The redirect keeps the normalized origin, so the redirect handler keeps the bearer, but
+    # the hop is not dialled on this machine: the installed proxy carries it in clear text.
+    proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
+    connector, connector_port, direct = await _redirecting_connector(target_host)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)  # no system proxy exceptions
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{proxy_port}"})))
+    client = RelayMediaClient(media_base_url(f"ws://{base_host}:{connector_port}/relay"), "gw-sentinel", "sentinel-secret")
+    try:
+        assert await client.download(f"http://{base_host}:{connector_port}/relay/media/abc") is None
+    finally:
+        proxy.close()
+        connector.close()
+
+    assert len(direct) == 1 and b"Authorization: Bearer " in direct[0]
+    assert len(via_proxy) == 1 and b"Authorization" not in via_proxy[0]
+
+
 @pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")
 @pytest.mark.asyncio
 async def test_credentialed_ws_dial_to_loopback_plaintext_skips_the_env_proxy(monkeypatch):

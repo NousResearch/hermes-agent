@@ -561,6 +561,24 @@ def test_tls_or_loopback_opener_refuses_a_plaintext_remote_url_before_opening_it
     assert opened == []
 
 
+def test_a_remote_tls_request_keeps_its_credentials(monkeypatch):
+    # The loopback-hop rule only narrows a plaintext loopback start; a TLS start keeps its headers.
+    seen = []
+
+    class _Transport(urllib.request.BaseHandler):
+        handler_order = 490
+
+        def https_open(self, req):
+            seen.append(req.get_header("Authorization"))
+            raise urllib.error.URLError("recorded, not sent")
+
+    monkeypatch.setattr(urllib.request, "_opener", urllib.request.build_opener(urllib.request.ProxyHandler({}), _Transport()))
+    request = urllib.request.Request("https://relay.example.test/relay/media/abc", headers={"Authorization": "Bearer x"})
+    with pytest.raises(urllib.error.URLError, match="recorded"):
+        open_credentialed_url(request, timeout=3)
+    assert seen == ["Bearer x"]
+
+
 def test_loopback_redirect_keeps_remote_https_proxy(monkeypatch):
     class StopBeforeTLS(urllib.request.BaseHandler):
         handler_order = 490

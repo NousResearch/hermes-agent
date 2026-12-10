@@ -236,8 +236,9 @@ describe('setBackendUpdateChannel', () => {
       message: "You're on the latest version."
     })
 
-    const saved = await setBackendUpdateChannel('canary')
-    expect(setHermesUpdateChannel).toHaveBeenCalledWith('canary')
+    const owner = { connectionId: 'box-a', profile: 'work' }
+    const saved = await setBackendUpdateChannel('canary', owner)
+    expect(setHermesUpdateChannel).toHaveBeenCalledWith('canary', owner)
     expect(saved.channel).toBe('canary')
     expect(saved.channelSelectable).toBe(true)
     expect($backendUpdateStatus.get()?.channel).toBe('canary')

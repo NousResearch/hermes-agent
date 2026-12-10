@@ -33,7 +33,7 @@ import { REVIEW_PANE_ID } from '@/store/review'
 import { $shellChoice, usePortalShell } from '@/store/shell-variant'
 import { setTitlebarAppActionsSide } from '@/store/titlebar-app-actions'
 
-import { PortalSidebarToggle, PortalSidePanelToggle } from '../redesign/portal-conversation-header'
+import { PortalChatsToggle, PortalSidePanelToggle } from '../redesign/portal-conversation-header'
 import { ROUTES_AREA } from '../routes'
 
 import { TITLEBAR_CHROME_CHANGED_EVENT } from './titlebar'
@@ -54,7 +54,7 @@ function NavigateProbe() {
 function ChatToolsProbe() {
   return usePortalShell() ? (
     <>
-      <PortalSidebarToggle />
+      <PortalChatsToggle />
       <PortalSidePanelToggle />
     </>
   ) : null
@@ -78,7 +78,7 @@ function renderChatTools() {
   return render(
     <MemoryRouter>
       <I18nProvider configClient={null} initialLocale="en">
-        <PortalSidebarToggle />
+        <PortalChatsToggle />
         <PortalSidePanelToggle />
       </I18nProvider>
     </MemoryRouter>
@@ -354,23 +354,23 @@ describe('titlebar app-action cluster', () => {
 
     try {
       renderControls('/')
-      expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Show chats' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
 
       // The chat sidebar's sheet names the left button (first revealed pane, whether sessions or a
       // left-zone mate such as bots); the right side stays clear.
       act(() => $narrowOverlayPaneIds.set(new Set(['sessions', CHAT_SIDEBAR_PANE_ID, 'bots'])))
-      expect(screen.getByRole('button', { name: 'Hide sidebar' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Hide chats' })).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Show right sidebar' })).toBeTruthy()
-      fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
 
       act(() => $narrowOverlayPaneIds.set(new Set(['bots', 'sessions', CHAT_SIDEBAR_PANE_ID])))
-      fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
       // The band publishes the tool zone's ids revealed-first (narrow-overlays.tsx), so the set
       // below is Review fronted, then the whole zone: the right button names Review, and Hide closes
       // the sheet rather than switching the panel to Files.
       act(() => $narrowOverlayPaneIds.set(new Set([REVIEW_PANE_ID, 'files', FILE_BROWSER_PANE_ID, 'terminal'])))
-      expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Show chats' })).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: 'Hide right sidebar' }))
 
       // A tool without an id of its own in the band (Terminal) still names itself.
@@ -496,15 +496,15 @@ describe('titlebar app-action cluster', () => {
     }
   })
 
-  it('names the narrow sidebar action from its visible overlay, not docked state', () => {
+  it('names the narrow chats action from its visible overlay, not docked state', () => {
     window.document.documentElement.dataset.hermesDesktopHost = 'browser'
     $narrowViewport.set(true)
     renderControls('/')
-    expect(screen.getByRole('button', { name: 'Show sidebar' }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('button', { name: 'Show chats' }).getAttribute('aria-expanded')).toBe('false')
     act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
-    expect(screen.getByRole('button', { name: 'Hide sidebar' }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Hide chats' }).getAttribute('aria-expanded')).toBe('true')
     act(() => $narrowOverlayPaneIds.set(new Set()))
-    expect(screen.getByRole('button', { name: 'Show sidebar' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show chats' })).toBeTruthy()
   })
 
   it('explicitly closes a visible overlay rather than pinning a hover reveal', () => {
@@ -521,7 +521,7 @@ describe('titlebar app-action cluster', () => {
 
     try {
       renderControls('/')
-      fireEvent.click(screen.getByRole('button', { name: 'Hide sidebar' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Hide chats' }))
       expect(intents).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'close' }])
     } finally {
       window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, listener)
@@ -587,21 +587,23 @@ it('keeps settings only in the global rail when simplified mode is enabled', () 
   $shellChoice.set(null)
 })
 
-it('offers the Advanced band only the way back to a hidden sidebar: the open Chats destination folds it', () => {
+it('keeps the chats toggle in the conversation header whether the list is open or folded', () => {
   $shellChoice.set(null)
   setSidebarOpen(true)
   renderControls('/')
-  expect(screen.queryByRole('button', { name: 'Hide sidebar' })).toBeNull()
+  const hide = screen.getByRole('button', { name: 'Hide chats' })
+  expect(hide.getAttribute('aria-expanded')).toBe('true')
 
   act(() => setSidebarOpen(false))
-  expect(screen.queryByRole('button', { name: 'Show chats' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
-  expect($leftSideOpen.get()).toBe(true)
-  expect(screen.queryByRole('button', { name: 'Hide sidebar' })).toBeNull()
+  const show = screen.getByRole('button', { name: 'Show chats' })
+  expect(show.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(show)
+  expect($sidebarOpen.get()).toBe(true)
+  expect(screen.getByRole('button', { name: 'Hide chats' })).toBeTruthy()
   cleanup()
 })
 
-it('brings a hidden sidebar back in Simple mode from one floating button at the stage, not the band', () => {
+it('brings a hidden sidebar back in Simple mode from its own header button, not the band', () => {
   const previousMode = $interfaceMode.get()
   $shellChoice.set(null)
   setInterfaceMode('simple')
@@ -610,17 +612,20 @@ it('brings a hidden sidebar back in Simple mode from one floating button at the 
 
   expect(screen.queryByRole('button', { name: 'Show sidebar' })).toBeNull()
   const reveal = screen.getByRole('button', { name: 'Show chats' })
-  expect(reveal.getAttribute('data-slot')).toBe('panel-reveal')
+  expect(reveal.getAttribute('data-slot')).toBe('portal-chats-toggle')
   fireEvent.click(reveal)
   expect($sidebarOpen.get()).toBe(true)
-  expect(screen.queryByRole('button', { name: 'Show chats' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Hide chats' })).toBeTruthy()
 
-  // Below wide the floating button stands down; the chat bar carries the sheet toggle, not this band.
+  // Below wide the same one control stands in for the sessions sheet, so there is never a second.
   act(() => {
     setSidebarOpen(false)
     $narrowViewport.set(true)
   })
-  expect(screen.queryByRole('button', { name: 'Show chats' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Show chats' }).getAttribute('data-slot')).toBe(
+    'portal-chats-toggle'
+  )
+  expect(screen.queryAllByRole('button', { name: 'Show chats' })).toHaveLength(1)
 
   act(() => $narrowViewport.set(false))
   cleanup()

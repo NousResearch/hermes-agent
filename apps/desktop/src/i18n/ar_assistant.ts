@@ -6,6 +6,16 @@ export const arAssistant = {
     mcpSetup: {
       launchCommand: target => `يشغّل: ${target}`,
       launchRemote: target => `يتصل بـ: ${target}`,
+      updateTitle: 'تحديث خوادم MCP',
+      updated: server => `تم تحديث ${server}`,
+      disableTitle: 'تعطيل خوادم MCP',
+      removeTitle: 'إزالة خوادم MCP',
+      updateAction: 'تحديث',
+      disableAction: 'تعطيل',
+      removeAction: 'إزالة',
+      disabled: server => `تم تعطيل ${server}`,
+      removed: server => `تمت إزالة ${server}`,
+      launchPrevious: target => `سابقاً: ${target}`,
       launchEnv: keys => `متغيرات البيئة: ${keys}`,
       launchCwd: dir => `مجلد العمل: ${dir}`
     },

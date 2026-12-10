@@ -14,6 +14,7 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
@@ -121,6 +122,21 @@ class GatewayDashboardMount:
             web.app.state.webapp_home = webapp.home
             self._replaced_session_token = web._SESSION_TOKEN
             web._SESSION_TOKEN = token
+
+    def refresh_public_url(self, public_url: str) -> None:
+        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
+        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
+        it on or off is refused."""
+        webapp = getattr(self._state, "webapp", None)
+        if webapp is None or self.web is None:
+            return
+        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
+        state, host = self.web.app.state, self._state.bound_host
+        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
+            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
+        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
+        state.listener_public_url = public_url
+        self.web._configure_auth_gate(host, False, None, None)
 
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None

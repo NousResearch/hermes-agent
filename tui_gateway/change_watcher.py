@@ -9,6 +9,7 @@ import hashlib
 import itertools
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -21,6 +22,9 @@ if TYPE_CHECKING:
     _served_profile_homes: set[Path]
 
     def profile_name_for_home(home: Path) -> str | None: ...
+    def _launch_home() -> Path: ...
+    def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
+    def _broadcast_global_event(event_type: str, payload: dict, *, skip: set | None = None) -> None: ...
 
 _registry = HandlerRegistry()
 _change_notice_log = ChangeNoticeLog()
@@ -75,23 +79,43 @@ def skin_etag(payload: dict) -> str:
 #: by convention — consumers serialise it.
 _skin_resolution: dict[tuple, tuple[dict, str]] = {}
 _skin_resolution_lock = threading.Lock()
-_SKIN_RESOLUTION_MAX = 8
+_SKIN_RESOLUTION_MAX = 64
+
+
+# The signature of a snapshot whose skin kept moving under every read: real ones carry a name and a
+# non-negative mtime or None, so a watcher baseline seeded from it never matches one.
+_UNSETTLED_SKIN_SIG = ("", -1.0)
+
+
+def resolve_skin_snapshot() -> tuple[dict, str, tuple]:
+    """``(skin, etag, signature)`` for the active skin, resolved at most once per skin signature. The
+    signature is the one the skin was resolved under: a watcher baseline seeded from it matches
+    exactly what the caller sent. A skin that moves between the signature and the read is read again."""
+    resolver = resolve_skin
+    home = str(_watcher_home())
+    for _attempt in range(3):
+        sig = _skin_sig()
+        key = (home, sig, resolver)
+        with _skin_resolution_lock:
+            resolved = _skin_resolution.get(key)
+            if resolved is None:
+                payload = resolver()
+                resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
+                if _skin_sig() != sig:
+                    continue  # the body may be newer than ``sig``: neither cache nor return the pair
+                if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
+                    _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
+                _skin_resolution[key] = resolved
+        return (*resolved, sig)
+    # Still moving after every read: no signature matches this body. One that matches nothing makes
+    # the next tick send whatever skin is current then (at worst again), even one that moved back.
+    return (*resolved, _UNSETTLED_SKIN_SIG)
 
 
 def resolve_skin_with_etag() -> tuple[dict, str]:
     """``(skin, etag)`` for the active skin, resolved at most once per skin signature."""
-    resolver = resolve_skin
-    key = (str(_watcher_home()), _skin_sig(), resolver)
-    with _skin_resolution_lock:
-        hit = _skin_resolution.get(key)
-        if hit is not None:
-            return hit
-        payload = resolver()
-        resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
-        if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
-            _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
-        _skin_resolution[key] = resolved
-        return resolved
+    payload, etag, _sig = resolve_skin_snapshot()
+    return payload, etag
 
 
 # (name, user-file mtime) of the last skin broadcast: ``skin.changed`` fires on a name
@@ -152,6 +176,27 @@ def _skin_sig() -> tuple[str, float | None]:
 # override): their baselines live here, keyed by home, and their repaints go to their own peers only
 # (main ran one gateway per profile, so a work TUI never saw the launch home's skin).
 _skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
+# The watcher tick and a connect's ready both take first sight of a newly served home: exactly one
+# of them seeds its baseline, and that one announces it to the host tabs already open.
+_skin_seed_lock = threading.Lock()
+
+
+def _skin_sig_key(home: str | Path) -> str:
+    """Canonical key for ``_skin_sig_by_home`` so symlinked and resolved spellings share one baseline."""
+    return str(_resolve_path_cached(Path(home)))
+
+
+def _seed_skin_baseline(home_str: str, sig: tuple | None = None) -> bool:
+    """Record *home_str*'s skin signature (*sig*, else read now) unless one is already kept; True when
+    this call seeded it."""
+    if sig is None:
+        sig = _under_home(home_str, _skin_sig)
+    key = _skin_sig_key(home_str)
+    with _skin_seed_lock:
+        if key in _skin_sig_by_home:
+            return False
+        _skin_sig_by_home[key] = sig
+        return True
 
 
 def _skin_home_for(profile_id) -> str | None:
@@ -176,43 +221,182 @@ def _note_skin_broadcast() -> None:
     global _last_skin_sig
     with contextlib.suppress(Exception):
         if home := _skin_home_for(get_hermes_home_override()):
-            _skin_sig_by_home[home] = _skin_sig()
+            sig = _skin_sig()
+            key = _skin_sig_key(home)
+            with _skin_seed_lock:
+                _skin_sig_by_home[key] = sig
         else:
             _last_skin_sig = _skin_sig()
 
 
-def _skin_peers_by_home() -> dict[str, list]:
+def _skin_payload_for_profile(payload: dict, profile: str) -> dict:
+    """Shallow copy of *payload* tagged with its owning *profile* (never mutates cached skins)."""
+    if not isinstance(payload, dict) or not payload:
+        return {}
+    return {**payload, "profile": profile}
+
+
+def _skin_transports() -> tuple[dict[str, list], list]:
+    """Live transports for skin fan-out: the host-scoped Desktop/Webapp peers, and profile-bound peers
+    by ``transport.skin_home``. Every other peer follows the launch home. Host scope wins: a Webapp
+    tab whose ticket names a secondary has both, and it follows every profile."""
     with _live_transports_lock:
         targets = list(_live_transports)
-    peers: dict[str, list] = {}
+    by_home: dict[str, list] = {}
+    host_scoped: list = []
     for transport in targets:
-        if home := getattr(transport, "skin_home", None):
-            peers.setdefault(home, []).append(transport)
-    return peers
+        if getattr(transport, "host_scoped", False):
+            host_scoped.append(transport)
+        elif home := getattr(transport, "skin_home", None):
+            by_home.setdefault(str(home), []).append(transport)
+    return by_home, host_scoped
+
+
+def _write_skin_frame(peers: list, payload: dict) -> None:
+    if peers:
+        frame = _event_frame("skin.changed", "", payload)
+        for peer in peers:
+            with contextlib.suppress(Exception):
+                peer.write(frame)
+
+
+def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], list], launch: Path) -> None:
+    """The one ``skin.changed`` fan-out for *home*'s skin, shared by ``config.set skin`` and the watcher:
+    untagged to the peers that follow *home* (for the launch home, every unbound peer through the
+    stdio-aware global broadcast), and tagged with its profile to host-scoped sockets."""
+    by_home, host_scoped = transports
+    launch_resolved = _resolve_path_cached(launch)
+    target = _resolve_path_cached(home)
+    if target == launch_resolved:
+        skip = {peer for peers in by_home.values() for peer in peers} | set(host_scoped)
+        _broadcast_global_event("skin.changed", payload, skip=skip)
+    else:
+        _write_skin_frame([peer for bound, peers in by_home.items()
+                           if _resolve_path_cached(Path(bound)) == target for peer in peers], payload)
+    if host_scoped:
+        profile = _profile_name_for_watched_home(home, launch, launch_resolved)
+        _write_skin_frame(host_scoped, _skin_payload_for_profile(payload, profile))
+
+
+def _served_skin_roots() -> list[Path]:
+    """Every home this process serves, launch home first: the gateway runner's served profiles (a
+    multiplexed gateway knows them from startup, before any RPC names one) and the homes a legacy RPC
+    reached (``_served_profile_homes`` fills lazily, in ``_profile_home``). Paths only, deduplicated by
+    cached resolution: the watcher calls this every tick, and a profile name costs a ``Path.resolve()``."""
+    runner = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+    candidates = [_launch_home(), *dict(getattr(runner, "_served_profile_homes", None) or {}).values(),
+                  *list(_served_profile_homes)]
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for root in map(Path, candidates):
+        if (resolved := _resolve_path_cached(root)) not in seen:
+            seen.add(resolved)
+            roots.append(root)
+    return roots
+
+
+def _off_stock(payload: dict) -> bool:
+    return bool(payload) and (payload.get("name", "default") != "default"
+                              or bool(str(payload.get("customCSS") or "").strip()))
+
+
+def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict]:
+    """Off-stock skins of every served home but the caller's own (the home this socket's
+    ``gateway.ready.skin`` already carries: the launch home, or a Webapp tab's ticket profile).
+
+    Seeds ``_skin_sig_by_home`` for every secondary home, stock ones and the caller's own included,
+    so the next tick neither swallows a change landing right after ``gateway.ready`` as a first-sight
+    seed nor repeats a skin this ready already carried. The caller's own home takes *own_sig*, the
+    signature its ``skin`` was resolved under, and every other home the signature of the snapshot its
+    listed skin came from (``resolve_skin_snapshot``). An off-stock home this call
+    took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
+    will see no change.
+    """
+    own = _resolve_path_cached(_watcher_home())
+    launch = _launch_home()
+    launch_resolved = _resolve_path_cached(launch)
+    open_tabs = _skin_transports()[1]  # this socket registers after its ready
+    served: dict[str, dict] = {}
+    for root in _served_skin_roots():
+        resolved = _resolve_path_cached(root)
+        with contextlib.suppress(Exception):
+            # The launch home's baseline is _last_skin_sig.
+            if resolved == own:
+                first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), own_sig)
+                if not first_sight:
+                    continue
+                payload, _etag = _under_home(str(root), resolve_skin_with_etag)
+                if _off_stock(payload):
+                    _deliver_skin(root, payload, ({}, open_tabs), launch)
+                continue
+            payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
+            first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
+            if not _off_stock(payload):
+                continue
+            if first_sight:
+                _deliver_skin(root, payload, ({}, open_tabs), launch)
+            profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
+            served[profile_name] = _skin_payload_for_profile(payload, profile_name)
+    return served
+
+
+def _broadcast_profile_skin(home: Path, payload: dict) -> None:
+    """Push *payload* for *home* to live transports watching that profile (used after ``config.set skin``
+    so session-less host-scoped Desktop/Webapp tabs and profile-bound TUIs repaint immediately).
+    Runs inside the writing owner's scope, where ``_watcher_home()`` is that profile's home."""
+    if isinstance(payload, dict) and payload:
+        _deliver_skin(home, payload, _skin_transports(), _launch_home())
 
 
 def _broadcast_skin_if_changed() -> None:
     """Emit ``skin.changed`` when the active skin moved, via the SAME live path as
-    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home."""
+    ``/skin`` so every surface repaints. The check is a dict lookup + one stat per home.
+
+    Profile-bound TUIs stay isolated to their own home; host-scoped multiplexed Desktop/Webapp
+    sockets receive profile-tagged ``skin.changed`` events for both the launch home and every
+    served sibling profile home.
+    """
     global _last_skin_sig
-    by_home = _skin_peers_by_home()
+    transports = by_home, host_scoped = _skin_transports()
+    launch = _watcher_home()
+    launch_resolved = _resolve_path_cached(launch)
+
     with contextlib.suppress(Exception):
         sig = _skin_sig()
         if sig != _last_skin_sig:
             _last_skin_sig = sig
-            _broadcast_global_event("skin.changed", resolve_skin(),
-                                    skip={peer for peers in by_home.values() for peer in peers})
-    for home, peers in by_home.items():
+            _deliver_skin(launch, resolve_skin(), transports, launch)
+
+    # Secondary homes: each profile-bound peer's, plus every served sibling for host-scoped peers.
+    roots = _served_skin_roots()
+    homes = [Path(home) for home in by_home] + (roots if host_scoped else [])
+    secondary: dict[Path, str] = {}
+    for home in homes:
+        if (resolved := _resolve_path_cached(home)) != launch_resolved:
+            secondary.setdefault(resolved, str(home))
+
+    for resolved, home_str in secondary.items():
         with contextlib.suppress(Exception):
-            sig = _under_home(home, _skin_sig)
-            seen = _skin_sig_by_home.get(home)
-            _skin_sig_by_home[home] = sig
-            if seen is None or sig == seen:
-                continue  # first sight seeds: the attach's runtime.describe already carried this skin
-            frame = _event_frame("skin.changed", "", _under_home(home, resolve_skin))
-            for peer in peers:
-                with contextlib.suppress(Exception):
-                    peer.write(frame)
+            sig = _under_home(home_str, _skin_sig)
+            key = str(resolved)
+            with _skin_seed_lock:
+                seen = _skin_sig_by_home.get(key)
+                _skin_sig_by_home[key] = sig
+            if sig == seen or (seen is None and not host_scoped):
+                continue  # first sight seeds: the attach's ready/describe already carried this skin
+            payload = _under_home(home_str, resolve_skin)
+            if seen is not None:
+                _deliver_skin(Path(home_str), payload, transports, launch)
+            elif _off_stock(payload):
+                # First sight of a home no host tab's ready listed (served after it connected): only
+                # the profile-bound peers got this skin on attach.
+                _deliver_skin(Path(home_str), payload, ({}, host_scoped), launch)
+
+    # Snapshots: connect and config.set workers seed baselines (and profiles come and go) while
+    # this thread prunes, and a live walk raises on a concurrent insert.
+    live_secondary_keys = {str(r) for r in secondary} | {str(_resolve_path_cached(h)) for h in roots}
+    for stale in [h for h in list(_skin_sig_by_home) if h not in live_secondary_keys]:
+        _skin_sig_by_home.pop(stale, None)
 
 
 def _active_pet():
@@ -824,6 +1008,9 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         return
     _finish(changed=True)
     _change_broadcast_at[event] = finished
+    if event == "skills.changed":
+        from tui_gateway.command_discovery import note_skills_changed
+        note_skills_changed()
     with contextlib.suppress(Exception):
         _broadcast_global_event(event, payload)
 
@@ -872,9 +1059,11 @@ def _ensure_skin_watcher() -> None:
     def _loop() -> None:
         while True:
             time.sleep(0.5)
-            _broadcast_skin_if_changed()
+            # A failed skin pass or wake must never end this thread: every push (skin, sessions,
+            # groups...) runs on it.
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+                _broadcast_skin_if_changed()
             _broadcast_watched_changes()
-            # A failed wake must never end this thread: every push (skin, sessions, groups...) runs on it.
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
                 _wake_room_drivers()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()

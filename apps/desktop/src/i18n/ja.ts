@@ -2133,6 +2133,7 @@ export const jaOverrides = {
     failedDelete: 'プロファイルの削除に失敗しました',
     failedCopy: 'セットアップコマンドのコピーに失敗しました',
     failedLoadSoul: 'SOUL.md の読み込みに失敗しました',
+    unfinishedDelete: '削除が完了していません',
     failedSaveSoul: 'SOUL.md の保存に失敗しました',
     failedCreate: 'プロファイルの作成に失敗しました',
     failedRename: 'プロファイルの名前変更に失敗しました'
@@ -3561,6 +3562,16 @@ export const jaOverrides = {
     mcpSetup: {
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
+      updateTitle: 'MCP サーバーを更新',
+      updated: server => `${server} を更新しました`,
+      disableTitle: 'MCP サーバーを無効化',
+      removeTitle: 'MCP サーバーを削除',
+      updateAction: '更新',
+      disableAction: '無効化',
+      removeAction: '削除',
+      disabled: server => `${server} を無効化しました`,
+      removed: server => `${server} を削除しました`,
+      launchPrevious: target => `変更前: ${target}`,
       launchEnv: keys => `環境変数: ${keys}`,
       launchCwd: dir => `作業ディレクトリ: ${dir}`
     },

@@ -314,6 +314,9 @@ def _validate_import_session(raw: Any, session_id: str, seen_ids: set, totals: d
         raise ValueError("session must be an object")
     if not session_id:
         raise ValueError("session id is required")
+    # Launchers write the id into script lines (Desktop's Open in Terminal); a line break would split one.
+    if any(ord(char) < 0x20 or 0x7F <= ord(char) <= 0x9F for char in session_id):
+        raise ValueError("session id contains control characters")
     if session_id in seen_ids:
         raise ValueError("duplicate session id")
     messages = raw.get("messages") or []

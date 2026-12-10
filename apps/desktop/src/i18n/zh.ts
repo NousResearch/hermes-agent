@@ -178,6 +178,8 @@ export const zhOverrides = {
 
   boot: {
     ready: 'Hermes 桌面版已就绪',
+    loadingDesktopHeadline: '正在加载桌面应用…',
+    loadingSubtitle: '代理就绪后即可在此打开。这可能需要一点时间。',
     desktopBootFailedWithMessage: message => `桌面启动失败：${message}`,
     steps: {
       connectingGateway: '正在连接桌面网关',
@@ -190,6 +192,7 @@ export const zhOverrides = {
     // Webapp 的启动文字：浏览器标签页不称作桌面应用（lib/boot-copy）。
     webapp: {
       ready: 'Hermes 已就绪',
+      loadingHeadline: '正在加载网页应用…',
       steps: {
         startingConnection: '正在启动连接',
         startingHermes: '正在启动 Hermes…'
@@ -3021,6 +3024,7 @@ export const zhOverrides = {
     failedDelete: '删除配置档案失败',
     failedCopy: '复制安装命令失败',
     failedLoadSoul: '加载 SOUL.md 失败',
+    unfinishedDelete: '删除未完成',
     failedSaveSoul: '保存 SOUL.md 失败',
     failedCreate: '创建配置档案失败',
     failedRename: '重命名配置档案失败'
@@ -4730,6 +4734,16 @@ export const zhOverrides = {
       toolCount: count => `${count} 个工具`,
       launchCommand: target => `将运行：${target}`,
       launchRemote: target => `将连接：${target}`,
+      updateTitle: '更新 MCP 服务器',
+      updated: server => `已更新 ${server}`,
+      disableTitle: '禁用 MCP 服务器',
+      removeTitle: '移除 MCP 服务器',
+      updateAction: '更新',
+      disableAction: '禁用',
+      removeAction: '移除',
+      disabled: server => `已禁用 ${server}`,
+      removed: server => `已移除 ${server}`,
+      launchPrevious: target => `之前：${target}`,
       launchEnv: keys => `环境变量：${keys}`,
       launchCwd: dir => `工作目录：${dir}`,
       envRequired: '请先填写所需凭据',

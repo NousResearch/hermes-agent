@@ -227,7 +227,7 @@
   width: var(--portal-chrome-glyph);
   height: var(--portal-chrome-glyph);
 }
-:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
+:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open'], [aria-expanded='true']):not(:disabled) {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-secondary);
 }
@@ -530,6 +530,32 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-count {
   opacity: var(--nav-count-opacity);
+}
+
+/* The rail's width SNAPS in one layout pass (simplified-global-nav.tsx): only opacity and
+   transform travel, so folding or unfolding never relayouts the workspace, transcript or
+   terminal frame by frame. A live drag keeps its per-frame widths, so the fades are gated off
+   while the pointer owns the edge. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal']
+    [data-slot='global-nav']:not([data-dragging='true'])
+    :is(.portal-nav-row-label, .portal-nav-brand) {
+    transition:
+      opacity var(--portal-motion-fast) var(--portal-ease),
+      transform var(--portal-motion-base) var(--portal-ease);
+  }
+
+  :root[data-shell='portal']
+    [data-slot='global-nav']:not([data-dragging='true'])
+    :is(.portal-nav-row-count, .portal-nav-search-btn) {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-slot='global-nav']
+  :is(.portal-nav-row-label, .portal-nav-brand, .portal-nav-row-count, .portal-nav-search-btn) {
+  transition: none;
 }
 
 /* The Routines dot rides the icon box's top-right corner at every width (HADESK-326 §3). */

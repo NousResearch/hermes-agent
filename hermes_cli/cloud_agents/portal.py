@@ -188,14 +188,19 @@ def discover(session: Session, org: Optional[str] = None) -> dict[str, Any]:
             "account": _account(session.token)}
 
 
-def mint_agent_token(session: Session, agent_id: str) -> dict[str, Any]:
-    """RFC 8693 exchange of the account's portal token for one agent's audience."""
+def mint_agent_token(session: Session, agent_id: str, actor_token: str = "") -> dict[str, Any]:
+    """RFC 8693 exchange of the account's portal token for one agent's audience. *actor_token* (the
+    viewer's Portal sign-in to this Cloud machine's Webapp) names who a Cloud machine acts for: the
+    portal mints a Cloud machine's own session a pass only for its owner, signed in."""
     agent_id = checked_agent_id(agent_id)
-    response = _send(session, "POST", "/api/oauth/token", data={
+    data = {
         "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange", "client_id": CLIENT_ID,
         "subject_token": session.token,
         "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
-        "audience": f"agent:{agent_id}"})
+        "audience": f"agent:{agent_id}"}
+    if actor_token:
+        data.update(actor_token=actor_token, actor_token_type="urn:ietf:params:oauth:token-type:access_token")
+    response = _send(session, "POST", "/api/oauth/token", data=data)
     body = json_body(response)
     refusal = _EXCHANGE_REFUSALS.get(body.get("error")) if response.status_code >= 400 else None
     if refusal:

@@ -2749,13 +2749,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         before = {g: list(hs) for g, hs in handlers.items()}
         super()._wire_plugin_handlers(native)
         for group, current in handlers.items():
-            prior = before.get(group, [])
-            prior_ids = {id(h) for h in prior}
+            prior_ids = {id(h) for h in before.get(group, ())}
+            kept = [h for h in current if id(h) in prior_ids]
             added = [h for h in current if id(h) not in prior_ids]
-            first_core = next((i for i, h in enumerate(prior) if id(h) in core_ids), None)
+            first_core = next((i for i, h in enumerate(kept) if id(h) in core_ids), None)
             if not added or first_core is None:
                 continue
-            current[:] = prior[:first_core] + added + prior[first_core:]
+            current[:] = kept[:first_core] + added + kept[first_core:]
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or

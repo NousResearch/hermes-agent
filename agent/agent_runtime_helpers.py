@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
@@ -1560,13 +1561,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         if keepalive_http is not None:
             client_kwargs["http_client"] = keepalive_http
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
-    # double-retry inside it. auxiliary_client keeps SDK retries as it isn't wrapped.
-    # Delegate all rate-limit / 5xx retry to hermes's outer conversation loop, which honors Retry-After and
-    # applies adaptive/jittered backoff. The OpenAI SDK default (max_retries=2) uses its own 1-2s backoff
-    # that ignores Retry-After and double-retries inside our loop — the same deadlock the Anthropic clients
-    # hit (#26293). This is the single chokepoint every primary OpenAI/aggregator client passes through
-    # (init, switch_model, recovery, restore, request-scoped); auxiliary_client builds its own clients and
-    # keeps SDK retries because it is NOT wrapped by the conversation loop.
+    # double-retry inside it (#26293). auxiliary_client keeps its own retry policy.
     client_kwargs.setdefault("max_retries", 0)
     _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
     # All primary construction and recovery paths must identify Hermes to the official Codex
@@ -1576,6 +1571,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         client_kwargs, access_token=client_kwargs.get("api_key", ""),
         base_url=str(client_kwargs.get("base_url", "")),
     )
+    apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
     client = process_bootstrap.OpenAI(**client_kwargs)

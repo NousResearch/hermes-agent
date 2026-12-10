@@ -760,6 +760,78 @@ def run_gui_uninstall(args):
     print()
 
 
+def dispatch_uninstall(args, *, require_tty) -> None:
+    """Route ``hermes uninstall`` flags, including bundle-safe ``--migrate-from-source``."""
+    import json
+
+    if getattr(args, "gui_summary", False):
+        from hermes_cli.gui_uninstall import gui_install_summary
+
+        print(json.dumps(gui_install_summary()))
+        return
+
+    migrate_arg = getattr(args, "migrate_from_source", None)
+    inspect_migration = bool(getattr(args, "inspect_source_migration", False))
+    if migrate_arg is not None and not str(migrate_arg).strip():
+        import sys as _sys
+
+        print("Error: --migrate-from-source requires a non-empty checkout path.", file=_sys.stderr)
+        raise SystemExit(2)
+
+    if inspect_migration or migrate_arg is not None:
+        if (
+            migrate_arg is not None
+            and not getattr(args, "yes", False)
+            and not getattr(args, "dry_run", False)
+        ):
+            require_tty("uninstall --migrate-from-source")
+        from hermes_cli.bundle_migration import cleanup_source_install_cli
+
+        code = cleanup_source_install_cli(args)
+        if code:
+            raise SystemExit(code)
+        return
+
+    migration_only_flags = [
+        flag
+        for attr, flag, is_bool in (
+            ("keep_checkout", "--keep-checkout", True),
+            ("force_stop", "--force-stop", True),
+            ("no_reregister_service", "--no-reregister-service", True),
+            ("running_app_path", "--running-app-path", False),
+            ("bundle_version", "--bundle-version", False),
+            ("bundle_commit", "--bundle-commit", False),
+            ("bundle_commit_date", "--bundle-commit-date", False),
+            ("json", "--json", True),
+        )
+        if (bool(getattr(args, attr, False)) if is_bool else getattr(args, attr, None) is not None)
+    ]
+    if migration_only_flags:
+        import sys as _sys
+
+        print(
+            f"Error: {', '.join(migration_only_flags)} can only be used with --migrate-from-source <PATH>.",
+            file=_sys.stderr,
+        )
+        raise SystemExit(2)
+
+    if getattr(args, "data", False):
+        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+            require_tty("uninstall --data")
+        run_data_uninstall(args)
+        return
+
+    if getattr(args, "gui", False):
+        if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+            require_tty("uninstall --gui")
+        run_gui_uninstall(args)
+        return
+
+    if not getattr(args, "yes", False) and not getattr(args, "dry_run", False):
+        require_tty("uninstall")
+    run_uninstall(args)
+
+
 def run_uninstall(args):
     """
     Run the uninstall process.

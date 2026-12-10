@@ -196,8 +196,9 @@ class FakeHost(SystemHost):
     def stray_gateway(self, pid):
         return {"pid": pid, "start_time": 1, "idle_exit": False, "chats": 0, "unit": None, **self.stray.get(pid, {})}
 
-    def stop_stray_gateway(self):
+    def stop_stray_gateway(self, checked):
         self._change("stop_stray_gateway")
+        assert checked == self.stray_pid  # only the gateway the move checked
         pid, self.stray_pid = self.stray_pid, None
         return pid
 

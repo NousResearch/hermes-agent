@@ -302,8 +302,11 @@ def session_inventory(authority, policy, agent, cwd):
     return info
 
 
-async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S) -> tuple[dict, bool]:
+async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S,
+                                    serve_stale: bool = False) -> tuple[dict, bool]:
     """Reuse banner/toolset inventory within *max_age_s* and coalesce concurrent builds (#165070).
+    *serve_stale*: an expired entry for the same key answers at once while the rebuild refreshes the
+    cache in the background (#166279).
 
     Returns ``(inventory, from_cache)`` so callers can overlay cheap volatile fields on cache hits.
     """
@@ -346,14 +349,17 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
         task = loop.create_task(_build())
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
+    if entry is not None and serve_stale:
+        return copy.deepcopy(entry[1]), True
     return copy.deepcopy(await asyncio.shield(task)), False
 
 
-async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
+async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume: bool = False):
     """``local_session_info`` plus main's inventory, every read off the owner loop. The inventory is
     cached and single-flight (:func:`_cached_session_inventory`); a cache hit still overlays fresh
     :func:`volatile_inventory`. *live_reconnect*: a live same-epoch WS reconnect, which reuses the
-    inventory for the longer reconnect window (#165070).
+    inventory for the longer reconnect window (#165070). *resume*: never wait on a rebuild when an
+    expired inventory for the same key exists (#166279).
 
     A delete or prune can retire *ref* between the caller's ``authorize`` and the off-loop read; that
     answers ``not_found`` (a ``KeyError`` here would escape the RPC)."""
@@ -377,7 +383,8 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
     info, usage = await asyncio.to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
-    inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s)
+    inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s,
+                                                              serve_stale=resume)
     if from_cache:
         inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
     if info.get('tool_count') is None:

@@ -1987,6 +1987,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         halfAgent: string
         halfAgentIn: (profile: string) => string
         defaultProfile: string
+        pluginOptions: string
+        updatesSection: string
+        autoUpdateHint: string
+        localFilesSection: string
+        reloadLocalPlugins: string
+        reloadLocalPluginsHint: string
         kindAgent: string
         kindDesktop: string
         kindBoth: string
@@ -2722,6 +2728,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     failedDelete: string
     failedCopy: string
     failedLoadSoul: string
+    unfinishedDelete: string
     failedSaveSoul: string
     failedCreate: string
     failedRename: string
@@ -4272,18 +4279,28 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     catalogInstall: CatalogInstallTranslations
     mcpSetup: {
       installTitle: string
+      updateTitle: string
       enableTitle: string
+      disableTitle: string
+      removeTitle: string
       authorizeTitle: string
       installAction: string
+      updateAction: string
       enableAction: string
+      disableAction: string
+      removeAction: string
       authorizeAction: string
       installed: (server: string) => string
+      updated: (server: string) => string
       enabled: (server: string) => string
+      disabled: (server: string) => string
+      removed: (server: string) => string
       authorized: (server: string) => string
       failed: (server: string) => string
       toolCount: (count: number) => string
       launchCommand: (target: string) => string
       launchRemote: (target: string) => string
+      launchPrevious: (target: string) => string
       /** The env var names a stdio server adds (comma-joined); values never reach the card. */
       launchEnv: (keys: string) => string
       launchCwd: (dir: string) => string

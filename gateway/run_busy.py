@@ -614,8 +614,12 @@ class GatewayBusySessionMixin:
     def _lookup_session_id_under_store_lock(session_store, session_key: str):
         """Sync helper run in the thread pool: read session_id under the store lock."""
 
+        ensure = getattr(session_store, "_ensure_loaded", None)
+        if ensure is not None:
+            ensure()
         with session_store._lock:
-            session_store._ensure_loaded_locked()
+            if ensure is None:
+                session_store._ensure_loaded_locked()
             entry = session_store._entries.get(session_key)
         return getattr(entry, "session_id", None) if entry is not None else None
 
@@ -1303,6 +1307,7 @@ class GatewayBusySessionMixin:
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
@@ -1533,10 +1538,13 @@ class GatewayBusySessionMixin:
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't
-        # race a second continuation against the current turn. wait/gate take an argument.
+        # race a second continuation against the current turn. wait/gate take an argument. A local
+        # slash.exec returns the kickoff for its client to queue behind the turn (#165903), and the
+        # turn that never saw the goal is not judged against it (``_post_turn_goal_continuation``).
+        from gateway.session_command_sink import active_sink
         from hermes_cli.goal_command import is_goal_control
 
-        if is_goal_control(event.get_command_args() or ""):
+        if is_goal_control(event.get_command_args() or "") or active_sink() is not None:
             await _busy_accepted()
             return await self._handle_goal_command(event)
         return t("gateway.busy.reject_goal")

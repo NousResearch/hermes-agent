@@ -7,6 +7,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
+import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
@@ -39,6 +40,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  $portalAgentAvatars.set({})
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   vi.restoreAllMocks()
@@ -341,4 +343,44 @@ it('starts blank with the saved default agent on this machine and keeps remote d
   openPicker()
   fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
   expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'local', profile: 'research' })
+})
+
+it('leads the trigger and every agent row with that agent’s orb, never a 3-letter chip', () => {
+  $fleetRoster.set({
+    primaryConnectionId: 'alpha',
+    sources: [],
+    agents: [
+      {
+        connectionId: 'beta',
+        profile: 'research',
+        connectionLabel: 'Beta',
+        connectionKind: 'remote',
+        handle: 'beta::research'
+      }
+    ]
+  } as NonNullable<typeof $fleetRoster.value>)
+  // Appearance is stored per connection (HADESK-291): each row must resolve its OWN slot, so the
+  // three same-named agents on two machines can be told apart by artwork.
+  setPortalAgentAvatar('research', { index: 71 }, 'alpha')
+  setPortalAgentAvatar('research', { index: 200, inverted: true }, 'beta')
+  setPortalAgentAvatar('default', { index: 42 }, 'alpha')
+
+  const { container } = render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+
+  const orbIn = (node: Element | null) => node?.querySelector<HTMLElement>('[data-slot="agent-orb"]')
+  const indexOf = (row: Element) => orbIn(row)?.getAttribute('data-avatar-index')
+
+  const trigger = screen.getByRole('combobox')
+  expect(trigger.querySelector('.new-session-tag')).toBeNull()
+  expect(indexOf(trigger)).toBe('71')
+
+  openPicker()
+  const rows = screen.getAllByRole('option')
+  expect(container.querySelectorAll('.new-session-tag')).toHaveLength(0)
+  // connectionId + profile reach the resolver: three rows, same profile twice across two machines,
+  // each carrying its own stored orb.
+  expect(rows.map(indexOf)).toEqual(expect.arrayContaining(['71', '200', '42']))
+  const remote = rows.find(row => row.textContent?.includes('Beta'))
+  expect(remote && indexOf(remote)).toBe('200')
+  expect(remote && orbIn(remote)?.getAttribute('data-inverted')).toBe('true')
 })

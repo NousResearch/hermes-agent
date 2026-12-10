@@ -89,6 +89,18 @@ jobs:
               queries:
                 - uses: ./.github/codeql/suites/python-extra.qls
                 - uses: ./.github/codeql/queries/hermes-python
+          # Plain-language legs for the default-setup categories on main
+          # (/language:c-cpp, /language:csharp, /language:rust). The
+          # code-scanning ruleset expects a result for every configuration
+          # present on the default branch; PR merge refs otherwise never
+          # produce these three and merges stay blocked.
+          - language: cpp
+            category: '/language:c-cpp'
+            custom-queries: ''
+          - language: csharp
+            custom-queries: ''
+          - language: rust
+            custom-queries: ''
 
     steps:
       - name: Checkout
@@ -159,7 +171,7 @@ jobs:
       - name: CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          category: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
+          category: ${{ matrix.category || format('/language:{0}{1}', matrix.language, matrix.category-suffix) }}
           # A canary run reports canaries as alerts by design, so it must never upload.
           upload: ${{ inputs.canaries && 'never' || 'always' }}
           # `upload: never` covers alerts only. On the default branch the action would still
@@ -169,7 +181,12 @@ jobs:
           output: ${{ runner.temp }}/codeql-sarif
 
       - name: Check the canaries
-        if: inputs.canaries
+        # Languages without canary cases (cpp, csharp, plain rust) have
+        # nothing to check; the checker fails on an empty case set.
+        if: >-
+          inputs.canaries &&
+          matrix.language != 'cpp' && matrix.language != 'csharp' &&
+          (matrix.language != 'rust' || matrix.category-suffix)
         env:
           LANGUAGE: ${{ matrix.language }}
           VARIANT: ${{ matrix.category-suffix }}

@@ -33,7 +33,9 @@ const TYPES = {
 };
 
 http.createServer((req, res) => {
-  const url = decodeURIComponent(req.url.split("?")[0]);
+  let url;
+  try { url = decodeURIComponent(req.url.split("?")[0]); }
+  catch { res.writeHead(400).end("bad request"); return; }
   let file = path.resolve(ROOT, url === "/" ? "index.html" : url.replace(/^\/+/, ""));
 
   // Refuse to serve outside the root even if the path walks up. The

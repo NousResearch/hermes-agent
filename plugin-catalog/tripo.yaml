@@ -1,11 +1,11 @@
 name: tripo
 title: Tripo3D
 repo: https://github.com/Tripo-Developer/tripo-hermes-plugin
-sha: ab736e9a7deecb058362649cabb92b5c280c1493
+sha: cd4bcd7f0cfaacc5b0e03662a26a9e19740b7286
 version: "0.1.2"
 description: >-
-  Tripo's official plugin, made by VAST, the company behind Tripo. Tripo's own tripo-cli
-  (tripo-cli@latest) runs locally as an MCP server with 26 tools for text, image and multiview to 3D,
+  Tripo's official plugin, made by VAST, the company behind Tripo. Tripo's own tripo-cli (pinned
+  tripo-cli@0.11.6) runs locally as an MCP server with 26 tools for text, image and multiview to 3D,
   concept and multiview images, texturing, rigging and animation, retopology, segmentation, Gaussian
   splats, format conversion (GLB, FBX, OBJ, STL, USDZ, 3MF) and downloads, plus the tripo-3d and
   tripo-game-asset workflow skills; Game Studio turns a rigged, animated model into a character you
@@ -13,8 +13,8 @@ description: >-
   cards with Next and Download menus and a Play mode, a gallery of recent generations and a credit chip.
   Every call that is not read-only goes through Hermes's approval prompt, local-file uploads included;
   no per-tool costs or spend limit are declared. Needs TRIPO_API_KEY from an international Tripo
-  account. Disclosure — each start resolves the latest tripo-cli release from npm through npx, so a new
-  CLI release runs without a catalog update; Hermes runs it on its managed Node.js as a local child
+  account. Disclosure — first start downloads the pinned tripo-cli from npm through npx, and a new
+  CLI release needs a catalog update; Hermes runs it on its managed Node.js as a local child
   process. It sends prompts and the local images (up to 20 MB) or models (up to 150 MB) you or the
   agent name to Tripo's API (openapi.tripo3d.ai) under your key, and gets only TRIPO_API_KEY and, if
   you set it, TRIPO_ANALYTICS_OPT_IN from your profile. Usage analytics are off unless you opt in with
@@ -36,7 +36,7 @@ tier: verified
 category: tools
 requires_hermes: ">=0.22.3"
 docs_url: https://github.com/Tripo-Developer/tripo-hermes-plugin#readme
-image: https://raw.githubusercontent.com/Tripo-Developer/tripo-hermes-plugin/ab736e9a7deecb058362649cabb92b5c280c1493/assets/catalog-banner.jpg
+image: https://raw.githubusercontent.com/Tripo-Developer/tripo-hermes-plugin/cd4bcd7f0cfaacc5b0e03662a26a9e19740b7286/assets/catalog-banner.jpg
 platforms: [windows, macos, linux]
 capabilities:
   provides_tools: []

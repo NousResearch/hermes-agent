@@ -11,7 +11,8 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config_secret_refs import OTEL_CONVENTIONAL_HEADER_ENVS, OTEL_RELAY_HEADER_ENV_PREFIX
+from hermes_cli.config_secret_refs import (
+    OTEL_CONVENTIONAL_HEADER_ENVS, OTEL_RELAY_HEADER_ENV_PREFIX, otel_header_env_names)
 
 logger = logging.getLogger(__name__)
 
@@ -296,14 +297,13 @@ def _otel_config_header_env() -> frozenset:
     over the config and the managed overlay). Recomputed when the read-only raw reader or the managed
     reader hands back a new object; an unreadable file falls back to the newest ``good`` backup and keeps
     the names this home already denied; a failed read strips the conventional names (fail closed)."""
-    from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly
-    from hermes_cli.config_secret_refs import otel_header_env_names
-    from hermes_constants import hermes_home_key
+    from hermes_cli.config import FailedConfigRead, get_config_path, read_raw_config_readonly  # health: allow PLC0415 -- avoids cold-import config cycle
+    from hermes_constants import hermes_home_key  # health: allow PLC0415 -- matches sibling lazy config readers
 
     try:
         key = hermes_home_key()
         raw = read_raw_config_readonly()
-        from hermes_cli.managed_scope import load_managed_config
+        from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- avoids cold-import config cycle
 
         managed = load_managed_config()
     except Exception:  # health: allow BLE001 -- a spawn never fails on a config read; strip the conventional names (fail closed)
@@ -313,7 +313,7 @@ def _otel_config_header_env() -> frozenset:
         return cached[2]
     failed = isinstance(raw, FailedConfigRead)
     if failed:
-        from hermes_cli.config_backups import load_newest_good_backup
+        from hermes_cli.config_backups import load_newest_good_backup  # health: allow PLC0415 -- fallback only on broken config read
 
         try:
             source = load_newest_good_backup(get_config_path()) or {}

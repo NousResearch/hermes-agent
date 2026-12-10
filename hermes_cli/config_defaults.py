@@ -2270,42 +2270,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "run": None,
         "step": None,  # preferences | model after explicit guide start; None preserves remote eligibility
     },
-    # Privacy-safe aggregate metrics in this profile's local telemetry dir. Collection (`enabled`)
-    # and upload to Nous (`send`) are separate keys that every consent surface sets together; see
-    # apps/docs/content/en/developer-guide/relay-shared-metrics.md Appendix A for consent/retention.
+    # Privacy-safe aggregate metrics (apps/docs/content/en/developer-guide/relay-shared-metrics.md) & BYO OTel (agent/relay_otlp_config.py).
     "telemetry": {
-        "shared_metrics": {
-            "enabled": False,
-            # Requires `enabled` (`send` alone logs an error). A package is sent only if its whole
-            # period is inside a recorded consent window.
-            "send": False,
-            # Ingest endpoint (override for staging/local). Deliberately NOT env- overridable.
-            # Non-HTTPS refused unless the host is localhost.
-            "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
-        },
-        # Bring-your-own OpenTelemetry export of this agent's NeMo Relay spans to an operator collector;
-        # never enables or sends `shared_metrics`. Off: nothing leaves the host. Read when Relay starts (a
-        # Remote Config change restarts the gateway when idle); an explicit HERMES_NEMO_RELAY_PLUGINS_TOML
-        # or a Relay-discovered plugins.toml (user, /etc/nemo-relay) wins and this section is ignored.
-        "otlp": {
-            "enabled": False,
-            # OTLP/HTTP traces URL or origin (an origin resolves to /v1/traces). HTTPS is required
-            # except for localhost / 127.0.0.0/8 / ::1. Credentials in the URL are refused.
-            "endpoint": "",
-            # Header name -> ENVIRONMENT VARIABLE NAME (never a secret value). Relay reads the value
-            # from the environment at export time; the names are stripped from tool subprocesses.
-            "headers_env": {},
-            # fenced_metadata: span structure, names, timings, model/tool names and bounded marks;
-            # prompts, responses, tool args/results, scope inputs/outputs and metadata are removed before
-            # any Relay subscriber sees them (refused while telemetry.shared_metrics.enabled is true: the
-            # fence is process-wide). full_traces: complete Relay payloads (sensitive content).
-            "content_mode": "fenced_metadata",
-            # Also emit bounded approval-outcome / skill-lifecycle marks (the shared-metrics allowlist)
-            # onto these spans. Does NOT enable telemetry.shared_metrics or its sender.
-            "include_shared_metrics_marks": False,
-            # Extra OTel resource attributes (string -> string), e.g. deployment.environment.name.
-            "resource_attributes": {},
-        },
+        "shared_metrics": {"enabled": False, "send": False, "endpoint": "https://telemetry.nousresearch.com/v1/telemetry"},
+        "otlp": {"enabled": False, "endpoint": "", "headers_env": {}, "content_mode": "fenced_metadata", "include_shared_metrics_marks": False, "resource_attributes": {}},
     },
 
     "doctor": {

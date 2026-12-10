@@ -529,7 +529,7 @@ class RelayRuntime:
             try:
                 from agent import relay_otlp_config
                 instance_id = relay_otlp_config._resolved_instance_id()
-            except Exception:
+            except (ImportError, OSError, ValueError):
                 instance_id = None
             if instance_id:
                 scope_metadata["user_id"] = instance_id
@@ -1151,7 +1151,7 @@ class RelaySessionCoordinator:
                 try:
                     from agent import relay_otlp_config
                     instance_id = relay_otlp_config._resolved_instance_id()
-                except Exception:
+                except (ImportError, OSError, ValueError):
                     instance_id = None
                 if instance_id:
                     turn_metadata["user_id"] = instance_id

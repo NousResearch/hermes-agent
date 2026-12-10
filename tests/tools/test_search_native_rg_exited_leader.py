@@ -48,7 +48,7 @@ def _exiting(proc) -> bool:
 
 def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_path, monkeypatch):
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     master, slave = os.openpty()
@@ -112,7 +112,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_a_zombie_at_the_kill(
     (#116855, #104696); neither may replace the drained lines with a tool error."""
     psutil = pytest.importorskip("psutil")
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     real_popen = subprocess.Popen

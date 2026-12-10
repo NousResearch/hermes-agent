@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import (
+from tools.builtin.files.operations import (
     ShellFileOperations,
 )
 

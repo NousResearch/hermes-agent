@@ -7,8 +7,8 @@ import types
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import SearchResult, ShellFileOperations
-from tools.file_operations_search import (
+from tools.builtin.files.operations import SearchResult, ShellFileOperations
+from tools.builtin.files.search import (
     _ACTIVE_FILENAME_SEARCH_ROOTS,
     _FILENAME_SEARCH_ADMISSION,
     _normalized_filename_search_root,
@@ -214,7 +214,7 @@ def test_interrupt_published_after_final_sample_prevents_filename_dispatch(monke
         return interrupted
 
     monkeypatch.setattr(
-        "tools.file_operations_search.tool_interrupt.is_interrupted",
+        "tools.builtin.files.search.tool_interrupt.is_interrupted",
         pause_after_clear_sample,
     )
 
@@ -277,7 +277,7 @@ def test_admission_releases_after_every_base_exception_path(raised):
 def test_remote_roots_are_normalized_lexically_against_backend_cwd(monkeypatch):
     env = RemoteEnvironment()
     monkeypatch.setattr(
-        "tools.file_operations.os.path.abspath",
+        "tools.builtin.files.operations.os.path.abspath",
         lambda path: (_ for _ in ()).throw(AssertionError("controller resolution used")),
     )
 

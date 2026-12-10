@@ -10,9 +10,6 @@ error; callers must reject it before fuzzy matching can apply the ambiguous text
 Quote correction retains its separate consistency checks. Successful corrections
 return a note for the tool result; already-exact anchors are left unchanged.
 """
-
-from __future__ import annotations
-
 import re
 from typing import Optional
 

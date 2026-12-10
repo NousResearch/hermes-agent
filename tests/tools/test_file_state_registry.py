@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the cross-agent FileStateRegistry (tools/file_state.py).
+"""Tests for the cross-agent FileStateRegistry (tools/builtin/files/state.py).
 
 Covers the three layers added for safe concurrent subagent file edits:
 
@@ -24,8 +24,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tools import file_state
-from tools.file_tools import (
+from tools.builtin.files import state as file_state
+from tools.builtin.files.tool import (
     clear_file_ops_cache,
     read_file_tool,
     write_file_tool,
@@ -161,7 +161,7 @@ class FileStateRegistryUnitTests(unittest.TestCase):
         task_id = "finished-task"
         file_state.record_read(task_id, p)
 
-        from tools import file_tools_read_tracking as rt
+        from tools.builtin.files import tracking as rt
 
         rt._read_tracker[task_id] = {"dedup": {}}
         rt._patch_failure_tracker[task_id] = {p: 2}

@@ -4,7 +4,7 @@ a false negative for the rest of the session (#44750)."""
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 class _DeadEnv:

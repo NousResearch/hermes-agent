@@ -11,9 +11,9 @@ import shutil
 
 import pytest
 
-from tools import file_operations_search
+from tools.builtin.files import search as file_operations_search
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 pytestmark = [
     pytest.mark.platforms("linux", "macos"),

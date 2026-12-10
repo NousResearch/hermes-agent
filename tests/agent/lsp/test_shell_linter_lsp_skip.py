@@ -38,7 +38,7 @@ import pytest
 
 def _make_fops():
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     return ShellFileOperations(LocalEnvironment())
 
 

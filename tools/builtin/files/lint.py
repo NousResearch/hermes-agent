@@ -1,4 +1,4 @@
-"""Syntax-lint and LSP-diagnostics tier for ``tools.file_operations``.
+"""Syntax-lint and LSP-diagnostics tier for ``tools.builtin.files.operations``.
 
 ``ShellFileOperations`` inherits ``LintMixin``; module constants and in-process
 linters are pure functions importable from this module.
@@ -11,7 +11,7 @@ import os
 import tomllib
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-from tools.file_operations_common import ExecuteResult, LintResult
+from tools.builtin.files.models import ExecuteResult, LintResult
 
 logger = logging.getLogger(__name__)
 

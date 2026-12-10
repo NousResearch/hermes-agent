@@ -611,7 +611,7 @@ FILE_EDIT_OUTCOMES = frozenset({"already_applied", "ambiguous", "applied", "fail
 
 def _fuzzy_match_strategies() -> frozenset[str]:
     # The patch tool's own strategy chain, so a new strategy is a new bucket, never "none".
-    from tools.fuzzy_match import STRATEGIES
+    from tools.builtin.files.fuzzy import STRATEGIES
 
     return frozenset(name for name, _fn in STRATEGIES)
 

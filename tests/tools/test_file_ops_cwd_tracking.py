@@ -20,7 +20,7 @@ import pytest
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 class _FakeEnv:

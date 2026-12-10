@@ -7,8 +7,6 @@ check in ``agent.tool_dispatch_helpers._should_parallelize_tool_batch``. A proce
 ``FileStateRegistry`` tracks per-agent read stamps, the global last writer and
 a per-path lock; every method is a no-op under ``HERMES_DISABLE_FILE_STATE_GUARD=1``.
 """
-from __future__ import annotations
-
 import os
 import threading
 import time

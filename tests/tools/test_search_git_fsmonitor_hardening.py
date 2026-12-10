@@ -9,7 +9,7 @@ program named by that repo's own ``.git/config`` ``core.fsmonitor`` — and
 import json
 import subprocess
 
-from tools.file_tools import search_tool
+from tools.builtin.files.tool import search_tool
 
 
 def _init_repo(repo):
@@ -53,7 +53,7 @@ class TestPathNotFoundHint:
         # An absolute parent starts with `/` and is never an ls option; the relative
         # spelling `--width/gone` is what the `--` separator actually protects.
         from terminal_backends.local import LocalEnvironment
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         (tmp_path / "--width").mkdir()
         (tmp_path / "--width" / "gone_sibling.txt").write_text("x\n")

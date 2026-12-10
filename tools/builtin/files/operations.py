@@ -22,16 +22,16 @@ from abc import ABC, abstractmethod
 from typing import Optional, Dict
 from pathlib import Path
 
-from tools.binary_extensions import has_binary_extension
+from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
-from tools.file_operations_common import (
+from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
     _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
     normalize_search_pagination)
-from tools.file_operations_lint import LINTERS_INPROC, LintMixin, _FAIL_CLOSED_INPROC_EXTS
-from tools.file_operations_search import SearchMixin
-from tools import file_operations_native as _native_io
+from tools.builtin.files.lint import LINTERS_INPROC, LintMixin, _FAIL_CLOSED_INPROC_EXTS
+from tools.builtin.files.search import SearchMixin
+from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
 
@@ -608,7 +608,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         gives umask-default perms instead of mktemp's 0600 — not ``$(umask)``
         arithmetic (zsh parses leading-zero constants as decimal), quoted so zsh
         doesn't =word-expand. ``trap ... EXIT`` removes the temp on every failure.
-        The local POSIX backend does the same in-process (``tools.file_operations_native``).
+        The local POSIX backend does the same in-process (``tools.builtin.files.native``).
         """
         if self._native_read_enabled():
             error = _native_io.atomic_write(self._native_path(path), content.encode("utf-8", "surrogateescape"))
@@ -1612,7 +1612,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         most common production failure is a re-send of an edit that already landed,
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
-        from tools.fuzzy_match import format_no_match_hint, is_already_applied
+        from tools.builtin.files.fuzzy import format_no_match_hint, is_already_applied
         if is_already_applied(content, old_string, new_string):
             return PatchResult(
                 success=True, no_change=True,
@@ -1666,7 +1666,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         raw_content = data.decode("utf-8", "surrogateescape")
         content, _ = _strip_bom(raw_content)
 
-        from tools.fuzzy_match import boundary_note, fuzzy_find_and_replace
+        from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
             content, old_string, new_string, replace_all, correction_notes=correction_notes)
@@ -1695,7 +1695,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
         ``@@ hint @@`` hunks / ``*** End Patch``)."""
-        from tools.patch_parser import parse_v4a_patch, apply_v4a_operations
+        from tools.builtin.files.v4a import parse_v4a_patch, apply_v4a_operations
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")

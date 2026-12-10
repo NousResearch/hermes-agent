@@ -42,6 +42,11 @@ export interface PayloadCopyPlan {
   channel?: string | null
 }
 
+export interface StagedUpgradeMeta {
+  previousBuildKey: string | null
+  previousPayloadDir: string | null
+}
+
 export interface CompletedAppImageBuild {
   key: string
   dir: string
@@ -278,7 +283,7 @@ async function lastUsed(build: string): Promise<number> {
 
 async function updateCompletedBuildMarker(
   buildDir: string,
-  updates: { appImagePath?: string; staged?: boolean }
+  updates: { appImagePath?: string; staged?: boolean; stagedUpgrade?: StagedUpgradeMeta | null }
 ): Promise<boolean> {
   const markerPath = path.join(buildDir, MARKER)
 
@@ -305,12 +310,36 @@ async function updateCompletedBuildMarker(
     changed = true
   }
 
-  if (updates.staged === true && parsed.staged !== true) {
-    next.staged = true
-    changed = true
-  } else if (updates.staged === false && 'staged' in parsed) {
-    delete next.staged
-    changed = true
+  if (updates.staged === true) {
+    if (parsed.staged !== true) {
+      next.staged = true
+      changed = true
+    }
+
+    if (updates.stagedUpgrade !== undefined) {
+      const prevMeta = JSON.stringify(parsed.stagedUpgrade ?? null)
+      const nextMeta = JSON.stringify(updates.stagedUpgrade ?? null)
+
+      if (prevMeta !== nextMeta) {
+        if (updates.stagedUpgrade === null) {
+          delete next.stagedUpgrade
+        } else {
+          next.stagedUpgrade = updates.stagedUpgrade
+        }
+
+        changed = true
+      }
+    }
+  } else if (updates.staged === false) {
+    if ('staged' in parsed) {
+      delete next.staged
+      changed = true
+    }
+
+    if ('stagedUpgrade' in parsed) {
+      delete next.stagedUpgrade
+      changed = true
+    }
   }
 
   if (!changed) {
@@ -331,24 +360,64 @@ async function updateCompletedBuildMarker(
   }
 }
 
-export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
+function parseStagedUpgradeMeta(raw: unknown): StagedUpgradeMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+
+  const record = raw as Record<string, unknown>
+
+  if (!('previousBuildKey' in record) && !('previousPayloadDir' in record)) {
+    return null
+  }
+
+  const previousBuildKey =
+    typeof record.previousBuildKey === 'string' && record.previousBuildKey.trim()
+      ? record.previousBuildKey.trim()
+      : null
+  const previousPayloadDir =
+    typeof record.previousPayloadDir === 'string' && record.previousPayloadDir.trim()
+      ? record.previousPayloadDir.trim()
+      : null
+
+  return { previousBuildKey, previousPayloadDir }
+}
+
+export async function readStagedBuildMeta(
+  buildDir: string
+): Promise<{ staged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
   try {
     const raw = await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8')
     const data = JSON.parse(raw) as unknown
 
-    return Boolean(
-      data && typeof data === 'object' && !Array.isArray(data) && (data as Record<string, unknown>).staged === true
-    )
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { staged: false, stagedUpgrade: null }
+    }
+
+    const record = data as Record<string, unknown>
+
+    return {
+      staged: record.staged === true,
+      stagedUpgrade: parseStagedUpgradeMeta(record.stagedUpgrade)
+    }
   } catch {
-    return false
+    return { staged: false, stagedUpgrade: null }
   }
+}
+
+export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
+  return (await readStagedBuildMeta(buildDir)).staged
 }
 
 /**
  * Mark or unmark an existing build's `complete.json` as staged for an unfinished in-place upgrade.
  */
-export async function setCompletedBuildStaged(buildDir: string, staged: boolean): Promise<boolean> {
-  return updateCompletedBuildMarker(buildDir, { staged })
+export async function setCompletedBuildStaged(
+  buildDir: string,
+  staged: boolean,
+  stagedUpgrade?: StagedUpgradeMeta | null
+): Promise<boolean> {
+  return updateCompletedBuildMarker(buildDir, { staged, stagedUpgrade })
 }
 
 /**

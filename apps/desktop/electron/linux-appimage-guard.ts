@@ -21,10 +21,11 @@ import type { Dialog } from 'electron'
 
 import {
   type CompletedAppImageBuild,
-  isCompletedBuildStaged,
   listCompletedAppImageBuilds,
   payloadCopiesRoot,
+  readStagedBuildMeta,
   setCompletedBuildStaged,
+  type StagedUpgradeMeta,
   updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
@@ -98,7 +99,11 @@ export interface LinuxAppImageGuardDeps {
   /** Update complete.json's appImagePath and clear staged after adopting the target AppImage (overrideable in tests). */
   updateCompletedAppImagePath?: (buildDir: string, appImagePath: string) => Promise<boolean>
   /** Mark or unmark a build's complete.json as staged before stopping the prior AppImage (overrideable in tests). */
-  setCompletedBuildStaged?: (buildDir: string, staged: boolean) => Promise<boolean>
+  setCompletedBuildStaged?: (
+    buildDir: string,
+    staged: boolean,
+    stagedUpgrade?: StagedUpgradeMeta | null
+  ) => Promise<boolean>
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
@@ -507,6 +512,81 @@ async function swapPreviousAppImage(
   }
 }
 
+async function finalizeLinuxUpgradeAfterSwap(
+  deps: LinuxAppImageGuardDeps,
+  env: NodeJS.ProcessEnv,
+  opts: {
+    existing: ExistingLinuxBundleInfo
+    runningVersion: string
+    activeAppImage: string
+    prepared: { payloadRoot: string; buildDir: string }
+    stagedUpgradeMeta: StagedUpgradeMeta
+  }
+): Promise<LinuxAppImageGuardResult | null> {
+  const { existing, runningVersion, activeAppImage, prepared, stagedUpgradeMeta } = opts
+
+  if (prepared.buildDir) {
+    const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
+    const activated = await syncMarker(prepared.buildDir, activeAppImage).catch(() => false)
+
+    if (!activated) {
+      deps.log(
+        `[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): failed to activate ${prepared.buildDir} marker`
+      )
+      await deps.dialog.showMessageBox({
+        type: 'error',
+        title: `Could not finish updating ${deps.appName}`,
+        message: `Could not finalize ${deps.appName} ${runningVersion} metadata`,
+        detail:
+          `Could not update the runtime marker for ${deps.appName} ${runningVersion}. ` +
+          'Existing CLI links and prior payload files were kept intact. Try launching the new AppImage again.',
+        buttons: ['Continue'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      })
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'could not activate upgraded payload marker'
+      }
+    }
+  }
+
+  if (prepared.payloadRoot) {
+    try {
+      await deps.refreshCliLinks?.(prepared.payloadRoot)
+      await deps.refreshGatewayService?.(prepared.payloadRoot, existing.payloadDir)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+
+      deps.log(
+        `[install] Linux AppImage post-upgrade refresh failed (${existing.version} -> ${runningVersion}): ${message}`
+      )
+
+      if (prepared.buildDir) {
+        const markStaged = deps.setCompletedBuildStaged ?? setCompletedBuildStaged
+        await markStaged(prepared.buildDir, true, stagedUpgradeMeta).catch(() => false)
+      }
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: message
+      }
+    }
+
+    if (deps.pruneStalePayloads) {
+      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
+    }
+  }
+
+  return null
+}
+
 async function performLinuxUpgrade(
   deps: LinuxAppImageGuardDeps,
   existing: ExistingLinuxBundleInfo,
@@ -536,6 +616,11 @@ async function performLinuxUpgrade(
   // Verify/stage the new durable payload copy BEFORE stopping the running app or mutating files.
   let prepared: { payloadRoot: string; buildDir: string } | null = null
 
+  const stagedUpgradeMeta: StagedUpgradeMeta = {
+    previousBuildKey: existing.buildKey,
+    previousPayloadDir: existing.payloadDir
+  }
+
   if (deps.prepareNewPayload) {
     try {
       prepared = await deps.prepareNewPayload({ staged: true })
@@ -548,7 +633,7 @@ async function performLinuxUpgrade(
 
     if (prepared?.buildDir) {
       const markStaged = deps.setCompletedBuildStaged ?? setCompletedBuildStaged
-      const stagedOk = await markStaged(prepared.buildDir, true).catch(() => false)
+      const stagedOk = await markStaged(prepared.buildDir, true, stagedUpgradeMeta).catch(() => false)
 
       if (!stagedOk) {
         deps.log(`[install] could not mark ${prepared.buildDir} as staged before stopping installed app`)
@@ -596,42 +681,17 @@ async function performLinuxUpgrade(
     runningVersion
   )
 
-  if (prepared?.buildDir) {
-    const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
-    const activated = await syncMarker(prepared.buildDir, activeAppImage).catch(() => false)
+  if (prepared) {
+    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, env, {
+      existing,
+      runningVersion,
+      activeAppImage,
+      prepared,
+      stagedUpgradeMeta
+    })
 
-    if (!activated) {
-      deps.log(
-        `[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): failed to activate ${prepared.buildDir} marker`
-      )
-      await deps.dialog.showMessageBox({
-        type: 'error',
-        title: `Could not finish updating ${deps.appName}`,
-        message: `Could not finalize ${deps.appName} ${runningVersion} metadata`,
-        detail:
-          `Could not update the runtime marker for ${deps.appName} ${runningVersion}. ` +
-          'Existing CLI links and prior payload files were kept intact. Try launching the new AppImage again.',
-        buttons: ['Continue'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true
-      })
-
-      return {
-        action: 'continue',
-        reason: 'upgrade-failed',
-        suppressCliProvision: true,
-        error: 'could not activate upgraded payload marker'
-      }
-    }
-  }
-
-  if (prepared?.payloadRoot) {
-    await deps.refreshCliLinks?.(prepared.payloadRoot)
-    await deps.refreshGatewayService?.(prepared.payloadRoot, existing.payloadDir)
-
-    if (deps.pruneStalePayloads) {
-      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
+    if (finalizeFailure) {
+      return finalizeFailure
     }
   }
 
@@ -658,9 +718,41 @@ async function adoptStagedSoleInstall(
   }
 
   const buildDir = path.join(payloadCopiesRoot(env, deps.homeDir), deps.runningBuildKey)
+  const { staged, stagedUpgrade } = await readStagedBuildMeta(buildDir)
 
-  if (!(await isCompletedBuildStaged(buildDir))) {
+  if (!staged) {
     return null
+  }
+
+  const payloadRoot = path.join(buildDir, 'agent-payload')
+
+  if (stagedUpgrade) {
+    if (!fs.existsSync(payloadRoot)) {
+      deps.log(`[install] staged sole AppImage payload missing at ${payloadRoot}; keeping staged state`)
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'staged payload directory missing'
+      }
+    }
+
+    try {
+      await deps.refreshCliLinks?.(payloadRoot)
+      await deps.refreshGatewayService?.(payloadRoot, stagedUpgrade.previousPayloadDir)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+
+      deps.log(`[install] staged sole AppImage upgrade resume failed before activation: ${message}`)
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: message
+      }
+    }
   }
 
   const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
@@ -675,6 +767,14 @@ async function adoptStagedSoleInstall(
       suppressCliProvision: true,
       error: 'could not adopt staged AppImage payload marker'
     }
+  }
+
+  if (stagedUpgrade) {
+    if (deps.pruneStalePayloads) {
+      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), buildDir, stagedUpgrade.previousBuildKey)
+    }
+
+    return { action: 'continue', reason: 'upgraded' }
   }
 
   return null

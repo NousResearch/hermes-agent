@@ -209,14 +209,15 @@ The user picks `veo3.1` once in `hermes tools`. The agent never thinks about end
 
 ## Selection precedence
 
-For per-instance model knobs (see `plugins/video_gen/fal/__init__.py`):
+The tool uses a nonblank `video_gen.model` from `config.yaml`, or asks the active provider for its `default_model()`. A `model` in the agent's tool call is ignored, so the LLM cannot switch backends or billing tiers on its own.
 
-1. `<PROVIDER>_VIDEO_MODEL` env var
-2. `video_gen.<provider>.model` in `config.yaml`
-3. `video_gen.model` in `config.yaml` (when it's one of your IDs)
-4. Provider's `default_model()`
+For FAL, when the tool has no `video_gen.model`, `default_model()` preserves the first nonblank selection from:
 
-The `model=` keyword your `generate()` receives is the outcome of this resolution — a `model` in the agent's tool call is ignored, so the LLM cannot switch backends or billing tiers on its own.
+1. `FAL_VIDEO_MODEL` env var
+2. `video_gen.fal.model` in `config.yaml`
+3. The built-in default family
+
+Direct calls to the FAL provider's `generate(model=...)` give that explicit argument priority over the env and config selections. Known family IDs, declared endpoint paths and supported aliases resolve to their family. An unknown nonblank selection returns `invalid_model`, naming the requested value and known families, without submitting a job. It never falls through to another family; only blank or absent selections use the next source or default.
 
 ## Response shape
 

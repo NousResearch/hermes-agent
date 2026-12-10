@@ -135,6 +135,38 @@ def _invoke_tool(home, cfg: dict, args: dict, tool_name: str = "video_generate")
 # FAL: every family × {text-only, text+image}
 # ─────────────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("source", ["model", "fal", "env"])
+@pytest.mark.parametrize("selected,expected", [
+    ("happy-wan", None),
+    ("bytedance/seedance-2.0/mini/text-to-video", "seedance-2.0-mini"),
+    ("  ", "pixverse-v6"),
+])
+def test_fal_tool_preserves_configured_model_identity(matrix_env, monkeypatch, source, selected, expected):
+    """A tool call cannot replace the operator's unknown family with a paid default (#167402)."""
+    from plugins.video_gen.fal import FAL_FAMILIES
+
+    home, fal_calls, _ = matrix_env
+    monkeypatch.delenv("FAL_VIDEO_MODEL", raising=False)
+    config = {"provider": "fal"}
+    if source == "env":
+        monkeypatch.setenv("FAL_VIDEO_MODEL", selected)
+    elif source == "fal":
+        config["fal"] = {"model": selected}
+    else:
+        config["model"] = selected
+    # A model-authored argument remains ignored, even when the configured id is invalid.
+    result = _invoke_tool(home, {"video_gen": config}, {"prompt": "a dog", "model": "wan-3.0"})
+    if expected is None:
+        assert result["success"] is False
+        assert result["error_type"] == "invalid_model"
+        assert selected in result["error"]
+        assert fal_calls == []
+    else:
+        assert result["success"] is True
+        assert result["model"] == expected
+        assert fal_calls[-1]["endpoint"] == FAL_FAMILIES[expected]["text_endpoint"]
+
+
 # We parametrize over the catalog so the test discovers new families
 # automatically. If someone adds 'sora-2' to FAL_FAMILIES, this matrix
 # picks it up — no test changes needed beyond confirming the endpoints.

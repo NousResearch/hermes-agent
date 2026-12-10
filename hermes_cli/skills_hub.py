@@ -1585,7 +1585,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
         return True
     c.print(f"[bold]Importing {len(skills)} skill(s) from snapshot...[/]\n")
     identified = 0
-    not_restored: List[str] = []
+    not_restored: list[str] = []
     for entry in skills:
         identifier = entry.get("identifier", "")
         if not identifier:

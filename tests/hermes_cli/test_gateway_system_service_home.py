@@ -671,3 +671,32 @@ def test_live_work_preflight_classifies_a_unit_home_that_is_also_the_callers_sel
     assert "cron job nightly in-process" in capsys.readouterr().out
     assert loads == []
     assert service_account.snapshot() == before
+
+
+@pytest.mark.parametrize("answering", ["pinned", "regenerated"])
+def test_live_work_preflight_classifies_the_installed_units_pinned_home_not_a_regenerated_ones(
+        service_account, monkeypatch, capsys, answering):
+    """The installed unit names another account but pins the caller's selected default home. A unit
+    generated now would pin that account's default home instead; the preflight still judges the pinned one."""
+    from gateway import control_socket
+
+    _install(False)
+    selected = service_account.caller_home
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(str(service_account.target_home), str(selected)))
+    monkeypatch.setenv("HERMES_HOME", str(selected))
+    monkeypatch.setattr(gso, "foreign_systemd_unit_home", lambda system: None)
+    assert gso.service_home_for_unit(unit, True) == service_account.target_home  # the two paths differ
+    live = selected if answering == "pinned" else service_account.target_home  # the gateway that answers
+    monkeypatch.setattr(control_socket, "query_gateway_control", lambda home, verb, **kw: (
+        {"active_agents": 1, "active_work": [{"kind": "cron", "job_id": "nightly"}]}
+        if home == live and verb == "active-work" else None))
+    loads = []
+    monkeypatch.setattr("cron.jobs.load_jobs", lambda: loads.append(1) or [])
+
+    with pytest.raises(SystemExit) as exit_info:
+        _cli("restart", "--system")
+
+    assert exit_info.value.code == 1
+    assert "cron job nightly in-process" in capsys.readouterr().out
+    assert loads == []

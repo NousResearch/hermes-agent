@@ -598,6 +598,55 @@ def test_outside_the_module_home_the_root_copy_does_not_apply(entry, tmp_path, m
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("home", ["the other home", "a profile of the other home"])
+def test_a_link_left_at_the_module_home_does_not_pull_another_home_into_scope(entry, tmp_path, monkeypatch, capsys,
+                                                                              home):
+    """The container can replace ``<stateDir>/.hermes`` with a link. A link naming another Hermes home (root's,
+    another user's) does not put that home in the root copy's scope: with no ``.container-mode`` of its own,
+    its commands still run here, as before the root copy existed."""
+    module_home = tmp_path / "var" / "lib" / "hermes" / ".hermes"
+    module_home.parent.mkdir(parents=True)
+    other = tmp_path / "root" / ".hermes"
+    other.mkdir(parents=True)
+    module_home.symlink_to(other)  # left there by the container, which writes <stateDir>
+    command_home = other if home == "the other home" else other / "profiles" / "ops"
+    command_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(command_home))
+    _root_copy(tmp_path, monkeypatch, module_home=module_home)
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    code, handed_over, _err = entry(None, capsys)
+    assert code == 0 and handed_over == [] and not ran.exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("home", ["a path through a linked folder", "a chain of links", "a link ending in a slash",
+                                  "a chain of 40 links"])
+def test_a_link_left_at_the_module_home_keeps_its_aliases_in_scope(entry, tmp_path, monkeypatch, capsys, home):
+    """A home naming ``<stateDir>/.hermes`` through a linked folder or a chain of links stays in scope while the
+    container leaves a link there: every link up to that entry is followed, the entry itself is not."""
+    module_home = tmp_path / ".hermes"
+    (tmp_path / "elsewhere").mkdir()
+    module_home.rename(tmp_path / "moved")
+    module_home.symlink_to(tmp_path / "elsewhere")
+    if home == "a path through a linked folder":
+        (tmp_path / "alias").symlink_to(tmp_path)
+        command_home = tmp_path / "alias" / ".hermes"
+    else:  # e.g. links to the container.hostUsers ~/.hermes link
+        (tmp_path / "user").mkdir()
+        (tmp_path / "user" / ".hermes").symlink_to(module_home)
+        command_home = tmp_path / "user" / ".hermes"
+        for hop in range({"a chain of links": 1, "a link ending in a slash": 1, "a chain of 40 links": 39}[home]):
+            link = tmp_path / "user" / f"hermes-home-{hop}"
+            os.symlink(f"{command_home}/" if home == "a link ending in a slash" else command_home, link)
+            command_home = link
+    monkeypatch.setenv("HERMES_HOME", str(command_home))
+    _root_copy(tmp_path, monkeypatch)
+    launch_docker, _ran = _stand_in(tmp_path / "bin", "docker")
+    _code, handed_over, _err = entry(None, capsys)
+    _routed_to_the_module_container(handed_over, launch_docker)
+
+
+@pytest.mark.platforms("posix")
 def test_outside_the_module_home_its_own_copy_and_markers_decide_as_before(entry, tmp_path, monkeypatch, capsys):
     """Outside the module's home the home's own ``.container-mode`` decides (it routes here) and a
     run-elsewhere marker keeps the command on the host, as before the root copy existed."""

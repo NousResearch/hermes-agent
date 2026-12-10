@@ -109,8 +109,26 @@ def _module_profile(home: Path, module_home: str) -> str | None:
     for root, profile in roots:
         if _names(root, scope):
             return profile
-    real_scope = os.path.realpath(scope)
-    return next((profile for root, profile in roots if os.path.realpath(root) == real_scope), None)
+    real_scope = _real_entry(scope)
+    return next((profile for root, profile in roots if _reaches(os.fspath(root), real_scope)), None)
+
+
+def _real_entry(path: str) -> str:
+    """*path* with the links in its folders resolved and its last component kept as named."""
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def _reaches(path: str, real_scope: str) -> bool:
+    """*path* names the module's entry, itself or through a chain of links, without following that entry:
+    the container can turn ``<stateDir>/.hermes`` into a link naming any other home."""
+    for _ in range(41):  # the start, then at most 40 links: the kernel's own limit in one lookup
+        if _real_entry(path) == real_scope:
+            return True
+        try:
+            path = os.path.join(os.path.dirname(path), os.readlink(path)).rstrip(os.sep) or os.sep
+        except OSError:  # not a link: the chain ends here
+            return False
+    return False
 
 
 def _launch_home() -> Path | None:

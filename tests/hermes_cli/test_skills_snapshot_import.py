@@ -3,8 +3,8 @@
 Regression for #107640: unattended imports answer every `Confirm [y/N]:` with no,
 printed `Snapshot import complete.` and exited 0 while `hermes skills list` showed zero
 hub skills. The contract: `do_install` reports whether the skill is present afterwards,
-`do_snapshot_import` reports whether every identified skill was restored, and the CLI
-path turns that into the exit status a recovery script reads.
+`do_snapshot_import` reports whether every identified skill was restored, and the
+`hermes skills` router turns that into the exit status a recovery script reads.
 """
 
 import json
@@ -15,12 +15,18 @@ import pytest
 from rich.console import Console
 
 from hermes_cli import skills_hub
-from hermes_cli.skills_hub import _snapshot_cli, do_install, do_snapshot_import
+from hermes_cli.skills_hub import do_install, do_snapshot_import, skills_command
 
 
 def _console() -> tuple[Console, StringIO]:
     buffer = StringIO()
     return Console(file=buffer, force_terminal=False, width=200), buffer
+
+
+def _import_exit_code(snapshot) -> int | None:
+    """What `hermes skills snapshot import <file>` exits with (None is 0)."""
+    return skills_command(SimpleNamespace(
+        skills_action="snapshot", snapshot_action="import", input=str(snapshot), force=False))
 
 
 def _snapshot(tmp_path, identifiers):
@@ -57,9 +63,7 @@ def test_snapshot_import_reports_unrestored_skills_and_the_cli_exits_nonzero(
     assert f"Not installed (cancelled, blocked or unavailable): {missing}" in text
     assert "Snapshot import complete" not in text
 
-    with pytest.raises(SystemExit) as exit_info:
-        _snapshot_cli(SimpleNamespace(snapshot_action="import", input=str(snapshot), force=False))
-    assert exit_info.value.code == 1
+    assert _import_exit_code(snapshot) == 1
 
     console, out = _console()
     assert skills_hub.handle_skills_slash(f"/skills snapshot import {snapshot}", console=console) is None
@@ -70,7 +74,7 @@ def test_snapshot_import_reports_unrestored_skills_and_the_cli_exits_nonzero(
     console, out = _console()
     assert do_snapshot_import(str(snapshot), console=console) is True
     assert "2 skill(s) restored" in out.getvalue()
-    assert _snapshot_cli(SimpleNamespace(snapshot_action="import", input=str(snapshot), force=False)) is None
+    assert _import_exit_code(snapshot) is None
     assert snapshot.read_bytes() == original_snapshot
 
 
@@ -86,13 +90,22 @@ def test_snapshot_import_input_failures_and_empty_snapshot_exit_status(tmp_path,
         snapshot.write_text(contents, encoding="utf-8")
     console, _out = _console()
     assert do_snapshot_import(str(snapshot), console=console) is expected
-    args = SimpleNamespace(snapshot_action="import", input=str(snapshot), force=False)
-    if expected:
-        assert _snapshot_cli(args) is None
-    else:
-        with pytest.raises(SystemExit) as exit_info:
-            _snapshot_cli(args)
-        assert exit_info.value.code == 1
+    assert _import_exit_code(snapshot) == (None if expected else 1)
+
+
+def test_snapshot_import_counts_an_available_built_in_skill_as_restored(monkeypatch, tmp_path):
+    import tools.skills_hub as hub
+    import tools.skills_sync_bundled_ops as bundled_ops
+
+    monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
+    monkeypatch.setattr(bundled_ops, "bundled_skill_for_install", lambda identifier: identifier)
+    monkeypatch.setattr(bundled_ops, "ensure_bundled_skill", lambda name: {
+        "ok": True, "action": "present", "path": "", "message": ""})
+    console, out = _console()
+
+    assert do_snapshot_import(str(_snapshot(tmp_path, ["delta"])), console=console) is True
+    assert "already available" in out.getvalue()
+    assert "1 skill(s) restored" in out.getvalue()
 
 
 def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(monkeypatch, tmp_path):
@@ -149,7 +162,7 @@ def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(mo
     monkeypatch.setattr(hub_search, "create_source_router", lambda auth: [_Source()])
     monkeypatch.setattr(hub_install, "quarantine_bundle", _quarantine_bundle)
     monkeypatch.setattr(hub_install, "install_from_quarantine", _install_from_quarantine)
-    monkeypatch.setattr(guard, "scan_skill", lambda skill_path, source="community": guard.ScanResult(
+    monkeypatch.setattr(guard, "scan_skill", lambda skill_path, source="community", **_kwargs: guard.ScanResult(
         skill_name="gamma", source=source, trust_level="community", verdict="safe"))
     monkeypatch.setattr(guard, "format_scan_report", lambda result: "scan ok")
     monkeypatch.setattr(guard, "should_allow_install", lambda result, force=False: (True, "ok"))
@@ -164,9 +177,7 @@ def test_do_install_reports_presence_after_a_cancelled_and_a_confirmed_prompt(mo
     assert events == [], "cancelled installs emit no install metric"
     snapshot = _snapshot(tmp_path, ["owner/repo/gamma"])
     assert do_snapshot_import(str(snapshot), console=console) is False
-    with pytest.raises(SystemExit) as exit_info:
-        _snapshot_cli(SimpleNamespace(snapshot_action="import", input=str(snapshot), force=False))
-    assert exit_info.value.code == 1
+    assert _import_exit_code(snapshot) == 1
     assert skills_hub.skills_command(SimpleNamespace(
         skills_action="install", identifier="owner/repo/gamma", category="", force=False,
     )) is None, "ordinary install cancellation keeps upstream's successful exit status"

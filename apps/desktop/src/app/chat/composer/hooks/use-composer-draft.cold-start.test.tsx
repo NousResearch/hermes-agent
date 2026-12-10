@@ -37,7 +37,6 @@ function EditableComposer({ scope }: { scope: string | null }) {
     activeQueueSessionKey: scope,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef: { current: null },
     sessionId: scope ?? ''
   })
 

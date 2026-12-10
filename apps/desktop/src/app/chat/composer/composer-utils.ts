@@ -206,9 +206,9 @@ export function acceptsTriggerCompletion({
   return key === ' ' && kind === '/' && Boolean(query.trim()) && !freeTextArgStage
 }
 
+/** The queued row open for inline editing. Its text lives in the row's own textarea: the main
+ *  composer's draft and attachments are never part of a queued-row edit. */
 export interface QueueEditState {
-  attachments: ComposerAttachment[]
-  draft: string
   entryId: string
   sessionKey: string
 }

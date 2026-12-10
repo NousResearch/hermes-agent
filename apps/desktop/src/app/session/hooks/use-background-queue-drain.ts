@@ -7,7 +7,11 @@ import { isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
   $parkedQueueSessions,
+  $queuedPromptEditHolds,
   $queuedPromptsBySession,
+  clearQueuedEntrySubmitting,
+  drainableQueueHead,
+  markQueuedEntrySubmitting,
   MAX_AUTO_DRAIN_ATTEMPTS,
   noteQueuedPromptDrainFailure,
   type QueuedPromptEntry,
@@ -70,6 +74,8 @@ export function useBackgroundQueueDrain({
   const backendTransitions = useStore($backendTransitions)
   const queuedPromptsBySession = useStore($queuedPromptsBySession)
   const parkedQueueSessions = useStore($parkedQueueSessions)
+  // Subscribed so a released (or run-out) edit hold wakes the drain for the session it held.
+  const queuedPromptEditHolds = useStore($queuedPromptEditHolds)
   const sessionsLoading = useStore($sessionsLoading)
   const workingSessionIds = useStore($workingSessionIds)
   const pausedChats = usePausedChats()
@@ -188,6 +194,21 @@ export function useBackgroundQueueDrain({
           return true
         }
 
+        // Read inside the claim: since this drain was scheduled an editor (here or in another
+        // window) may have opened the head, or another row may have been promoted ahead of this
+        // one. A held head is not sent under its editor, and nothing is sent ahead of the head:
+        // neither is a failed send. A released hold wakes this drain; a changed head is drained
+        // on the next pass.
+        const head = drainableQueueHead(queue)
+
+        if (head?.id !== liveEntry.id) {
+          if (head) {
+            scheduleRetry()
+          }
+
+          return true
+        }
+
         const resolved = resolveQueuedPromptTransport(liveEntry)
 
         if (!resolved.ok) {
@@ -203,28 +224,39 @@ export function useBackgroundQueueDrain({
 
         const runtimeSessionId = runtimeIdByStoredSessionIdRef.current.get(sessionKey) ?? null
 
-        const accepted = await Promise.resolve(
-          submitTextRef.current(resolved.transportText, {
-            attachments: liveEntry.attachments,
-            ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
-            ...(liveEntry.displayKind ? { displayKind: liveEntry.displayKind } : {}),
-            fromQueue: true,
-            submission_id: queuedSubmissionId(liveEntry),
-            sessionId: runtimeSessionId,
-            storedSessionId: sessionKey
-          })
-        )
-
-        if (accepted !== true) {
-          return false
+        // From here until the send settles the row is being sent, and no editor may open on it.
+        // A row an editor took first is not sent (not a failure; its release wakes this drain).
+        if (!markQueuedEntrySubmitting(liveEntry.id)) {
+          return true
         }
 
-        drainFailuresRef.current.delete(liveEntry.id)
-        // Submit owns blob: previews after a successful drain handoff.
-        removeQueuedPrompt(sessionKey, liveEntry.id, { retainPreviewUrls: true })
-        resetBrowseState(runtimeSessionId)
+        try {
+          const accepted = await Promise.resolve(
+            submitTextRef.current(resolved.transportText, {
+              attachments: liveEntry.attachments,
+              ...(resolved.displayText ? { displayText: resolved.displayText } : {}),
+              ...(liveEntry.displayKind ? { displayKind: liveEntry.displayKind } : {}),
+              fromQueue: true,
+              submission_id: queuedSubmissionId(liveEntry),
+              sessionId: runtimeSessionId,
+              storedSessionId: sessionKey
+            })
+          )
 
-        return true
+          if (accepted !== true) {
+            return false
+          }
+
+          drainFailuresRef.current.delete(liveEntry.id)
+          // Submit owns blob: previews after a successful drain handoff.
+          removeQueuedPrompt(sessionKey, liveEntry.id, { retainPreviewUrls: true })
+          resetBrowseState(runtimeSessionId)
+
+          return true
+        } finally {
+          // After an accepted entry has left the queue, so there is no gap to open an editor in.
+          clearQueuedEntrySubmitting(liveEntry.id)
+        }
       })
         .then(accepted => {
           if (!accepted) {
@@ -288,7 +320,9 @@ export function useBackgroundQueueDrain({
         continue
       }
 
-      const entry = entries.find(candidate => !candidate.serverStatus)
+      // The first local entry, unless it is open in an inline editor: a held head holds its
+      // queue (a held later row does not).
+      const entry = drainableQueueHead(entries)
 
       if (!entry || (drainFailuresRef.current.get(entry.id) ?? entry.drainFailures ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS) {
         continue
@@ -302,6 +336,7 @@ export function useBackgroundQueueDrain({
     enabled,
     parkedQueueSessions,
     pausedChats,
+    queuedPromptEditHolds,
     queuedPromptsBySession,
     retryTick,
     selectedStoredSessionId,

@@ -106,6 +106,60 @@
   padding-left: calc(0.5rem + var(--status-nest) * 2 + var(--status-action-width) + var(--status-icon-width) + var(--status-gap) * 2);
 }
 
+/* Collapsed section header: the inline preview and the hover actions fade in on hover or keyboard
+   focus. Both stay laid out at rest (opacity only), so the header never changes height. */
+.status-section-collapsed-hint,
+.status-section-collapsed-actions {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.status-section-header:hover .status-section-collapsed-hint,
+.status-section-header:focus-within .status-section-collapsed-hint,
+.status-section-header:hover .status-section-collapsed-actions,
+.status-section-header:focus-within .status-section-collapsed-actions {
+  opacity: 1;
+}
+
+/* Queued prompt rows: FIFO numeral, text, then the Edit / Steer / Stop & send / Remove group, which
+   fades in on row hover or keyboard focus (a lost row keeps its Discard on screen). */
+[data-slot='composer-status-stack'] .queue-row-actions {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+[data-slot='composer-status-stack'] .queue-row:hover .queue-row-actions,
+[data-slot='composer-status-stack'] .queue-row:focus-within .queue-row-actions,
+[data-slot='composer-status-stack'] .queue-row-actions[data-visible] {
+  opacity: 1;
+}
+
+/* No hover to reveal them on a touch screen: the action groups are simply shown. */
+@media (hover: none), (pointer: coarse) {
+  .status-section-collapsed-actions,
+  [data-slot='composer-status-stack'] .queue-row-actions {
+    opacity: 1;
+  }
+}
+
+[data-slot='composer-status-stack'] .status-section-body > .queue-row:last-child,
+[data-slot='composer-status-stack'] .status-section-body > .queue-edit-card:last-child {
+  margin-bottom: 0.25rem;
+}
+
+/* Preserve the action buttons' 6px radius over portal-controls.css's 3px button default. */
+:root[data-shell='portal'] [data-slot='composer-status-stack'] button.queue-action-btn[data-size][data-variant] {
+  border-radius: var(--portal-radius-surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-section-collapsed-hint,
+  .status-section-collapsed-actions,
+  [data-slot='composer-status-stack'] .queue-row-actions {
+    transition: none;
+  }
+}
+
 /* Keep consent and trial choices reachable in the redesign's narrow chat panes. Only the redesign
    makes the stack a size container (inline-size containment changes its layout), so the query below
    never matches in classic. */

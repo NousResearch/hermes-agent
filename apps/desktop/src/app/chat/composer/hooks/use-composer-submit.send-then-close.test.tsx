@@ -86,7 +86,6 @@ async function openPage(onSubmit: ChatBarProps['onSubmit'], pending: unknown[] =
       activeQueueSessionKey: 'stored-B',
       focusKey: 'rt-B',
       inputDisabled: false,
-      queueEditRef,
       sessionId: 'rt-B'
     })
 
@@ -98,13 +97,11 @@ async function openPage(onSubmit: ChatBarProps['onSubmit'], pending: unknown[] =
       disabled: false,
       inputDisabled: false,
       drainNextQueued: async () => false,
-      exitQueuedEdit: () => false,
       onCancel: () => {},
       onSteer: options.onSteer ?? (async () => false),
       onSteerHidden: async () => false,
       onSubmit,
       queueCurrentDraft: options.queueCurrentDraft ?? (() => false),
-      queueEdit: null,
       queuedPrompts: [],
       sessionId: 'rt-B'
     })

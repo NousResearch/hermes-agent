@@ -53,7 +53,6 @@ function Harness({ scope }: { scope: string }) {
     activeQueueSessionKey: scope,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef,
     sessionId: scope
   })
 
@@ -64,14 +63,12 @@ function Harness({ scope }: { scope: string }) {
     busy: false,
     disabled: false,
     drainNextQueued: async () => false,
-    exitQueuedEdit: () => false,
     inputDisabled: false,
     onCancel: () => {},
     onSteer: async () => true,
     onSteerHidden: async () => true,
     onSubmit: () => new Promise<boolean>(resolve => (accept = resolve)),
     queueCurrentDraft: () => false,
-    queueEdit: null,
     queuedPrompts: [],
     sessionId: scope
   })

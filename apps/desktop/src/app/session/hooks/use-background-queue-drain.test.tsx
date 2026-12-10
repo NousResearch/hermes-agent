@@ -7,12 +7,19 @@ import { rotateFreshDraftKey } from '@/store/composer'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
+  acquireQueuedPromptEditHold,
   enqueueQueuedPrompt,
   getQueuedPrompts,
+  isQueuedEntrySubmitting,
   MAX_AUTO_DRAIN_ATTEMPTS,
   migrateQueuedPrompts,
   parkQueuedPrompts,
-  resetFrozenQueuedTransportsForTests
+  promoteQueuedPrompt,
+  QUEUE_EDIT_HOLD_TTL_MS,
+  queuedPromptEditHoldStorageKey,
+  releaseQueuedPromptEditHold,
+  resetFrozenQueuedTransportsForTests,
+  resetQueuedPromptEditHoldsForTests
 } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
@@ -681,5 +688,192 @@ describe('useBackgroundQueueDrain', () => {
     })
     expect(getQueuedPrompts(fresh)).toHaveLength(0)
     expect(getQueuedPrompts('stored-new-chat')).toHaveLength(0)
+  })
+
+  // HADESK-651 review: a local head open in an inline editor (in this window or another) is held
+  // for that edit. Sending it from here would close the editor and drop the unsaved revision.
+  describe('edit holds', () => {
+    const HOLDER = 'editor-in-a-chat-bar'
+
+    const leaseFromAnotherWindow = (entryId: string, expiresAt: null | number = Date.now() + QUEUE_EDIT_HOLD_TTL_MS) =>
+      act(() => {
+        const key = queuedPromptEditHoldStorageKey(entryId)
+
+        if (expiresAt === null) {
+          window.localStorage.removeItem(key)
+        } else {
+          window.localStorage.setItem(key, JSON.stringify({ expiresAt, ownerId: 'other-window' }))
+        }
+
+        window.dispatchEvent(new StorageEvent('storage', { key }))
+      })
+
+    const queueTwo = () => {
+      const first = enqueueQueuedPrompt('stored-session-a', { text: 'first', attachments: [] })!
+      const second = enqueueQueuedPrompt('stored-session-a', { text: 'second', attachments: [] })!
+      clearAllSessionStates()
+
+      return { first, second }
+    }
+
+    const sentTexts = (submitText: { mock: { calls: unknown[][] } }) => submitText.mock.calls.map(call => call[0])
+    const tick = () => act(async () => { await new Promise(resolve => window.setTimeout(resolve, 0)) })
+
+    beforeEach(() => resetQueuedPromptEditHoldsForTests())
+    afterEach(() => resetQueuedPromptEditHoldsForTests())
+
+    it('skips a session whose local head is held for an edit, then drains it once released', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { first } = queueTwo()
+
+      expect(acquireQueuedPromptEditHold(first.id, HOLDER)).toBe(true)
+      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+      await tick()
+
+      // Not the held head, and not the row behind it.
+      expect(submitText).not.toHaveBeenCalled()
+      expect(getQueuedPrompts('stored-session-a')).toHaveLength(2)
+
+      act(() => releaseQueuedPromptEditHold(first.id, HOLDER))
+
+      await waitFor(() => expect(sentTexts(submitText)[0]).toBe('first'))
+    })
+
+    it('skips a head held by an editor in another window, then drains it once that hold is released', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { first } = queueTwo()
+
+      leaseFromAnotherWindow(first.id)
+      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+      await tick()
+      expect(submitText).not.toHaveBeenCalled()
+
+      leaseFromAnotherWindow(first.id, null)
+
+      await waitFor(() => expect(sentTexts(submitText)[0]).toBe('first'))
+    })
+
+    it('still drains #1 when #2 is the row held for an edit, and leaves #2 alone', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { second } = queueTwo()
+
+      acquireQueuedPromptEditHold(second.id, HOLDER)
+      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+
+      await waitFor(() => expect(sentTexts(submitText)).toEqual(['first']))
+      await tick()
+      expect(sentTexts(submitText)).toEqual(['first'])
+      expect(getQueuedPrompts('stored-session-a').map(entry => entry.id)).toEqual([second.id])
+    })
+
+    it('does not send a head whose hold was taken between scheduling the drain and claiming the queue', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { first } = queueTwo()
+      let grant!: () => void
+      const gate = new Promise<void>(resolve => (grant = resolve))
+
+      // The claim is granted late, as when another window holds it.
+      Object.defineProperty(window.navigator, 'locks', {
+        configurable: true,
+        value: { request: (_name: string, callback: () => Promise<unknown>) => gate.then(callback) }
+      })
+
+      try {
+        render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+        await tick()
+        acquireQueuedPromptEditHold(first.id, HOLDER)
+        await act(async () => {
+          grant()
+          await gate
+        })
+        await tick()
+
+        expect(submitText).not.toHaveBeenCalled()
+        // Skipping a held head is not a failed send: no retry budget is spent on it.
+        expect(getQueuedPrompts('stored-session-a')[0]?.drainFailures ?? 0).toBe(0)
+      } finally {
+        delete (window.navigator as { locks?: unknown }).locks
+      }
+    })
+
+    it('does not stay wedged on a hold whose window stopped renewing it', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { first } = queueTwo()
+
+      // Live for a moment, then never renewed: the lease runs out and the drain wakes on its own.
+      leaseFromAnotherWindow(first.id, Date.now() + 60)
+      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+      await tick()
+      expect(submitText).not.toHaveBeenCalled()
+
+      await waitFor(() => expect(sentTexts(submitText)[0]).toBe('first'))
+    })
+
+    // Review: the claim can be granted long after the drain was scheduled. What is sent is the
+    // head as it stands inside the claim, never the row that was the head when scheduling.
+    it('does not send A when B was promoted ahead of it and A was opened for editing before the claim ran', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      const submitText = vi.fn(async () => true)
+      const { first, second } = queueTwo()
+      let grant!: () => void
+      const gate = new Promise<void>(resolve => (grant = resolve))
+
+      Object.defineProperty(window.navigator, 'locks', {
+        configurable: true,
+        value: { request: (_name: string, callback: () => Promise<unknown>) => gate.then(callback) }
+      })
+
+      try {
+        // A is scheduled while it is the head.
+        render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+        await tick()
+
+        act(() => {
+          promoteQueuedPrompt('stored-session-a', second.id)
+          acquireQueuedPromptEditHold(first.id, HOLDER)
+        })
+        await act(async () => {
+          grant()
+          await gate
+        })
+        await tick()
+
+        expect(sentTexts(submitText)).not.toContain('first')
+        // Not a failed send of A, and the real head is drained on the next pass.
+        expect(getQueuedPrompts('stored-session-a').find(entry => entry.id === first.id)?.drainFailures ?? 0).toBe(0)
+        await waitFor(() => expect(sentTexts(submitText)).toEqual(['second']), { timeout: 3000 })
+        await tick()
+        expect(sentTexts(submitText)).toEqual(['second'])
+        expect(getQueuedPrompts('stored-session-a').map(entry => entry.id)).toEqual([first.id])
+      } finally {
+        delete (window.navigator as { locks?: unknown }).locks
+      }
+    })
+
+    it('marks the row it is sending, so no editor opens on it until the send has settled', async () => {
+      const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+      let accept!: (accepted: boolean) => void
+      const submitText = vi.fn(() => new Promise<boolean>(resolve => (accept = resolve)))
+      const { first } = queueTwo()
+
+      render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+      await waitFor(() => expect(submitText).toHaveBeenCalledTimes(1))
+
+      // The original text is out and not yet accepted.
+      expect(isQueuedEntrySubmitting(first.id)).toBe(true)
+      expect(acquireQueuedPromptEditHold(first.id, HOLDER)).toBe(false)
+
+      await act(async () => accept(false))
+      await tick()
+
+      // Refused: the row is still queued, and can be edited again.
+      expect(isQueuedEntrySubmitting(first.id)).toBe(false)
+      expect(acquireQueuedPromptEditHold(first.id, HOLDER)).toBe(true)
+    })
   })
 })

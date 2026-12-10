@@ -8,7 +8,17 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { Codicon } from '@/components/ui/codicon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { ArrowBarToLeft, Bookmark, BookmarkFilled, Plus, Settings, Square, Zap, ZapFilled } from '@/lib/icons'
+import {
+  ArrowBarToLeft,
+  Bookmark,
+  BookmarkFilled,
+  Plus,
+  Settings,
+  Square,
+  StopAndSend,
+  Zap,
+  ZapFilled
+} from '@/lib/icons'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { CODICON_PIXEL, RTL_MIRRORED } from './pixel-icons'
@@ -182,6 +192,32 @@ describe('shell-aware icons', () => {
     ).toBe(false)
     // Wide enough to read inside the 36px circle: wider than the set's 16-unit stop frame.
     expect(Math.max(...boxes.map(box => box.x2 - box.x1), 0)).toBeGreaterThanOrEqual(18)
+  })
+
+  it('draws stop & send as a stop square bottom-left and an up arrow top-right, apart', () => {
+    $shellChoice.set(true)
+
+    const { container } = render(<StopAndSend />)
+    const svg = container.querySelector('svg')
+
+    expect(svg?.dataset.pixelIcon).toBe('stop-and-send')
+
+    const boxes = subpathBoxes(svg?.querySelector('path')?.getAttribute('d') ?? '')
+    const square = boxes.filter(box => box.x2 <= 10 && box.y1 >= 14)
+    const arrow = boxes.filter(box => box.x1 >= 12 && box.y2 <= 14)
+
+    // Every subpath belongs to one of the two marks, each inside its own quadrant.
+    expect(square.length + arrow.length).toBe(boxes.length)
+    expect(Math.min(...square.map(box => box.x1))).toBe(2)
+    expect(Math.max(...square.map(box => box.y2))).toBe(22)
+    expect(Math.max(...arrow.map(box => box.x2))).toBe(22)
+    expect(Math.min(...arrow.map(box => box.y1))).toBe(2)
+    // The arrow's shaft runs from its tip down to y14; the square opens at x10 — a 2-unit gap.
+    expect(Math.min(...arrow.map(box => box.x1)) - Math.max(...square.map(box => box.x2))).toBeGreaterThanOrEqual(2)
+    // No subpath nests in another, so nothing punches a hole through the fill.
+    expect(
+      boxes.some(a => boxes.some(b => b !== a && b.x1 >= a.x1 && b.x2 <= a.x2 && b.y1 >= a.y1 && b.y2 <= a.y2))
+    ).toBe(false)
   })
 
   it('gives bookmark and zap their own filled pixel glyphs, leaving the base aliases hollow', () => {

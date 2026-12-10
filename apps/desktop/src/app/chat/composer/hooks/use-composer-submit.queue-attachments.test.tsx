@@ -66,11 +66,9 @@ function renderComposer(text: string, { busy = true, disabled = false } = {}) {
         draftScopeRef: { current: SESSION_KEY },
         drainNextQueued: async () => false,
         editorRef: { current: editor },
-        exitQueuedEdit: () => false,
         inputDisabled: false,
         onSteerHidden: vi.fn(async () => true),
         queueCurrentDraft: queue.queueCurrentDraft,
-        queueEdit: null,
         queuedPrompts: queue.queuedPrompts,
         setComposerText: () => undefined,
         stashAt: () => undefined

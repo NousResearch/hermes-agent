@@ -59,7 +59,6 @@ function Harness({ freshDraftKey, latest, onSubmit, ...scope }: Scope & {
     activeQueueSessionKey,
     focusKey: null,
     inputDisabled: false,
-    queueEditRef,
     sessionId: scope.sessionId
   })
 

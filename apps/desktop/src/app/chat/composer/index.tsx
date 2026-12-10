@@ -43,7 +43,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
 import { deriveBusySubmitState } from './busy-submit-state'
-import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { ComposerDockGlow, ComposerPopoutChrome } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
@@ -229,9 +229,6 @@ function ComposerAboveStrip({
 function ComposerSurfaceBanners({
   activeQueueSessionKey,
   clearDraft,
-  editingQueuedPrompt,
-  exitQueuedEdit,
-  queueEdit,
   sessionId,
   showVoiceActivity,
   syncDraftFromEditor,
@@ -239,9 +236,6 @@ function ComposerSurfaceBanners({
 }: {
   activeQueueSessionKey: string | null
   clearDraft: () => void
-  editingQueuedPrompt: boolean
-  exitQueuedEdit: Parameters<typeof QueuedEditBanner>[0]['onExit']
-  queueEdit: unknown
   sessionId: string | null | undefined
   showVoiceActivity: boolean
   syncDraftFromEditor: () => string
@@ -259,7 +253,6 @@ function ComposerSurfaceBanners({
           playback bar stays here for BOTH bodies (HADESK-378 #16). */}
       {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}
       <VoicePlaybackActivity />
-      {Boolean(queueEdit && editingQueuedPrompt) && <QueuedEditBanner onExit={exitQueuedEdit} />}
     </>
   )
 }
@@ -277,6 +270,15 @@ function composerDockStyle(
     right: `${popoutPosition.right}px`,
     // A compact one-sentence width when floating.
     '--composer-popout-width': `${POPOUT_WIDTH_REM}rem`
+  }
+}
+
+/** An open inline queue edit must stay visible and focusable (never hidden behind `inert` on
+ *  compact viewports or a collapsed drawer — e.g. when ArrowUp opens it from an empty composer). */
+function resolveQueueEditDrawer(collapsed: boolean, editing: boolean, toggle: () => void) {
+  return {
+    collapsed: collapsed && !editing,
+    toggle: editing ? () => undefined : toggle
   }
 }
 
@@ -484,9 +486,8 @@ export function ChatBar({
     poppedOut
   } = useComposerPopout({ composerRef })
 
-  // Coordinator-owned: the draft engine reads the live queue-edit snapshot off
-  // this ref (to suppress its stash while editing a queued prompt) and the queue
-  // engine writes it — an explicit shared handle, not a back-reference.
+  // The queue engine's live inline-edit snapshot: its drain lock reads it so a
+  // head open for editing is never sent mid-edit.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
   // Reactive mirror of `composingRef`: the Portal placeholder is a React
@@ -514,8 +515,8 @@ export function ChatBar({
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
 
   // The draft engine — detached source of truth (DOM + draftRef + edge
-  // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
-  // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
+  // selectors); typing never re-renders the chrome. A queued-row edit lives in
+  // the queue panel, so the draft engine knows nothing about it.
   const {
     activeQueueSessionKeyRef,
     clearDraft,
@@ -536,7 +537,7 @@ export function ChatBar({
     stashAt,
     syncDraftFromEditor,
     takeDraftRetry
-  } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+  } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, sessionId })
 
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
@@ -569,15 +570,16 @@ export function ChatBar({
     beginQueuedEdit,
     deliverQueuedNow,
     drainNextQueued,
-    editingQueuedPrompt,
     exitQueuedEdit,
+    getQueuedEditText,
     queueCurrentDraft,
     queueEdit,
+    queueEditHoldsHead,
     queueParked,
     queuedPrompts,
     sendQueuedNow,
-    steerQueuedNow,
-    stepQueuedEdit
+    setQueuedEditText,
+    steerQueuedNow
   } = useComposerQueue({
     activeQueueSessionKey,
     attachments,
@@ -596,6 +598,11 @@ export function ChatBar({
   })
 
   const statusStackVisible = queuedPrompts.length > 0 || statusPresent
+  const { collapsed: drawerCollapsed, toggle: handleStatusDrawerToggle } = resolveQueueEditDrawer(
+    statusDrawerCollapsed,
+    Boolean(queueEdit),
+    toggleStatusDrawer
+  )
 
   // One polite live region for BOTH bodies, owned here so the Stop button and every Escape path
   // (editor handler + global chat handler) land on the same "Stopped" announcement.
@@ -665,7 +672,6 @@ export function ChatBar({
     draftRef,
     drainNextQueued,
     editorRef,
-    exitQueuedEdit,
     focusInput,
     inputDisabled,
     loadIntoComposer,
@@ -677,7 +683,6 @@ export function ChatBar({
     onSessionCreated: sessionCreated,
     onSubmit,
     queueCurrentDraft,
-    queueEdit,
     queuedPrompts,
     sessionId,
     setComposerText,
@@ -1148,16 +1153,9 @@ export function ChatBar({
       // paste, and this branch can replace what the user just wrote.
       const currentDraft = liveComposerDraft(editorRef.current, draftRef.current)
 
-      // Editing a queued turn → walk to the older entry.
-      if (queueEdit && stepQueuedEdit(-1)) {
-        event.preventDefault()
-        triggerKeyConsumedRef.current = true
-
-        return
-      }
-
-      // Empty composer + a queued turn → open the newest queued entry for edit
-      // (the row's pencil), not a text recall. Enter saves it back to the queue.
+      // Empty composer + a queued turn → open the newest queued entry for inline
+      // edit (the row's pencil), not a text recall. The queue expands and focus
+      // moves into the row; this composer keeps its (empty) draft.
       if (!currentDraft.trim() && !queueEdit && queuedPrompts.length > 0) {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
@@ -1187,15 +1185,6 @@ export function ChatBar({
     }
 
     if (event.key === 'ArrowDown') {
-      // Editing a queued turn → walk to the newer entry (past the newest exits).
-      if (queueEdit) {
-        event.preventDefault()
-        triggerKeyConsumedRef.current = true
-        stepQueuedEdit(1)
-
-        return
-      }
-
       // Browsing sent history → step toward the present, restoring the draft.
       if (isBrowsingHistory(sessionId)) {
         event.preventDefault()
@@ -1265,9 +1254,11 @@ export function ChatBar({
       // fast / via IME while busy still reaches submitDraft() and gets queued
       // instead of being mistaken for an empty Enter.
       if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
+        // FIFO: a head open for inline editing is not delivered mid-edit, and
+        // nothing behind it jumps ahead.
+        const head = queuedPrompts[0]
 
-        if (head) {
+        if (head && head.id !== queueEdit?.entryId) {
           void deliverQueuedNow(head.id)
         }
 
@@ -1280,7 +1271,8 @@ export function ChatBar({
     }
 
     if (event.key === 'Escape') {
-      // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
+      // A queued row is open for inline edit → Esc cancels that edit first (the
+      // row keeps its original text); it never halts the run.
       if (queueEdit) {
         event.preventDefault()
         exitQueuedEdit('cancel')
@@ -1525,7 +1517,7 @@ export function ChatBar({
               queue). An in-flow dock child: the dock is bottom-anchored, so it
               grows upward over the thread and the dock's own measurement covers
               it. Collapses to nothing when every status is empty. */}
-          <SessionStatusDrawer collapsed={statusDrawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
+          <SessionStatusDrawer collapsed={drawerCollapsed} id={statusDrawerId} sessionId={statusSessionId}>
             <ComposerStatusStack
               onSubmit={onSubmit}
               queue={renderComposerQueueSlot({
@@ -1535,11 +1527,14 @@ export function ChatBar({
                 drainNextQueued,
                 exitQueuedEdit,
                 gateway,
+                getQueuedEditText,
                 queueEdit,
+                queueEditHoldsHead,
                 queueParked,
                 queuedPrompts,
                 sendQueuedNow,
                 sessionId,
+                setQueuedEditText,
                 steerQueuedNow,
                 t
               })}
@@ -1562,7 +1557,7 @@ export function ChatBar({
             data-popped-out={poppedOut ? '' : undefined}
             data-portal-composer={surfaceMode.portal ? '' : undefined}
             data-slot="composer-root"
-            data-status-stack={statusStackVisible && !statusDrawerCollapsed ? '' : undefined}
+            data-status-stack={statusStackVisible && !drawerCollapsed ? '' : undefined}
             data-thread-scrolled-up={scrolledUp ? '' : undefined}
             data-tip-region=""
             data-tour={composerTourMarker}
@@ -1632,9 +1627,9 @@ export function ChatBar({
             <div className={cn('relative w-full rounded-[inherit]', portalShellClass(surfaceMode.portal))}>
               {!hudMode && !guidedChat && (
                 <StatusDrawerToggle
-                  collapsed={statusDrawerCollapsed}
+                  collapsed={drawerCollapsed}
                   controls={`${statusDrawerId} ${codingDrawerId}`}
-                  onToggle={toggleStatusDrawer}
+                  onToggle={handleStatusDrawerToggle}
                 />
               )}
               {hudMode && busy && <span aria-hidden className="arc-border arc-composer" />}
@@ -1657,7 +1652,7 @@ export function ChatBar({
                 <ComposerSurfaceBacking guidedChat={guidedChat} />
                 <ComposerCodingStatus
                   clearDraft={clearDraft}
-                  collapsed={statusDrawerCollapsed}
+                  collapsed={drawerCollapsed}
                   cwd={cwd}
                   draftRef={draftRef}
                   guidedChat={guidedChat}
@@ -1679,9 +1674,6 @@ export function ChatBar({
                   <ComposerSurfaceBanners
                     activeQueueSessionKey={activeQueueSessionKey}
                     clearDraft={clearDraft}
-                    editingQueuedPrompt={Boolean(editingQueuedPrompt)}
-                    exitQueuedEdit={exitQueuedEdit}
-                    queueEdit={queueEdit}
                     sessionId={sessionId}
                     showVoiceActivity={surfaceMode.showClassicVoiceActivity}
                     syncDraftFromEditor={syncDraftFromEditor}
@@ -1724,7 +1716,7 @@ export function ChatBar({
                       onStop={haltRun}
                       onToggleAutoSpeak={handleToggleAutoSpeak}
                       profile={profile}
-                      queuedOverlapsDrawer={!statusDrawerCollapsed}
+                      queuedOverlapsDrawer={!drawerCollapsed}
                       queuedPrompts={queuedPrompts}
                       region={composerLiveRegion}
                       scopeKey={portalScopeKey(activeQueueSessionKey, freshDraftKey)}

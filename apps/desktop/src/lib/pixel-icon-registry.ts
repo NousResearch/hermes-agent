@@ -307,6 +307,26 @@ const PxStopSolid: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** Stop & send: the queued-row action that interrupts the live turn and sends this entry next. A
+ *  hollow stop square sits bottom-left (x2–10, y14–22) and the set's arrow-up silhouette sits
+ *  upper-right (x12–22, y2–14), 2 units apart so both read at 13–14px on the 24×24 2px grid. Every
+ *  subpath winds the same way and none nests, so nothing punches out. */
+const PxStopAndSend: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M2 14h8v2H2zM2 20h8v2H2zM2 16h2v4H2zM8 16h2v4H8zM16 2h2v12h-2zM14 4h2v2h-2zM18 4h2v2h-2zM12 6h2v2h-2zM20 6h2v2h-2z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -480,6 +500,7 @@ export const PIXEL_ICONS = {
   'star-filled': PxStarFilled,
   stop: PxStop,
   'stop-solid': PxStopSolid,
+  'stop-and-send': PxStopAndSend,
   sun: PxSun,
   target: PxTarget,
   terminal: PxTerminal,

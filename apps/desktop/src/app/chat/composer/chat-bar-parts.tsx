@@ -1,8 +1,6 @@
 import { useStore } from '@nanostores/react'
 
 import { COMPOSER_HEART_CONFIG, HeartField } from '@/components/chat/vibe-hearts'
-import { Button } from '@/components/ui/button'
-import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $petActive } from '@/store/pet'
 import { $petOverlayActive } from '@/store/pet-overlay'
@@ -81,30 +79,6 @@ export function ComposerPopoutChrome({
         />
       )}
     </>
-  )
-}
-
-/** "Editing a queued prompt" banner with Cancel / Save actions. */
-export function QueuedEditBanner({ onExit }: { onExit: (action: 'cancel' | 'save') => unknown }) {
-  const { t } = useI18n()
-
-  return (
-    <div className="flex items-center justify-between gap-2 rounded-lg border border-[color-mix(in_srgb,var(--dt-composer-ring)_32%,transparent)] bg-accent/18 px-2 py-1">
-      <div className="min-w-0 text-[0.7rem] text-muted-foreground/88">{t.composer.editingQueuedInComposer}</div>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button
-          className="h-6 rounded-md px-2 text-[0.68rem]"
-          onClick={() => onExit('cancel')}
-          type="button"
-          variant="ghost"
-        >
-          {t.common.cancel}
-        </Button>
-        <Button className="h-6 rounded-md px-2 text-[0.68rem]" onClick={() => onExit('save')} type="button">
-          {t.common.save}
-        </Button>
-      </div>
-    </div>
   )
 }
 

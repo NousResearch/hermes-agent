@@ -310,20 +310,22 @@ def test_synthesis_runs_bound_to_the_serving_profile(tmp_path, monkeypatch):
         f"not {seen['home']!r}")
 
 
-def test_profile_scope_is_released_after_a_request(server, monkeypatch):
+def test_profile_scope_is_released_after_a_request(monkeypatch):
     """The scope binding must be undone even when synthesis raises.
 
-    A leaked ContextVar override would make every later request in the same
-    process read a home nobody asked for.
+    A leaked scope would make every later request in the same worker thread
+    read a home nobody asked for.
     """
-    from hermes_constants import get_hermes_home_override
+    from hermes_scope import current_scope
 
     def _boom(text, **kwargs):
+        assert current_scope() is not None, "synthesis must run inside a bound scope"
         raise RuntimeError("engine exploded")
 
     monkeypatch.setattr(tts_server, "synthesize_to_bytes", _boom)
 
-    status, _, _ = _post(server, "/v1/audio/speech", {"input": "hello"})
-    assert status == 500
-    assert get_hermes_home_override() is None, (
-        "the profile scope override must not leak past the request")
+    with pytest.raises(RuntimeError, match="engine exploded"):
+        tts_server._synthesize_in_profile(
+            "hello", "/tmp/serving-profile", response_format="mp3", speed=None)
+
+    assert current_scope() is None, "the profile scope must not leak past the request"

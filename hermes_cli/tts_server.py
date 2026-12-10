@@ -289,13 +289,10 @@ def _synthesize_in_profile(
     text: str, home: str, *, response_format: str, speed: Optional[float],
 ) -> tuple[bytes, str]:
     """Synthesize under the serving profile's scope (see :func:`_build_handler`)."""
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from agent.runtime_scope import bind_profile_scope
 
-    token = set_hermes_home_override(home)
-    try:
+    with bind_profile_scope(home):
         return synthesize_to_bytes(text, response_format=response_format, speed=speed)
-    finally:
-        reset_hermes_home_override(token)
 
 
 def serve(

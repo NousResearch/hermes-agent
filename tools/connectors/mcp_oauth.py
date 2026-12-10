@@ -116,14 +116,28 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
+_SERVER_LOCKS_GUARD = threading.Lock()
+_SERVER_LOCKS: dict[str, threading.RLock] = {}
+
+
+def server_mutation_guard(server_name: str) -> threading.RLock:
+    with _SERVER_LOCKS_GUARD:
+        lock = _SERVER_LOCKS.get(server_name)
+        if lock is None:
+            lock = threading.RLock()
+            _SERVER_LOCKS[server_name] = lock
+        return lock
+
+
 def fence_server_mutation(server_name: str, hermes_home: str, mutate: Callable[[], None]) -> None:
-    # Cancel any in-flight OAuth attempt under _COMMIT_GUARD before mutating config.yaml so a late browser callback cannot resurrect it.
+    # Serialize config/runtime mutations per server and cancel any in-flight OAuth attempt before writing config.yaml.
     stale_flow = None
-    with _COMMIT_GUARD:
-        stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
-        if stale_flow is not None:
-            stale_flow.cancelled = True
-        mutate()
+    with server_mutation_guard(server_name):
+        with _COMMIT_GUARD:
+            stale_flow = _ACTIVE.pop((hermes_home, server_name), None)
+            if stale_flow is not None:
+                stale_flow.cancelled = True
+            mutate()
     if stale_flow is not None:
         stale_flow.mark_error("canceled", cancelled=True)
 

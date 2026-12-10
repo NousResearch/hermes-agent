@@ -228,11 +228,7 @@ def adopt_late_connections(agent: Any) -> list[str]:
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
             continue
         try:
-            from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
-
-            config = _load_mcp_config().get(name)
-            if isinstance(config, dict):
-                reconcile_and_register_server(name, config)
+            if reconcile_and_register_server(name):
                 adopted.append(name)
         except Exception:
             logger.debug("late MCP connection %s was not adopted", name, exc_info=True)
@@ -302,13 +298,17 @@ def _register_connected(runner: _Runner, target: Target, name: str, *, reconcile
         from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
         from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-        config = _load_mcp_config().get(name)
-        if not isinstance(config, dict):
-            raise RuntimeError(f"no committed MCP configuration for '{name}'")
         if reconcile:
-            reconcile_and_register_server(name, config)
+            if not reconcile_and_register_server(name):
+                raise RuntimeError(f"no enabled MCP configuration for '{name}'")
         else:
-            register_mcp_servers({name: config})
+            from tools.connectors.mcp_oauth import server_mutation_guard  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
+
+            with server_mutation_guard(name):
+                config = _load_mcp_config().get(name)
+                if not isinstance(config, dict) or config.get("enabled", True) is False:
+                    raise RuntimeError(f"no enabled MCP configuration for '{name}'")
+                register_mcp_servers({name: config})
         return _registered_tool_names(name), ""
     except Exception as exc:
         return [], _detail(exc, runner, target)

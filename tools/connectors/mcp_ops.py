@@ -25,7 +25,7 @@ from hermes_cli.plugins import discover_plugins, get_plugin_manager
 from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
 from tools.connectors.mcp_launch import launch_target
-from tools.connectors.mcp_oauth import fence_server_mutation
+from tools.connectors.mcp_oauth import fence_server_mutation, server_mutation_guard
 from tools.connectors.targets import McpTarget, StatusFilter
 from tools.terminal_tool import _get_approval_callback
 
@@ -129,13 +129,19 @@ def sync_live_mcp_runtime() -> bool:
         return False
 
 
-def reconcile_and_register_server(name: str, config: dict[str, Any]) -> None:
+def reconcile_and_register_server(name: str) -> bool:
     from tools.mcp.manager import register_mcp_servers  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.mcp.runtime import reconcile_mcp_servers_with_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+    from tools.mcp.transport import _load_mcp_config  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
-    diff = reconcile_mcp_servers_with_config()
-    if name not in (diff.get("added") or ()):
-        register_mcp_servers({name: config})
+    with server_mutation_guard(name):
+        diff = reconcile_mcp_servers_with_config()
+        current = _load_mcp_config().get(name)
+        if not isinstance(current, dict) or current.get("enabled", True) is False:
+            return False
+        if name not in (diff.get("added") or ()):
+            register_mcp_servers({name: current})
+        return True
 
 
 def _live_server_registration_state(server_name: str, cfg: dict[str, Any], *, wait_seconds: float = 10.0) -> tuple[bool, str]:
@@ -188,11 +194,12 @@ def set_plain_server_enabled(server_name: str, *, enabled: bool) -> None:
             write_mcp_server_enabled(servers[server_name], enabled)
             save_config(config)
 
-    if not enabled:
-        fence_server_mutation(server_name, str(Path(get_hermes_home()).expanduser().resolve(strict=False)), mutate)
-    else:
-        mutate()
-    sync_live_mcp_runtime()
+    with server_mutation_guard(server_name):
+        if not enabled:
+            fence_server_mutation(server_name, str(Path(get_hermes_home()).expanduser().resolve(strict=False)), mutate)
+        else:
+            mutate()
+        sync_live_mcp_runtime()
 
 
 def remove_plain_server(server_name: str) -> None:
@@ -206,16 +213,17 @@ def remove_plain_server(server_name: str) -> None:
             if not _remove_mcp_server(server_name):
                 raise ValueError(f"'{server_name}' is not a configured MCP server")
 
-    fence_server_mutation(server_name, home_str, mutate)
-    for label, fn in (
-        ("token storage", lambda: HermesTokenStorage(server_name).clear()),
-        ("OAuth coordinator", lambda: get_manager().remove(server_name, hermes_home=home_str)),
-    ):
-        try:
-            fn()
-        except Exception:
-            logger.debug("clearing %s for %s failed", label, server_name, exc_info=True)
-    sync_live_mcp_runtime()
+    with server_mutation_guard(server_name):
+        fence_server_mutation(server_name, home_str, mutate)
+        for label, fn in (
+            ("token storage", lambda: HermesTokenStorage(server_name).clear()),
+            ("OAuth coordinator", lambda: get_manager().remove(server_name, hermes_home=home_str)),
+        ):
+            try:
+                fn()
+            except Exception:
+                logger.debug("clearing %s for %s failed", label, server_name, exc_info=True)
+        sync_live_mcp_runtime()
 
 
 def _normalize_mcp_state(row: Mapping[str, Any]) -> tuple[str, Optional[str]]:

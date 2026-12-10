@@ -9,6 +9,7 @@ gmi = ProviderProfile(
     description="GMI Cloud — multi-model direct API (slash-form model IDs)",
     signup_url="https://www.gmicloud.ai/", env_vars=("GMI_API_KEY", "GMI_BASE_URL"),
     base_url="https://api.gmi-serving.com/v1", auth_type="api_key",
+    relay_aware_catalog=True,  # its fetcher reads model.base_url via resolve_api_key_provider_credentials
     # Attribution so GMI can identify Hermes Agent traffic.
     default_headers=LazyHeaders({"User-Agent": lambda: hermes_user_agent("HermesAgent")}),
     default_aux_model="google/gemini-3.1-flash-lite-preview",

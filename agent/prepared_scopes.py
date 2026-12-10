@@ -31,7 +31,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Literal, Optional
 
-from agent.secret_scope import env_file_generation
+from hermes_cli.profile_env import env_file_generation
 from hermes_cli.config_backend import config_write_generation
 from hermes_constants import hermes_home_key
 
@@ -39,8 +39,8 @@ ScopeKind = Literal["profile", "launch"]
 Generation = tuple[int, int]
 
 # ((kind, home key), scope_generation() when preparing began, weakref to the owning task or None
-# (recorded outside a task: matches nothing), (secrets, terminal policy)).
-_PREPARED: ContextVar[tuple[tuple[tuple[str, str], Generation, Optional[weakref.ref], tuple], ...]] = ContextVar(
+# (recorded outside a task: matches nothing), (secrets, terminal policy) or None (read the files)).
+_PREPARED: ContextVar[tuple[tuple[tuple[str, str], Generation, Optional[weakref.ref], Optional[tuple]], ...]] = ContextVar(
     "prepared_profile_scopes", default=())
 
 
@@ -77,12 +77,13 @@ def prepared_for(home: Path | str, kind: ScopeKind = "profile") -> Optional[tupl
 
 
 @contextmanager
-def remember_prepared(home: Path | str, prepared: tuple, generation: Generation,
+def remember_prepared(home: Path | str, prepared: Optional[tuple], generation: Generation,
                       kind: ScopeKind = "profile") -> Iterator[None]:
     """Make *prepared* (built from :func:`scope_generation` *generation*, read before preparing
     began) what :func:`prepared_for` answers for *home* and *kind* in this task, until the block
-    exits. Records another task made (inherited through the context copy) are dropped here: they
-    never match in this task, and keeping them would chain every predecessor's snapshot."""
+    exits; ``None`` hides the older records for them, so a bind reads the files. Records another
+    task made (inherited through the context copy) are dropped here: they never match in this
+    task, and keeping them would chain every predecessor's snapshot."""
     task = _current_task()
     owner = weakref.ref(task) if task is not None else None
     kept = tuple(e for e in _PREPARED.get() if task is not None and e[2] is not None and e[2]() is task)

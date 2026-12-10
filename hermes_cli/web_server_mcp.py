@@ -84,7 +84,7 @@ def _redact_mcp_env(env: dict[str, Any]) -> dict[str, str]:
 def _mcp_server_summary(
     name: str, cfg: dict[str, Any], plugin: str | None = None, *, description: str | None = None
 ) -> dict[str, Any]:
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
 
     transport = "http" if cfg.get("url") else ("stdio" if cfg.get("command") else "unknown")
     auth = cfg.get("auth")
@@ -100,7 +100,6 @@ def _mcp_server_summary(
         "env": _redact_mcp_env(cfg.get("env") or {}),
         "auth": auth,
         "enabled": mcp_server_enabled(cfg),
-        # Tool selection: list of enabled tool names, or None = all.
         "tools": cfg.get("tools"),
         "source": "plugin" if plugin is not None else "config",
         "plugin": plugin,

@@ -1,6 +1,10 @@
 // The boot screen's string surface (including the update-hold screen); `Translations.boot`.
 export interface BootTranslations {
   ready: string
+  /** The one line the loading screen leads with while the app boots (native Desktop). */
+  loadingDesktopHeadline: string
+  /** The quiet line under the loading screen's headline, native Desktop and Webapp alike. */
+  loadingSubtitle: string
   desktopBootFailedWithMessage: (message: string) => string
   steps: {
     connectingGateway: string
@@ -18,6 +22,8 @@ export interface BootTranslations {
    */
   webapp: {
     ready: string
+    /** The loading screen's headline in a browser tab: never names the Desktop app. */
+    loadingHeadline: string
     steps: {
       startingConnection: string
       startingHermes: string
@@ -78,6 +84,7 @@ export interface BootTranslations {
     signedInMessage: string
     signInIncompleteTitle: string
     signInIncompleteMessage: string
+    browserSignInIncompleteMessage: string
     signInFailed: string
     signInToRemoteGateway: string
     signInWithProvider: (provider: string) => string

@@ -10,6 +10,7 @@ import base64
 import hashlib
 import logging
 import os
+import socket
 import ssl
 import sys
 import threading
@@ -154,6 +155,49 @@ def _make_loopback_callback_handler(
     return _LoopbackCallbackHandler, result
 
 
+class LoopbackHTTPServer(ThreadingMixIn, HTTPServer):
+    """One daemon thread per connection, and closing the server also ends its idle connections.
+
+    Threads: a single-threaded server parked on an idle browser preconnect (Chrome holds one ~60 s)
+    delayed the redirect behind it, and a short read timeout dropped slow but real clients (SSH
+    tunnels). Daemon threads, so ``server_close()`` never joins an idle one.
+
+    Idle connections: ``server_close()`` closes only the listening socket. A spare keep-alive socket
+    the browser opened ahead of time stays attached to its handler, so a second sign-in on the same
+    fixed port sent its redirect over that socket to the OLD handler, which answered the browser
+    while the new listener waited until it timed out. Closing shuts the read side of every open
+    connection: an idle handler reads EOF and closes (the browser retries on a new connection), and
+    a response being written still goes out whole.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._open_requests: set[Any] = set()
+        self._open_requests_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        with self._open_requests_lock:
+            self._open_requests.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request) -> None:
+        with self._open_requests_lock:
+            self._open_requests.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._open_requests_lock:
+            open_requests, self._open_requests = self._open_requests, set()
+        for request in open_requests:
+            try:
+                request.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+
+
 def _bind_loopback_callback_server(
     host: str, port: int, handler_cls: type[BaseHTTPRequestHandler], *, err: Callable[..., AuthError],
     bind_failed_code: str,
@@ -161,12 +205,8 @@ def _bind_loopback_callback_server(
     """Bind the loopback listener up front (``port=0`` = OS-assigned) so the redirect URI sent to
     the authorization server names a port we already own — no probe-close-rebind race."""
 
-    class _ReuseHTTPServer(ThreadingMixIn, HTTPServer):
+    class _ReuseHTTPServer(LoopbackHTTPServer):
         allow_reuse_address = True
-        # One thread per connection: a single-threaded server parked on an idle browser preconnect (Chrome
-        # holds one ~60 s) delayed the redirect, and a short read timeout instead dropped slow but real
-        # clients (SSH tunnels). Daemon threads: server_close() never joins an idle one.
-        daemon_threads = True
 
     try:
         return _ReuseHTTPServer((host, port), handler_cls)

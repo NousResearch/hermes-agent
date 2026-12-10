@@ -375,7 +375,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
-        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.lifecycle"), _tools_mod("tools.mcp.discovery"))
+        _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.manager"))
     from hermes_constants import hermes_home_key
     global _mcp_reload_gen, _mcp_reload_loaded_rev, _mcp_reload_loaded_scope
     req_rev = str(params.get("rev") or "")
@@ -392,7 +392,9 @@ def _(rid, params: dict) -> dict:
             for _ in range(_MCP_RELOAD_MAX_PASSES):
                 _mcp_discovery.retry_mcp_connections_now()
                 _mcp_discovery.reconcile_mcp_servers_with_config()
-                from tools.mcp.reconcile import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
+                if not req_rev:
+                    _mcp_lifecycle.wake_disconnected_mcp_servers()
+                from tools.mcp.runtime import refresh_live_mcp_server_tools  # health: allow PLC0415 -- keep mcp lazy on startup
                 refresh_live_mcp_server_tools()
                 _mcp_agent.reprobe_tool_availability()
                 after = _compute_mcp_rev()
@@ -424,6 +426,11 @@ def _(rid, params: dict) -> dict:
 
 
 # ─── Command catalog / dispatch ──────────────────────────────────────────────
+def _notify_catalog_refreshed() -> None:
+    """Tell connected clients to refetch ``commands.catalog`` after a background rescan changed it."""
+    _broadcast_global_event("skills.changed", {})  # ty: ignore[unresolved-reference]  # rebound from server.py
+
+
 @_rpc("commands.catalog", 5020)
 def _(rid, params: dict) -> dict:
     """Registry-backed slash metadata, categorized, no aliases (shared builder in command_discovery). Skill
@@ -435,7 +442,8 @@ def _(rid, params: dict) -> dict:
     from tui_gateway.command_discovery import command_catalog
     scope = _session_home_scope(_sessions.get(params.get("session_id", "")), cwd=_completion_cwd(params),
                                 profile=params.get("profile"))
-    return _ok(rid, command_catalog(load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope))
+    return _ok(rid, command_catalog(
+        load_cfg=_load_cfg, module_loader=_tools_mod, scope=scope, on_refresh=_notify_catalog_refreshed))
 
 
 @method("cli.exec")
@@ -480,7 +488,7 @@ def _dispatch_quick(rid, params, session, name, arg):
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
-        r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))
+        r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
         output = _joined_output(r)[:4000]
         output = _tools_mod("agent.redact").redact_sensitive_text(output) if output else output
         if r.returncode != 0:
@@ -1483,7 +1491,7 @@ def _(rid, params: dict) -> dict:
     include_runtime = (_tools_mod("agent.secret_scope").is_multiplex_active()
                        or hc.hermes_home_key() == hc.hermes_home_key(hc.get_process_hermes_home()))
     safe = ("name", "transport", "tools", "connected", "disabled", "status", "needs_auth")
-    servers = _tools_mod("tools.mcp.discovery").get_mcp_status(configured, include_runtime=include_runtime)
+    servers = _tools_mod("tools.mcp.manager").get_mcp_status(configured, include_runtime=include_runtime)
     return _ok(rid, {"servers": [
         {**{k: e[k] for k in safe if k in e}, "source": "plugin" if plugins[e["name"]] is not None else "config",
          "plugin": plugins[e["name"]]} for e in servers
@@ -1629,10 +1637,13 @@ def _plugin_rows() -> list[dict]:
     out = []
     active = pc._category_active_names()
     owned_tools = _plugin_tool_ownership()
-    for name, version, desc, source, _dir, key in sorted(pc._discover_all_plugins()):
+    entries = pc._discover_all_plugins()
+    keys = {entry[5] for entry in entries}
+    for name, version, desc, source, _dir, key in sorted(entries):
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
-        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active)
+        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
+                                   keys=keys)
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
@@ -1841,7 +1852,7 @@ def _plugins_settings(rid, params):
         servers = _portable_server_names(Path(str(plugin_dir)), canonical)
         if servers:
             from agent.memory_provider import spawn_context_thread  # keeps this request's profile scope
-            discovery = _tools_mod("tools.mcp.discovery")
+            discovery = _tools_mod("tools.mcp.manager")
             spawn_context_thread(discovery.restart_mcp_servers_with_new_inputs, args=(servers,),
                                  name=f"plugin-settings-mcp-{canonical}").start()
     return _ok(rid, {"ok": True, "name": canonical, "written": written, "plugin": row})
@@ -1927,7 +1938,7 @@ def _(rid, params: dict) -> dict:
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
     env = _tools_mod("terminal_backends.local").build_subprocess_env()
-    return _captured_exec(
+    return _captured_exec(  # noqa: S604 -- !cmd typed by the user; shell grammar is the feature (comment above)
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)
 
@@ -1935,6 +1946,7 @@ def _(rid, params: dict) -> dict:
 def register(server) -> None:
     """Rebind this module's helpers + handlers onto ``server`` and register the handlers."""
     bind_module(globals(), server, skip=("_",))
+    server._LONG_HANDLERS = server._LONG_HANDLERS | {"commands.catalog"}
     from . import methods_tools_plugin_commands  # the plugin-command stage's helpers, same namespace
 
     methods_tools_plugin_commands.register(server)

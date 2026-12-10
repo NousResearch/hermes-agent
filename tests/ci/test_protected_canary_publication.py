@@ -137,8 +137,11 @@ def canary(tmp_path, r2_server, monkeypatch):
 
 
 def native_leg(root, identity, env, platform, arch, *, channel_request: dict | None = None):
+    from hermes_cli.update_channel import artifact_version
+
     root.mkdir(parents=True, exist_ok=True)
     version = channel_request["version"] if channel_request is not None else _version(env["RELEASE_TAG"])
+    file_version = artifact_version(version)
     stamp = (
         {"source": "channel-build", "channelBuild": channel_request, "commit": env["RELEASE_COMMIT"], "tag": None}
         if channel_request is not None
@@ -149,11 +152,11 @@ def native_leg(root, identity, env, platform, arch, *, channel_request: dict | N
         (root / f"version-info-{arch}.json").write_text(json.dumps({
             "productVersion": env["FIXTURE_WINDOWS_VERSION"],
         }))
-        with zipfile.ZipFile(root / f"{artifact}-{version}-win-{arch}.msix", "w") as package:
+        with zipfile.ZipFile(root / f"{artifact}-{file_version}-win-{arch}.msix", "w") as package:
             package.writestr("AppxManifest.xml", f'<Package><Identity Name="{identity["msixAppIdWithOrg"]}" Publisher="CN=Fixture" Version="{env["FIXTURE_WINDOWS_VERSION"]}" ProcessorArchitecture="{arch}"/><Applications><Application Id="{identity["appNamePascal"]}"/><Application Id="CLI"><VisualElements AppListEntry="none"/></Application></Applications></Package>')
             package.writestr("app/resources/install-stamp.json", json.dumps(stamp))
     else:
-        name = f"{artifact}-{version}-mac-{arch}"
+        name = f"{artifact}-{file_version}-mac-{arch}"
         (root / f"mac-{arch}/{artifact}.app").mkdir(parents=True)
         zip_path = root / f"{name}.zip"
         with zipfile.ZipFile(zip_path, "w") as package:

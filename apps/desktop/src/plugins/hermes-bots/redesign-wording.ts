@@ -55,6 +55,23 @@ const en: BotsWording = {
     remoteConnectionsUnsupported: 'Update Hermes Desktop to chat with agents on other connections.'
   },
   canonical: {
+    roomDisbanded: 'Group chat deleted',
+    disbandUnconfirmed:
+      'We couldn’t confirm that the group chat was deleted. An agent’s computer may be asleep or offline. Try again once it’s back.',
+    disbandPeerUnreachable:
+      'Its work was stopped. A member’s computer isn’t answering. Reconnect that computer, then try deleting the group chat again.',
+    disbandStopPending:
+      'The agents in this group chat haven’t all confirmed they’ve stopped. Try deleting the group chat again once they have. For a waiting turn, use Retry or Discard if offered in the group chat.',
+    disbandMemberHomeUnknown:
+      'The group chat may still be working, but one of its agents is no longer configured on the computer running the group chat. Add that agent back to hosted_rooms.profiles so its Stop can be confirmed, then try deleting the group chat again.',
+    disbandInProgress:
+      'The group chat couldn’t be deleted yet. Wait a moment, check the group chat, then try deleting it again if needed.',
+    disbandRevokeUnsupported:
+      'Its work was stopped. A member cannot remove its access to this group chat. Update Hermes on that member’s computer, then try deleting the group chat again.',
+    disbandServiceRequired:
+      'Hermes must be running on the computer that runs this group chat to stop its agents and remove their access. Start or reconnect Hermes there, then try deleting the group chat again.',
+    peerStartWithoutKept:
+      'The new group chat was created and the original group chat has been kept. {reason} Delete the original group chat when you’re ready.',
     createDuplicateMember:
       'A group chat hosted on this machine needs distinct agents with unique handles; @all and @everyone are reserved.',
     createEnded:
@@ -64,14 +81,6 @@ const en: BotsWording = {
     createRefused: 'Hermes couldn’t create this group chat.',
     createUncertain:
       'Hermes didn’t answer, so this group chat may already exist. Try again to open it. It won’t be created twice.',
-    disbandMemberHomeUnknown:
-      'The group chat may still be working, but one of its agents is no longer configured on the computer running the group chat. Add that agent back to hosted_rooms.profiles so its Stop can be confirmed, then try Disband again.',
-    disbandServiceRequired:
-      'Hermes must be running on the computer that runs this group chat to stop its agents and remove their access. Start or reconnect Hermes there, then try Disband again.',
-    disbandStopPending:
-      'The agents in this group chat haven’t all confirmed they’ve stopped. Try Disband again once they have. For a waiting turn, use Retry or Discard if offered in the group chat.',
-    disbandUnconfirmed:
-      'We couldn’t confirm that the group chat ended. An agent’s computer may be asleep or offline. Try again once it’s back.',
     discardWarning:
       'Side effects may already have occurred. Discarding does not undo them. For an agent on another computer, Discard waits for that computer to confirm the turn has stopped or never started.',
     driverUnavailable:
@@ -134,8 +143,8 @@ const en: BotsWording = {
     cloneFrom: 'Clone from agent',
     cloneFromOn: target => `Clone from agent (on ${target})`,
     createBot: 'Create agent',
-    created: name => `Agent "${name}" created`,
-    createdOn: (name, target) => `Agent "${name}" created on ${target}`,
+    created: name => `“${name}” added`,
+    createdOn: (name, target) => `“${name}” added on ${target}`,
     freshProfile: 'Fresh agent (bundled skills)',
     fullConfigHint: 'Full configuration needs a newer Hermes version (update Hermes, then restart it).',
     gatewayDefault: 'machine default',
@@ -151,10 +160,19 @@ const en: BotsWording = {
       `The agent is created on ${target} and appears in the roster as a Connections agent. Chat routes to that machine.`,
     shareKeys: 'Share keys & accounts with the main agent',
     shareKeysHint:
-      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead.',
+      'Logins stay shared with the main agent (not copied), so token refreshes never invalidate each other. If the new agent starts from another agent that has its own logins (the agent it clones, or, for a fresh agent, the named agent creating it), it gets a copy of those instead. API keys are copied either way. Uncheck for an isolated copy. Subscription logins that can’t be copied are read from the main agent instead, unless the copy has its own saved login for that provider.',
     shareKeysOn: target => `Share keys & accounts with the default agent on ${target}`
   },
   group: {
+    disbandTitle: 'Delete group chat?',
+    disbandHint: group => `Delete group chat “${group}”`,
+    disbandLabel: group => `Delete group chat “${group}”`,
+    disbandAction: 'Delete group chat',
+    disbanding: 'Deleting…',
+    disbandDone: 'Group chat deleted',
+    disbanded: group => `Group chat “${group}” deleted`,
+    disbandDescPrefix: 'This deletes “',
+    disbandDescSuffix: () => '” and its shared chat history. Your agents and their individual chats are kept.',
     activityBot: 'An agent',
     activitySlotWait: "couldn't start — too many agents running",
     allHeldStatus: count => (count === 1 ? 'The agent is paused' : `All ${count} agents are paused`),
@@ -171,8 +189,6 @@ const en: BotsWording = {
     created: (group, count) => `“${group}” created with ${count} agent${count === 1 ? '' : 's'}`,
     deleteDesc: group =>
       `This removes “${group}” from its agents and clears the shared group chat history. The agents and their individual chats are kept.`,
-    disbandDescSuffix: count =>
-      ` grouping from its ${count} agent${count === 1 ? '' : 's'} and clears the shared group chat log. ${count === 1 ? 'The agent itself and its per-group sessions are' : 'The agents themselves and their per-group sessions are'} kept.`,
     dropToRoom: 'Drop to attach — every responding agent sees it',
     everyoneMeta: 'Every agent in the group chat',
     holdReleaseHint: 'Mention a paused agent or send @all resume to release them.',
@@ -280,6 +296,19 @@ const ja: BotsWording = {
     remoteConnectionsUnsupported: '他の接続上のエージェントとチャットするには Hermes Desktop を更新してください。'
   },
   canonical: {
+    roomDisbanded: 'グループチャットが削除されました',
+    disbandUnconfirmed: 'グループチャットの削除を確認できませんでした。エージェントのコンピューターがスリープ中かオフラインの可能性があります。復帰してからもう一度お試しください。',
+    disbandPeerUnreachable: '作業は停止しました。メンバーのコンピューターが応答していません。そのコンピューターに再接続してから、もう一度グループチャットを削除してください。',
+    disbandStopPending:
+      'このグループチャットのすべてのエージェントから停止の確認が取れたわけではありません。全員の確認が取れたら、もう一度グループチャットを削除してください。保留中のターンには、グループチャットに再試行や破棄が表示されていれば、その操作を使えます。',
+    disbandMemberHomeUnknown:
+      'このグループチャットの処理はまだ続いている可能性がありますが、エージェントの一つがグループチャットを実行しているコンピューターの設定から外れています。そのエージェントを hosted_rooms.profiles に戻して停止を確認できるようにしてから、もう一度グループチャットを削除してください。',
+    disbandInProgress: 'グループチャットを削除できませんでした。少し待ってグループチャットを確認し、必要であればもう一度削除してください。',
+    disbandRevokeUnsupported:
+      '作業は停止しました。メンバーがこのグループチャットへのアクセス権を取り消せません。そのメンバーのコンピューターで Hermes を更新してから、もう一度グループチャットを削除してください。',
+    disbandServiceRequired:
+      'エージェントを停止してアクセスを解除するには、このグループチャットを実行するコンピューターで Hermes が動作している必要があります。そこで Hermes を起動するか再接続してから、もう一度グループチャットを削除してください。',
+    peerStartWithoutKept: '新しいグループチャットを作成しました。元のグループチャットも保持されています。{reason} 準備ができたら元のグループチャットを削除してください。',
     createDuplicateMember:
       'このマシンで運用されるグループチャットには、それぞれ固有のハンドルを持つ別々のエージェントが必要です。@all と @everyone は予約済みです。',
     createEnded:
@@ -290,14 +319,6 @@ const ja: BotsWording = {
     createRefused: 'Hermes はこのグループチャットを作成できませんでした。',
     createUncertain:
       'Hermes から応答がなかったため、このグループチャットはすでに作成されている可能性があります。もう一度試すと開きます。二重に作成されることはありません。',
-    disbandMemberHomeUnknown:
-      'このグループチャットの処理はまだ続いている可能性がありますが、エージェントの一つがグループチャットを実行しているコンピューターの設定から外れています。そのエージェントを hosted_rooms.profiles に戻して停止を確認できるようにしてから、もう一度解散してください。',
-    disbandServiceRequired:
-      'エージェントを停止してアクセスを解除するには、このグループチャットを実行するコンピューターで Hermes が動作している必要があります。そこで Hermes を起動するか再接続してから、もう一度解散してください。',
-    disbandStopPending:
-      'このグループチャットのすべてのエージェントから停止の確認が取れたわけではありません。全員の確認が取れたら、もう一度解散してください。保留中のターンには、グループチャットに再試行や破棄が表示されていれば、その操作を使えます。',
-    disbandUnconfirmed:
-      'グループチャットの終了を確認できませんでした。エージェントのコンピューターがスリープ中かオフラインの可能性があります。復帰してからもう一度お試しください。',
     discardWarning:
       'すでに変更が生じている場合があります。破棄しても元には戻りません。別のコンピューターのエージェントでは、そのコンピューターがターンの停止または未開始を確認するまで待ちます。',
     driverUnavailable:
@@ -362,8 +383,8 @@ const ja: BotsWording = {
     cloneFromOn: target => `複製元のエージェント（${target} 上）`,
     createBot: 'エージェントを作成',
     createEmpty: '空のエージェントを作成（同梱スキルを除外）',
-    created: name => `エージェント「${name}」を作成しました`,
-    createdOn: (name, target) => `${target} にエージェント「${name}」を作成しました`,
+    created: name => `「${name}」を追加しました`,
+    createdOn: (name, target) => `${target} に「${name}」を追加しました`,
     emptySkillsHint: '「空のエージェントを作成」が選択されているため、同梱スキルはインストールされません。',
     freshProfile: '新規エージェント（同梱スキル）',
     fullConfigHint:
@@ -386,6 +407,15 @@ const ja: BotsWording = {
     shareKeysOn: target => `${target} の default エージェントとキー・アカウントを共有`
   },
   group: {
+    disbandTitle: 'グループチャットを削除しますか？',
+    disbandHint: group => `グループチャット「${group}」を削除`,
+    disbandLabel: group => `グループチャット「${group}」を削除`,
+    disbandAction: 'グループチャットを削除',
+    disbanding: '削除中…',
+    disbandDone: 'グループチャットを削除しました',
+    disbanded: group => `グループチャット「${group}」を削除しました`,
+    disbandDescPrefix: '「',
+    disbandDescSuffix: () => '」とその共有チャット履歴を削除します。エージェントとそれぞれの個別チャットは保持されます。',
     activityBot: 'エージェント',
     activitySlotWait: '開始できませんでした — 実行中のエージェントが多すぎます',
     allHeldStatus: count => `すべてのエージェント（${count}体）が一時停止中`,
@@ -402,8 +432,6 @@ const ja: BotsWording = {
     created: (group, count) => `エージェント${count}体で「${group}」を作成しました`,
     deleteDesc: group =>
       `「${group}」からエージェントを外し、グループチャットの共有履歴を消去します。エージェントと個別のチャットは保持されます。`,
-    disbandDescSuffix: count =>
-      `からエージェント${count}体を外し、グループチャットの共有履歴を消去します。エージェント自体と各グループのセッションは保持されます。`,
     dropToRoom: 'ドロップして添付 — 応答するすべてのエージェントが見られます',
     everyoneMeta: 'グループチャット内のすべてのエージェント',
     holdReleaseHint: '一時停止中のエージェントにメンションするか、@all resume を送信して再開します。',
@@ -512,19 +540,21 @@ const zh: BotsWording = {
     remoteConnectionsUnsupported: '请更新 Hermes Desktop 以与其他连接上的智能体聊天。'
   },
   canonical: {
+    roomDisbanded: '群聊已删除',
+    disbandUnconfirmed: '无法确认群聊是否已删除。某个智能体的电脑可能处于休眠或离线状态。请在它恢复连接后重试。',
+    disbandPeerUnreachable: '群聊中的工作已停止。某位成员所在的电脑没有响应。请重新连接该电脑，然后再次尝试删除群聊。',
+    disbandStopPending: '此群聊中的智能体尚未全部确认已停止。请在全部确认后再次尝试删除群聊。如果群聊中为等待处理的回合提供了重试或丢弃操作，可以使用这些操作。',
+    disbandMemberHomeUnknown: '群聊可能仍在运行，但其中一个智能体已不在运行群聊的电脑的配置中。请将该智能体重新加入 hosted_rooms.profiles，以便确认其已停止，然后再次尝试删除群聊。',
+    disbandInProgress: '暂时无法删除群聊。请稍等片刻，检查群聊状态，然后根据需要再次尝试删除。',
+    disbandRevokeUnsupported: '群聊中的工作已停止。某位成员无法撤销其对此群聊的访问权限。请在该成员所在的电脑上更新 Hermes，然后再次尝试删除群聊。',
+    disbandServiceRequired: '必须在运行此群聊的电脑上启动 Hermes，才能停止智能体并撤销其访问权限。请在那台电脑上启动或重新连接 Hermes，然后再次尝试删除群聊。',
+    peerStartWithoutKept: '已创建新群聊，原群聊已保留。{reason} 准备好后可删除原群聊。',
     createDuplicateMember: '在此机器上托管的群聊中的智能体需要使用不同的身份和名称标识；@all 和 @everyone 为保留名称。',
     createEnded: 'Hermes 拒绝了此群聊，它可能已在其他地方被更改或移除。请重试以新建一个。',
     createGroupSize: '在此机器上托管的群聊需要 2 到 6 个智能体。',
     createOtherConnection: '在此机器上托管的群聊只能加入此连接上的智能体。',
     createRefused: 'Hermes 无法创建此群聊。',
     createUncertain: 'Hermes 没有响应，此群聊可能已经创建。请重试以打开它，不会重复创建。',
-    disbandMemberHomeUnknown:
-      '群聊可能仍在运行，但其中一个智能体已不在运行群聊的电脑的配置中。请将该智能体重新加入 hosted_rooms.profiles，以便确认其已停止，然后再次尝试解散。',
-    disbandServiceRequired:
-      '必须在运行此群聊的电脑上启动 Hermes，才能停止智能体并撤销其访问权限。请在那台电脑上启动或重新连接 Hermes，然后重试解散。',
-    disbandStopPending:
-      '此群聊中的智能体尚未全部确认已停止。请在全部确认后再次尝试解散。如果群聊中为等待处理的回合提供了重试或丢弃操作，可以使用这些操作。',
-    disbandUnconfirmed: '无法确认群聊是否已经结束。某个智能体的电脑可能处于休眠或离线状态。请在它恢复连接后重试。',
     discardWarning:
       '可能已经产生了更改，丢弃不会撤销这些更改。对于其他电脑上的智能体，丢弃会等待该电脑确认回合已停止或从未开始。',
     driverUnavailable: '此群聊暂不可用。请更新运行它的机器上的 Hermes，或重新连接该机器。',
@@ -584,8 +614,8 @@ const zh: BotsWording = {
     cloneFrom: '从智能体克隆',
     cloneFromOn: target => `从智能体克隆（位于 ${target}）`,
     createBot: '创建智能体',
-    created: name => `已创建智能体“${name}”`,
-    createdOn: (name, target) => `已在 ${target} 上创建智能体“${name}”`,
+    created: name => `已添加“${name}”`,
+    createdOn: (name, target) => `已在 ${target} 上添加“${name}”`,
     freshProfile: '新智能体（内置技能）',
     fullConfigHint: '完整配置需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     gatewayDefault: '机器默认值',
@@ -603,6 +633,15 @@ const zh: BotsWording = {
     shareKeysOn: target => `与 ${target} 上的 default 智能体共享密钥和账户`
   },
   group: {
+    disbandTitle: '删除群聊？',
+    disbandHint: group => `删除群聊“${group}”`,
+    disbandLabel: group => `删除群聊“${group}”`,
+    disbandAction: '删除群聊',
+    disbanding: '正在删除…',
+    disbandDone: '群聊已删除',
+    disbanded: group => `群聊“${group}”已删除`,
+    disbandDescPrefix: '这将删除“',
+    disbandDescSuffix: () => '”及其共享聊天记录。你的智能体及其单独聊天会保留。',
     activityBot: '某个智能体',
     activitySlotWait: '无法开始 — 运行中的智能体过多',
     allHeldStatus: count => `全部 ${count} 个智能体已暂停`,
@@ -617,8 +656,6 @@ const zh: BotsWording = {
       `选择 2–${max} 个智能体。本机成员关系通过各智能体同步；其他电脑上智能体的成员关系仅保存在此群聊中。`,
     created: (group, count) => `已创建“${group}”，包含 ${count} 个智能体`,
     deleteDesc: group => `这将把智能体移出“${group}”并清除群聊的共享历史记录。智能体及其单独聊天会保留。`,
-    disbandDescSuffix: count =>
-      ` 的分组将从 ${count} 个智能体中移除，并清空共享群聊日志。智能体本身及其各群组会话都会保留。`,
     dropToRoom: '拖放以附加 — 每个回应的智能体都能看到',
     everyoneMeta: '群聊里的所有智能体',
     holdReleaseHint: '提及已暂停的智能体，或发送 @all resume 以恢复它们。',
@@ -714,19 +751,22 @@ const zhHant: BotsWording = {
     remoteConnectionsUnsupported: '請更新 Hermes Desktop 以與其他連線上的智慧體聊天。'
   },
   canonical: {
+    roomDisbanded: '群組聊天已刪除',
+    disbandUnconfirmed: '無法確認群組聊天是否已刪除。某個智慧體的電腦可能處於休眠或離線狀態。請在它恢復連線後重試。',
+    disbandPeerUnreachable: '群組聊天中的工作已停止。某位成員所在的電腦沒有回應。請重新連線至該電腦，然後再次嘗試刪除群組聊天。',
+    disbandStopPending: '此群組聊天中的智慧體尚未全部確認已停止。請在全部確認後再次嘗試刪除群組聊天。如果群組聊天中為等待處理的回合提供了重試或捨棄操作，可以使用這些操作。',
+    disbandMemberHomeUnknown:
+      '群組聊天可能仍在執行，但其中一個智慧體已不在執行群組聊天的電腦的設定中。請將該智慧體重新加入 hosted_rooms.profiles，以便確認其已停止，然後再次嘗試刪除群組聊天。',
+    disbandInProgress: '暫時無法刪除群組聊天。請稍候片刻，檢查群組聊天狀態，再視需要再次嘗試刪除。',
+    disbandRevokeUnsupported: '群組聊天中的工作已停止。某位成員無法撤銷其對此群組聊天的存取權。請在該成員所在的電腦上更新 Hermes，然後再次嘗試刪除群組聊天。',
+    disbandServiceRequired: '必須在執行此群組聊天的電腦上啟動 Hermes，才能停止智慧體並撤銷其存取權。請在那台電腦上啟動或重新連線至 Hermes，再次嘗試刪除群組聊天。',
+    peerStartWithoutKept: '已建立新的群組聊天，原有的群組聊天也已保留。{reason} 準備好後可刪除原有的群組聊天。',
     createDuplicateMember: '在此機器上託管的群組聊天中的智慧體需要使用不同的身分和代稱；@all 與 @everyone 為保留名稱。',
     createEnded: 'Hermes 拒絕了此群組聊天，它可能已在其他地方被變更或移除。請再試一次以建立新的群組聊天。',
     createGroupSize: '在此機器上託管的群組聊天需要 2 到 6 個智慧體。',
     createOtherConnection: '在此機器上託管的群組聊天只能加入此連線上的智慧體。',
     createRefused: 'Hermes 無法建立此群組聊天。',
     createUncertain: 'Hermes 沒有回應，此群組聊天可能已經建立。請再試一次以開啟它，不會重複建立。',
-    disbandMemberHomeUnknown:
-      '群組聊天可能仍在執行，但其中一個智慧體已不在執行群組聊天的電腦的設定中。請將該智慧體重新加入 hosted_rooms.profiles，以便確認其已停止，然後再次嘗試解散。',
-    disbandServiceRequired:
-      '必須在執行此群組聊天的電腦上啟動 Hermes，才能停止智慧體並撤銷其存取權。請在那台電腦上啟動或重新連線至 Hermes，再重試解散。',
-    disbandStopPending:
-      '此群組聊天中的智慧體尚未全部確認已停止。請在全部確認後再次嘗試解散。如果群組聊天中為等待處理的回合提供了重試或捨棄操作，可以使用這些操作。',
-    disbandUnconfirmed: '無法確認群組聊天是否已經結束。某個智慧體的電腦可能處於休眠或離線狀態。請在它恢復連線後重試。',
     discardWarning:
       '可能已經產生了變更，捨棄不會復原這些變更。對於其他電腦上的智慧體，捨棄會等待該電腦確認回合已停止或從未開始。',
     driverUnavailable: '此群組聊天目前無法使用。請更新執行它的機器上的 Hermes，或重新連線至該機器。',
@@ -786,8 +826,8 @@ const zhHant: BotsWording = {
     cloneFrom: '從智慧體複製',
     cloneFromOn: target => `從智慧體複製（位於 ${target}）`,
     createBot: '建立智慧體',
-    created: name => `已建立智慧體「${name}」`,
-    createdOn: (name, target) => `已在 ${target} 上建立智慧體「${name}」`,
+    created: name => `已新增「${name}」`,
+    createdOn: (name, target) => `已在 ${target} 上新增「${name}」`,
     editSoul: 'SOUL.md（人格 + 智慧體訊息協定）',
     freshProfile: '新智慧體（內建技能）',
     fullConfigHint: '完整設定需要更新版本的 Hermes（請更新 Hermes，然後重新啟動 Hermes）。',
@@ -809,6 +849,15 @@ const zhHant: BotsWording = {
     shareKeysOn: target => `與 ${target} 上的 default 智慧體共用金鑰和帳戶`
   },
   group: {
+    disbandTitle: '刪除群組聊天？',
+    disbandHint: group => `刪除群組聊天「${group}」`,
+    disbandLabel: group => `刪除群組聊天「${group}」`,
+    disbandAction: '刪除群組聊天',
+    disbanding: '正在刪除…',
+    disbandDone: '群組聊天已刪除',
+    disbanded: group => `群組聊天「${group}」已刪除`,
+    disbandDescPrefix: '這會刪除「',
+    disbandDescSuffix: () => '」及其共用聊天記錄。你的智慧體及其個別聊天會保留。',
     activityBot: '某個智慧體',
     activitySlotWait: '無法開始 — 執行中的智慧體過多',
     allHeldStatus: count => `全部 ${count} 個智慧體已暫停`,
@@ -823,8 +872,6 @@ const zhHant: BotsWording = {
       `選擇 2–${max} 個智慧體。本機成員關係透過各智慧體同步；其他電腦上智慧體的成員關係僅保存在此群組聊天中。`,
     created: (group, count) => `已建立「${group}」，包含 ${count} 個智慧體`,
     deleteDesc: group => `這會將智慧體移出「${group}」並清除群組聊天的共用歷史記錄。智慧體及其個別聊天會保留。`,
-    disbandDescSuffix: count =>
-      ` 的分組將從 ${count} 個智慧體中移除，並清空共享群組聊天日誌。智慧體本身及其各群組工作階段都會保留。`,
     dropToRoom: '拖放以附加 — 每個回應的智慧體都能看到',
     everyoneMeta: '群組聊天裡的所有智慧體',
     holdReleaseHint: '提及已暫停的智慧體，或傳送 @all resume 以恢復它們。',
@@ -905,6 +952,23 @@ const ar: BotsWording = {
     openBotChatInNewTab: 'فتح محادثة الوكيل في علامة تبويب جديدة'
   },
   canonical: {
+    roomDisbanded: 'حُذفت محادثة المجموعة',
+    disbandUnconfirmed:
+      'لم نتمكن من تأكيد حذف محادثة المجموعة. قد يكون جهاز أحد الوكلاء في وضع السكون أو غير متصل. أعد المحاولة بعد عودته للاتصال.',
+    disbandPeerUnreachable:
+      'توقف العمل فيها. جهاز أحد الأعضاء لا يستجيب. أعد الاتصال بذلك الجهاز، ثم حاول حذف محادثة المجموعة مجددًا.',
+    disbandStopPending:
+      'لم تؤكد جميع الوكلاء في محادثة المجموعة هذه أنها توقفت. حاول حذف محادثة المجموعة مجددًا بعد تأكيدها جميعًا. للدور المنتظر، استخدم إعادة المحاولة أو التجاهل إذا كان الخيار متاحًا في محادثة المجموعة.',
+    disbandMemberHomeUnknown:
+      'قد يستمر العمل في محادثة المجموعة، لكن أحد الوكلاء لم يعد مضافًا إلى إعدادات الجهاز الذي يشغّل محادثة المجموعة. أعد إضافته إلى hosted_rooms.profiles حتى يمكن تأكيد توقفه، ثم حاول حذف محادثة المجموعة مجددًا.',
+    disbandInProgress:
+      'تعذّر حذف محادثة المجموعة حتى الآن. انتظر قليلًا وتحقّق منها، ثم حاول حذفها مجددًا إذا لزم الأمر.',
+    disbandRevokeUnsupported:
+      'توقف العمل فيها. لا يستطيع أحد الأعضاء إلغاء وصوله إلى محادثة المجموعة هذه. حدّث Hermes على جهاز ذلك العضو، ثم حاول حذف محادثة المجموعة مجددًا.',
+    disbandServiceRequired:
+      'يجب تشغيل Hermes على الجهاز الذي يشغّل محادثة المجموعة هذه لإيقاف وكلائها وإلغاء وصولها. شغّل Hermes هناك أو أعد الاتصال به، ثم حاول حذف محادثة المجموعة مجددًا.',
+    peerStartWithoutKept:
+      'تم إنشاء محادثة المجموعة الجديدة والاحتفاظ بمحادثة المجموعة الأصلية. {reason} يمكنك حذف محادثة المجموعة الأصلية عندما تكون مستعدًا.',
     composerPlaceholder: 'راسل المجموعة — اذكر @وكيلًا لتكليفه',
     createDuplicateMember:
       'تحتاج محادثة المجموعة المستضافة على هذا الجهاز إلى وكلاء مختلفين بمعرّفات فريدة؛ ‎@all و‎@everyone محجوزان.',
@@ -916,14 +980,6 @@ const ar: BotsWording = {
     createRefused: 'تعذّر على Hermes إنشاء محادثة المجموعة هذه.',
     createUncertain:
       'لم يستجب Hermes، لذا ربما تكون محادثة المجموعة هذه قد أُنشئت بالفعل. أعد المحاولة لفتحها، ولن تُنشأ مرتين.',
-    disbandMemberHomeUnknown:
-      'قد يستمر العمل في محادثة المجموعة، لكن أحد الوكلاء لم يعد مضافًا إلى إعدادات الجهاز الذي يشغّل محادثة المجموعة. أعد إضافته إلى hosted_rooms.profiles حتى يمكن تأكيد توقفه، ثم حاول حل محادثة المجموعة مجددًا.',
-    disbandServiceRequired:
-      'يجب تشغيل Hermes على الجهاز الذي يشغّل محادثة المجموعة هذه لإيقاف وكلائها وإلغاء وصولها. شغّل Hermes هناك أو أعد الاتصال به، ثم حاول حل المحادثة مجددًا.',
-    disbandStopPending:
-      'لم تؤكد جميع الوكلاء في محادثة المجموعة هذه أنها توقفت. حاول حل محادثة المجموعة مجددًا بعد تأكيدها جميعًا. للدور المنتظر، استخدم إعادة المحاولة أو التجاهل إذا كان الخيار متاحًا في محادثة المجموعة.',
-    disbandUnconfirmed:
-      'لم نتمكن من تأكيد انتهاء محادثة المجموعة. قد يكون جهاز أحد الوكلاء في وضع السكون أو غير متصل. أعد المحاولة بعد عودته للاتصال.',
     discardWarning:
       'ربما حدثت تغييرات بالفعل. لن يؤدي تجاهل الدور إلى التراجع عنها. بالنسبة لوكيل على جهاز آخر، ينتظر التجاهل تأكيد ذلك الجهاز أن الدور توقف أو لم يبدأ أصلًا.',
     driverUnavailable:
@@ -969,6 +1025,15 @@ const ar: BotsWording = {
       `كل هذه الوكلاء موجودة على ${connection}. أضف وكيلًا من هذا الاتصال، أو انتقل إلى ${connection} لبدء مجموعة من وكلاءه.`
   },
   group: {
+    disbandTitle: 'حذف محادثة المجموعة؟',
+    disbandHint: group => `حذف محادثة المجموعة «${group}»`,
+    disbandLabel: group => `حذف محادثة المجموعة «${group}»`,
+    disbandAction: 'حذف محادثة المجموعة',
+    disbanding: 'جارٍ الحذف…',
+    disbandDone: 'تم حذف محادثة المجموعة',
+    disbanded: group => `تم حذف محادثة المجموعة «${group}»`,
+    disbandDescPrefix: 'يؤدي هذا إلى حذف «',
+    disbandDescSuffix: () => '» وسجل الدردشة المشترك الخاص بها. يبقى وكلاؤك ومحادثاتهم الفردية محفوظين.',
     activityBot: 'وكيل',
     activitySlotWait: 'تعذّر عليه البدء — هناك وكلاء كثيرة قيد التشغيل',
     allHeldStatus: count =>
@@ -991,8 +1056,6 @@ const ar: BotsWording = {
     created: (group, count) => `أُنشئت «${group}». عدد الوكلاء: ${count}`,
     deleteDesc: group =>
       `يؤدي هذا إلى إزالة «${group}» من وكلائها ومسح السجل المشترك لمحادثة المجموعة. يبقى الوكلاء ومحادثاتهم الفردية محفوظين.`,
-    disbandDescSuffix: count =>
-      ` من أعضائها (${arabicAgents(count, 'وكيلين')}) ومسح السجل المشترك لمحادثة المجموعة. ${count === 1 ? 'يبقى الوكيل نفسه وجلساته الخاصة بكل مجموعة محفوظة.' : count === 2 ? 'يبقى الوكيلان وجلساتهما الخاصة بكل مجموعة محفوظة.' : 'تبقى الوكلاء نفسها وجلساتها الخاصة بكل مجموعة محفوظة.'}`,
     dropToRoom: 'أفلت للإرفاق — يراه كل وكيل يرد',
     everyoneMeta: 'كل وكيل في محادثة المجموعة',
     holdReleaseHint: 'أشر إلى وكيل متوقف مؤقتًا أو أرسل @all resume للاستئناف.',
@@ -1060,6 +1123,23 @@ const ru: BotsWording = {
     openBotChatInNewTab: 'Открыть чат с агентом в новой вкладке'
   },
   canonical: {
+    roomDisbanded: 'Групповой чат удалён',
+    disbandUnconfirmed:
+      'Не удалось подтвердить удаление группового чата. Компьютер одного из агентов может быть в спящем режиме или не в сети. Повторите попытку, когда он снова будет доступен.',
+    disbandPeerUnreachable:
+      'Работа в нём остановлена. Компьютер одного из участников не отвечает. Восстановите подключение к этому компьютеру и попробуйте удалить групповой чат снова.',
+    disbandStopPending:
+      'Не все агенты в этом групповом чате подтвердили остановку. Повторите удаление группового чата, когда все подтвердят её. Для ожидающего хода используйте повтор или отмену, если эти действия доступны в групповом чате.',
+    disbandMemberHomeUnknown:
+      'Работа в групповом чате может продолжаться, но один из агентов больше не настроен на компьютере, на котором работает групповой чат. Верните этого агента в hosted_rooms.profiles, чтобы подтвердить его остановку, затем повторите удаление группового чата.',
+    disbandInProgress:
+      'Пока не удалось удалить групповой чат. Немного подождите, проверьте групповой чат и при необходимости повторите удаление.',
+    disbandRevokeUnsupported:
+      'Работа в нём остановлена. Один из участников не может отозвать свой доступ к этому групповому чату. Обновите Hermes на компьютере этого участника и попробуйте удалить групповой чат снова.',
+    disbandServiceRequired:
+      'Чтобы остановить агентов и отозвать их доступ, Hermes должен работать на компьютере, который ведёт этот групповой чат. Запустите Hermes там или восстановите подключение к нему, затем повторите удаление группового чата.',
+    peerStartWithoutKept:
+      'Новый групповой чат создан, а исходный групповой чат сохранён. {reason} Когда будете готовы, удалите исходный групповой чат.',
     createDuplicateMember:
       'Для группового чата, размещённого на этом компьютере, нужны разные агенты с уникальными именами; @all и @everyone зарезервированы.',
     createEnded:
@@ -1070,14 +1150,6 @@ const ru: BotsWording = {
     createRefused: 'Hermes не смог создать этот групповой чат.',
     createUncertain:
       'Hermes не ответил, поэтому этот групповой чат, возможно, уже создан. Повторите попытку, чтобы открыть его. Второй чат создан не будет.',
-    disbandMemberHomeUnknown:
-      'Работа в групповом чате может продолжаться, но один из агентов больше не настроен на компьютере, на котором работает групповой чат. Верните этого агента в hosted_rooms.profiles, чтобы подтвердить его остановку, затем повторите роспуск группового чата.',
-    disbandServiceRequired:
-      'Чтобы остановить агентов и отозвать их доступ, Hermes должен работать на компьютере, который ведёт этот групповой чат. Запустите Hermes там или восстановите подключение к нему, затем повторите роспуск.',
-    disbandStopPending:
-      'Не все агенты в этом групповом чате подтвердили остановку. Повторите роспуск группового чата, когда все подтвердят её. Для ожидающего хода используйте повтор или отмену, если эти действия доступны в групповом чате.',
-    disbandUnconfirmed:
-      'Не удалось подтвердить завершение группового чата. Компьютер одного из агентов может быть в спящем режиме или не в сети. Повторите попытку, когда он снова будет доступен.',
     discardWarning:
       'Изменения уже могли произойти. Отмена хода не отменяет их. Для агента на другом компьютере нужно дождаться подтверждения, что ход остановлен или не начинался.',
     driverUnavailable:
@@ -1125,6 +1197,15 @@ const ru: BotsWording = {
       `Все эти агенты находятся на ${connection}. Добавьте агента из этого подключения или переключитесь на ${connection}, чтобы создать группу из его агентов.`
   },
   group: {
+    disbandTitle: 'Удалить групповой чат?',
+    disbandHint: group => `Удалить групповой чат «${group}»`,
+    disbandLabel: group => `Удалить групповой чат «${group}»`,
+    disbandAction: 'Удалить групповой чат',
+    disbanding: 'Удаление…',
+    disbandDone: 'Групповой чат удалён',
+    disbanded: group => `Групповой чат «${group}» удалён`,
+    disbandDescPrefix: 'Групповой чат «',
+    disbandDescSuffix: () => '» и его общая история будут удалены. Ваши агенты и их личные чаты сохранятся.',
     activityBot: 'Агент',
     activitySlotWait: 'не смог начать — работает слишком много агентов',
     allHeldStatus: count => (count === 1 ? 'Агент приостановлен' : `Все агенты приостановлены (${count})`),
@@ -1142,8 +1223,6 @@ const ru: BotsWording = {
       `Группа «${group}» создана. В ней ${count} ${russianNoun(count, 'агент', 'агента', 'агентов')}.`,
     deleteDesc: group =>
       `Группа «${group}» будет удалена из списка групп её агентов, а общая история группового чата будет очищена. Агенты и их личные чаты сохранятся.`,
-    disbandDescSuffix: count =>
-      ` будет удалена у ${count} ${russianNoun(count, 'агента', 'агентов', 'агентов')}, а общая история группового чата будет очищена. ${count === 1 ? 'Сам агент и его сеансы' : 'Сами агенты и их сеансы'} в группах сохранятся.`,
     dropToRoom: 'Перетащите для прикрепления — все отвечающие агенты увидят файл',
     everyoneMeta: 'Все агенты в групповом чате',
     holdReleaseHint: 'Упомяните приостановленного агента или отправьте @all resume для продолжения.',
@@ -1215,6 +1294,23 @@ const fr: BotsWording = {
     openBotChatInNewTab: 'Ouvrir la discussion avec l’agent dans un nouvel onglet'
   },
   canonical: {
+    roomDisbanded: 'Discussion de groupe supprimée',
+    disbandUnconfirmed:
+      'La suppression de la discussion de groupe n’a pas pu être confirmée. L’ordinateur d’un agent est peut-être en veille ou hors ligne. Réessayez lorsqu’il sera de nouveau disponible.',
+    disbandPeerUnreachable:
+      'Le travail a été arrêté. L’ordinateur d’un membre ne répond pas. Reconnectez cet ordinateur, puis réessayez de supprimer la discussion de groupe.',
+    disbandStopPending:
+      'Les agents de cette discussion de groupe n’ont pas tous confirmé leur arrêt. Réessayez de supprimer la discussion une fois que tous l’auront confirmé. Pour un tour en attente, utilisez Réessayer ou Ignorer si ces actions sont proposées dans la discussion de groupe.',
+    disbandMemberHomeUnknown:
+      'La discussion de groupe peut encore être en cours, mais un de ses agents n’est plus configuré sur l’ordinateur qui exécute la discussion de groupe. Ajoutez à nouveau cet agent à hosted_rooms.profiles pour pouvoir confirmer son arrêt, puis réessayez de supprimer la discussion de groupe.',
+    disbandInProgress:
+      'La discussion de groupe n’a pas encore pu être supprimée. Patientez un instant, vérifiez la discussion de groupe, puis réessayez si nécessaire.',
+    disbandRevokeUnsupported:
+      'Le travail a été arrêté. Un membre ne peut pas révoquer son accès à cette discussion de groupe. Mettez Hermes à jour sur son ordinateur, puis réessayez de supprimer la discussion de groupe.',
+    disbandServiceRequired:
+      'Hermes doit fonctionner sur l’ordinateur qui exécute cette discussion de groupe pour arrêter ses agents et révoquer leurs accès. Démarrez ou reconnectez Hermes sur cet ordinateur, puis réessayez de supprimer la discussion de groupe.',
+    peerStartWithoutKept:
+      'La nouvelle discussion de groupe a été créée et celle d’origine a été conservée. {reason} Vous pourrez supprimer la discussion d’origine quand vous serez prêt.',
     createDuplicateMember:
       'Une discussion de groupe hébergée sur cette machine nécessite des agents distincts avec des identifiants uniques ; @all et @everyone sont réservés.',
     createEnded:
@@ -1225,14 +1321,6 @@ const fr: BotsWording = {
     createRefused: 'Hermes n’a pas pu créer cette discussion de groupe.',
     createUncertain:
       'Hermes n’a pas répondu : cette discussion de groupe existe peut-être déjà. Réessayez pour l’ouvrir. Elle ne sera pas créée deux fois.',
-    disbandMemberHomeUnknown:
-      'La discussion de groupe peut encore être en cours, mais un de ses agents n’est plus configuré sur l’ordinateur qui exécute la discussion de groupe. Ajoutez à nouveau cet agent à hosted_rooms.profiles pour pouvoir confirmer son arrêt, puis réessayez de dissoudre la discussion de groupe.',
-    disbandServiceRequired:
-      'Hermes doit fonctionner sur l’ordinateur qui exécute cette discussion de groupe pour arrêter ses agents et révoquer leurs accès. Démarrez ou reconnectez Hermes sur cet ordinateur, puis réessayez de dissoudre la discussion de groupe.',
-    disbandStopPending:
-      'Les agents de cette discussion de groupe n’ont pas tous confirmé leur arrêt. Réessayez de dissoudre la discussion une fois que tous l’auront confirmé. Pour un tour en attente, utilisez Réessayer ou Ignorer si ces actions sont proposées dans la discussion de groupe.',
-    disbandUnconfirmed:
-      'La fin de la discussion de groupe n’a pas pu être confirmée. L’ordinateur d’un agent est peut-être en veille ou hors ligne. Réessayez lorsqu’il sera de nouveau disponible.',
     discardWarning:
       'Des changements ont peut-être déjà eu lieu. Abandonner le tour ne les annule pas. Pour un agent sur un autre ordinateur, il faut attendre que cet ordinateur confirme que le tour est arrêté ou n’a jamais démarré.',
     driverUnavailable:
@@ -1281,6 +1369,16 @@ const fr: BotsWording = {
       `Ces agents se trouvent tous sur ${connection}. Ajoutez un agent de cette connexion, ou passez sur ${connection} pour créer un groupe avec ses agents.`
   },
   group: {
+    disbandTitle: 'Supprimer la discussion de groupe ?',
+    disbandHint: group => `Supprimer la discussion de groupe « ${group} »`,
+    disbandLabel: group => `Supprimer la discussion de groupe « ${group} »`,
+    disbandAction: 'Supprimer la discussion de groupe',
+    disbanding: 'Suppression…',
+    disbandDone: 'Discussion de groupe supprimée',
+    disbanded: group => `Discussion de groupe « ${group} » supprimée`,
+    disbandDescPrefix: 'Ceci supprime « ',
+    disbandDescSuffix:
+      () => ' » et son historique de discussion partagé. Vos agents et leurs discussions individuelles sont conservés.',
     activityBot: 'Un agent',
     activitySlotWait: 'n’a pas pu démarrer — trop de agents en cours d’exécution',
     allHeldStatus: count => (count === 1 ? 'L’agent est en pause' : `Les ${count} agents sont tous en pause`),
@@ -1297,8 +1395,6 @@ const fr: BotsWording = {
     created: (group, count) => `« ${group} » créé avec ${count} agent${count > 1 ? 's' : ''}`,
     deleteDesc: group =>
       `Ceci retire « ${group} » des groupes de ses agents et efface l’historique partagé de la discussion de groupe. Les agents et leurs discussions individuelles sont conservés.`,
-    disbandDescSuffix: count =>
-      ` de ${count === 1 ? 'son agent' : `ses ${count} agents`} et efface l’historique partagé de la discussion de groupe. ${count === 1 ? 'L’agent et ses sessions' : 'Les agents et leurs sessions'} par groupe sont conservés.`,
     dropToRoom: 'Déposer pour joindre — tous les agents qui répondent le verront',
     everyoneMeta: 'Tous les agents de la discussion de groupe',
     holdReleaseHint: 'Mentionnez un agent en pause ou envoyez @all resume pour reprendre.',
@@ -1373,6 +1469,23 @@ const de: BotsWording = {
     openBotChatInNewTab: 'Agenten-Chat in neuem Tab öffnen'
   },
   canonical: {
+    roomDisbanded: 'Gruppenchat gelöscht',
+    disbandUnconfirmed:
+      'Das Löschen des Gruppenchats konnte nicht bestätigt werden. Der Computer eines Agenten ist möglicherweise im Ruhezustand oder offline. Versuchen Sie es erneut, sobald er wieder erreichbar ist.',
+    disbandPeerUnreachable:
+      'Die Arbeit darin wurde gestoppt. Der Computer eines Mitglieds antwortet nicht. Stellen Sie die Verbindung zu diesem Computer wieder her und versuchen Sie erneut, den Gruppenchat zu löschen.',
+    disbandStopPending:
+      'Die Agenten in diesem Gruppenchat haben noch nicht alle bestätigt, dass sie gestoppt wurden. Versuchen Sie erneut, den Gruppenchat zu löschen, sobald alle dies bestätigt haben. Nutzen Sie bei einem wartenden Turn „Erneut versuchen“ oder „Verwerfen“, wenn diese Aktionen im Gruppenchat angeboten werden.',
+    disbandMemberHomeUnknown:
+      'Der Gruppenchat arbeitet möglicherweise noch, aber einer seiner Agenten ist auf dem Computer, auf dem der Gruppenchat läuft, nicht mehr konfiguriert. Fügen Sie den Agenten wieder zu hosted_rooms.profiles hinzu, damit sein Stopp bestätigt werden kann. Versuchen Sie dann erneut, den Gruppenchat zu löschen.',
+    disbandInProgress:
+      'Der Gruppenchat konnte noch nicht gelöscht werden. Warten Sie kurz, prüfen Sie den Gruppenchat und versuchen Sie es bei Bedarf erneut.',
+    disbandRevokeUnsupported:
+      'Die Arbeit darin wurde gestoppt. Ein Mitglied kann seinen Zugriff auf diesen Gruppenchat nicht aufheben. Aktualisieren Sie Hermes auf dem Computer dieses Mitglieds und versuchen Sie dann erneut, den Gruppenchat zu löschen.',
+    disbandServiceRequired:
+      'Hermes muss auf dem Computer laufen, der diesen Gruppenchat ausführt, um die Agenten zu stoppen und ihren Zugriff aufzuheben. Starten Sie Hermes dort oder verbinden Sie es erneut und versuchen Sie dann erneut, den Gruppenchat zu löschen.',
+    peerStartWithoutKept:
+      'Der neue Gruppenchat wurde erstellt und der ursprüngliche Gruppenchat bleibt erhalten. {reason} Löschen Sie den ursprünglichen Gruppenchat, wenn Sie bereit sind.',
     createDuplicateMember:
       'Ein auf diesem Rechner gehosteter Gruppenchat braucht unterschiedliche Agenten mit eindeutigen Handles; @all und @everyone sind reserviert.',
     createEnded:
@@ -1383,14 +1496,6 @@ const de: BotsWording = {
     createRefused: 'Hermes konnte diesen Gruppenchat nicht erstellen.',
     createUncertain:
       'Hermes hat nicht geantwortet, daher gibt es diesen Gruppenchat möglicherweise schon. Versuchen Sie es erneut, um ihn zu öffnen. Er wird nicht doppelt erstellt.',
-    disbandMemberHomeUnknown:
-      'Der Gruppenchat arbeitet möglicherweise noch, aber einer seiner Agenten ist auf dem Computer, auf dem der Gruppenchat läuft, nicht mehr konfiguriert. Fügen Sie den Agenten wieder zu hosted_rooms.profiles hinzu, damit sein Stopp bestätigt werden kann. Versuchen Sie dann erneut, den Gruppenchat aufzulösen.',
-    disbandServiceRequired:
-      'Hermes muss auf dem Computer laufen, der diesen Gruppenchat ausführt, um die Agenten zu stoppen und ihren Zugriff aufzuheben. Starten Sie Hermes dort oder verbinden Sie es erneut und versuchen Sie dann erneut, den Gruppenchat aufzulösen.',
-    disbandStopPending:
-      'Die Agenten in diesem Gruppenchat haben noch nicht alle bestätigt, dass sie gestoppt wurden. Versuchen Sie erneut, den Gruppenchat aufzulösen, sobald alle dies bestätigt haben. Nutzen Sie bei einem wartenden Turn „Erneut versuchen“ oder „Verwerfen“, wenn diese Aktionen im Gruppenchat angeboten werden.',
-    disbandUnconfirmed:
-      'Das Ende des Gruppenchats konnte nicht bestätigt werden. Der Computer eines Agenten ist möglicherweise im Ruhezustand oder offline. Versuchen Sie es erneut, sobald er wieder erreichbar ist.',
     discardWarning:
       'Es können bereits Änderungen erfolgt sein. Verwerfen macht sie nicht rückgängig. Bei einem Agent auf einem anderen Computer wird gewartet, bis dieser Computer bestätigt, dass der Turn gestoppt wurde oder nie begonnen hat.',
     driverUnavailable:
@@ -1440,6 +1545,16 @@ const de: BotsWording = {
       `Diese Agenten liegen alle auf ${connection}. Füge einen Agenten dieser Verbindung hinzu oder wechsle zu ${connection}, um eine Gruppe mit dessen Agenten zu starten.`
   },
   group: {
+    disbandTitle: 'Gruppenchat löschen?',
+    disbandHint: group => `Gruppenchat „${group}“ löschen`,
+    disbandLabel: group => `Gruppenchat „${group}“ löschen`,
+    disbandAction: 'Gruppenchat löschen',
+    disbanding: 'Wird gelöscht…',
+    disbandDone: 'Gruppenchat gelöscht',
+    disbanded: group => `Gruppenchat „${group}“ gelöscht`,
+    disbandDescPrefix: 'Dies löscht „',
+    disbandDescSuffix:
+      () => '“ und den gemeinsamen Chatverlauf. Ihre Agenten und deren einzelne Chats bleiben erhalten.',
     activityBot: 'Ein Agent',
     activitySlotWait: 'konnte nicht starten — zu viele Agenten laufen',
     allHeldStatus: count => (count === 1 ? 'Der Agent ist pausiert' : `Alle ${count} Agenten sind pausiert`),
@@ -1456,8 +1571,6 @@ const de: BotsWording = {
     created: (group, count) => `„${group}“ mit ${count} Agenten erstellt`,
     deleteDesc: group =>
       `Dies entfernt „${group}“ aus den Gruppen seiner Agenten und löscht den gemeinsamen Verlauf des Gruppenchats. Die Agenten und ihre einzelnen Chats bleiben erhalten.`,
-    disbandDescSuffix: count =>
-      ` von ${count === 1 ? 'ihrem Agenten' : `ihren ${count} Agenten`} und löscht den gemeinsamen Verlauf des Gruppenchats. ${count === 1 ? 'Der Agent selbst und seine Sitzungen' : 'Die Agenten selbst und ihre Sitzungen'} pro Gruppe bleiben erhalten.`,
     dropToRoom: 'Zum Anhängen ablegen — jeder antwortende Agent sieht es',
     everyoneMeta: 'Jeder Agent im Gruppenchat',
     holdReleaseHint: 'Erwähne einen pausierten Agenten oder sende @all resume, um fortzufahren.',
@@ -1531,6 +1644,23 @@ const es: BotsWording = {
     openBotChatInNewTab: 'Abrir chat con el agente en una pestaña nueva'
   },
   canonical: {
+    roomDisbanded: 'Chat de grupo eliminado',
+    disbandUnconfirmed:
+      'No pudimos confirmar que el chat de grupo se haya eliminado. El equipo de un agente puede estar suspendido o sin conexión. Reinténtalo cuando vuelva a estar disponible.',
+    disbandPeerUnreachable:
+      'El trabajo se ha detenido. El equipo de un miembro no responde. Reconecta ese equipo y vuelve a intentar eliminar el chat de grupo.',
+    disbandStopPending:
+      'Los agentes de este chat de grupo aún no han confirmado todos que se hayan detenido. Vuelve a intentar eliminar el chat cuando todos lo confirmen. Para un turno pendiente, usa Reintentar o Descartar si esas acciones se ofrecen en el chat de grupo.',
+    disbandMemberHomeUnknown:
+      'El chat de grupo puede seguir trabajando, pero uno de sus agentes ya no está configurado en el equipo que ejecuta el chat de grupo. Vuelve a añadir ese agente a hosted_rooms.profiles para poder confirmar su parada y vuelve a intentar eliminar el chat de grupo.',
+    disbandInProgress:
+      'Aún no se pudo eliminar el chat de grupo. Espera un momento, comprueba el chat de grupo y vuelve a intentarlo si es necesario.',
+    disbandRevokeUnsupported:
+      'El trabajo se ha detenido. Un miembro no puede revocar su acceso a este chat de grupo. Actualiza Hermes en el equipo de ese miembro y vuelve a intentar eliminar el chat de grupo.',
+    disbandServiceRequired:
+      'Hermes debe estar en ejecución en el equipo que gestiona este chat de grupo para detener sus agentes y revocar sus accesos. Inicia o reconecta Hermes allí y vuelve a intentar eliminar el chat de grupo.',
+    peerStartWithoutKept:
+      'El nuevo chat de grupo se ha creado y el original se ha conservado. {reason} Elimina el chat original cuando estés listo.',
     createDuplicateMember:
       'Un chat de grupo alojado en esta máquina necesita agentes distintos con identificadores únicos; @all y @everyone están reservados.',
     createEnded:
@@ -1540,14 +1670,6 @@ const es: BotsWording = {
     createRefused: 'Hermes no pudo crear este chat de grupo.',
     createUncertain:
       'Hermes no respondió, así que este chat de grupo puede que ya exista. Inténtalo de nuevo para abrirlo. No se creará dos veces.',
-    disbandMemberHomeUnknown:
-      'El chat de grupo puede seguir trabajando, pero uno de sus agentes ya no está configurado en el equipo que ejecuta el chat de grupo. Vuelve a añadir ese agente a hosted_rooms.profiles para poder confirmar su parada y vuelve a intentar disolver el chat de grupo.',
-    disbandServiceRequired:
-      'Hermes debe estar en ejecución en el equipo que gestiona este chat de grupo para detener sus agentes y revocar sus accesos. Inicia o reconecta Hermes allí y vuelve a intentar disolver el chat de grupo.',
-    disbandStopPending:
-      'Los agentes de este chat de grupo aún no han confirmado todos que se hayan detenido. Vuelve a intentar disolver el chat cuando todos lo confirmen. Para un turno pendiente, usa Reintentar o Descartar si esas acciones se ofrecen en el chat de grupo.',
-    disbandUnconfirmed:
-      'No pudimos confirmar que el chat de grupo haya terminado. El equipo de un agente puede estar suspendido o sin conexión. Reinténtalo cuando vuelva a estar disponible.',
     discardWarning:
       'Es posible que ya se hayan producido cambios. Descartar no los deshace. Si el agente está en otro equipo, se espera a que ese equipo confirme que el turno se ha detenido o nunca llegó a empezar.',
     driverUnavailable:
@@ -1596,6 +1718,15 @@ const es: BotsWording = {
       `Todos estos agentes están en ${connection}. Añade un agente de esta conexión o cambia a ${connection} para crear un grupo con sus agentes.`
   },
   group: {
+    disbandTitle: '¿Eliminar el chat de grupo?',
+    disbandHint: group => `Eliminar el chat de grupo «${group}»`,
+    disbandLabel: group => `Eliminar el chat de grupo «${group}»`,
+    disbandAction: 'Eliminar chat de grupo',
+    disbanding: 'Eliminando…',
+    disbandDone: 'Chat de grupo eliminado',
+    disbanded: group => `Chat de grupo «${group}» eliminado`,
+    disbandDescPrefix: 'Esto elimina «',
+    disbandDescSuffix: () => '» y su historial de chat compartido. Tus agentes y sus chats individuales se conservan.',
     activityBot: 'Un agente',
     activitySlotWait: 'no pudo iniciar — hay demasiados agentes en ejecución',
     allHeldStatus: count => (count === 1 ? 'El agente está en pausa' : `Los ${count} agentes están en pausa`),
@@ -1611,8 +1742,6 @@ const es: BotsWording = {
     created: (group, count) => `«${group}» creado con ${count} agente${count === 1 ? '' : 's'}`,
     deleteDesc: group =>
       `Esto quita «${group}» de los grupos de sus agentes y borra el historial compartido del chat de grupo. Los agentes y sus chats individuales se conservan.`,
-    disbandDescSuffix: count =>
-      ` de ${count === 1 ? 'su agente' : `sus ${count} agentes`} y borra el historial compartido del chat de grupo. ${count === 1 ? 'El agente y sus sesiones' : 'Los agentes y sus sesiones'} por grupo se conservan.`,
     dropToRoom: 'Suelta para adjuntar — todos los agentes que respondan lo verán',
     everyoneMeta: 'Todos los agentes del chat de grupo',
     holdReleaseHint: 'Menciona a un agente en pausa o envía @all resume para continuar.',

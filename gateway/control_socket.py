@@ -88,6 +88,19 @@ def _private_directory(path: Path) -> bool:
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077  # windows-footgun: ok — POSIX only
 
 
+def _nothing_listens_at(path: Path) -> bool:
+    """A dead socket refuses connect() (or is ENOENT when hidden); a live listener accepts it."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def _squat_proof_fallback(bind_path: Path) -> Path:
     """Same ``hermes-gw-<hash>/control.sock`` leaf (what clients authenticate through the private
     pointer), under a fresh ``mkdtemp`` root no other user can predict or pre-create."""
@@ -197,6 +210,8 @@ def build_identify_payload() -> dict[str, Any]:
         **{k: record.get(k) for k in ("kind", "pid", "start_time", "hermes_home")},
         "profile": _profile_label_for_home(record.get("hermes_home") or ""),
         "supervisor": supervisor, "launch_supervisor": supervisor, **_get_code_identity_fields()}
+    from gateway.run_sessions_only import identity_fields
+    payload.update(identity_fields())  # ``sessions_only: true`` only on such a gateway
     with contextlib.suppress(Exception):
         # served_profiles (multiplex mode) is stamped into runtime status by the runner.
         served = (read_runtime_status() or {}).get("served_profiles")
@@ -208,8 +223,9 @@ def build_identify_payload() -> dict[str, Any]:
 def build_status_payload() -> dict[str, Any]:
     """Default ``status`` answer — current runtime status, answered live."""
     from gateway.status import read_runtime_status
+    from gateway.run_sessions_only import identity_fields
     return {**(read_runtime_status() or {}), "protocol": CONTROL_PROTOCOL_VERSION,
-            "answered_at": time.time(), "answering_pid": os.getpid()}
+            "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
 
 
 class GatewayControlServer:
@@ -314,9 +330,20 @@ class GatewayControlServer:
             # Our inode-checked cleanup tolerates a mount refusing unlink on close.
             # Before 3.13 asyncio leaves socket cleanup to its caller already.
             cleanup_options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
-            self._server = await asyncio.start_unix_server(
-                self._handle_connection, path=str(bind_path), **cleanup_options
-            )
+            try:
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
+            except OSError as exc:
+                # A Docker Desktop bind mount can hide a stale socket from stat() yet still refuse
+                # bind() (#167097); unlink still works. Replace it only if nothing accepts a connect().
+                if exc.errno != errno.EADDRINUSE or not _nothing_listens_at(bind_path):
+                    raise
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(bind_path)
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
         finally:
             os.umask(old_umask)
         with contextlib.suppress(OSError):
@@ -418,14 +445,16 @@ class GatewayControlServer:
         return encoded + b"\n"
 
     def _session_ticket(self, request: dict, peer_subject: Optional[str]) -> dict:
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         if not peer_subject or self.ticket_store is None:
             raise PermissionError("authenticated runtime bootstrap unavailable")
         if set(request) - {"protocol", "verb", "id", "params"} or request.get("protocol") != 1:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait"}
-                or params.get("restart_wait", "refuse") != "refuse"):
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via"}
+                or params.get("restart_wait", "refuse") != "refuse"
+                or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
         if params["instance_id"] != self.ticket_store.instance_id:
             raise PermissionError("stale runtime instance")
@@ -442,7 +471,7 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap subject")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
-                                       refuse_restart_wait="restart_wait" in params)
+                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"))
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
@@ -505,23 +534,46 @@ class _PipeControlProtocol(asyncio.Protocol):
                 self._transport.close()
 
 
+def query_gateway_control_checked(
+    home: Path,
+    verb: str,
+    *,
+    params: Optional[dict[str, Any]] = None,
+    timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """Like :func:`query_gateway_control`, returning ``(result, reached)``.
+
+    ``reached`` is ``False`` only when the transport never connected to a listener (absent or
+    refused socket/pipe — zero request bytes sent), so non-idempotent callers such as
+    ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
+    established, any send error, timeout, malformed reply, or ``ok: false`` response returns
+    ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
+    Never raises."""
+    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
+    if params:
+        payload["params"] = params
+    request = json.dumps(payload).encode("utf-8") + b"\n"
+    query = _query_windows_pipe_with_status if _IS_WINDOWS else _query_unix_socket_with_status
+    try:
+        raw, reached = query(Path(home), request, timeout)
+    except (OSError, RuntimeError, ValueError):
+        return None, True
+    if not raw:
+        return None, reached
+    try:
+        response = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, True
+    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
+    return (result if isinstance(result, dict) else None), True
+
+
 def query_gateway_control(home: Path, verb: str, *, params: Optional[dict[str, Any]] = None,
                           timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` a control verb; returns its ``result`` payload. Any failure (no/stale
     socket, timeout, malformed answer, ``ok: false``) returns None so callers fall back to the scan layer.
     ``params`` carries verb arguments (e.g. ``{"old": ..., "new": ...}``). Never raises."""
-    payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
-    if params:
-        payload["params"] = params
-    request = json.dumps(payload).encode("utf-8") + b"\n"
-    query = _query_windows_pipe if _IS_WINDOWS else _query_unix_socket
-    try:
-        raw = query(Path(home), request, timeout)
-        response = json.loads(raw.decode("utf-8")) if raw else None
-    except Exception:
-        return None
-    result = response.get("result") if isinstance(response, dict) and response.get("ok") is True else None
-    return result if isinstance(result, dict) else None
+    return query_gateway_control_checked(home, verb, params=params, timeout=timeout)[0]
 
 
 def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[bytes]:
@@ -537,27 +589,53 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
-def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
-        return None
-    # OSError covers ConnectionRefusedError / FileNotFoundError on connect and socket.timeout on read.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock, contextlib.suppress(OSError):
+        return None, False
+    # Pre-connect OSError (FileNotFoundError / ConnectionRefusedError / stale socket) proves zero
+    # request bytes were sent. Once connect() succeeds, any send/read timeout or reset is treated
+    # as reached so non-idempotent callers do not retry a request the gateway may already run.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
-        sock.connect(str(path))
-        sock.sendall(request)
-        return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout)
-    return None
+        try:
+            sock.connect(str(path))
+        except OSError:
+            return None, False
+        with contextlib.suppress(OSError):
+            sock.sendall(request)
+            return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True
+    return None, True
 
 
-def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+    return _query_unix_socket_with_status(home, request, timeout)[0]
+
+
+def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     """The native overlapped client checks its deadline per I/O step, but SID verification and the
     connect/peer handshake are still synchronous calls into the pipe. Run the exchange on an
     abandoned-at-deadline worker so a peer that never answers costs ``timeout``, never forever —
-    the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547)."""
+    the bound ``_query_unix_socket`` already gets from ``sock.settimeout`` (#132547).
+
+    Returns ``(raw, reached)`` where ``reached=False`` only when ``CreateFile`` failed with
+    ``FileNotFoundError`` or ``PermissionError`` before any bytes were written."""
     from agent.deadline import run_bounded_sync
-    outcome = run_bounded_sync(lambda: _windows_pipe_exchange(home, request, timeout), timeout, label="control-pipe")
-    return None if outcome.timed_out else outcome.value
+
+    def _exchange() -> tuple[Optional[bytes], bool]:
+        try:
+            return _windows_pipe_exchange(home, request, timeout), True
+        except (FileNotFoundError, PermissionError):
+            return None, False
+        except OSError:
+            return None, True
+
+    outcome = run_bounded_sync(_exchange, timeout, label="control-pipe")
+    return (None, True) if outcome.timed_out else outcome.value
+
+
+def _query_windows_pipe(home: Path, request: bytes, timeout: float) -> Optional[bytes]:
+    return _query_windows_pipe_with_status(home, request, timeout)[0]
 
 
 def _windows_pipe_exchange(home: Path, request: bytes, timeout: float) -> Optional[bytes]:  # pragma: no cover - wine2e lane
@@ -574,7 +652,8 @@ def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) ->
 
 
 def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT,
-                             force: bool = False) -> Optional[dict[str, Any]]:
+                             force: bool = False,
+                             only_if_draining: bool = False) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to restart for an update. Returns the ACK ``{"pausing",
     "already_stopping", "pid", "drain_timeout", "force", "waiting_on"}`` or None when no gateway
     answers (old gateway without the verb, no/dead socket) — the caller then uses the legacy
@@ -584,8 +663,19 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
     stops live work now; a gateway that predates it answers without ``"force": true``.
     Step 2 of the socket migration (#92091).
     """
-    return query_gateway_control(home, "pause-for-update", params={"force": True} if force else None,
+    params: dict[str, Any] = {}
+    if force:
+        params["force"] = True
+    if only_if_draining:
+        params["only_if_draining"] = True
+    return query_gateway_control(home, "pause-for-update", params=params or None,
                                  timeout=timeout)
+
+
+def cancel_gateway_update_pause(home: Path, *,
+                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
+    return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
 
 
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:

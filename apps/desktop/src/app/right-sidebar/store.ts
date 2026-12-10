@@ -1,5 +1,7 @@
 import { atom, computed } from 'nanostores'
 
+import { isOutsideChatRow } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
 import { $showsAdvancedChrome, modeBound } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
@@ -16,10 +18,10 @@ export const $terminalTakeover = modeBound('terminalOpen', $terminalTakeoverPref
   $terminalTakeoverPref.set(active)
 )
 
-// The redesigned developer rail already provides the terminal's reopen button.
+// Keep the collapsed bottom restore rail visible in Redesigned UI when terminal owns a dedicated band outside the chat row.
 export const $terminalCollapsedRail = computed(
-  [$showsAdvancedChrome, $portalShell],
-  (advanced, redesigned) => advanced && !redesigned
+  [$showsAdvancedChrome, $portalShell, $layoutTree],
+  (advanced, redesigned, tree) => advanced && (!redesigned || isOutsideChatRow(tree, 'terminal'))
 )
 
 export const setTerminalTakeover = (active: boolean) => $terminalTakeover.set(active)

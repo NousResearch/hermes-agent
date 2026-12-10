@@ -1,10 +1,17 @@
-import type { GatewayEvent } from '@hermes/shared'
+import {
+  type GatewayEvent,
+  type ProjectsChangedPayload,
+  registryBackendScopeKey,
+  type SessionsChangedPayload
+} from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import {
+  noteChangeNoticeConnectionReady,
   noteGatewayReady,
   notifyCronChanged,
   notifyPairingChanged,
@@ -16,6 +23,7 @@ import {
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
@@ -23,20 +31,136 @@ import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
-import { ingestBackendSkin } from '@/themes/backend-sync'
+import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
 
 import type { GatewayEventContext } from './types'
 
-function onGatewayReady(ready: GatewayEvent<'gateway.ready'>['payload'], activeSource: boolean): void {
+function fromActiveConnection(event: GatewayEvent): boolean {
+  return (
+    registryBackendScopeKey(event.connectionId ?? null, null) ===
+    registryBackendScopeKey(activeGatewayConnectionId(), null)
+  )
+}
+
+function onGatewayReady(
+  ready: GatewayEvent<'gateway.ready'>['payload'],
+  event: GatewayEvent,
+  activeSource: boolean,
+  connectionId: null | string
+): void {
+  const activeConn = fromActiveConnection(event)
+  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const launchProfile = ready?.skin_profile?.trim()
+    ? normalizeProfileKey(ready.skin_profile)
+    : event.profile?.trim()
+      ? normalizeProfileKey(event.profile)
+      : null
+  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.
-  ingestBackendSkin(ready?.skin, { apply: false })
+  ingestBackendSkin(ready?.skin, {
+    apply: false,
+    profile: launchProfile,
+    activeConnection: activeConn,
+    background: activeConn && !launchIsActive
+  })
+
+  // Host-scoped multiplexed connections also report served sibling profiles'
+  // active non-default skins, kept per profile so switching to (or booting on)
+  // a secondary profile has its custom theme registered immediately.
+  if (activeConn && ready?.profile_skins && typeof ready.profile_skins === 'object') {
+    const reported = new Set(launchProfile ? [launchProfile] : [])
+
+    for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
+      const normalized = normalizeProfileKey(profile)
+      reported.add(normalized)
+      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
+    }
+
+    // The list is complete: a profile it leaves out went back to the stock skin.
+    retainBackendProfileSkins(reported)
+  }
+
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
   setChangeEventsAvailable(Boolean(ready?.change_events))
+  noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
 
   if (activeSource) {
     noteGatewayReady() // the onboarding due check counts its way-out budget from here
+  }
+}
+
+function hasScopedNoticePayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') {
+    return false
+  }
+
+  const record = payload as { changes?: unknown; profiles?: unknown }
+
+  return (
+    (Array.isArray(record.profiles) && record.profiles.length > 0) ||
+    (Array.isArray(record.changes) && record.changes.length > 0)
+  )
+}
+
+function routeScopedChangeNotice(
+  kind: 'projects.changed' | 'sessions.changed',
+  event: GatewayEvent,
+  payload: unknown,
+  activeSource: boolean
+): void {
+  const scoped = hasScopedNoticePayload(payload)
+  const eventConn = event.connectionId?.trim() || null
+
+  // Preserve legacy drop semantics for untagged non-active empty notices.
+  if (!activeSource && !eventConn && !scoped) {
+    return
+  }
+
+  const originConnectionId = eventConn ?? (activeSource ? activeGatewayConnectionId() : null)
+  const origin = {
+    connectionId: originConnectionId,
+    replayEpoch: event.replayEpoch ?? event.replay_epoch
+  }
+
+  if (!scoped && !activeSource && eventConn) {
+    // Secondary connection emitted a legacy empty `{}` notice: scope it to that
+    // connection/profile so it never triggers refreshes on the active connection.
+    const fallbackProfiles = event.profile?.trim() ? [event.profile.trim()] : null
+
+    if (kind === 'projects.changed') {
+      notifyProjectsChanged({ full_refresh: true, profiles: fallbackProfiles }, origin)
+    } else {
+      notifySessionsChanged({ full_refresh: true, profiles: fallbackProfiles }, origin)
+    }
+
+    return
+  }
+
+  if (kind === 'projects.changed') {
+    notifyProjectsChanged(payload as ProjectsChangedPayload | undefined, origin)
+  } else {
+    notifySessionsChanged(payload as SessionsChangedPayload | undefined, origin)
+  }
+}
+
+function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: () => boolean): void {
+  // A runtime skin switch (Hermes activating an authored skin, or `/skin`
+  // on another surface). On multiplexed host-scoped sockets the wire payload
+  // stamps its owning `profile`: a background profile's skin is kept for that
+  // profile without repainting, or replacing the skins of, the active one.
+  const skin = payload as HermesSkin | undefined
+  const wireProfile = skin?.profile?.trim() ? normalizeProfileKey(skin.profile) : null
+
+  if (wireProfile) {
+    if (fromActiveConnection(event)) {
+      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive })
+    }
+  } else if (fromActiveSource()) {
+    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null })
   }
 }
 
@@ -45,7 +169,9 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
   if (event.type === 'gateway.ready') {
-    onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, fromActiveSource())
+    const active = fromActiveSource()
+    const connId = event.connectionId?.trim() || (active ? activeGatewayConnectionId() : null)
+    onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, event, active, connId)
 
     return true
   }
@@ -65,11 +191,13 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'skin.changed') {
-    // A runtime skin switch (Hermes activating an authored skin, or `/skin`
-    // on another surface). Only the active source+profile's change repaints.
-    if (fromActiveSource()) {
-      ingestBackendSkin(payload as HermesSkin | undefined, { apply: true })
-    }
+    onSkinChanged(event, payload, fromActiveSource)
+
+    return true
+  }
+
+  if (event.type === 'sessions.changed' || event.type === 'projects.changed') {
+    routeScopedChangeNotice(event.type, event, payload, fromActiveSource())
 
     return true
   }
@@ -77,8 +205,6 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   if (
     event.type === 'pet.changed' ||
     event.type === 'cron.changed' ||
-    event.type === 'sessions.changed' ||
-    event.type === 'projects.changed' ||
     event.type === 'platforms.changed' ||
     event.type === 'pairing.changed'
   ) {
@@ -92,14 +218,10 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
         notifyPetChanged(payload as PetChangeMeta | undefined)
       } else if (event.type === 'cron.changed') {
         notifyCronChanged()
-      } else if (event.type === 'projects.changed') {
-        notifyProjectsChanged()
       } else if (event.type === 'platforms.changed') {
         notifyPlatformsChanged()
-      } else if (event.type === 'pairing.changed') {
-        notifyPairingChanged()
       } else {
-        notifySessionsChanged()
+        notifyPairingChanged()
       }
     }
 

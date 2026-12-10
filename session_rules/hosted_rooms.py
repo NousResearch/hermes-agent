@@ -9,12 +9,16 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
+from itertools import chain
 from typing import Any
 
-from persistence.gateway.hosted_rooms import AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError
+from persistence.gateway.hosted_rooms import (
+    AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError, RoomMembershipIdentityError,
+    RoomMembershipLeadError, RoomMembershipPeerError,
+)
 
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
@@ -126,7 +130,7 @@ _EVENT_KINDS_BY_ACTOR = {
     "gateway": frozenset({
         "member.unavailable", "room.activity", "room.assignment", "room.continued", "room.routed", "room.stop_requested",
         "turn.deferred", "turn.reassigned",
-        "turn.cancelled", "turn.failed", "turn.settled", "turn.started"}),
+        "turn.cancelled", "turn.failed", "turn.settled", "turn.started", "turn.tools"}),
     "system": frozenset({
         "authority.claimed", "authority.lost", "room.context_set", "room.created", "room.disbanded",
         "room.members_changed", "room.renamed"})}
@@ -206,6 +210,57 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
         if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
             return False
     return True
+
+
+def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """An older seat stored without a target may only gain its own local target, never a peer's."""
+    return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
+
+
+def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],
+                      former_rosters: Iterable[list[dict[str, Any]]], context: Mapping[str, str]) -> None:
+    """Refuse a roster edit that changes a kept seat, adds or drops a peer seat, gives a former
+    member's handle or id to a different Bot, or removes the lead. ``former_rosters`` is each
+    earlier ``room.members_changed`` event's ``previous_members``."""
+    proposed = {member["member_id"].casefold(): member for member in members}
+    retained = {member["member_id"].casefold(): member for member in previous}
+    for member_id, member in proposed.items():
+        old = retained.get(member_id)
+        if old == member:
+            continue
+        if (member.get("target") or {}).get("kind") == "peer" and (
+                old is None or (old.get("target") or {}).get("kind") != "peer"):
+            raise RoomMembershipPeerError("Adding a Bot from another gateway is only available when creating a room.")
+        if old is not None and not _kept_seat_gains_local_target(old, member):
+            raise RoomMembershipIdentityError("Existing member identities must be kept unchanged.")
+    if any((member.get("target") or {}).get("kind") == "peer" and member_id not in proposed
+           for member_id, member in retained.items()):
+        raise RoomMembershipPeerError("A Bot from another gateway cannot be removed from this room yet.")
+    added = {key: member for key, member in proposed.items() if key not in retained}
+    added_handles = {member["handle"].casefold(): member["member_id"] for member in added.values()}
+    for old in chain(previous, *former_rosters) if added else ():
+        owner = added_handles.get(old["handle"].casefold())
+        if owner is not None and owner != old["member_id"]:
+            raise RoomMembershipIdentityError("A former member's handle cannot be reused for a different Bot.")
+        if (member := added.get(old["member_id"].casefold())) is not None and (
+                old["member_id"] != member["member_id"] or old["profile"] != member["profile"]
+                or (old.get("target") and old["target"] != member.get("target")) or old["handle"] != member["handle"]):
+            raise RoomMembershipIdentityError("A former member's identity cannot be reused for a different Bot.")
+    if context["routing"] == "lead" and context["lead_member_id"] not in {member["member_id"] for member in members}:
+        raise RoomMembershipLeadError("Change the room's lead before removing it.")
+
+
+def room_tool_name(name: str) -> str:
+    """A tool's name as a room's shared log may record it. An MCP tool is registered as
+    ``mcp__<server>__<tool>``; the server is the member's own configuration, so only the last ``__``
+    segment is kept (``mcp__<tool>``). A server name may itself hold ``__``, so the split never trusts
+    the first one; a name clamped to 64 chars (hash suffix, maybe no tool segment left) keeps none of it."""
+    if not name.startswith("mcp__"):
+        return name
+    rest = name[len("mcp__"):]
+    if len(name) == 64 and re.search(r"_[0-9a-f]{8}$", name):  # tools/mcp/schema.py clamps to exactly 64
+        return "mcp__tool"
+    return f"mcp__{rest.rsplit('__', 1)[-1]}"  # an already-stripped name passes unchanged
 
 
 def _validate_actor(value: Any, *, kind: str) -> tuple[dict[str, str], str]:

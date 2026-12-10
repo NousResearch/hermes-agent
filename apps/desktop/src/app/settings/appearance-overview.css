@@ -27,11 +27,16 @@
   gap: 1rem;
 }
 
-.appearance-make-it-yours .discovery-artworks-track {
+/* The artwork strip seats flush on the Appearance card's text edge and never paints past it. The
+   shared rule is rooted (`:root[data-shell='portal'] .discovery-artworks-track`), so match that
+   specificity to win; `overflow-y: clip` stops the sideways strip's computed cross-axis scrollbar
+   from peeking a hair past the frame's right edge as a stray 1px sliver. */
+:root[data-shell='portal'] .appearance-make-it-yours .discovery-artworks-track {
   margin-inline: 0;
   padding-inline: 0;
   scroll-padding-inline: 0;
   mask-image: none;
+  overflow-y: clip;
 }
 
 /* Advanced groups (829:2712): a quiet group label over hairline-divided rows. */
@@ -57,4 +62,31 @@
 
 .appearance-advanced-groups [data-slot='settings-row'] {
   padding-inline: 0;
+}
+
+/* Six chat-text-size presets (90–175%) span ~24–25rem on one strip. When the row is narrower than
+   that, wrap them into two rows of three rather than letting the strip run past the row's edge. */
+@container (max-width: 26rem) {
+  .appearance-text-size-control {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    inline-size: 100%;
+  }
+}
+
+/* global-overviews.css splits a row into label/control columns at 32rem. Beside the six-segment
+   strip that leaves the label barely 88px wide, so keep this row stacked until both fit. */
+@container (max-width: 36rem) {
+  :is(.global-settings-card, .global-settings-disclosure-body)
+    [data-slot='settings-row'].appearance-text-size-row:not([data-wide])
+    > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :is(.global-settings-card, .global-settings-disclosure-body)
+    [data-slot='settings-row'].appearance-text-size-row:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    justify-self: stretch;
+  }
 }

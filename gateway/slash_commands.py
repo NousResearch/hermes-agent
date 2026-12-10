@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import importlib
 import inspect
 import logging
 import os
@@ -136,13 +137,17 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     update must replace it), redirects both outputs to one file and writes the exit code."""
     import shutil
     import subprocess
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
     if sys.platform == "win32":
         from hermes_cli._subprocess_compat import popen_detached
         # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
-        popen_detached(
+        proc = popen_detached(
             [sys.executable, "-c", _WINDOWS_UPDATE_HELPER, str(output_path), str(exit_code_path),
              sys.executable, "-m", "hermes_cli.main", "update", "--gateway"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if reap is not None:
+            reap(proc)
         return
     hermes_cmd_str = " ".join(shlex.quote(part) for part in hermes_cmd)
     update_cmd = (
@@ -158,7 +163,9 @@ def _spawn_detached_update(hermes_cmd, output_path, exit_code_path) -> None:
     setsid_bin = shutil.which("setsid")
     argv = [setsid_bin, "bash", "-c", update_cmd] if setsid_bin else ["bash", "-c", update_cmd]
     # detached-spawn: ok — /update runs `hermes update`, which must outlive the gateway it restarts
-    subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if reap is not None:
+        reap(proc)  # the gateway outlives most /update runs: an unreaped child is a zombie until restart
 
 
 def _home_thread_from_source(source) -> Optional[str]:

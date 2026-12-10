@@ -40,8 +40,7 @@ import {
   FILE_BROWSER_PANE_ID,
   toggleLeftSide,
   togglePanesFlipped,
-  toggleRightSide,
-  toggleSidebarOpen
+  toggleRightSide
 } from '@/store/layout'
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { usePortalShell } from '@/store/shell-variant'
@@ -55,7 +54,7 @@ import {
   isOverlayView
 } from '../routes'
 
-import { $sidebarRevealSurface, useBandHiddenTools } from './band-tools'
+import { useBandHiddenTools } from './band-tools'
 import {
   $historyPosition,
   canGoBack,
@@ -65,7 +64,6 @@ import {
   useMouseHistoryButtons,
   useTrackHistoryPosition
 } from './history-position'
-import { PanelRevealButton } from './panel-reveal'
 import { $openSheet, toggleShellSheet } from './shell-sheet'
 import { ShellSheetScrim } from './shell-sheet-view'
 import {
@@ -251,15 +249,6 @@ export function useSidebarEdges(): { left: SidebarEdge; right: SidebarEdge } {
   }
 }
 
-/** Simple mode's floating way back to the hidden chat sidebar, when that is the reveal surface. */
-function FloatingSidebarReveal() {
-  const { t } = useI18n()
-
-  return useStore($sidebarRevealSurface) === 'floating' ? (
-    <PanelRevealButton label={t.simplifiedAgents.showChats} onReveal={toggleSidebarOpen} />
-  ) : null
-}
-
 /** The band's sidebar button: the docked toggle, below wide the menu that opens the chat sidebar
  *  as a sheet, and on a compact page (no chat sidebar, no rail) the menu that opens the rail. */
 function useBandMenuTool(
@@ -371,13 +360,7 @@ function PortalParkedBand({ leftTools = [], tools = [] }: Pick<TitlebarControlsP
         <Slot area="titleBar.left" />
         <Slot area="titleBar.center" />
       </div>
-      <BandOverlays
-        clusterStyle={undefined}
-        navigate={navigate}
-        paneTools={visiblePaneTools}
-        portal
-        showFloatingReveal={posture !== 'parked'}
-      />
+      <BandOverlays clusterStyle={undefined} navigate={navigate} paneTools={visiblePaneTools} portal />
       <div aria-label={t.shell.appControls} data-titlebar-cluster="right" {...PARKED_CLUSTER}>
         {visiblePaneTools.map(tool => (
           <TitlebarToolButton key={tool.id} navigate={navigate} portal tool={tool} />
@@ -613,7 +596,6 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
           navigate={navigate}
           paneTools={visiblePaneTools}
           portal={portal}
-          showFloatingReveal={posture !== 'parked'}
         />
       )}
 
@@ -678,19 +660,16 @@ interface BandOverlaysProps {
   navigate: ReturnType<typeof useNavigate>
   paneTools: TitlebarTool[]
   portal: boolean
-  showFloatingReveal: boolean
 }
 
-/** The band's chrome besides its two clusters: the redesign's sheet scrim, the floating sidebar
- *  reveal, and the pane tools. None of it holds a plugin mount, so a parked band
- *  drops it outright. */
-function BandOverlays({ clusterStyle, navigate, paneTools, portal, showFloatingReveal }: BandOverlaysProps) {
+/** The band's chrome besides its two clusters: the redesign's sheet scrim and the pane tools. None
+ *  of it holds a plugin mount, so a parked band drops it outright. */
+function BandOverlays({ clusterStyle, navigate, paneTools, portal }: BandOverlaysProps) {
   const { t } = useI18n()
 
   return (
     <>
       {portal && <ShellSheetScrim />}
-      {showFloatingReveal && <FloatingSidebarReveal />}
       {!portal && paneTools.length > 0 && (
         <div
           aria-label={t.shell.appControls}

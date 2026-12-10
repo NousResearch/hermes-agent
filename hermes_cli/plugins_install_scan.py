@@ -5,7 +5,10 @@ Plugins run in-process but are *expected* to read their own env keys, call provi
 and spawn subprocesses, so: full pattern set on docs/config files (where prompt-injection
 lives); the "reads own secret"/"HTTP call with key" family exempt on *code* files;
 plugin-sized structural limits; VCS/venv noise skipped. ``safe`` installs, ``caution``
-needs confirmation, ``dangerous`` is blocked and ``--force`` does NOT override.
+needs confirmation, ``dangerous`` is blocked and ``--force`` does NOT override. The one way past a
+finding is a catalog maintainer's review of it at the entry's pin (``reviewed_scan_findings``), which
+the CALLER passes in only for a tree checked out at that pin: a reviewed finding leaves the verdict
+and is reported beside it with the maintainer's reason; every other finding keeps its severity.
 """
 
 from __future__ import annotations
@@ -18,8 +21,9 @@ import subprocess
 import tokenize
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
 
+from hermes_cli.plugins_cmd_git import _pc
 from hermes_cli.plugins_install_scan_context import (
     STEP_DOWN, catalog_cap, is_agent_facing, is_authorized_keys_prose, is_base64_archive_roundtrip,
     is_base64_media, is_benign_lazy_os_import, is_ci_workflow, is_coin_name_only,
@@ -32,7 +36,10 @@ from tools.skills_guard import (
     Finding, ScanResult, SUSPICIOUS_BINARY_EXTENSIONS, _determine_verdict, format_scan_report,
     scan_file)
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v15"
+if TYPE_CHECKING:
+    from hermes_cli.plugin_catalog import ReviewedScanFinding
+
+PLUGIN_SCANNER_VERSION = "plugin-guard-v16"
 
 # Never scanned: VCS internals, caches, vendored envs.
 EXCLUDED_DIRS = {
@@ -387,13 +394,24 @@ def _dangerous_findings_summary(findings: list[Finding]) -> str:
     return f"{len(critical)} critical of {len(findings)} findings{names}"
 
 
+def _git_in(plugin_dir: Path) -> list[str]:
+    """argv prefix running the git plugin operations use (PM's pinned git, then PATH, then the usual
+    install dirs) inside *plugin_dir*: the clone that produced the tree may have used a git not on PATH.
+    Raises ``OSError`` when there is none, which each caller reads as "not a checkout". The resolver is
+    read from the ``plugins_cmd`` facade at call time, as its sibling modules do (``plugins_cmd_git._pc``)."""
+    git = _pc()._resolve_git_executable()
+    if not git:
+        raise FileNotFoundError("git")
+    return [git, "-c", "core.fsmonitor=false", "-C", str(plugin_dir)]
+
+
 def _tracked_bytecode(plugin_dir: Path) -> set[str]:
     """``.pyc``/``.pyo`` the checkout tracks. ``hermes plugins validate`` imports the plugin before
     it scans, so an untracked ``__pycache__`` that run wrote is not shipped content; only the index
     says what the pinned commit carries. Not a checkout (or no git) → empty."""
     try:
         out = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", str(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
+            [*_git_in(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
             capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
@@ -452,26 +470,86 @@ def _check_plugin_structure(plugin_dir: Path) -> list[Finding]:
     return findings
 
 
-def scan_plugin(plugin_dir: Path, source: str = "") -> ScanResult:
-    """Scan a plugin directory (typically the temp clone); every external plugin is ``community`` trust."""
-    all_findings: list[Finding] = []
+def _split_reviewed(findings: list[Finding], reviewed: Iterable[ReviewedScanFinding]
+                    ) -> tuple[list[Finding], list[dict]]:
+    """``(counted, reviewed hits)``: a finding is reviewed only when a maintainer entry names its exact
+    ``pattern_id``, ``file`` AND ``line``, so a broadened pattern or a new occurrence elsewhere in a
+    reviewed file keeps its severity; each hit is a JSON-ready row carrying the maintainer's reason."""
+    reasons = {(r.pattern_id, r.file, line): r.reason for r in reviewed for line in r.lines}
+    counted = [f for f in findings if (f.pattern_id, f.file, f.line) not in reasons]
+    hits = [{"pattern_id": f.pattern_id, "file": f.file, "line": f.line, "severity": f.severity,
+             "reason": reasons[(f.pattern_id, f.file, f.line)]}
+            for f in findings if (f.pattern_id, f.file, f.line) in reasons]
+    return counted, hits
+
+
+def _reviewed_at_head(plugin_dir: Path, reviewed: Iterable[ReviewedScanFinding]) -> tuple:
+    """The *reviewed* items whose file in *plugin_dir* hashes to the blob its git HEAD records.
+
+    A review covers the bytes a maintainer read at the pin. An update or forced reinstall carries
+    the installed copy's untracked files over the fresh checkout, and any tree can be edited after
+    checkout, so the caller's "HEAD is the pin" check alone does not say the file IS the pinned one.
+    A file that is not that blob keeps every finding. Not a checkout (or no git) → none apply."""
+    reviewed = tuple(reviewed)
+    files = sorted({r.file for r in reviewed if (plugin_dir / r.file).is_file()
+                    and not (plugin_dir / r.file).is_symlink()})
+    if not files:
+        return ()
+    try:
+        git = _git_in(plugin_dir)
+        listed = subprocess.run([*git, "ls-tree", "-z", "HEAD", "--", *files], capture_output=True, check=True,
+                                timeout=60, stdin=subprocess.DEVNULL).stdout
+        hashed = subprocess.run([*git, "hash-object", "--", *files], capture_output=True, check=True,
+                                timeout=60, stdin=subprocess.DEVNULL).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    pinned = {}
+    for row in filter(None, listed.split(b"\0")):
+        meta, _, path = row.partition(b"\t")
+        mode, kind, blob = meta.split()
+        if kind == b"blob" and mode in (b"100644", b"100755"):
+            pinned[os.fsdecode(path)] = blob
+    matching = {f for f, blob in zip(files, hashed) if pinned.get(f) == blob}
+    return tuple(r for r in reviewed if r.file in matching)
+
+
+def reviewed_finding_lines(result: ScanResult) -> list[str]:
+    """One line per finding the verdict left out because catalog maintainers reviewed it at this pin."""
+    return [f"{hit['pattern_id']} ({hit['file']}:{hit['line']}, {hit['severity']}): "
+            f"reviewed by catalog maintainers: {hit['reason']}"
+            for hit in result.scan_provenance.get("reviewed_findings", ())]
+
+
+def scan_plugin(plugin_dir: Path, source: str = "", reviewed: Iterable[ReviewedScanFinding] = ()) -> ScanResult:
+    """Scan a plugin directory (typically the temp clone); every external plugin is ``community`` trust.
+
+    *reviewed* is the catalog entry's ``reviewed_scan_findings``, passed ONLY for a tree checked out
+    at that entry's pin: matching findings move out of ``findings`` (and so out of the verdict) into
+    ``scan_provenance["reviewed_findings"]``, where every surface reports them. A reviewed item applies
+    only while its file hashes to the checkout's HEAD blob (:func:`_reviewed_at_head`)."""
+    reviewed = _reviewed_at_head(plugin_dir, reviewed)
+    scanned: list[Finding] = []
     if plugin_dir.is_dir():
-        all_findings.extend(_check_plugin_structure(plugin_dir))
+        scanned.extend(_check_plugin_structure(plugin_dir))
         for f, rel in sorted(_walk(plugin_dir)):
             if f.is_file() and not f.is_symlink():
-                all_findings.extend(_filter_findings(scan_file(f, rel_path=rel), rel, f))
+                scanned.extend(_filter_findings(scan_file(f, rel_path=rel), rel, f))
+    all_findings, reviewed_hits = _split_reviewed(scanned, reviewed)
     verdict = _determine_verdict(all_findings)
     if all_findings:
         categories = sorted({f.category for f in all_findings})
         summary = f"{plugin_dir.name}: {verdict} — {len(all_findings)} finding(s) in {', '.join(categories)}"
     else:
         summary = f"{plugin_dir.name}: clean scan, no threats detected"
+    if reviewed_hits:
+        summary += f"; {len(reviewed_hits)} finding(s) reviewed by catalog maintainers at this pin"
     result = ScanResult(
         skill_name=plugin_dir.name, source=source or plugin_dir.name, trust_level="community",
         verdict=verdict, findings=all_findings, scanned_at=datetime.now(UTC).isoformat(),
         summary=summary)
     result.scan_provenance = {
-        "scanner_version": PLUGIN_SCANNER_VERSION, "verdict": verdict, "source": result.source}
+        "scanner_version": PLUGIN_SCANNER_VERSION, "verdict": verdict, "source": result.source,
+        "reviewed_findings": reviewed_hits}
     return result
 
 
@@ -493,6 +571,7 @@ def should_allow_plugin_install(
 __all__ = [
     "PLUGIN_SCANNER_VERSION",
     "format_scan_report",
+    "reviewed_finding_lines",
     "scan_plugin",
     "should_allow_plugin_install",
 ]

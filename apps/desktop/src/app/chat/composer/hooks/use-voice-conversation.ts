@@ -5,6 +5,7 @@ import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
+import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import {
   markVoicePlaybackInterrupted,
@@ -15,14 +16,14 @@ import {
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
-import { isTtsEcho } from '@/lib/voice-tts-echo'
+import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
-import { useMicRecorder } from './use-mic-recorder'
+import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
@@ -68,6 +69,51 @@ const INTERRUPT_SETTLE_TIMEOUT_MS = 5_000
 /** A take whose level meter died is sent to STT (the meter can't say whether
  *  it heard speech) unless it is shorter than this. */
 const METER_FAILURE_MIN_CLIP_MS = 750
+
+/** A listening take that opens this soon after a reply finished playing can
+ *  still hear it: speaker latency (Bluetooth, the OS mixer) and room reverb
+ *  keep the reply's last words audible after playback reports done. Such a
+ *  take is checked against that reply with the barge-in echo guard. */
+const POST_PLAYBACK_ECHO_WINDOW_MS = 3_000
+
+/** The barge recorder's pre-roll cap (voice-barge-in PRE_ROLL_RESTART_MS): a
+ *  capture can hold audio from this long before the trip. */
+const BARGE_ECHO_WINDOW_MS = 5_000
+
+/** A take whose transcript is reply audio that was audible just before the
+ *  take heard it (its tail over speakers), not something the user said. Only
+ *  text whose playback actually started counts (voice-audible-speech), and
+ *  the window is measured from when speech was captured, not when the mic
+ *  opened: an answer given 8 s into a take is the user's, whatever it says. */
+function heardOwnReply(transcript: string, take: MicRecording, takeEndedAt: number) {
+  // A short answer is never treated as echo here, even when the reply was the
+  // same word ("Yes." → "yes"): that is a genuine reply, not the tail.
+  if (transcript.trim().length < MIN_FRAGMENT_LENGTH_FOR_ECHO) {
+    return false
+  }
+
+  // Unknown onset (dead meter, forced take): only a take that ENDED inside
+  // the window is certain to have been captured inside it.
+  const heardAt = take.speechStartedAt ?? takeEndedAt
+  const audible = audibleSpeechBetween(heardAt - POST_PLAYBACK_ECHO_WINDOW_MS, heardAt)
+
+  return Boolean(audible) && isTtsEcho(transcript, audible)
+}
+
+/** `heardSpeech` comes from the level meter alone. When the meter died
+ *  (AudioContext device error) it is unknown, not false — let STT judge the
+ *  clip instead of silently dropping the turn (#75329). */
+function isTranscribable(result: MicRecording | null, forceTranscribe: boolean): result is MicRecording {
+  if (!result) {
+    return false
+  }
+
+  return (
+    result.heardSpeech ||
+    forceTranscribe ||
+    (Boolean(result.meterFailed) && result.durationMs >= METER_FAILURE_MIN_CLIP_MS)
+  )
+}
 
 /** Back-to-back takes with a dead meter mean the device isn't recovering;
  *  stop and say so rather than re-arm forever. */
@@ -117,6 +163,9 @@ export function useVoiceConversation({
   // Reply text that was playing when the barge tripped ('' for a
   // generation-phase trip: nothing audible, so nothing to echo).
   const bargeEchoTextRef = useRef('')
+  // When the current reply's playback began (null: none), so a barge can tell
+  // whether the playback layer attributed any of this reply's audio to text.
+  const replySpeechStartedAtRef = useRef<null | number>(null)
   const speechStartSequenceRef = useRef(0)
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
@@ -132,44 +181,44 @@ export function useVoiceConversation({
   // latest callback at call time, mirroring `onInterruptRef` (#123357).
   const onSubmitRef = useRef(onSubmit)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     onInterruptRef.current = onInterrupt
   }, [onInterrupt])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     onSubmitRef.current = onSubmit
   }, [onSubmit])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     onStopWordRef.current = onStopWord
   }, [onStopWord])
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     beforeMicOpenRef.current = beforeMicOpen
   }, [beforeMicOpen])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     enabledRef.current = enabled
   }, [enabled])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     mutedRef.current = muted
   }, [muted])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     busyRef.current = busy
   }, [busy])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     statusRef.current = status
   }, [status])
@@ -207,6 +256,7 @@ export function useVoiceConversation({
     bargeCapturePendingRef.current = false
     bargedRef.current = false
     bargeEchoTextRef.current = ''
+    replySpeechStartedAtRef.current = null
     speechSessionRef.current = null
     responseIdRef.current = null
     spokenSourceLengthRef.current = 0
@@ -226,6 +276,7 @@ export function useVoiceConversation({
 
       try {
         const result = await handle.stop()
+        const takeEndedAt = Date.now()
 
         if (!conversation || !live()) {
           return // ended while the recorder stopped
@@ -245,15 +296,7 @@ export function useVoiceConversation({
           return
         }
 
-        // `heardSpeech` comes from the level meter alone. When the meter died
-        // (AudioContext device error) it is unknown, not false — let STT judge
-        // the clip instead of silently dropping the turn (#75329).
-        const transcribable =
-          result?.heardSpeech ||
-          forceTranscribe ||
-          (meterFailed && (result?.durationMs ?? 0) >= METER_FAILURE_MIN_CLIP_MS)
-
-        if (!result || !transcribable || !onTranscribeAudio) {
+        if (!isTranscribable(result, forceTranscribe) || !onTranscribeAudio) {
           if (enabledRef.current && !mutedRef.current && !busyRef.current && statusRef.current !== 'speaking') {
             pendingStartRef.current = true
           }
@@ -280,7 +323,10 @@ export function useVoiceConversation({
             return
           }
 
-          if (!transcript) {
+          // Silence, or the reply's own tail heard by a take that opened right
+          // after it finished playing over speakers (same echo guard as a barge
+          // capture): re-listen instead of submitting.
+          if (!transcript || heardOwnReply(transcript, result, takeEndedAt)) {
             if (enabledRef.current) {
               pendingStartRef.current = true
             }
@@ -624,9 +670,18 @@ export function useVoiceConversation({
       isPlaying: () => $voicePlayback.get().status === 'speaking',
       thresholdMultiplier: $bargeInThresholdMultiplier.get(),
       onSpeech: duringPlayback => {
-        // Capture-time provenance survives a sentence gap before queued audio
-        // is delivered; snapshot the reply before playback is cut or consumed.
-        bargeEchoTextRef.current = duringPlayback ? (pendingResponse()?.text ?? '') : ''
+        // Snapshot what the capture can hold before playback is cut: the text
+        // audible within the recorder's pre-roll, which spans a gap between
+        // sentences. Queued or failed text never played, so it is not echo.
+        // The WS relay streams PCM with no per-sentence text: when nothing of
+        // this reply was attributed, a trip while audio flows compares the
+        // reply as a whole.
+        const now = Date.now()
+        const replyStartedAt = replySpeechStartedAtRef.current
+        const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
+        const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
+        const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
+        bargeEchoTextRef.current = audible || wholeReply
         bargeCapturePendingRef.current = true
         bargedRef.current = true
         markVoicePlaybackInterrupted()
@@ -652,7 +707,7 @@ export function useVoiceConversation({
   // keeps interrupting on speech while the pref says off. A capture that was
   // mid-flight is dropped (the pref changed under it) and the loop resumes
   // normal listening the way a failed capture does.
-  // eslint-disable-next-line no-restricted-syntax -- atom-edge CLEANUP of the live monitor handle, not a mirror: nothing copies atom state into a ref
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- atom-edge CLEANUP of the live monitor handle, not a mirror: nothing copies atom state into a ref
   useEffect(() => {
     const unsubscribe = $bargeInEnabled.subscribe(enabled => {
       if (enabled) {
@@ -847,6 +902,7 @@ export function useVoiceConversation({
       const sequenceBeforeStart = $voicePlayback.get().sequence
 
       responseIdRef.current = responseId
+      replySpeechStartedAtRef.current = Date.now()
       spokenSourceLengthRef.current = 0
       setStatus('speaking')
 
@@ -1048,7 +1104,7 @@ export function useVoiceConversation({
   // Drive the loop: when a voice-submitted reply appears, open a live speech
   // session (which feeds itself from then on). Otherwise start listening when
   // idle between turns.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!enabled || muted) {
       return
@@ -1104,7 +1160,7 @@ export function useVoiceConversation({
     }
   }, [busy, enabled, muted, ensureBargeMonitor, openLiveSpeech, pendingResponse, startListening, status])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (enabled && !wasEnabledRef.current) {
       void start()

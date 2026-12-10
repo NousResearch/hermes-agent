@@ -114,6 +114,11 @@ function normalizedScope(scope?: TranscriptTailScope): { connectionId: string; p
   }
 }
 
+/** True when two REST transcript scopes normalize to the same backend entry. */
+export function sameTranscriptScope(a: TranscriptTailScope | undefined, b: TranscriptTailScope | undefined): boolean {
+  return JSON.stringify(normalizedScope(a)) === JSON.stringify(normalizedScope(b))
+}
+
 /** Index identity of an entry: the bare stored id (legacy/unscoped callers)
  *  or the JSON [connectionId, profile, storedId] composite. */
 function entrySuffix(storedSessionId: string, scope?: TranscriptTailScope): string {

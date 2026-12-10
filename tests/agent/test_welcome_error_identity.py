@@ -51,7 +51,7 @@ def test_named_errors_do_not_offer_anonymous_recovery(api_key, base_url, case):
     assert "welcome_route" not in classified.error_context
     assert "free_tier" not in result
     surface = build_error_surface_from_result(result, provider="nous", model=agent.model)
-    assert surface["code"] == {403: "auth", 429: "rate_limit"}[status]
+    assert surface["code"] == {403: "provider_policy_blocked", 429: "rate_limit"}[status]  # a Nous 403 never judges the sign-in
     assert "without signing in" not in result["final_response"]
 
 

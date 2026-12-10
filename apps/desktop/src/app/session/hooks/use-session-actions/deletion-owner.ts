@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -137,6 +138,7 @@ function projectRows(): SessionInfo[] {
     .get()
     .flatMap(project => [
       ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
 }
@@ -351,6 +353,8 @@ function ownerScopedDeletion(
       clearSessionGoal(id)
       resetSessionBackground(id)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId, cleanup, ownsRuntime, removeRows }
@@ -450,14 +454,18 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       clearSessionGoal(sid)
       resetSessionBackground(sid)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId: () => true, cleanup, ownsRuntime: () => true, removeRows }
 }
 
 const idScopedPolicy: SessionDeletionPolicy = {
-  row: (storedId, _explicit, listed) =>
-    listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
+  // The clicked row (a search-only hit included) is the only copy that names its owner; fall back
+  // to the listed/archived row only when the caller has none.
+  row: (storedId, explicit, listed) =>
+    explicit ?? listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
   route: (removed, profile) =>
     removed?.connection_id ? { connectionId: removed.connection_id, profile: removed.profile || 'default' } : profile,
   owner: (_owner, profile, listed) => idScopedDeletion(profile, listed),

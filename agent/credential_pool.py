@@ -6,8 +6,9 @@ from agent.credential_pool_admin import CredentialPoolAdminMixin
 from agent.credential_pool_model_cooldowns import CredentialPoolModelCooldownMixin, model_cooldown_until
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT, _normalize_error_context, bench_fields, redact_error_text, transient_bench_seconds)
-from agent.credential_pool_selection import CredentialPoolSelectionMixin, persisted_row, seen_in_store
+from agent.credential_pool_selection import CredentialPoolSelectionMixin, borrowed_pool_root, persisted_row, seen_in_store
 from agent.credential_pool_timestamps import _parse_absolute_timestamp, singleton_predates_entry
+from agent.custom_entry_pool import bare_custom_owns_keyed_pool
 
 import contextlib
 import logging
@@ -16,7 +17,7 @@ import threading
 import time
 import uuid
 import re
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -238,7 +239,7 @@ class PooledCredential:
     # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
-    extra: dict[str, Any] = None  # type: ignore[assignment]
+    extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.extra is None:
@@ -310,7 +311,7 @@ class PooledCredential:
     def runtime_base_url(self) -> Optional[str]:
         if self.provider == "nous":
             return self.inference_base_url or self.base_url
-        if self.provider in ("openai-codex", "openrouter"):
+        if self.provider in ("openai-codex", "openrouter", "xai-oauth"):
             # Rows keep the canonical URL; the profile's route override (HERMES_CODEX_BASE_URL, a regional
             # OpenRouter model.base_url) wins for every reader: first pick AND a 401/429 rotation (_swap_credential).
             from hermes_cli.runtime_provider import pool_row_route_override
@@ -552,13 +553,12 @@ def _keyed_custom_pool_matches(
             provider_key = _normalize_custom_pool_name(str(entry.get("provider_key") or ""))
             if provider_key != pool_provider:
                 continue
-            aliases = _custom_entry_name_aliases(normalized_name, entry)
-            aliases.add(f"{CUSTOM_POOL_PREFIX}{normalized_name}")
+            aliases = _custom_entry_name_aliases(normalized_name, entry) | {f"{CUSTOM_POOL_PREFIX}{normalized_name}"}
             if provider_key:
                 aliases.add(f"{CUSTOM_POOL_PREFIX}{provider_key}")
             configured_url = _norm_url(entry.get("base_url"))
             if provider_norm == "custom":
-                return runtime_url == configured_url
+                return runtime_url == configured_url and bare_custom_owns_keyed_pool(base_url, pool_provider)
             runtime_aliases = _requested_custom_name_aliases(provider_norm)
             return bool(runtime_aliases & aliases) and runtime_url == configured_url
     except Exception:
@@ -803,8 +803,7 @@ def _pool_owner_lock(provider: str, timeout_seconds: float):
     A profile's own lock serializes only its own pools; the grant and its write-back live in root (#100339), so two
     borrowing profiles would each re-read the row unrotated and both spend its refresh token.
     """
-    borrowed = uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider)
-    root = _borrowed_single_use_pool_root() if borrowed else None
+    root = borrowed_pool_root(provider)
     return _auth_store_lock(timeout_seconds=timeout_seconds, target_path=root) if root else contextlib.nullcontext()
 
 
@@ -870,23 +869,22 @@ def persist_pool_entries(
     ``invalid_grant`` (#100339). Such rows are written back to the root store
     (under the root lock); everything else goes to the active store.
     """
-    if uses_single_use_refresh_grants(provider) and not _profile_owns_pool_provider(provider):
-        global_path = _borrowed_single_use_pool_root()
-        if global_path is not None:
-            try:
-                return _update_root_pool_rows(
-                    provider, payloads, global_path,
-                    status_cleared_ids=status_cleared_ids, token_bases=token_bases,
-                )
-            except Exception as exc:
-                # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
-                # The in-memory pool still holds the rotated pair for this process.
-                logger.warning(
-                    "%s pool: write-through of borrowed root grant failed (%s); "
-                    "not materializing a profile-local copy",
-                    provider, exc,
-                )
-            return None
+    global_path = borrowed_pool_root(provider)
+    if global_path is not None:
+        try:
+            return _update_root_pool_rows(
+                provider, payloads, global_path,
+                status_cleared_ids=status_cleared_ids, token_bases=token_bases,
+            )
+        except Exception as exc:
+            # Fail closed on the FORK, not on the save: never fall back to writing a local copy (that IS the bug).
+            # The in-memory pool still holds the rotated pair for this process.
+            logger.warning(
+                "%s pool: write-through of borrowed root grant failed (%s); "
+                "not materializing a profile-local copy",
+                provider, exc,
+            )
+        return None
     return write_credential_pool(
         provider, payloads, removed_ids=removed_ids, status_cleared_ids=status_cleared_ids,
         token_bases=token_bases,
@@ -1333,7 +1331,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     "refresh_token": store_refresh or entry.refresh_token,
                     **({key: persisted.get(key) for key in _CLEAR_STATUS} if peer_rotation else _CLEAR_STATUS),
                 }
-                if state.get("last_refresh"):
+                if isinstance(state, dict) and state.get("last_refresh"):
                     field_updates["last_refresh"] = state["last_refresh"]
                 return self._adopt(entry, **field_updates)
         except Exception as exc:
@@ -1627,6 +1625,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return self._post_outside_pool_lock(entry, post)
 
     def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+        if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
+            return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:

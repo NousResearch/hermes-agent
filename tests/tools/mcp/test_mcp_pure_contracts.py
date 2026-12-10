@@ -46,7 +46,13 @@ from tools.mcp.schema import (
 )
 from tools.mcp.transport import (
     _filter_suspicious_mcp_servers,
+    _infer_ecosystem,
     _interpolate_env_vars,
+    _osv_format_verdict,
+    _osv_query_payload,
+    _parse_npm_package,
+    _parse_package_from_args,
+    _parse_pypi_package,
     _warn_deprecated_timing_knobs,
 )
 
@@ -212,6 +218,46 @@ def test_env_interpolation_suspicious_command_filter_and_reconcile_notice(monkey
 
     notice = format_mcp_reconcile_notice(added=["a"], removed=["b"], tool_count=3)
     assert "a" in notice and "b" in notice
+
+
+def test_osv_launcher_inference_package_parsing_query_payload_and_verdict_text() -> None:
+    for command in ("npx", "/usr/bin/npx", "npx.cmd", "NPX.CMD", r"C:\Program Files\nodejs\npx.cmd", "C:/Program Files/nodejs/nPx.CmD"):
+        assert _infer_ecosystem(command) == "npm", command
+    for command in ("uvx", "uvx.cmd", "uvx.exe", "UVX.EXE", "pipx.exe"):
+        assert _infer_ecosystem(command) == "PyPI", command
+    assert _infer_ecosystem("") is None
+    assert _infer_ecosystem("npx-evil") is None
+
+    assert _parse_npm_package("@invalid") == ("@invalid", None)
+    assert _parse_npm_package("plain-name") == ("plain-name", None)
+    assert _parse_npm_package("react@latest") == ("react", None)
+    assert _parse_pypi_package("++invalid++") == ("++invalid++", None)
+    assert _parse_pypi_package("mcp-server[cli]==1.0") == ("mcp-server", "1.0")
+
+    assert _parse_package_from_args([42, "react@1.0"], "npm") == ("react", "1.0")
+    assert _parse_package_from_args(["-y", "--package=@scope/pkg@2.1.0", "bin"], "npm") == ("@scope/pkg", "2.1.0")
+    assert _parse_package_from_args(["--package", "mcp-server==3.0", "bin"], "PyPI") == ("mcp-server", "3.0")
+    assert _parse_package_from_args(["some-pkg@1.0"], "unknown") == ("some-pkg@1.0", None)
+    assert _parse_package_from_args([42, 3.14], "npm") == (None, None)
+    assert _parse_package_from_args([], "npm") == (None, None)
+
+    assert _osv_query_payload("npm", "some-pkg", "1.2.3") == {
+        "package": {"name": "some-pkg", "ecosystem": "npm"},
+        "version": "1.2.3",
+    }
+    assert "version" not in _osv_query_payload("PyPI", "some-pkg", None)
+
+    assert _osv_format_verdict("npm", "clean-pkg", []) is None
+    without_summary = _osv_format_verdict("npm", "evil-pkg", [{"id": "MAL-2024-0001"}])
+    assert without_summary is not None and without_summary.endswith("Details: MAL-2024-0001")
+    capped = _osv_format_verdict(
+        "npm",
+        "evil-pkg",
+        [{"id": f"MAL-2024-{index:04d}", "summary": f"malware {index}"} for index in range(5)],
+    )
+    assert capped is not None and capped.endswith(
+        "advisories: MAL-2024-0000, MAL-2024-0001, MAL-2024-0002. Details: malware 0; malware 1; malware 2"
+    )
 
 
 def test_cost_policy_structure() -> None:

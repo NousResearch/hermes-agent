@@ -66,7 +66,7 @@ def test_multiplexed_actions_spawn_isolated_children_and_restore_caller_scope(
     home_token = set_hermes_home_override(home)
     secret_token = secret_scope.set_secret_scope(caller_secrets)
     terminal_token = terminal_scope.set_terminal_scope(caller_terminal)
-    popen = Mock(return_value=SimpleNamespace(pid=12345))
+    popen = Mock(return_value=SimpleNamespace(pid=12345, wait=lambda *_: 0))
     monkeypatch.setattr(web_server_gateway.subprocess, "Popen", popen)
     monkeypatch.setattr(web_server_gateway, "_ACTION_LOG_DIR", action_homes["default"] / "logs")
     for attr in ("_ACTION_PROCS", "_ACTION_COMMANDS", "_ACTION_IDS", "_ACTION_RESULTS", "_ACTION_LOG_STARTS"):

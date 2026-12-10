@@ -99,6 +99,8 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
   let checking: Promise<void> | null = null
   // A lifecycle event that lands while a check is running; one follow-up covers any number of them.
   let recheck = false
+  // A check requested while a gesture settlement runs; it is replayed once after the gesture ends.
+  let gestureRecheck = false
   let rebuilding: Promise<boolean> | null = null
   let gesture: Promise<boolean> | null = null
   // Bumped by a gesture so an automatic ladder pass that is mid-flight stands down.
@@ -343,6 +345,8 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
     }
 
     if (gesture) {
+      gestureRecheck = true
+
       return gesture.then(() => undefined)
     }
 
@@ -413,6 +417,14 @@ export function watchLiveAudioLifecycle(options: LiveAudioLifecycleOptions): Liv
     // attemptResume starts context.resume() synchronously: iOS only honours it inside the activation.
     const settled = settleGesture(wasDown).finally(() => {
       gesture = null
+
+      const needsFollowUp = gestureRecheck
+
+      gestureRecheck = false
+
+      if (needsFollowUp && !disposed) {
+        void check().catch(reportFailure)
+      }
     })
 
     gesture = settled

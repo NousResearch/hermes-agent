@@ -411,6 +411,125 @@ describe('primeLiveAudio overlapping handles', () => {
   })
 })
 
+describe('primeLiveAudio audio session handling', () => {
+  it('takes the audio session before resume() with no await in between', async () => {
+    const { primeLiveAudio } = await loadUnlock()
+    const order: string[] = []
+    let current = 'playback'
+
+    const audioSession = {
+      get type() {
+        return current
+      },
+      set type(value: string) {
+        order.push(`type:${value}`)
+        current = value
+      }
+    }
+
+    FakeAudioContext.resumeResult = () => {
+      order.push('resume')
+
+      return Promise.resolve()
+    }
+
+    primeLiveAudio({ env: makeEnv(userMedia()), navigatorLike: { audioSession } })
+
+    expect(order).toEqual(['type:play-and-record', 'resume'])
+  })
+
+  it('keeps the lease when resume() rejects', async () => {
+    const { primeLiveAudio } = await loadUnlock()
+    const audioSession = { type: 'playback' }
+
+    FakeAudioContext.resumeResult = () => Promise.reject(new Error('resume hung'))
+
+    primeLiveAudio({ env: makeEnv(userMedia()), navigatorLike: { audioSession } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(audioSession.type).toBe('play-and-record')
+  })
+
+  it('survives a throwing audioSession.type getter and setter on acquire', async () => {
+    const { primeLiveAudio } = await loadUnlock()
+
+    const audioSession = {
+      get type(): string {
+        throw new Error('no getter')
+      },
+      set type(_value: string) {
+        throw new Error('no setter')
+      }
+    }
+
+    const primed = primeLiveAudio({ env: makeEnv(userMedia()), navigatorLike: { audioSession } })
+
+    expect(FakeAudioContext.instances[0]!.resume).toHaveBeenCalledTimes(1)
+    expect(() => primed.release()).not.toThrow()
+    expect(FakeAudioContext.instances[0]!.suspend).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the session entry and still suspends when the restoring setter throws on release', async () => {
+    const { primeLiveAudio } = await loadUnlock()
+    let current = 'playback'
+    let failWrites = false
+
+    const audioSession = {
+      get type() {
+        return current
+      },
+      set type(value: string) {
+        if (failWrites) {
+          throw new Error('no setter')
+        }
+
+        current = value
+      }
+    }
+
+    const env = makeEnv(userMedia())
+    const first = primeLiveAudio({ env, navigatorLike: { audioSession } })
+    const ctx = first.context as unknown as FakeAudioContext
+
+    failWrites = true
+
+    expect(() => first.release()).not.toThrow()
+    expect(ctx.suspend).toHaveBeenCalledTimes(1)
+
+    // The stranded entry would make this handle reuse the old original and skip the new capture.
+    failWrites = false
+    current = 'ambient'
+
+    const second = primeLiveAudio({ env, navigatorLike: { audioSession } })
+
+    expect(current).toBe('play-and-record')
+    second.release()
+    expect(current).toBe('ambient')
+  })
+
+  it('does not double-drop the context when cancel() is followed by release()', async () => {
+    const { primeLiveAudio } = await loadUnlock()
+    const env = makeEnv(userMedia())
+    const audioSession = { type: 'auto' }
+    const navigatorLike = { audioSession }
+
+    const cancelled = primeLiveAudio({ env, navigatorLike })
+    const newer = primeLiveAudio({ env, navigatorLike })
+    const ctx = newer.context as unknown as FakeAudioContext
+
+    cancelled.cancel()
+    cancelled.release()
+
+    expect(ctx.suspend).not.toHaveBeenCalled()
+    expect(audioSession.type).toBe('play-and-record')
+
+    newer.release()
+
+    expect(ctx.suspend).toHaveBeenCalledTimes(1)
+    expect(audioSession.type).toBe('auto')
+  })
+})
+
 describe('primeLiveAudio lease rebinding', () => {
   async function closedThenReplaced() {
     const { primeLiveAudio, sharedLiveAudioContext } = await loadUnlock()

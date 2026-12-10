@@ -6,6 +6,7 @@ export const enVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: 'Add a Gemini API key in Tools & Keys to use Gemini Live',
   tapToResume: 'Tap to resume',
   tapToResumeHint: 'The system paused audio. Tap to resume the voice chat.',
+  audioPaused: 'Audio is paused.',
   interrupt: 'Interrupt',
   speakerBargeIn: 'Allow speaker barge-in',
   speakerBargeInHint:
@@ -15,7 +16,6 @@ export const enVoiceLive: VoiceLiveCopy = {
   noAudioContext: 'This browser cannot play live audio (Web Audio is unavailable).',
   noMediaDevices: 'This browser does not expose a microphone here.',
   wakePauseFailed: 'Could not free the microphone from the wake word. Try again.',
-  sessionLost: 'Gemini Live lost this conversation on its side. Tap Try again to start a new one.',
   geminiKeyReady: 'Gemini key found. Gemini Live is ready.',
   geminiKeyMissing:
     'No Gemini API key yet. Gemini Live uses GEMINI_LIVE_API_KEY, GEMINI_API_KEY or GOOGLE_API_KEY; no OpenAI key is needed.',

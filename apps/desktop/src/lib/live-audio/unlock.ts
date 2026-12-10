@@ -97,15 +97,32 @@ function dropContext(context: AudioContext): boolean {
   return true
 }
 
+// The audio session is a progressive enhancement: a getter or setter that throws must not fail the unlock or skip cleanup.
+function readSessionType(audioSession: AudioSessionLike): string {
+  try {
+    return audioSession.type ?? 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+function writeSessionType(audioSession: AudioSessionLike, type: string): void {
+  try {
+    audioSession.type = type
+  } catch {
+    // Best effort.
+  }
+}
+
 function takeLease(audioSession: AudioSessionLike | undefined): () => void {
   if (audioSession) {
-    const entry = sessionLeases.get(audioSession) ?? { count: 0, original: audioSession.type ?? 'auto' }
+    const entry = sessionLeases.get(audioSession) ?? { count: 0, original: readSessionType(audioSession) }
 
     entry.count += 1
     sessionLeases.set(audioSession, entry)
     // WebKit's default session can settle on playback-only once audio starts; 'play-and-record'
     // keeps capture and playback usable together.
-    audioSession.type = 'play-and-record'
+    writeSessionType(audioSession, 'play-and-record')
   }
 
   let held = true
@@ -123,8 +140,9 @@ function takeLease(audioSession: AudioSessionLike | undefined): () => void {
       entry.count -= 1
 
       if (entry.count === 0) {
-        audioSession.type = entry.original
+        // Forget the entry first so a throwing setter cannot strand it for the next session.
         sessionLeases.delete(audioSession)
+        writeSessionType(audioSession, entry.original)
       }
     }
   }
@@ -151,16 +169,18 @@ export function primeLiveAudio(options: PrimeLiveAudioOptions = {}): PrimedLiveA
   const mediaDevices = env.mediaDevices as NonNullable<LiveAudioEnvironment['mediaDevices']>
   const context = sharedLiveAudioContext(env)
 
-  // Not awaited: the call itself is what Safari ties to the gesture. A rejection is deliberately
-  // dropped because the transport re-checks context.state and surfaces "tap to resume".
-  void context.resume().catch(() => undefined)
-
   const session =
     options.navigatorLike ?? (typeof navigator === 'undefined' ? undefined : (navigator as AudioSessionNavigator))
 
   const audioSession = session?.audioSession
+  // The session type is set before resume() (with no await between) so the context starts under
+  // play-and-record rather than a playback-only session.
   const releaseLease = takeLease(audioSession)
   let leased = context
+
+  // Not awaited: the call itself is what Safari ties to the gesture. A rejection is deliberately
+  // dropped (the lease stays held) because the transport re-checks context.state and surfaces "tap to resume".
+  void context.resume().catch(() => undefined)
 
   holdContext(leased)
 
@@ -223,6 +243,8 @@ export function primeLiveAudio(options: PrimeLiveAudioOptions = {}): PrimedLiveA
       }
 
       finished = true
+      // A later release() must not drop the same context lease again and suspend a newer holder.
+      released = true
       stopAll()
       releaseLease()
       dropContext(leased)

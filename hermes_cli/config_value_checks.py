@@ -24,12 +24,14 @@ def is_trusted_api_root(value: Any) -> bool:
     """Empty, a plain https URL, or http on loopback: the permanent Gemini key rides every token
     mint, so no userinfo (even an empty ``@``), query or fragment delimiter, invalid port,
     whitespace or control character either. Shared by the config writers and the mint itself."""
+    if value is None:
+        return True
     if not isinstance(value, str):
         return False
     if not value:
         return True
     if (not (value.isascii() and value.isprintable()) or any(ch.isspace() for ch in value)
-            or "?" in value or "#" in value):
+            or "?" in value or "#" in value or "\\" in value):
         return False
     try:
         parsed = urlparse(value)
@@ -55,7 +57,7 @@ _GEMINI_LIVE_FIELD_CHECKS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "model": (_matches(_GEMINI_LIVE_MODEL_RE), "a Gemini model id such as gemini-4-live"),
     "voice": (_matches(_GEMINI_LIVE_VOICE_RE), "a Gemini voice name such as Kore"),
     "instructions": (
-        lambda v: isinstance(v, str) and len(v) <= _GEMINI_LIVE_INSTRUCTIONS_MAX,
+        lambda v: v is None or (isinstance(v, str) and len(v) <= _GEMINI_LIVE_INSTRUCTIONS_MAX),
         f"text of at most {_GEMINI_LIVE_INSTRUCTIONS_MAX} characters",
     ),
     "base_url": (is_trusted_api_root, "empty, a plain https URL, or http on loopback"),

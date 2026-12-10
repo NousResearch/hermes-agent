@@ -668,6 +668,44 @@ describe('watchLiveAudioLifecycle', () => {
       expect(h.onResumed).not.toHaveBeenCalled()
     })
 
+    it('runs one follow-up check when the context suspends again during a gesture rebuild', async () => {
+      const h = setup({ state: 'suspended' })
+      const replacement = new FakeTrack()
+      let finish: (ok: boolean) => void = () => undefined
+
+      h.ctx.resume.mockImplementation(() => {
+        h.ctx.state = 'running'
+
+        return Promise.resolve()
+      })
+      h.track.fire('ended')
+      h.onRebuildCapture.mockImplementation(
+        () =>
+          new Promise<boolean>(resolve => {
+            finish = resolve
+          })
+      )
+
+      const pending = h.life.resumeFromGesture()
+
+      await flush()
+      expect(h.ctx.resume).toHaveBeenCalledTimes(1)
+
+      // The interruption lands while the rebuild is awaited: the statechange check must not be lost.
+      h.ctx.moveTo('suspended')
+      h.ctx.moveTo('suspended')
+      h.setTracks([replacement])
+      finish(true)
+
+      await expect(pending).resolves.toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+
+      expect(h.ctx.resume).toHaveBeenCalledTimes(2)
+      expect(h.ctx.state).toBe('running')
+      expect(h.onResumed).toHaveBeenCalledTimes(1)
+      expect(h.onRebuildCapture).toHaveBeenCalledTimes(1)
+    })
+
     it('answers false without touching the context after dispose', async () => {
       const h = setup({ state: 'suspended' })
 

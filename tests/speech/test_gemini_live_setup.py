@@ -100,16 +100,16 @@ class TestSettings:
 
 class TestCapabilities:
     def test_gemini_4_live_has_everything(self):
-        assert model_capabilities(NEW) == GeminiLiveCapabilities(True, True, True, True)
+        assert model_capabilities(NEW) == GeminiLiveCapabilities(True, True)
 
     def test_gemini_3_8_live_has_non_blocking_tools_only(self):
         assert model_capabilities(MID) == GeminiLiveCapabilities(
-            thinking_level=False, non_blocking_tools=True, interaction_status=False, context_update=False,
+            thinking_level=False, non_blocking_tools=True,
         )
 
     @pytest.mark.parametrize("model", [FLASH, "gemini-2.5-flash-live", "my-custom-live", ""])
     def test_flash_and_unknown_models_get_the_conservative_set(self, model):
-        assert model_capabilities(model) == GeminiLiveCapabilities(False, False, False, False)
+        assert model_capabilities(model) == GeminiLiveCapabilities(False, False)
 
     @pytest.mark.parametrize("model", [f"{NEW}-custom", f"{MID}-extended-thinking", f"{NEW}-001", f"x-{NEW}"])
     def test_only_exact_ids_match_a_sibling_never_by_prefix_or_substring(self, model):
@@ -192,6 +192,8 @@ class TestBuildLiveSetup:
     def test_session_resumption_carries_a_handle_only_when_given(self):
         assert "handle" not in build_live_setup(_settings())["sessionResumption"]
         assert "handle" not in build_live_setup(_settings(), resume_handle="")["sessionResumption"]
+        assert build_live_setup(_settings(), resume_handle="   ")["sessionResumption"] == {}
+        assert build_live_setup(_settings(), resume_handle=" h-123 ")["sessionResumption"] == {"handle": " h-123 "}
         assert build_live_setup(_settings(), resume_handle="h-123")["sessionResumption"] == {"handle": "h-123"}
 
     def test_persona_and_instructions_are_in_the_system_instruction(self):

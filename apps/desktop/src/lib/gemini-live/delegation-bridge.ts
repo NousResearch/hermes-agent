@@ -237,19 +237,6 @@ export class GeminiDelegationBridge {
   }
 
   /**
-   * The owner dropped a handed-over call without submitting a turn (superseded or ended while queued).
-   * Terminal: never `running`, its text goes back to the next delegation, and it is failed-acked only
-   * when its wire id is still answerable.
-   */
-  skip(callId: string) {
-    const record = this.records.get(callId)
-
-    if (record?.submit === 'submitting') {
-      this.refuse(callId, record)
-    }
-  }
-
-  /**
    * Gemini cancelled calls by wire id on the CURRENT socket generation (the user barged in). Never
    * answered, and an accepted Hermes turn keeps working: a later `deliver` still speaks.
    */

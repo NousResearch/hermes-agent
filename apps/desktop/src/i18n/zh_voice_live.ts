@@ -6,6 +6,7 @@ export const zhVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: '在「工具与密钥」中添加 Gemini API 密钥即可使用 Gemini Live',
   tapToResume: '点击继续',
   tapToResumeHint: '系统已暂停音频。点击即可继续语音聊天。',
+  audioPaused: '音频已暂停。',
   interrupt: '打断',
   speakerBargeIn: '允许扬声器打断',
   speakerBargeInHint: '扬声器播放时，你的声音可以打断回复。在手机上请使用耳机，以免产生回声。',
@@ -14,7 +15,6 @@ export const zhVoiceLive: VoiceLiveCopy = {
   noAudioContext: '此浏览器无法播放实时音频（Web Audio 不可用）。',
   noMediaDevices: '此浏览器在此处无法访问麦克风。',
   wakePauseFailed: '无法释放被唤醒词占用的麦克风，请重试。',
-  sessionLost: 'Gemini Live 已在其服务端丢失此对话。点击「重试」即可开始新的对话。',
   geminiKeyReady: '已找到 Gemini 密钥。Gemini Live 已就绪。',
   geminiKeyMissing:
     '尚未设置 Gemini API 密钥。Gemini Live 使用 GEMINI_LIVE_API_KEY、GEMINI_API_KEY 或 GOOGLE_API_KEY；无需 OpenAI 密钥。',

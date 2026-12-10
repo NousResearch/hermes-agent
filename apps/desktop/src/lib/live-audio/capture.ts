@@ -16,13 +16,35 @@ const WORKLET_NAME = 'hermes-live-capture'
 // Large enough for a busy main thread to keep up without dropping blocks, at ~85 ms of uplink latency (48 kHz).
 const SCRIPT_PROCESSOR_BLOCK = 4096
 
+// One addModule per context: repeat starts on a reused context would otherwise re-fetch and re-register the module.
+const moduleLoads = new WeakMap<AudioContext, Promise<void>>()
+
+function loadWorkletModule(context: AudioContext): Promise<void> {
+  const cached = moduleLoads.get(context)
+
+  if (cached) {
+    return cached
+  }
+
+  const load = context.audioWorklet.addModule(processorUrl)
+  moduleLoads.set(context, load)
+  // Only a refused module is retried; a later AudioWorkletNode failure leaves the registration valid.
+  load.catch(() => {
+    if (moduleLoads.get(context) === load) {
+      moduleLoads.delete(context)
+    }
+  })
+
+  return load
+}
+
 async function createWorkletNode(context: AudioContext): Promise<AudioWorkletNode | null> {
   if (!context.audioWorklet) {
     return null
   }
 
   try {
-    await context.audioWorklet.addModule(processorUrl)
+    await loadWorkletModule(context)
 
     return new AudioWorkletNode(context, WORKLET_NAME, {
       numberOfInputs: 1,
@@ -54,6 +76,13 @@ function startWorklet(
   return () => {
     stopped = true
     node.port.onmessage = null
+
+    try {
+      node.port.postMessage('stop')
+    } catch {
+      // The port may already be closed; the node is disconnected below either way.
+    }
+
     node.port.close()
     node.disconnect()
   }

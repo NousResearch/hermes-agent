@@ -12,6 +12,7 @@ class FakeWorkletNode {
   port = {
     onmessage: null as ((event: MessageEvent<ArrayBuffer>) => void) | null,
     closed: false,
+    postMessage: vi.fn(),
     close: () => {
       this.port.closed = true
     }
@@ -36,7 +37,7 @@ function fakeGraphNode() {
   return { connected: false, connect: vi.fn(), disconnect: vi.fn() }
 }
 
-function setup(audioWorklet?: { addModule: () => Promise<void> }) {
+function setup(audioWorklet?: { addModule: (url: string) => Promise<void> }) {
   const source = fakeGraphNode()
   const sink = Object.assign(fakeGraphNode(), { gain: { value: 1 } })
   const processor = Object.assign(fakeGraphNode(), { onaudioprocess: null as ((event: unknown) => void) | null })
@@ -114,6 +115,118 @@ describe('startPcmCapture with an audio worklet', () => {
     expect(capture.sink.disconnect).toHaveBeenCalledTimes(1)
     expect(onFrame).not.toHaveBeenCalled()
     expect(capture.track.stop).not.toHaveBeenCalled()
+  })
+})
+
+describe('startPcmCapture worklet module loading', () => {
+  it('loads the module once for concurrent and repeat starts on one context', async () => {
+    const addModule = vi.fn(async () => undefined)
+    const capture = setup({ addModule })
+
+    const [first] = await Promise.all([
+      startPcmCapture(capture.context, capture.stream, vi.fn()),
+      startPcmCapture(capture.context, capture.stream, vi.fn())
+    ])
+
+    first.stop()
+    await startPcmCapture(capture.context, capture.stream, vi.fn())
+
+    expect(addModule).toHaveBeenCalledTimes(1)
+    expect(FakeWorkletNode.instances).toHaveLength(3)
+  })
+
+  it('retries the module load after a rejection', async () => {
+    const addModule = vi.fn<(url: string) => Promise<void>>().mockRejectedValueOnce(new Error('blocked'))
+    addModule.mockResolvedValue(undefined)
+    const capture = setup({ addModule })
+
+    const refused = await startPcmCapture(capture.context, capture.stream, vi.fn())
+    const retried = await startPcmCapture(capture.context, capture.stream, vi.fn())
+
+    expect(refused.mode).toBe('script-processor')
+    expect(retried.mode).toBe('worklet')
+    expect(addModule).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the cached load when only the AudioWorkletNode constructor fails', async () => {
+    const addModule = vi.fn(async () => undefined)
+    const capture = setup({ addModule })
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class {
+        constructor() {
+          throw new Error('no node')
+        }
+      }
+    )
+
+    const result = await startPcmCapture(capture.context, capture.stream, vi.fn())
+    await startPcmCapture(capture.context, capture.stream, vi.fn())
+
+    expect(result.mode).toBe('script-processor')
+    expect(addModule).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads the module for each distinct context', async () => {
+    const addModule = vi.fn(async () => undefined)
+    const first = setup({ addModule })
+    const second = setup({ addModule })
+
+    await startPcmCapture(first.context, first.stream, vi.fn())
+    await startPcmCapture(second.context, second.stream, vi.fn())
+
+    expect(addModule).toHaveBeenCalledTimes(2)
+  })
+
+  it('posts stop to the processor before closing the port', async () => {
+    const capture = setup({ addModule: async () => undefined })
+    const result = await startPcmCapture(capture.context, capture.stream, vi.fn())
+    const [node] = FakeWorkletNode.instances
+
+    result.stop()
+
+    expect(node.port.postMessage).toHaveBeenCalledExactlyOnceWith('stop')
+    expect(node.connected).toBe(false)
+  })
+
+  it('still disconnects when posting stop throws', async () => {
+    const capture = setup({ addModule: async () => undefined })
+    const result = await startPcmCapture(capture.context, capture.stream, vi.fn())
+    const [node] = FakeWorkletNode.instances
+    node.port.postMessage.mockImplementation(() => {
+      throw new Error('closed')
+    })
+
+    expect(() => result.stop()).not.toThrow()
+    expect(node.port.closed).toBe(true)
+    expect(node.connected).toBe(false)
+  })
+})
+
+describe('capture processor', () => {
+  it('stops processing after a stop message', async () => {
+    class FakeProcessor {
+      port = { onmessage: null as ((event: { data: unknown }) => void) | null, postMessage: vi.fn() }
+    }
+
+    let Registered: (new () => { process: (inputs: Float32Array[][]) => boolean; port: FakeProcessor['port'] }) | null =
+      null
+    vi.stubGlobal('AudioWorkletProcessor', FakeProcessor)
+    vi.stubGlobal('sampleRate', 48_000)
+    vi.stubGlobal('registerProcessor', (_name: string, processor: typeof Registered) => {
+      Registered = processor
+    })
+    vi.resetModules()
+    await import('./capture-processor')
+
+    const processor = new Registered!()
+    const inputs = [[new Float32Array(128)]]
+
+    expect(processor.process(inputs)).toBe(true)
+
+    processor.port.onmessage!({ data: 'stop' })
+
+    expect(processor.process(inputs)).toBe(false)
   })
 })
 

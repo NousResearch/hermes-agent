@@ -6,6 +6,7 @@ export const deVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: 'Füge in Tools & Schlüssel einen Gemini-API-Schlüssel hinzu, um Gemini Live zu nutzen',
   tapToResume: 'Zum Fortsetzen tippen',
   tapToResumeHint: 'Das System hat das Audio pausiert. Tippe, um den Sprachchat fortzusetzen.',
+  audioPaused: 'Audio ist pausiert.',
   interrupt: 'Unterbrechen',
   speakerBargeIn: 'Unterbrechen per Lautsprecher erlauben',
   speakerBargeInHint:
@@ -15,8 +16,6 @@ export const deVoiceLive: VoiceLiveCopy = {
   noAudioContext: 'Dieser Browser kann kein Live-Audio abspielen (Web Audio ist nicht verfügbar).',
   noMediaDevices: 'Dieser Browser stellt hier kein Mikrofon bereit.',
   wakePauseFailed: 'Das Mikrofon konnte nicht vom Wake-Word freigegeben werden. Versuche es erneut.',
-  sessionLost:
-    'Gemini Live hat dieses Gespräch auf seiner Seite verloren. Tippe auf „Erneut versuchen“, um ein neues zu starten.',
   geminiKeyReady: 'Gemini-Schlüssel gefunden. Gemini Live ist bereit.',
   geminiKeyMissing:
     'Noch kein Gemini-API-Schlüssel. Gemini Live verwendet GEMINI_LIVE_API_KEY, GEMINI_API_KEY oder GOOGLE_API_KEY; ein OpenAI-Schlüssel wird nicht benötigt.',

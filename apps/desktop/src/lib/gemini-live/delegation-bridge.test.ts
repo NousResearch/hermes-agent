@@ -490,7 +490,7 @@ describe('GeminiDelegationBridge', () => {
 
       const id = start(h, 'c1')
 
-      h.bridge.skip(id)
+      h.bridge.accept(id, false)
       h.bridge.accept(id, true)
       h.bridge.deliver(id, 'Late.')
       h.bridge.pump()
@@ -509,7 +509,7 @@ describe('GeminiDelegationBridge', () => {
       const id = start(h, 'c1')
 
       h.bridge.withdraw(['c1'])
-      h.bridge.skip(id)
+      h.bridge.accept(id, false)
       h.bridge.pump()
 
       expect(h.sends).toHaveLength(0)
@@ -551,7 +551,7 @@ describe('GeminiDelegationBridge', () => {
 
       expect(h.sends).toHaveLength(0)
 
-      h.bridge.skip(id)
+      h.bridge.accept(id, false)
       h.bridge.deliver(id, 'Later')
 
       expect(h.sends.map(ackStatus)).toEqual(['failed'])
@@ -607,7 +607,7 @@ describe('GeminiDelegationBridge', () => {
         throw new Error('socket send failed')
       }
 
-      expect(() => h.bridge.skip(id)).not.toThrow()
+      expect(() => h.bridge.accept(id, false)).not.toThrow()
     })
 
     it('does not deliver a result for a refused call', () => {

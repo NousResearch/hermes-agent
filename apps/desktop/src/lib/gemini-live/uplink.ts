@@ -66,7 +66,16 @@ export class GeminiUplink {
       return 'congested'
     }
 
-    socket.send(audioMessage(frame))
+    const message = audioMessage(frame)
+
+    // Mic frames are disposable: a throwing socket sheds this one instead of killing the capture callback.
+    try {
+      socket.send(message)
+    } catch {
+      this.dropped += 1
+
+      return 'dropped'
+    }
 
     return 'sent'
   }

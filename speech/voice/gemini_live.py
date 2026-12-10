@@ -22,6 +22,7 @@ https://ai.google.dev/gemini-api/docs/ephemeral-tokens.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import logging
@@ -101,17 +102,15 @@ _DELEGATION_DESCRIPTION = (
 class GeminiLiveCapabilities:
     thinking_level: bool
     non_blocking_tools: bool
-    interaction_status: bool
-    context_update: bool
 
 
-_NO_CAPABILITIES = GeminiLiveCapabilities(False, False, False, False)
+_NO_CAPABILITIES = GeminiLiveCapabilities(False, False)
 # Exact ids only: a custom id (gemini-4-live-custom, gemini-3.8-live-extended-thinking) gets the
 # conservative synchronous-only set rather than a sibling's, so it never receives a field its
 # model rejects.
 _MODEL_CAPABILITIES = {
-    "gemini-4-live": GeminiLiveCapabilities(True, True, True, True),
-    "gemini-3.8-live": GeminiLiveCapabilities(False, True, False, False),
+    "gemini-4-live": GeminiLiveCapabilities(True, True),
+    "gemini-3.8-live": GeminiLiveCapabilities(False, True),
     "gemini-3.1-flash-live-preview": _NO_CAPABILITIES,
 }
 
@@ -263,7 +262,7 @@ def build_live_setup(
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
         "contextWindowCompression": {"slidingWindow": {}},
-        "sessionResumption": {"handle": resume_handle} if resume_handle else {},
+        "sessionResumption": {"handle": resume_handle} if resume_handle and resume_handle.strip() else {},
         "realtimeInputConfig": {
             "automaticActivityDetection": {"disabled": False},
             "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
@@ -301,6 +300,8 @@ def _request_token(body: dict[str, Any], settings: GeminiLiveSettings, key: str)
             raw = resp.read(_MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         logger.warning("Gemini Live token request rejected (HTTP %s)", exc.code)
+        with contextlib.suppress(OSError):
+            exc.close()
         message = ("the Gemini API answered with a redirect, which is refused" if 300 <= exc.code < 400
                    else _VENDOR_STATUS_MESSAGES.get(exc.code, "Gemini API error"))
         raise RuntimeError(f"Gemini Live token request failed ({exc.code}): {message}") from None
@@ -352,6 +353,5 @@ def create_ephemeral_token(
         "thinking_level": settings.thinking_level,
         "expires_at": minted.expire_time,
         "new_session_expires_at": minted.new_session_expire_time,
-        "scheduling_supported": caps.non_blocking_tools and settings.thinking_level in ("auto", "minimal"),
         "capabilities": asdict(caps),
     }

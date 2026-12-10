@@ -5,6 +5,7 @@ import { Pcm16Framer } from './pcm'
 import { downmixToMono, LIVE_CAPTURE_RATE, StreamingDownsampler } from './resampler'
 
 declare abstract class AudioWorkletProcessor {
+  constructor()
   readonly port: MessagePort
 }
 declare const sampleRate: number
@@ -13,8 +14,23 @@ declare function registerProcessor(name: string, processor: typeof AudioWorkletP
 class LiveCaptureProcessor extends AudioWorkletProcessor {
   private readonly downsampler = new StreamingDownsampler(sampleRate, LIVE_CAPTURE_RATE)
   private readonly framer = new Pcm16Framer()
+  private stopped = false
+
+  constructor() {
+    super()
+    // Capture teardown posts 'stop' so the browser can release the processor instead of running it forever.
+    this.port.onmessage = ({ data }: MessageEvent) => {
+      if (data === 'stop') {
+        this.stopped = true
+      }
+    }
+  }
 
   process(inputs: Float32Array[][]): boolean {
+    if (this.stopped) {
+      return false
+    }
+
     const channels = inputs[0]
 
     // No connected input this quantum (stream not attached yet); nothing to forward.

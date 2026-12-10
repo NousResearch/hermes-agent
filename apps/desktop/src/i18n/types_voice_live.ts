@@ -5,6 +5,7 @@ export interface VoiceLiveCopy {
   engineGeminiNeedsKey: string
   tapToResume: string
   tapToResumeHint: string
+  audioPaused: string
   interrupt: string
   speakerBargeIn: string
   speakerBargeInHint: string
@@ -12,7 +13,6 @@ export interface VoiceLiveCopy {
   noAudioContext: string
   noMediaDevices: string
   wakePauseFailed: string
-  sessionLost: string
   geminiKeyReady: string
   geminiKeyMissing: string
   addGeminiKey: string

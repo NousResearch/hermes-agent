@@ -23,7 +23,7 @@ const PATH_BODY = '(?:\\\\ |[^\\s)\\]"\'<>])*[^\\s)\\]"\'<>,.;:!?]'
 // A file:// URI never holds a raw space, but pasted ones do and the end is then
 // unknowable: redact to the end of the line, over-redacting rather than leaking a fragment.
 const FILE_URI_BODY = '[^\\n]*[^\\s,.;:!?]'
-const PATH_START = '(?:[Ff][Ii][Ll][Ee]://|/Users/|~/|[A-Za-z]:\\\\)'
+const PATH_START = '(?:[Ff][Ii][Ll][Ee]://|/Users/|/home/|~/|[A-Za-z]:\\\\)'
 
 // A quoted path may hold spaces and percent-escapes, so it is redacted up to its
 // closing quote (same line only). Group 1 is the quote, kept around the placeholder.
@@ -37,7 +37,7 @@ const QUOTED_LOCAL_PATH = new RegExp(`(["'\`])${PATH_START}[^\\n]*?\\1`, 'g')
 // part of the iOS page load.
 const LOCAL_PATH_PATTERNS: readonly RegExp[] = [
   new RegExp(`(^|[^\\w])[Ff][Ii][Ll][Ee]://${FILE_URI_BODY}`, 'g'),
-  new RegExp(`(^|[^\\w:/.~-])/Users/${PATH_BODY}`, 'g'),
+  new RegExp(`(^|[^\\w:/.~-])/(?:Users|home)/${PATH_BODY}`, 'g'),
   new RegExp(`(^|[^\\w~])~/${PATH_BODY}`, 'g'),
   new RegExp(`(^|[^\\w])[A-Za-z]:\\\\${PATH_BODY}`, 'g')
 ]
@@ -55,12 +55,9 @@ export interface GeminiLiveTokenResponse {
   thinkingLevel: string
   expiresAt: string
   newSessionExpiresAt: string
-  schedulingSupported: boolean
   capabilities: {
     thinkingLevel: boolean
     nonBlockingTools: boolean
-    interactionStatus: boolean
-    contextUpdate: boolean
   }
 }
 
@@ -128,12 +125,9 @@ export function parseTokenResponse(raw: unknown): GeminiLiveTokenResponse {
     thinkingLevel: asString(raw.thinking_level),
     expiresAt: asString(raw.expires_at),
     newSessionExpiresAt: asString(raw.new_session_expires_at),
-    schedulingSupported: asFlag(raw.scheduling_supported),
     capabilities: {
       thinkingLevel: asFlag(capabilities.thinking_level),
-      nonBlockingTools: asFlag(capabilities.non_blocking_tools),
-      interactionStatus: asFlag(capabilities.interaction_status),
-      contextUpdate: asFlag(capabilities.context_update)
+      nonBlockingTools: asFlag(capabilities.non_blocking_tools)
     }
   }
 }

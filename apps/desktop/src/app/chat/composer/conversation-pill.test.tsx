@@ -137,16 +137,32 @@ describe('conversation pill: Interrupt', () => {
 })
 
 describe('conversation pill: paused audio', () => {
-  it.each([{ paused: true }, { needsResume: true, onResume: vi.fn() }])(
-    'hides Stop listening and the listening label while paused (%o)',
-    overrides => {
-      renderPill('listening', overrides)
+  it('hides Stop listening and announces neutral copy for an automatic pause, with no Resume button', () => {
+    renderPill('listening', { paused: true })
 
-      expect(stopButton()).toBeNull()
-      expect(screen.getByText('The system paused audio. Tap to resume the voice chat.')).not.toBeNull()
-      expect(screen.queryByText('Listening')).toBeNull()
-    }
-  )
+    expect(stopButton()).toBeNull()
+    expect(resumeButton()).toBeNull()
+    expect(screen.getByText('Audio is paused.')).not.toBeNull()
+    expect(screen.queryByText('The system paused audio. Tap to resume the voice chat.')).toBeNull()
+    expect(screen.queryByText('Listening')).toBeNull()
+  })
+
+  it('hides Stop listening and offers the tap hint plus Resume for a gesture-required pause', () => {
+    renderPill('listening', { needsResume: true, onResume: vi.fn() })
+
+    expect(stopButton()).toBeNull()
+    expect(resumeButton()).not.toBeNull()
+    expect(screen.getByText('The system paused audio. Tap to resume the voice chat.')).not.toBeNull()
+    expect(screen.queryByText('Listening')).toBeNull()
+  })
+
+  it('never tells the user to tap when needsResume has no onResume handler', () => {
+    renderPill('listening', { needsResume: true })
+
+    expect(resumeButton()).toBeNull()
+    expect(screen.getByText('Audio is paused.')).not.toBeNull()
+    expect(screen.queryByText('The system paused audio. Tap to resume the voice chat.')).toBeNull()
+  })
 
   it('keeps Tap to resume while paused and the ordinary Stop once audio is back', () => {
     renderPill('listening', { needsResume: true, onResume: vi.fn(), paused: true })

@@ -292,6 +292,11 @@ export async function startWakeWord(
   dispatch: () => Promise<WakeStartResponse>,
   generation: number = handoffGeneration
 ): Promise<WakeStartResponse | null> {
+  // Voice already reserved the microphone: dispatching would arm a listener that contends with it.
+  if (generation !== handoffGeneration) {
+    return null
+  }
+
   const result = await dispatch()
 
   applyWakeStartResult(result, generation)
@@ -329,6 +334,10 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
       client_capture: true,
       surface: 'gui'
     })
+
+    if (generation !== handoffGeneration) {
+      return
+    }
 
     applyWakeStatus(status)
 
@@ -373,6 +382,14 @@ export async function toggleWakeWord(request: WakeRequester = gatewayRequester):
     notice: state.listening ? '' : 'arming — first use may take a minute while the engine installs',
     pending: true
   })
+
+  // A synchronous store subscriber can reserve the handoff while the pending flag is applied;
+  // the fenced start below would then never settle it.
+  if (generation !== handoffGeneration) {
+    $wakeWord.set({ ...$wakeWord.get(), notice: state.notice, pending: false })
+
+    return
+  }
 
   try {
     if (state.listening) {
@@ -432,6 +449,10 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
         surface: 'gui'
       })
 
+      if (generation !== handoffGeneration) {
+        return
+      }
+
       applyWakeStatus(status)
 
       // Config says off (or the feature can't run) — off is the correct rest
@@ -460,12 +481,13 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
         generation
       )
 
-      if (started?.started) {
+      // Fenced: voice reserved the microphone while the re-arm was in flight.
+      if (started === null || started.started) {
         return
       }
 
       // Another surface holds the mic lease — theirs to keep.
-      if (started?.reason === 'owned') {
+      if (started.reason === 'owned') {
         return
       }
     } catch {

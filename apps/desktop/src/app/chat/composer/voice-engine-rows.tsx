@@ -72,13 +72,14 @@ function isEngineAvailable(status: VoiceLiveStatus, mode: VoiceChatMode): boolea
 }
 
 // A missing Gemini key is fixed on the owner's keys page; every other reason is a Voice setting.
+// One predicate drives both the row title and where the click goes, so they cannot disagree.
+const isGeminiKeyRow = (row: LiveEngineRow, status: VoiceLiveStatus): boolean =>
+  row.mode === 'gemini-live' && isMissingKeyReason(liveEngineStatus(status, row.mode)?.reason)
+
 function settingsTargetFor(row: LiveEngineRow, status: VoiceLiveStatus, scope: OwnerScope): string {
   const owner = settingsOwnerFor(scope)
-  const reason = liveEngineStatus(status, row.mode)?.reason
 
-  return row.mode === 'gemini-live' && isMissingKeyReason(reason)
-    ? apiKeysTarget(GEMINI_KEY, owner)
-    : voiceSettingsTarget(owner)
+  return isGeminiKeyRow(row, status) ? apiKeysTarget(GEMINI_KEY, owner) : voiceSettingsTarget(owner)
 }
 
 /**
@@ -144,7 +145,9 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           }}
         >
           <span className="flex min-w-0 flex-col">
-            <span>{t.settings.subpages.voiceConversation}</span>
+            <span>
+              {isGeminiKeyRow(row, status) ? t.voiceLive.addGeminiKey : t.settings.subpages.voiceConversation}
+            </span>
             <span className="text-muted-foreground truncate text-xs">
               {liveEngineStatus(status, row.mode)?.reason ?? row.needsKey}
             </span>

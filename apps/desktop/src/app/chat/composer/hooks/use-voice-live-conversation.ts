@@ -189,6 +189,8 @@ export function useVoiceLiveConversation({
   const liveCopy = t.voiceLive
   const [status, setStatus] = useState<ConversationStatus>('idle')
   const [muted, setMuted] = useState(false)
+  // Event-owned mirror of `muted`: toggling must read it outside a state updater so the transport is called once per toggle.
+  const mutedRef = useRef(false)
   const [needsResume, setNeedsResume] = useState(false)
   const [paused, setPaused] = useState(false)
   const [interruptible, setInterruptible] = useState(false)
@@ -363,6 +365,7 @@ export function useVoiceLiveConversation({
     spokenLengthRef.current = 0
     clearSessionFlags()
     session?.close()
+    mutedRef.current = false
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
@@ -549,6 +552,10 @@ export function useVoiceLiveConversation({
       return
     }
 
+    // Per start(): which terminal notification this session already showed.
+    let fatalErrorShown = false
+    let closeHandled = false
+
     const session = createLiveVoiceTransport(
       engine,
       {
@@ -582,17 +589,21 @@ export function useVoiceLiveConversation({
             return
           }
 
+          closeHandled = true
           sessionRef.current = null
           setDelegation(null)
           clearSessionFlags()
           setStatus('idle')
 
           if (reason !== 'close_requested') {
-            notify({
-              kind: 'warning',
-              message: liveEndedMessage(reason, usageSeconds, voiceCopy),
-              title: voiceCopy.liveEnded
-            })
+            if (!fatalErrorShown) {
+              notify({
+                kind: 'warning',
+                message: liveEndedMessage(reason, usageSeconds, voiceCopy),
+                title: voiceCopy.liveEnded
+              })
+            }
+
             latest.current.onFatalError?.()
           }
         },
@@ -646,6 +657,14 @@ export function useVoiceLiveConversation({
             .catch(error => void notifyError(error, voiceCopy.liveDelegationFailed))
         },
         onError: (message, fatal) => {
+          if (sessionRef.current !== session) {
+            return
+          }
+
+          if (fatal) {
+            fatalErrorShown = true
+          }
+
           notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
         },
         onSpeakingChange: speaking => {
@@ -667,6 +686,7 @@ export function useVoiceLiveConversation({
     sessionRef.current = session
     startingRef.current = false
     readyRef.current = false
+    mutedRef.current = false
     setMuted(false)
     setInterruptible(typeof session.interrupt === 'function')
     setStatus('thinking')
@@ -694,7 +714,11 @@ export function useVoiceLiveConversation({
       }
 
       clearSessionFlags()
-      notifyError(startFailure(error, voiceCopy, liveCopy), voiceCopy.couldNotStartSession)
+
+      if (!closeHandled && !fatalErrorShown) {
+        notifyError(startFailure(error, voiceCopy, liveCopy), voiceCopy.couldNotStartSession)
+      }
+
       setStatus('idle')
       latest.current.onFatalError?.()
     }
@@ -895,12 +919,15 @@ export function useVoiceLiveConversation({
   }, [activeDelegation, busy, deliverOnce, refreshStatus, setDelegation, status])
 
   const toggleMute = useCallback(() => {
-    setMuted(value => {
-      const next = !value
-      sessionRef.current?.setMuted(next)
+    const next = !mutedRef.current
+    mutedRef.current = next
+    setMuted(next)
 
-      return next
-    })
+    try {
+      sessionRef.current?.setMuted(next)
+    } catch {
+      // Best-effort on a broken socket; the local mute state still applies.
+    }
   }, [])
 
   /** No explicit turn boundary in full duplex: GPT-Live gets a nudge to answer now, Gemini Live the end of the mic stream. */
@@ -908,7 +935,11 @@ export function useVoiceLiveConversation({
     // Nothing is being heard while audio is paused: ending the mic stream would
     // send an empty turn boundary.
     if (!paused && !needsResume) {
-      sessionRef.current?.stopTurn()
+      try {
+        sessionRef.current?.stopTurn()
+      } catch {
+        // The transport already flushed locally; a dead socket must not throw out of the click handler.
+      }
     }
   }, [needsResume, paused])
 

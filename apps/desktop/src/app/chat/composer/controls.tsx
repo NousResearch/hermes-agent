@@ -462,8 +462,14 @@ function ConversationPill({
   const audioPaused = paused || needsResume
   const listening = status === 'listening' && !muted && !audioPaused
 
+  // Only a gesture-required pause with a Resume button may tell the user to tap it; an automatic
+  // pause resumes by itself and gets neutral copy.
+  const canResume = needsResume && Boolean(onResume)
+
   const label = audioPaused
-    ? t.voiceLive.tapToResumeHint
+    ? canResume
+      ? t.voiceLive.tapToResumeHint
+      : t.voiceLive.audioPaused
     : status === 'speaking'
       ? c.speaking
       : status === 'transcribing'

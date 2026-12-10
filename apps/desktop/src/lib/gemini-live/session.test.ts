@@ -14,7 +14,7 @@ import { CONNECTION_REFUSED, SESSION_LOST } from './connection'
 import { LATE_TRANSCRIPT_POLL_MS, LATE_TRANSCRIPT_WAIT_MS, OUTCOME_SPEECH_GRACE_MS } from './delegation-bridge'
 import { HANDOFF_BACKOFF_MS } from './handoff'
 import { GeminiLiveSession } from './session'
-import { RESULT_MODEL_QUIET_MS, RESULT_USER_QUIET_MS, WORKING_CAP_MS } from './turn-state'
+import { RESULT_MODEL_QUIET_MS, RESULT_USER_QUIET_MS, SUPPRESSION_TIMEOUT_MS, WORKING_CAP_MS } from './turn-state'
 import { CONTROL_STALL_BYTES, CONTROL_STALL_MS, ECHO_TAIL_SEC, UPLINK_BUFFER_BUDGET } from './uplink'
 
 // --- seams ------------------------------------------------------------------------------------------------------
@@ -249,6 +249,8 @@ function slowBlob(message: unknown) {
   return { blob, release: () => release() }
 }
 
+const outputText = (text: string, extra: Wire = {}) => content({ outputTranscription: { text }, ...extra })
+
 const speech = () => new Int16Array(320).fill(8_000).buffer
 const roomNoise = () => new Int16Array(320).fill(10).buffer
 
@@ -323,7 +325,9 @@ function makeHandlers() {
     onDelegation: vi.fn<VoiceLiveHandlers['onDelegation']>(),
     onError: vi.fn<VoiceLiveHandlers['onError']>(),
     onNeedsResume: vi.fn<NonNullable<VoiceLiveHandlers['onNeedsResume']>>(),
-    onPausedChange: vi.fn<NonNullable<VoiceLiveHandlers['onPausedChange']>>()
+    onPausedChange: vi.fn<NonNullable<VoiceLiveHandlers['onPausedChange']>>(),
+    onSpeakingChange: vi.fn<NonNullable<VoiceLiveHandlers['onSpeakingChange']>>(),
+    onTranscript: vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>()
   }
 }
 
@@ -673,6 +677,54 @@ describe('GeminiLiveSession ordered playback', () => {
     await feed(ws, audioContent(pcm(4, 2)))
 
     expect(h.player().enqueued.map(chunk => chunk.bytes[0])).toEqual([1, 2])
+  })
+})
+
+describe('GeminiLiveSession output transcript after Interrupt', () => {
+  it('ignores output transcript while suppressed after a manual Interrupt', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    h.session.interrupt()
+    h.handlers.onSpeakingChange.mockClear()
+    await feed(ws, outputText('stale reply'))
+
+    expect(h.handlers.onTranscript).not.toHaveBeenCalled()
+    expect(h.handlers.onSpeakingChange).not.toHaveBeenCalledWith(true)
+  })
+
+  it('drops the output half of a mixed input + output frame while suppressed', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    h.session.interrupt()
+    await feed(
+      ws,
+      content({ inputTranscription: { text: 'new question' }, outputTranscription: { text: 'stale reply' } })
+    )
+
+    expect(h.handlers.onTranscript).toHaveBeenCalledTimes(1)
+    expect(h.handlers.onTranscript.mock.calls[0]![0]).toMatchObject({ speaker: 'user', text: 'new question' })
+  })
+
+  it('delivers a queued result once the post-Interrupt suppression has expired', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const id = await acceptedDelegation(h)
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    h.session.interrupt()
+    h.session.deliverResult(id, 'All green')
+    await advance(SUPPRESSION_TIMEOUT_MS - 200)
+
+    expect(textTurns(ws)).toHaveLength(0)
+
+    await advance(200 + RESULT_MODEL_QUIET_MS + 200)
+
+    expect(textTurns(ws)).toHaveLength(1)
+    expect(ws.sent.find(message => message.includes('clientContent'))).toContain('All green')
   })
 })
 
@@ -1121,6 +1173,60 @@ describe('GeminiLiveSession uplink and audio lifecycle', () => {
     await feed(ws, audioContent(pcm(4, 2)))
 
     expect(h.player().enqueued).toHaveLength(1)
+  })
+
+  it('ignores output transcript received while paused, even a Blob that finishes decoding after the resume', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const lifecycle = mocks.lifecycles[0]!.options
+    const slow = slowBlob(outputText('stale blob'))
+
+    lifecycle.onPause('track')
+    await feed(ws, outputText('stale text'))
+    ws.deliverRaw(slow.blob)
+    lifecycle.onResumed()
+    slow.release()
+    await settle()
+
+    expect(h.handlers.onTranscript).not.toHaveBeenCalled()
+    expect(h.handlers.onSpeakingChange).not.toHaveBeenCalled()
+
+    await feed(ws, outputText('fresh'))
+
+    expect(h.handlers.onTranscript).toHaveBeenCalledTimes(1)
+    expect(h.handlers.onTranscript.mock.calls[0]![0]).toMatchObject({ speaker: 'assistant', text: 'fresh' })
+  })
+
+  it('still pauses locally when the best-effort audioStreamEnd send throws', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+    const lifecycle = mocks.lifecycles[0]!.options
+
+    await feed(ws, audioContent(pcm(4, 1)))
+    ws.send = () => {
+      throw new Error('socket gone')
+    }
+
+    const flushes = h.player().flushes
+
+    expect(() => lifecycle.onPause('track')).not.toThrow()
+    expect(h.handlers.onPausedChange).toHaveBeenCalledWith(true)
+    expect(h.player().flushes).toBeGreaterThan(flushes)
+  })
+
+  it('mutes locally when the best-effort audioStreamEnd send throws', async () => {
+    const h = await started()
+    const ws = h.sockets[0]!
+
+    ws.send = () => {
+      throw new Error('socket gone')
+    }
+
+    expect(() => h.session.setMuted(true)).not.toThrow()
+
+    h.mic()
+
+    expect(micFrames(ws)).toHaveLength(0)
   })
 
   it('resumes live audio through the lifecycle watcher on a tap', async () => {

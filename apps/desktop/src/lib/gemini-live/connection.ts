@@ -7,7 +7,8 @@ import type { UplinkSocket } from './uplink'
 
 const DEFAULT_SETUP_TIMEOUT_MS = 15_000
 
-export const SESSION_LOST = 'Gemini Live lost this conversation on its side. Tap Try again to start a new one.'
+export const SESSION_LOST =
+  'Gemini Live lost this conversation on its side. Press the voice button again to start a new conversation.'
 export const CONNECTION_REFUSED = 'Gemini Live refused the connection.'
 const SOCKET_OPEN_FAILED = 'Could not open the Gemini Live connection.'
 

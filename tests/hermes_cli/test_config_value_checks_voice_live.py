@@ -99,6 +99,9 @@ class TestGeminiLiveFields:
     def test_instructions_at_the_limit_pass(self):
         assert voice_live_config_errors(_gemini(instructions="x" * 4000)) == []
 
+    def test_unset_instructions_and_base_url_pass(self):
+        assert voice_live_config_errors(_gemini(instructions=None, base_url=None)) == []
+
     def test_instructions_over_the_limit_is_one_error_not_echoed(self):
         errors = voice_live_config_errors(_gemini(instructions="x" * 4001))
         assert len(errors) == 1
@@ -130,6 +133,7 @@ class TestGeminiLiveFields:
         "https://h.example/?a=1",
         "https://h.example/#f",
         "https://h.example/ x",
+        "https://proxy.example\\foo",
         "https://h.example/\x07",
         "https://@h.example",
         "https://h.example?",

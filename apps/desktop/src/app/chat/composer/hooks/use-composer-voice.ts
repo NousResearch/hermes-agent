@@ -555,6 +555,16 @@ export function useComposerVoice({
     []
   )
 
+  const endConversation = useCallback(() => {
+    // An end in the same tick as the start never commits `active`, so the
+    // effect that abandons the unlock would not run.
+    startAttemptRef.current += 1
+    cancelPrimedAudio()
+    setAwaitingTap(false)
+    setVoiceConversationActive(false)
+    void endActiveConversation()
+  }, [cancelPrimedAudio, endActiveConversation])
+
   // The `composer.voice` hotkey toggles the conversation. Starting
   // with STT unconfigured lets the conversation surface its own "configure
   // speech-to-text" notice rather than silently no-opping.
@@ -564,13 +574,11 @@ export function useComposerVoice({
     }
 
     if (voiceConversationActive) {
-      startAttemptRef.current += 1
-      setVoiceConversationActive(false)
-      void endActiveConversation()
+      endConversation()
     } else {
       activateConversation()
     }
-  }, [activateConversation, disabled, endActiveConversation, voiceConversationActive])
+  }, [activateConversation, disabled, endConversation, voiceConversationActive])
 
   useEffect(
     () => onComposerVoiceToggleRequest(toggled => toggled === target && toggleVoiceConversation()),
@@ -644,16 +652,6 @@ export function useComposerVoice({
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
   const startConversation = useCallback(() => activateConversation(), [activateConversation])
-
-  const endConversation = useCallback(() => {
-    // An end in the same tick as the start never commits `active`, so the
-    // effect that abandons the unlock would not run.
-    startAttemptRef.current += 1
-    cancelPrimedAudio()
-    setAwaitingTap(false)
-    setVoiceConversationActive(false)
-    void endActiveConversation()
-  }, [cancelPrimedAudio, endActiveConversation])
 
   const handleToggleAutoSpeak = useCallback(() => {
     void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>

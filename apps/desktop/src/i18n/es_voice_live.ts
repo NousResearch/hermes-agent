@@ -6,6 +6,7 @@ export const esVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: 'Añade una clave API de Gemini en Herramientas y claves para usar Gemini Live',
   tapToResume: 'Toca para reanudar',
   tapToResumeHint: 'El sistema pausó el audio. Toca para reanudar el chat de voz.',
+  audioPaused: 'El audio está en pausa.',
   interrupt: 'Interrumpir',
   speakerBargeIn: 'Permitir interrumpir con el altavoz',
   speakerBargeInHint:
@@ -15,7 +16,6 @@ export const esVoiceLive: VoiceLiveCopy = {
   noAudioContext: 'Este navegador no puede reproducir audio en vivo (Web Audio no está disponible).',
   noMediaDevices: 'Este navegador no ofrece acceso al micrófono aquí.',
   wakePauseFailed: 'No se pudo liberar el micrófono de la palabra de activación. Inténtalo de nuevo.',
-  sessionLost: 'Gemini Live perdió esta conversación de su lado. Toca Reintentar para empezar una nueva.',
   geminiKeyReady: 'Clave de Gemini encontrada. Gemini Live está listo.',
   geminiKeyMissing:
     'Todavía no hay clave API de Gemini. Gemini Live usa GEMINI_LIVE_API_KEY, GEMINI_API_KEY o GOOGLE_API_KEY; no necesitas una clave de OpenAI.',

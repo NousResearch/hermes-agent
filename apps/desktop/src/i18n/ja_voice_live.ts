@@ -6,6 +6,7 @@ export const jaVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: 'Gemini Live を使うには、ツールとキーで Gemini API キーを追加してください',
   tapToResume: 'タップして再開',
   tapToResumeHint: 'システムが音声を一時停止しました。タップして音声チャットを再開します。',
+  audioPaused: '音声は一時停止中です。',
   interrupt: '割り込み',
   speakerBargeIn: 'スピーカーからの割り込みを許可',
   speakerBargeInHint:
@@ -15,7 +16,6 @@ export const jaVoiceLive: VoiceLiveCopy = {
   noAudioContext: 'このブラウザではライブ音声を再生できません（Web Audio が利用できません）。',
   noMediaDevices: 'このブラウザではマイクを利用できません。',
   wakePauseFailed: 'ウェイクワードからマイクを解放できませんでした。もう一度お試しください。',
-  sessionLost: 'Gemini Live 側でこの会話が失われました。「再試行」をタップすると新しい会話を始めます。',
   geminiKeyReady: 'Gemini キーが見つかりました。Gemini Live の準備ができています。',
   geminiKeyMissing:
     'Gemini API キーがまだありません。Gemini Live は GEMINI_LIVE_API_KEY、GEMINI_API_KEY、GOOGLE_API_KEY のいずれかを使います。OpenAI キーは不要です。',

@@ -68,7 +68,7 @@ const TOKEN_PATH = '/api/audio/voice-live/gemini/token'
 const TOKEN_TIMEOUT_MS = 30_000
 const TICK_MS = 100
 
-const AUDIO_CLOSED = 'The browser closed live audio. Tap Try again to start a new conversation.'
+const AUDIO_CLOSED = 'The browser closed live audio. Press the voice button again to start a new conversation.'
 
 export interface GeminiLiveDeps {
   /** Audio primed inside the click (iOS needs the unlock and microphone request in the gesture). */
@@ -166,7 +166,6 @@ export class GeminiLiveSession implements LiveVoiceTransport {
 
     this.turnState = new GeminiTurnState({
       now: this.now,
-      thinkingConnection: true,
       onActiveChange: () => this.reply.refresh(),
       onWorkingChange: working => this.handlers.onModelBusy?.(working)
     })
@@ -210,10 +209,10 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     this.eventHandlers = {
       audio: (event, _socket, frame) => this.onAudio(event, frame),
       goAway: (_event, socket) => this.conn.onGoAway(socket),
-      inputTranscript: event => this.onInputTranscript(event.text),
+      inputTranscript: (event, _socket, frame) => this.onInputTranscript(event.text, frame),
       interactionStatus: event => this.onInteractionStatus(event.status),
       interrupted: (_event, _socket, frame) => this.onInterrupted(frame),
-      outputTranscript: event => this.onOutputTranscript(event.text),
+      outputTranscript: (event, _socket, frame) => this.onOutputTranscript(event.text, frame),
       resumptionUpdate: (event, socket) => this.conn.onResumptionUpdate(socket, event.newHandle, event.resumable),
       setupComplete: (_event, socket) => this.conn.onSetupComplete(socket),
       toolCall: event => this.bridge.onToolCall(event.calls),
@@ -253,7 +252,7 @@ export class GeminiLiveSession implements LiveVoiceTransport {
 
     // The server's voice detector must not wait for speech that will never come.
     if (muted) {
-      this.sendControl(audioStreamEndMessage())
+      this.trySendControl(audioStreamEndMessage())
     } else {
       this.bridge.pump()
     }
@@ -362,6 +361,15 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     return this.uplink.sendControl(this.conn.readyWire(), message)
   }
 
+  /** Best-effort control write: a throwing socket must not abort the local pause/mute that follows it. */
+  private trySendControl(message: string): boolean {
+    try {
+      return this.sendControl(message)
+    } catch {
+      return false
+    }
+  }
+
   private onCaptureFrame(frame: ArrayBuffer): void {
     const { context, player } = this.audio
 
@@ -397,7 +405,7 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     }
 
     this.paused = true
-    this.sendControl(audioStreamEndMessage())
+    this.trySendControl(audioStreamEndMessage())
     // The rest of the reply is dropped while paused, so the turn is over for the state machine too.
     this.turnState.onInterrupted()
     this.silenceLocally()
@@ -483,12 +491,22 @@ export class GeminiLiveSession implements LiveVoiceTransport {
     this.reply.refresh()
   }
 
-  private onInputTranscript(text: string): void {
+  private onInputTranscript(text: string, frame: FrameIngress): void {
+    // A mixed frame must not clear suppression on its input and then let its stale output text through.
+    if (this.turnState.suppressing) {
+      frame.audioDropped = true
+    }
+
     this.turnState.onUserTranscript()
     this.pacer.push('user', text)
   }
 
-  private onOutputTranscript(text: string): void {
+  private onOutputTranscript(text: string, frame: FrameIngress): void {
+    // Same gate as audio: text of a reply the user paused or interrupted must not publish or mark the model Speaking.
+    if (this.paused || frame.audioDropped || frame.epoch !== this.localEpoch || this.turnState.suppressing) {
+      return
+    }
+
     this.turnState.onOutputTranscript()
     this.bridge.noteModelOutput()
     this.pacer.push('assistant', text)

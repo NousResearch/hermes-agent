@@ -51,6 +51,17 @@ function setup() {
 }
 
 describe('GeminiUplink.sendAudio', () => {
+  it('sheds a frame as dropped when the wire write throws', () => {
+    const { socket, uplink } = setup()
+
+    socket.send = () => {
+      throw new Error('socket gone')
+    }
+
+    expect(uplink.sendAudio(socket, frame(), ctx())).toBe('dropped')
+    expect(uplink.droppedFrames).toBe(1)
+  })
+
   it('sends a realtimeInput audio message while open and under budget', () => {
     const { socket, uplink } = setup()
 

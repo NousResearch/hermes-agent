@@ -23,8 +23,7 @@ const TOKEN_BODY = {
   thinking_level: 'minimal',
   expires_at: '2026-12-10T10:30:00Z',
   new_session_expires_at: '2026-12-10T10:02:00Z',
-  scheduling_supported: true,
-  capabilities: { thinking_level: true, non_blocking_tools: true, interaction_status: false, context_update: true }
+  capabilities: { thinking_level: true, non_blocking_tools: true }
 }
 
 function base64Of(bytes: number[]): string {
@@ -51,8 +50,7 @@ describe('parseTokenResponse', () => {
       thinkingLevel: 'minimal',
       expiresAt: '2026-12-10T10:30:00Z',
       newSessionExpiresAt: '2026-12-10T10:02:00Z',
-      schedulingSupported: true,
-      capabilities: { thinkingLevel: true, nonBlockingTools: true, interactionStatus: false, contextUpdate: true }
+      capabilities: { thinkingLevel: true, nonBlockingTools: true }
     })
   })
 
@@ -66,13 +64,7 @@ describe('parseTokenResponse', () => {
   it('treats absent capability flags as unsupported', () => {
     const parsed = parseTokenResponse({ token: 't', ws_url: 'wss://x/ws', model: 'models/m' })
 
-    expect(parsed.schedulingSupported).toBe(false)
-    expect(parsed.capabilities).toEqual({
-      thinkingLevel: false,
-      nonBlockingTools: false,
-      interactionStatus: false,
-      contextUpdate: false
-    })
+    expect(parsed.capabilities).toEqual({ thinkingLevel: false, nonBlockingTools: false })
   })
 })
 
@@ -205,12 +197,24 @@ describe('fenceHermesResult path redaction and clipping', () => {
     ['percent-encoded file url', 'Saved file:///Users/me/My%20Files/a.png.', 'Saved [local file].'],
     ['quoted home path with spaces', 'See "~/My Docs/x y.txt" now', 'See "[local file]" now'],
     ['quoted windows path with spaces', 'See "C:\\Users\\me\\My Files\\a.png" now', 'See "[local file]" now'],
+    [
+      'bare linux home path before punctuation',
+      'Saved /home/me/shot.png, then /home/me/b.txt.',
+      'Saved [local file], then [local file].'
+    ],
+    ['quoted linux home path with spaces', 'Saved "/home/me/My Files/a.png" ok', 'Saved "[local file]" ok'],
     ['escaped spaces', 'See ~/My\\ Files/a.png now', 'See [local file] now']
   ])('redacts %s', (_label, input, expected) => {
     const body = fenceBody(fenceHermesResult(input))
 
     expect(body).toBe(expected)
     expect(body).not.toMatch(/Files|Docs|a\.png|me/)
+  })
+
+  it('keeps a web url whose path contains /home/', () => {
+    const body = fenceBody(fenceHermesResult('See https://host/home/docs and (https://host/home/x).'))
+
+    expect(body).toBe('See https://host/home/docs and (https://host/home/x).')
   })
 
   it('redacts an unquoted file url with raw spaces through the end of the line', () => {

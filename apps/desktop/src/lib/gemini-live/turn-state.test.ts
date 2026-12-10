@@ -8,10 +8,10 @@ import {
   WORKING_CAP_MS
 } from './turn-state'
 
-function setup(thinkingConnection = true) {
+function setup() {
   const clock = { t: 100_000 }
   const onWorkingChange = vi.fn()
-  const state = new GeminiTurnState({ now: () => clock.t, thinkingConnection, onWorkingChange })
+  const state = new GeminiTurnState({ now: () => clock.t, onWorkingChange })
 
   return { clock, onWorkingChange, state }
 }
@@ -72,7 +72,7 @@ describe('GeminiTurnState', () => {
   })
 
   it('settles a turnComplete that arrives while not working', () => {
-    const { clock, state } = setup(false)
+    const { clock, state } = setup()
 
     state.onAudio()
 
@@ -162,6 +162,66 @@ describe('GeminiTurnState', () => {
     expect(state.suppressing).toBe(false)
   })
 
+  it('ends the swallowed turn when suppression times out, and reopens idle after the model quiet window', () => {
+    const { clock, state } = setup()
+
+    state.onAudio()
+    state.interrupt()
+    clock.t += SUPPRESSION_TIMEOUT_MS
+    state.tick()
+
+    expect(state.suppressing).toBe(false)
+    expect(state.modelTurnActive).toBe(false)
+    expect(state.lastModelTurnEndAt).toBe(clock.t)
+
+    // The user spoke long ago, so only the model quiet window gates delivery.
+    clock.t += RESULT_MODEL_QUIET_MS - 1
+    expect(state.idle(false)).toBe(false)
+
+    clock.t += 1
+    expect(state.idle(false)).toBe(true)
+  })
+
+  it('ends the swallowed turn on a post-interrupt user transcript, and reopens idle after the user quiet window', () => {
+    const { clock, state } = setup()
+
+    state.onAudio()
+    state.interrupt()
+    state.onUserTranscript()
+
+    expect(state.suppressing).toBe(false)
+    expect(state.modelTurnActive).toBe(false)
+
+    clock.t += RESULT_USER_QUIET_MS - 1
+    expect(state.idle(false)).toBe(false)
+
+    clock.t += 1
+    expect(state.idle(false)).toBe(true)
+  })
+
+  it('keeps working through a suppression timeout and holds idle until work ends', () => {
+    const { clock, state } = setup()
+
+    state.onInteractionStatus('IN_PROGRESS')
+    state.onAudio()
+    state.interrupt()
+    clock.t += SUPPRESSION_TIMEOUT_MS
+    state.tick()
+
+    expect(state.modelWorking).toBe(true)
+    expect(state.modelTurnActive).toBe(false)
+    expect(state.idle(false)).toBe(false)
+  })
+
+  it('does not end an unsuppressed model turn on a user transcript', () => {
+    const { state } = setup()
+
+    state.onAudio()
+    state.onUserTranscript()
+
+    expect(state.modelTurnActive).toBe(true)
+  })
+
   it('force-clears a stuck working flag after the cap', () => {
     const { clock, onWorkingChange, state } = setup()
 
@@ -198,7 +258,6 @@ describe('GeminiTurnState', () => {
 
       state = new GeminiTurnState({
         now: () => clock.t,
-        thinkingConnection: true,
         onWorkingChange: working => {
           if (!working) {
             clock.t += RESULT_MODEL_QUIET_MS + RESULT_USER_QUIET_MS
@@ -219,7 +278,7 @@ describe('GeminiTurnState', () => {
     it('reports the active-to-inactive edge once per turn', () => {
       const clock = { t: 0 }
       const onActiveChange = vi.fn()
-      const state = new GeminiTurnState({ now: () => clock.t, thinkingConnection: false, onActiveChange })
+      const state = new GeminiTurnState({ now: () => clock.t, onActiveChange })
 
       state.onAudio()
       state.onAudio()

@@ -20,7 +20,15 @@ vi.mock('@/lib/wake-client-capture', () => ({
 
 import { startClientWakeCapture } from '@/lib/wake-client-capture'
 
-import { $wakeWord, applyWakeStartResult, armWakeWord, reserveVoiceHandoff, resetWakeWordState, startWakeWord } from './wake-word'
+import {
+  $wakeWord,
+  applyWakeStartResult,
+  armWakeWord,
+  reserveVoiceHandoff,
+  resetWakeWordState,
+  resumeWakeAfterVoice,
+  startWakeWord
+} from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -93,6 +101,49 @@ describe('voice handoff fence', () => {
 
     expect(startClientWakeCapture).not.toHaveBeenCalled()
     expect($wakeWord.get().listening).toBe(false)
+  })
+
+  it('a status reply landing after the reservation never dispatches a stale wake.start during arm', async () => {
+    let status: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((method: string) =>
+      method === 'wake.status'
+        ? new Promise(resolve => {
+            status = resolve
+          })
+        : Promise.resolve(startReply)
+    )
+
+    const arming = armWakeWord(request as never)
+
+    await flush()
+    reserveVoiceHandoff()
+    status({ available: true, enabled: true, listening: false })
+    await arming
+
+    expect(request.mock.calls.filter(([method]) => method === 'wake.start')).toHaveLength(0)
+    expect($wakeWord.get().available).toBe(false)
+  })
+
+  it('a status reply landing after the reservation never dispatches a stale wake.start after voice', async () => {
+    let status: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((method: string) =>
+      method === 'wake.status'
+        ? new Promise(resolve => {
+            status = resolve
+          })
+        : Promise.resolve(method === 'wake.start' ? startReply : {})
+    )
+
+    const resuming = resumeWakeAfterVoice(request as never)
+
+    await flush()
+    reserveVoiceHandoff()
+    status({ available: true, enabled: true, listening: false })
+    await resuming
+
+    expect(request.mock.calls.filter(([method]) => method === 'wake.start')).toHaveLength(0)
   })
 
   it('a start whose reply lands in the same generation resolves with the reply', async () => {

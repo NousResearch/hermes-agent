@@ -20,7 +20,7 @@ KEY = "fake-gemini-live-key-for-tests"
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 RESULT_KEYS = {
     "token", "ws_url", "model", "voice", "thinking_level", "expires_at",
-    "new_session_expires_at", "scheduling_supported", "capabilities",
+    "new_session_expires_at", "capabilities",
 }
 
 
@@ -139,27 +139,11 @@ def test_result_exposes_only_connection_facts(mint):
     assert result["thinking_level"] == "auto"
     assert result["expires_at"] == "2026-12-10T12:30:00Z"
     assert result["new_session_expires_at"] == "2026-12-10T12:02:00Z"
-    assert result["capabilities"] == {
-        "thinking_level": True, "non_blocking_tools": True, "interaction_status": True, "context_update": True,
-    }
+    assert result["capabilities"] == {"thinking_level": True, "non_blocking_tools": True}
     assert result["ws_url"].startswith("wss://generativelanguage.googleapis.com/ws/")
     assert result["ws_url"].endswith("BidiGenerateContentConstrained")
     assert "access_token" not in result["ws_url"]
     assert KEY not in json.dumps(result)
-
-
-@pytest.mark.parametrize(
-    ("section", "expected"),
-    [
-        ({"thinking_level": "auto"}, True),
-        ({"thinking_level": "minimal"}, True),
-        ({"thinking_level": "high"}, False),
-        ({"model": "gemini-3.1-flash-live-preview"}, False),
-    ],
-)
-def test_scheduling_supported(mint, section, expected):
-    mint(section)
-    assert gemini_live.create_ephemeral_token(now=NOW)["scheduling_supported"] is expected
 
 
 def test_resume_handle_is_locked_into_the_setup(mint):
@@ -191,6 +175,7 @@ def test_rejection_is_reported_with_fixed_text_and_no_vendor_content(mint, caplo
     assert "API key not valid" not in message
     assert "vendor-secret-detail" not in message
     assert KEY not in message
+    assert excinfo.value.__context__.fp.closed
     # The vendor HTTPError (whose body holds the vendor text) is not chained to the client error.
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__ is True

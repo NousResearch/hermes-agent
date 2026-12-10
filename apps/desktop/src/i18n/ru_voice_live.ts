@@ -6,6 +6,7 @@ export const ruVoiceLive: VoiceLiveCopy = {
   engineGeminiNeedsKey: 'Чтобы использовать Gemini Live, добавьте ключ Gemini API в разделе «Инструменты и ключи»',
   tapToResume: 'Нажмите, чтобы продолжить',
   tapToResumeHint: 'Система приостановила звук. Нажмите, чтобы продолжить голосовой чат.',
+  audioPaused: 'Звук приостановлен.',
   interrupt: 'Прервать',
   speakerBargeIn: 'Разрешить перебивать через динамик',
   speakerBargeInHint:
@@ -15,7 +16,6 @@ export const ruVoiceLive: VoiceLiveCopy = {
   noAudioContext: 'Этот браузер не может воспроизводить живой звук (Web Audio недоступен).',
   noMediaDevices: 'Этот браузер здесь не предоставляет доступ к микрофону.',
   wakePauseFailed: 'Не удалось освободить микрофон от ключевого слова. Попробуйте снова.',
-  sessionLost: 'Gemini Live потерял этот разговор на своей стороне. Нажмите «Попробовать снова», чтобы начать новый.',
   geminiKeyReady: 'Ключ Gemini найден. Gemini Live готов к работе.',
   geminiKeyMissing:
     'Ключа Gemini API пока нет. Gemini Live использует GEMINI_LIVE_API_KEY, GEMINI_API_KEY или GOOGLE_API_KEY; ключ OpenAI не нужен.',

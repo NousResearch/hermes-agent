@@ -242,6 +242,29 @@ describe('VoiceEngineRows Gemini Live', () => {
     expect(routeParams()).toMatchObject({ full: '1', tab: 'config:voice' })
   })
 
+  it('titles a missing Gemini key row apart from another engine row and routes each differently', () => {
+    seedActiveStatus(
+      liveStatus('chained', {
+        'gpt-live': { ...GPT_ENGINE, available: false, reason: 'Realtime is disabled by policy' },
+        'gemini-live': noGeminiKey
+      })
+    )
+    renderRows()
+
+    const geminiRow = screen.getByText(noGeminiKey.reason).closest('[role="menuitem"]')!
+    const gptRow = screen.getByText('Realtime is disabled by policy').closest('[role="menuitem"]')!
+
+    expect(geminiRow.textContent).toContain('Add Gemini key')
+    expect(gptRow.textContent).toContain('Voice conversation')
+    expect(gptRow.textContent).not.toContain('Add Gemini key')
+
+    fireEvent.click(geminiRow)
+    expect(routeParams()).toMatchObject({ key: 'GEMINI_LIVE_API_KEY', tab: 'keys' })
+
+    fireEvent.click(gptRow)
+    expect(routeParams()).toMatchObject({ full: '1', tab: 'config:voice' })
+  })
+
   it('falls back to the needs-key copy when an unavailable engine gives no reason', () => {
     seedActiveStatus(
       liveStatus('chained', {

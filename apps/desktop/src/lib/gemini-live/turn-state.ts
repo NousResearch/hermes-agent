@@ -14,7 +14,6 @@ export type InteractionStatus = 'IN_PROGRESS' | 'IDLE'
 
 export interface GeminiTurnStateOptions {
   now: () => number
-  thinkingConnection: boolean
   /** Fires after the new state is fully committed, so `idle()` called from inside already sees it. */
   onWorkingChange?: (working: boolean) => void
   /** Fires on every model-turn active edge (after commit). `false` is the active-to-inactive edge the owner
@@ -117,8 +116,7 @@ export class GeminiTurnState {
   onTurnComplete(): 'paused' | 'settled' {
     this.suppress = false
 
-    // `thinkingConnection` needs no branch: only a thinking connection ever reports interactionStatus,
-    // so `working` already implies one.
+    // `interactionStatus` drives `working`: a turn that ends while work is in flight is paused, not settled.
     if (this.working) {
       this.paused = true
       this.commit(this.working, false)
@@ -135,7 +133,12 @@ export class GeminiTurnState {
 
   onUserTranscript(): void {
     this.userSpeechAt = this.options.now()
-    this.suppress = false
+
+    // Fresh user speech ends the swallowed reply; a new model turn already admitted stays untouched.
+    if (this.suppress) {
+      this.suppress = false
+      this.commit(this.working, false)
+    }
   }
 
   /** Manual Interrupt. Only an active turn is suppressed: tapping during trailing playback must not
@@ -162,7 +165,10 @@ export class GeminiTurnState {
     const now = this.options.now()
 
     if (this.suppress && now - this.suppressedAt >= SUPPRESSION_TIMEOUT_MS) {
+      // The swallowed reply never sends turnComplete, so treat it as ended rather than leaving `active` set.
       this.suppress = false
+      this.modelTurnEndAt = now
+      this.commit(this.working, false)
     }
 
     if (this.working && now - this.workingSince >= WORKING_CAP_MS) {

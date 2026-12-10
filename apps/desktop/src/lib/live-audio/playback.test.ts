@@ -551,6 +551,24 @@ describe('PcmStreamPlayer', () => {
       expect(onPlayingChange.mock.calls).toEqual([[true], [false]])
     })
 
+    it('cancels the watchdog once the last source ends on its own', () => {
+      const { context, player } = setup()
+
+      player.enqueue(chunk(100), 24_000, 0)
+      player.enqueue(chunk(100), 24_000, 0)
+
+      expect(vi.getTimerCount()).toBe(1)
+
+      context.sources[0]!.end()
+
+      expect(vi.getTimerCount()).toBe(1)
+
+      context.sources[1]!.end()
+
+      expect(player.isPlaying).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
     it('does not clear a context that has not advanced to the end of the audio', () => {
       const { context, player } = setup()
 

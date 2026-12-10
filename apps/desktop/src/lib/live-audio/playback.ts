@@ -266,6 +266,11 @@ export class PcmStreamPlayer {
   // in the set, so a late `onended` for it cannot decrement the live count.
   private handleEnded(source: AudioBufferSourceNode): void {
     if (this.sources.delete(source)) {
+      // Nothing left to watch: a pending watchdog would only fire against an already drained player.
+      if (this.sources.size === 0) {
+        this.clearDrainTimer()
+      }
+
       this.syncPlaying()
     }
   }

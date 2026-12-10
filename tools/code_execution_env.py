@@ -228,13 +228,18 @@ def _cache_probe_result(cache: dict, key: str, value):
 
 
 def _probe_python(python_path: str, code: str, *, text: bool = False):
-    """Run ``python_path -c code``; None if missing, unspawnable, or past the 5s timeout."""
+    """Run ``python_path -c code``; None if missing, unspawnable, or past the 5s timeout. The
+    project interpreter runs its own startup code (``sitecustomize``, ``.pth`` files) here, before
+    the scrubbed kernel does, so credential names are withheld by ``_scrub_child_env``'s rules;
+    everything else (``PYTHONHOME``, ...) stays, so the probe reports the interpreter as it is."""
+    strip = _plugin_terminal_env_strip_folded()
+    probe_env = {k: v for k, v in os.environ.items() if not is_secret_env_name(k) and k.upper() not in strip}
     try:
         from agent.delegation_context import delegated_child_subprocess_env
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            stdin=subprocess.DEVNULL, env=delegated_child_subprocess_env(),
+            stdin=subprocess.DEVNULL, env=delegated_child_subprocess_env(probe_env),
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):

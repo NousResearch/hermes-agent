@@ -1,11 +1,12 @@
 """Credentials Hermes itself consumes never reach the children it spawns: each child-env builder is
 driven with sentinel values and the child (or the env handed to it) is observed."""
 
+import json
 import os
 
 import pytest
 
-from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
+from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal, project_python, run_code
 from terminal_backends import local
 
 # Hermes' own non-provider secrets: no child gets them, credentialed CLIs included.
@@ -91,3 +92,22 @@ def test_launch_profile_gateway_restart_keeps_an_env_only_dashboard_login(sentin
     withheld = dict.fromkeys(login)
     assert observe_child(local.gateway_child_env(other), login) == withheld
     assert observe_child(local._make_run_env({}), login) == withheld
+
+
+def test_execute_code_project_interpreter_startup_never_sees_hermes_credentials(  # health: allow F811 -- pytest injects the imported project_python fixture by parameter name
+        sentinels, project_python, monkeypatch):
+    """The project venv's own startup code (``sitecustomize``) runs in Hermes' interpreter probe
+    and in the kernel; neither run gets a credential, and the probe still sees ordinary names."""
+    _python, prefix = project_python
+    site = next(prefix.rglob("project_only_probe.py")).parent
+    record = sentinels / "startup-env.jsonl"
+    (site / "sitecustomize.py").write_text(
+        "import json, os\n"
+        f"with open({str(record)!r}, 'a', encoding='utf-8') as f:\n"
+        f"    f.write(json.dumps(sorted(k for k in {NAMES!r} if k in os.environ)) + '\\n')\n",
+        encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(prefix))
+    assert run_code("import json; print(json.dumps(1))") == 1
+    seen = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    assert len(seen) >= 2 and [USER_VAR] in seen
+    assert all(set(names) <= {USER_VAR} for names in seen), seen

@@ -68,8 +68,11 @@ def stamp_exit(exit_kind: str, crash: str = "none") -> None:
 
 def flush_before_hard_exit(timeout_s: float = EXIT_FLUSH_TIMEOUT_S) -> bool:
     """For a graceful stop about to ``os._exit``: run the Relay and shared-metrics cleanup its
-    skipped atexit hooks would have run (close live runtimes and core session scopes, write queued
-    rows, and write every store's deferred rows into the store that deferred them).
+    skipped atexit hooks would have run (close live runtimes, write queued rows and every store's
+    deferred rows into the store that deferred them, then close the core session scopes).
+
+    The deferred rows are written before the core Relay hosts close: that close flushes the trace
+    exporters and waits on held operation leases, so it may use up the rest of the bound.
 
     Bounded by ``timeout_s`` on a daemon thread, because the Relay flush waits on every managed call
     still in flight and a wedged one must not hold the exit. Never imports cleanup modules:
@@ -85,10 +88,11 @@ def flush_before_hard_exit(timeout_s: float = EXIT_FLUSH_TIMEOUT_S) -> bool:
     def _flush() -> None:
         if runtimes is not None:
             runtimes.shutdown_runtimes()
-        if relay_runtime is not None:
-            relay_runtime.HOST_REGISTRY.shutdown_all()
         if stores is not None:  # every store that deferred a write, root/Desktop ones included
             stores.drain_deferring_stores(deadline - _DRAIN_MARGIN_S)  # done before the join gives up
+        completions = relay_runtime.HOST_REGISTRY.shutdown_all() if relay_runtime is not None else ()
+        for complete in completions:
+            complete.wait()  # Only the daemon waits; the caller owns the shared deadline.
 
     try:
         from agent.memory_provider import spawn_context_thread

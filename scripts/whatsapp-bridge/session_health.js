@@ -2,7 +2,7 @@
  * Signal-session health for /health and the adapter (#163178).
  *
  * After some reconnects the bridge's Signal sessions no longer match the senders' ratchets: every
- * inbound message fails with `Bad MAC` / `No session record`, Baileys logs the error, upserts a
+ * inbound message fails with `BadMac` / `SessionNotFound`, Baileys logs the error, upserts a
  * CIPHERTEXT stub and keeps the socket open, so the bridge looked connected while delivering nothing.
  * A transient failure right after a reconnect is normal (Baileys' retry receipt usually gets the
  * message re-sent and decrypted), so the state only turns `failing` once `threshold` distinct
@@ -23,7 +23,9 @@
 import { proto } from '@whiskeysockets/baileys';
 
 const CIPHERTEXT = proto.WebMessageInfo.StubType.CIPHERTEXT;
-const SESSION_ERROR = /Bad MAC|No session record|No matching sessions|No open session/i;
+// libsignal 7 (Baileys 7.1.0 and later) words these `decryptWhisper failed: BadMac` and `... SessionNotFound`;
+// libsignal 6 (Baileys 7.0.2 and earlier) said `Bad MAC` and `No session record`.
+const SESSION_ERROR = /Bad ?MAC|SessionNotFound|No session record|No matching sessions|No open session/i;
 export const DECRYPT_FAILURE_THRESHOLD = 5;
 
 // Same wording as the adapter's not-paired preflight error.

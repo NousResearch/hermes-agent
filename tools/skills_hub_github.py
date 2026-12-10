@@ -357,7 +357,7 @@ class GitHubSource(SkillSource):
         An empty ``skill_path`` is the repo-root skill layout, so the whole repo root is its directory."""
         prefix = f"{skill_path}/" if skill_path else ""
         symlinked: set = set()
-        blobs: List[Tuple[str, str]] = []
+        blobs: list[tuple[str, str]] = []
         for rel_path, item_path, regular in _tree_members(entries, prefix):
             if not regular:
                 symlinked.add(rel_path)
@@ -387,7 +387,7 @@ class GitHubSource(SkillSource):
         return complete
 
     def _fetch_tree_blobs(
-        self, repo: str, blobs: List[Tuple[str, str]], ref: Optional[str], files: Dict[str, Union[str, bytes]],
+        self, repo: str, blobs: list[tuple[str, str]], ref: Optional[str], files: dict[str, str | bytes],
     ) -> bool:
         """Fetch ``(item_path, rel_path)`` blobs into ``files`` in tree order; False when any fetch failed.
         One round-trip at a time made a 199-file upstream skill take ~7 minutes on a high-latency link
@@ -396,7 +396,7 @@ class GitHubSource(SkillSource):
         queued fetches are cancelled and in-flight ones finish on daemon workers."""
         if not blobs:
             return True
-        from tools.daemon_pool import DaemonThreadPoolExecutor
+        from agent.daemon_pool import DaemonThreadPoolExecutor
 
         # Resolve the token once here: the workers share one GitHubAuth, and a cold or lapsed cache
         # would otherwise have every worker mint its own GitHub App installation token at once.

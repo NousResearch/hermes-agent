@@ -719,7 +719,10 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
     try:
-        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+        code = (prompt(site, "") or "").strip().replace(" ", "")
+        digits = code.replace("-", "")
+        if digits.isdigit():
+            code = digits
     except VaultPromptUnavailable:
         return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
                                                     "authenticator key for this login")

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
@@ -98,6 +98,12 @@ export function ComposerProjectPill({
   const globalCwd = useStore($currentCwd)
   const projects = useStore($projectTree)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
 
   const effectiveCwd = (cwdProp || viewCwd || globalCwd || '').trim()
 
@@ -265,6 +271,12 @@ export function ComposerApprovalPill({
   const gatewayState = useStore($gatewayState)
   const modes = useStore($approvalModes)
   const [open, setOpen] = useState(false)
+
+  useEffect(() => {
+    if (disabled) {
+      setOpen(false)
+    }
+  }, [disabled])
 
   const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
   const mode: ApprovalMode = modes[targetProfile] ?? 'smart'

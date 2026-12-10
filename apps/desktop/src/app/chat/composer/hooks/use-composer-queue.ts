@@ -139,6 +139,10 @@ export function useComposerQueue({
   sessionId,
   sessionLoading = false,
   replaceServerQueued = (admissionId, text, submissionId) => {
+    if (sessionLoading) {
+      return Promise.reject(new Error('Session loading'))
+    }
+
     const gateway = activeGateway()
 
     return gateway
@@ -513,7 +517,7 @@ export function useComposerQueue({
   const runDrain = useCallback(
     async (pickEntry: (entries: QueuedPromptEntry[]) => QueuedPromptEntry | undefined): Promise<boolean | null> => {
       // Held while the profile's backend is away on purpose: sent now, it would land on a backend going away.
-      if (backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
+      if (sessionLoading || backendSwitching || drainingQueueRef.current || !activeQueueSessionKey) {
         return false
       }
 
@@ -575,7 +579,7 @@ export function useComposerQueue({
         drainingQueueRef.current = false
       }
     },
-    [activeQueueSessionKey, backendSwitching, onSubmit, sessionId, t.composer]
+    [activeQueueSessionKey, backendSwitching, onSubmit, sessionId, sessionLoading, t.composer]
   )
 
   const pickDrainHead = useCallback(
@@ -597,7 +601,7 @@ export function useComposerQueue({
   const sendQueuedNow = useCallback(
     (id: string) => {
       // Held like the rest of the queue while the profile's backend is in a planned transition (runDrain).
-      if (backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
+      if (sessionLoading || backendSwitching || !activeQueueSessionKey || id === queueEdit?.entryId) {
         return false
       }
 
@@ -624,7 +628,7 @@ export function useComposerQueue({
 
       return runDrain(entries => entries.find(e => e.id === id))
     },
-    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain]
+    [activeQueueSessionKey, backendSwitching, busy, onCancel, queueEdit, runDrain, sessionLoading]
   )
 
   // Deliver a queued entry as a mid-turn redirect — the queue-panel sibling of
@@ -636,7 +640,14 @@ export function useComposerQueue({
   const steerQueuedNow = useCallback(
     async (id: string): Promise<boolean> => {
       // Not into a reply on a backend in a planned transition: the entry waits in the queue (runDrain).
-      if (backendSwitching || !onSteer || !busy || !activeQueueSessionKey || id === queueEditRef.current?.entryId) {
+      if (
+        sessionLoading ||
+        backendSwitching ||
+        !onSteer ||
+        !busy ||
+        !activeQueueSessionKey ||
+        id === queueEditRef.current?.entryId
+      ) {
         return false
       }
 
@@ -677,7 +688,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, sessionLoading, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -705,8 +716,11 @@ export function useComposerQueue({
 
   const deliverQueuedNow = useCallback(
     async (id: string) => {
-      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
+      if (sessionLoading) {
+        return false
+      }
 
+      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
       if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
         return sendQueuedUnlessPaused(id)
       }
@@ -727,7 +741,7 @@ export function useComposerQueue({
           sendQueuedUnlessPaused(id))
       )
     },
-    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, steerQueuedUnlessPaused]
+    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, sessionLoading, steerQueuedUnlessPaused]
   )
 
   // Edge-independent auto-drain: send the head whenever the session is idle and

@@ -323,16 +323,18 @@ export function useComposerVoice({
   // with STT unconfigured lets the conversation surface its own "configure
   // speech-to-text" notice rather than silently no-opping.
   const toggleVoiceConversation = useCallback(() => {
+    if (voiceConversationActive) {
+      setVoiceConversationActive(false)
+      void conversation.end()
+
+      return
+    }
+
     if (disabled) {
       return
     }
 
-    if (voiceConversationActive) {
-      setVoiceConversationActive(false)
-      void conversation.end()
-    } else {
-      activateConversation()
-    }
+    activateConversation()
   }, [activateConversation, conversation, disabled, voiceConversationActive])
 
   useEffect(

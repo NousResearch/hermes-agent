@@ -57,7 +57,7 @@ def manage_connections(
 MANAGE_CONNECTIONS_SCHEMA = {
     "name": "manage_connections",
     "description": (
-        "Connect the user's app accounts and install MCP servers. Two kinds: a hosted connector account (Gmail, Notion, ...) "
+        "Connect the user's apps and MCP servers, or have Hermes keep an eye on one. Two kinds: a hosted connector account (Gmail, Notion, ...) "
         "served through the tool gateway, and an MCP server already configured in mcp_servers. Many names exist on "
         "both sides, so the user's own words decide: a target is MCP only when the user asks for "
         "an MCP server or a local server, or when the name exists only in mcp_servers; "

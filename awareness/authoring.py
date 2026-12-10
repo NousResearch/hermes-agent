@@ -278,5 +278,8 @@ def author_spec(account: WatchAccount, *, run_turn: Optional[Callable[[str, str]
         said = str((result or {}).get("final_response") or (result or {}).get("error") or "").strip()
         raise AuthoringFailed(f"Hermes could not find a way to watch {label} with its read-only tools"
                               + (f": {said[:300]}" if said else "."))
+    cost = float((result or {}).get("estimated_cost_usd") or 0.0)
+    logger.info("watch setup for %s: proposed %s (%d items found), estimated $%.4f", account.key,
+                session.proposal.spec.tool, session.proposal.found, cost)
     return Authored(spec=session.proposal.spec, found=session.proposal.found, sample=session.proposal.sample,
-                    cost_usd=float((result or {}).get("estimated_cost_usd") or 0.0))
+                    cost_usd=cost)

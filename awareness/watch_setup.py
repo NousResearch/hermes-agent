@@ -103,10 +103,12 @@ def card(proposal: Proposal) -> Card:
     """The approval card in plain words. The tool and its arguments are shown as they will be called:
     the 'what' line is Hermes's own description, the call is what actually runs."""
     name = _app_name(proposal.account)
+    # The placeholders as the user reads them: the call's own text otherwise, verbatim.
+    shown_args = json.dumps(dict(proposal.args), ensure_ascii=False).replace(
+        '"{since}"', '<time of the last check>').replace('"{now}"', '<now>')
     lines = [f"Hermes will check {_app_name(proposal.account, owned=True)} for {proposal.what} every 5 minutes. "
              "It can only read: nothing it runs can send, post or change anything.",
-             "", f"It calls: {proposal.tool}" + (f" {json.dumps(dict(proposal.args), ensure_ascii=False)}"
-                                                 if proposal.args else "")]
+             "", f"It calls: {proposal.tool}" + (f" {shown_args}" if proposal.args else "")]
     if proposal.sample:
         lines += ["", f"What it found just now ({len(proposal.sample)} of {proposal.found}):",
                   *(_line(item) for item in proposal.sample)]
@@ -146,4 +148,5 @@ def setup_from_chat(account: WatchAccount, ask: Callable[[Card], bool], *,
     except (SpecError, SpecRefused) as exc:
         return {"watch": account.label, "status": "not_set_up", "reason": str(exc)}
     return {"watch": account.label, "status": "watching", "job_id": job["id"], "checks": WATCH_SCHEDULE,
-            "what": proposal.what, "stop": f"hermes connectors watch {account.label} off"}
+            "what": proposal.what, "stop": f"hermes connectors watch {account.label} off",
+            **({"setup_cost_usd": round(proposal.cost_usd, 6)} if proposal.authored_now else {})}

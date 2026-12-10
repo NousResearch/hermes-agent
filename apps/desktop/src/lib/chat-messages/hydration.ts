@@ -229,6 +229,14 @@ function storedRowUid(message: SessionMessage): string | undefined {
   return (message.role === 'user' || message.role === 'assistant') && typeof uid === 'string' && uid ? uid : undefined
 }
 
+// A stored row's place and message uid; a row with no stored id carries neither.
+function storedRowFields(message: SessionMessage, rowId?: number): Pick<ChatMessage, 'rowPosition' | 'rowUid'> {
+  const rowPosition = rowId === undefined ? undefined : storedRowPosition(message)
+  const rowUid = rowId === undefined ? undefined : storedRowUid(message)
+
+  return { ...(rowPosition !== undefined ? { rowPosition } : {}), ...(rowUid !== undefined ? { rowUid } : {}) }
+}
+
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
 function isPainted(message: SessionMessage): boolean {
@@ -734,8 +742,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     const parts: ChatMessagePart[] = []
     const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
-    const rowPosition = rowId !== undefined ? storedRowPosition(message) : undefined
-    const rowUid = rowId !== undefined ? storedRowUid(message) : undefined
+    const storedRow = storedRowFields(message, rowId)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
     const durableComplete = sourceHasTools ? false : rowId !== undefined ? true : undefined
 
@@ -849,7 +856,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
-    if (appendFailedTurnCard(result, message, index, rowId, rowPosition)) {
+    if (appendFailedTurnCard(result, message, index, rowId, storedRow.rowPosition)) {
       activeAssistantIndex = null
       emptyRow(message)
 
@@ -875,8 +882,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
-      ...(rowPosition !== undefined ? { rowPosition } : {}),
-      ...(rowUid !== undefined ? { rowUid } : {}),
+      ...storedRow,
       ...promptSubmission(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

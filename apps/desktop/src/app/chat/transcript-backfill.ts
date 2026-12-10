@@ -21,6 +21,7 @@ import {
   dropReceiptTurnsThePageHolds,
   swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
+import { resavedRows } from '@/app/chat/transcript-resaved-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, chatMessageText, toChatMessages, transcriptOrder } from '@/lib/chat-messages'
@@ -465,6 +466,34 @@ interface StoredRowSlot {
   order: number
 }
 
+/**
+ * A stored message's merge slot: its stored id and its place in the transcript.
+ * A completed live reply is addressed by its final row; hydration can fold that
+ * row into an earlier tool bubble. With `page` (the page's rows by stored id),
+ * a window reply the page holds whole takes the fold's slot, so the fresh copy
+ * replaces the live one without losing its leading rows. Partial/live bubbles
+ * may still hold an uncommitted suffix. No slot for a row with no stored id.
+ */
+function storedSlot(message: ChatMessage, page?: Map<number, ChatMessage>): { rowId: number; order: number } | undefined {
+  const sourceIds = transcriptRowIds(message)
+  const folded = page && sourceIds.length ? page.get(sourceIds[0]) : undefined
+
+  const settled =
+    !message.pending &&
+    !message.interim &&
+    !message.error &&
+    message.durableComplete !== false &&
+    message.persistedTurn?.complete !== false
+
+  const covered =
+    settled && folded?.role === message.role ? sourceIds.every(id => page?.get(id) === folded) : false
+
+  const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
+  const order = (covered && folded ? transcriptOrder(folded) : undefined) ?? transcriptOrder(message) ?? rowId
+
+  return rowId === undefined || order === undefined ? undefined : { rowId, order }
+}
+
 /** A running turn has no receipt yet. When the page stores its send, drop that live prompt and
  *  everything trailing it from the grafted window so the pending-turn reconcilers every caller
  *  runs next see the same boundary as the short-chat path and re-attach live streams and queued
@@ -509,9 +538,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const byRowId = new Map<number, StoredRowSlot>()
   // The window's stored rows by place and by message uid, for the page's
   // re-saved copies to replace.
-  const windowRowsAt = new Map<number, number[]>()
-  const windowRowsByUid = new Map<string, number[]>()
-  const placedFromPage = new Set<number>()
+  const resavedIndex = resavedRows()
   // A turn the page holds whole is the page's to draw, whatever stored ids
   // its live rows managed to bind (see transcript-receipt-turns).
   const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
@@ -531,31 +558,26 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return true
   }
 
+  // A page row replaces the window rows it re-saves (transcript-resaved-rows);
+  // the first of them hands it its leading rows.
+  const replaceResaved = (rowId: number, order: number, message: ChatMessage): StoredRowSlot | undefined => {
+    const resaved = resavedIndex.addPageRow(rowId, order, message.rowUid, id => byRowId.has(id))
+    const first = resaved.length ? byRowId.get(resaved[0]) : undefined
+
+    for (const id of resaved) {
+      byRowId.delete(id)
+    }
+
+    return first
+  }
+
   const place = (messages: ChatMessage[], fresh: boolean): ChatMessage[] => {
     let pending: ChatMessage[] = []
 
     for (const message of messages) {
-      const sourceIds = transcriptRowIds(message)
-      const folded = sourceIds.length ? refreshedBySource.get(sourceIds[0]) : undefined
+      const slot = storedSlot(message, fresh ? undefined : refreshedBySource)
 
-      // A completed live reply is addressed by its final row; hydration can
-      // fold that row into an earlier tool bubble. Give both the fold's slot,
-      // so the fresh copy replaces the live one without losing its leading rows.
-      // Partial/live bubbles may still hold an uncommitted suffix.
-      const covered =
-        !fresh &&
-        !message.pending &&
-        !message.interim &&
-        !message.error &&
-        message.durableComplete !== false &&
-        message.persistedTurn?.complete !== false &&
-        folded?.role === message.role &&
-        sourceIds.every(id => refreshedBySource.get(id) === folded)
-
-      const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
-      const order = (covered && folded ? transcriptOrder(folded) : undefined) ?? transcriptOrder(message) ?? rowId
-
-      if (rowId === undefined || order === undefined) {
+      if (!slot) {
         // The fresh page's copy of an unstored row wins over the window's.
         if (fresh || !refreshedIds.has(message.id)) {
           pending.push(message)
@@ -564,6 +586,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
         continue
       }
 
+      const { rowId, order } = slot
       const sameRow = byRowId.get(rowId)
 
       if (!fresh && sameRow) {
@@ -572,30 +595,13 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
         continue
       }
 
-      // Window rows under other ids at this page row's place, or with its
-      // message uid, are earlier copies of the same message: the page row
-      // replaces them. (A carried tail copy keeps the uid at a later place.)
-      const uid = message.rowUid
-      const resaved = fresh
-        ? [...new Set([...(windowRowsAt.get(order) ?? []), ...((uid && windowRowsByUid.get(uid)) || [])])].filter(
-            id => id !== rowId && byRowId.has(id) && !placedFromPage.has(id)
-          )
-        : []
-      const existing = sameRow ?? (resaved.length ? byRowId.get(resaved[0]) : undefined)
-
-      for (const id of resaved) {
-        byRowId.delete(id)
+      if (!fresh) {
+        resavedIndex.addWindowRow(rowId, order, message.rowUid)
       }
 
-      if (fresh) {
-        placedFromPage.add(rowId)
-      } else {
-        windowRowsAt.set(order, [...(windowRowsAt.get(order) ?? []), rowId])
-
-        if (uid) {
-          windowRowsByUid.set(uid, [...(windowRowsByUid.get(uid) ?? []), rowId])
-        }
-      }
+      // Every re-saved copy goes, even when the window also holds this row's own id.
+      const replaced = fresh ? replaceResaved(rowId, order, message) : undefined
+      const existing = sameRow ?? replaced
 
       // The fresh page replaces the row; keep the window's leading rows when
       // the page brought none of its own for it.

@@ -205,6 +205,17 @@ def test_incomplete_listing_keeps_saved_machine(gateway, portal):
     assert not _rows(home)
 
 
+def test_a_listing_entry_without_a_usable_id_keeps_every_saved_machine(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    one, two = _machine("m1", "https://one.example.test"), _machine("m2", "https://two.example.test")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [one, two]})
+    _refresh(http)
+    for broken in ("m2", {**two, "id": " "}):  # skipping either entry would delete m2's row
+        server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [one, broken]})
+        assert _refresh(http).json()["accounts"][0]["state"] == "error"
+        assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}
+
+
 def test_replacement_at_departed_machine_url_is_saved_in_one_refresh(gateway, portal):
     (http, home), (server, _url) = gateway, portal
     for mid in ("old", "new"):

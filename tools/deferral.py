@@ -252,7 +252,9 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             raw_args = {}
         if isinstance(raw_args, str):
             try:
-                raw_args = json.loads(raw_args, strict=False)
+                # Models can append another value or prose after a complete object.
+                start = len(raw_args) - len(raw_args.lstrip(" \t\r\n"))
+                raw_args, _ = json.JSONDecoder(strict=False).raw_decode(raw_args, start)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):

@@ -1375,8 +1375,18 @@ def _parse_jobs_file(jobs_file: Path) -> tuple[Any, bool]:
     """Tolerant jobs.json parse -> ``(data, used_strict_fallback)``: utf-8-sig absorbs a BOM, strict
     failure retries with ``strict=False``. IO/fallback errors propagate (caller decides repair vs
     bail)."""
-    with open(jobs_file, "r", encoding="utf-8-sig") as f:
-        raw = f.read()
+    # On Windows a reader can get PermissionError while a writer's atomic replace holds the file
+    # (open() drops the winerror, so this cannot be told apart from an ACL denial). Retry briefly;
+    # a real denial still surfaces after 140 ms.
+    for delay in (0.02, 0.04, 0.08, None):
+        try:
+            with open(jobs_file, "r", encoding="utf-8-sig") as f:
+                raw = f.read()
+            break
+        except PermissionError:
+            if os.name != "nt" or delay is None:
+                raise
+            time.sleep(delay)
     try:
         return json.loads(raw), False
     except json.JSONDecodeError:

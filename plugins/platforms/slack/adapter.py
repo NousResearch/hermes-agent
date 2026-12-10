@@ -6247,10 +6247,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         with reply_owner_bound(event):
             await super().handle_message(event)
 
-    def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
-        # A turn drained in-band answers its own invocation's owner, or none: never the drainer's.
-        return claim_pending_turn(super().get_pending_message(session_key))
-
     def claim_follow_up_event(self, event: MessageEvent) -> MessageEvent:
         # A follow-up with no event of its own, or one taken from the queue overflow: never the opener's lane.
         return claim_pending_turn(event)

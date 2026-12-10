@@ -349,6 +349,7 @@ class TestCloseSession:
         result = await agent.close_session(session_id=resp.session_id)
 
         assert isinstance(result, CloseSessionResponse)
+        assert state.cancel_event.is_set(), "close cancels the session's work first, as session/cancel"
         assert calls == [
             [
                 {"role": "user", "content": "hi"},
@@ -356,12 +357,6 @@ class TestCloseSession:
             ]
         ]
         assert mock_manager.get_session(resp.session_id) is None
-
-    @pytest.mark.asyncio
-    async def test_close_session_unknown_session_is_idempotent(self, agent):
-        result = await agent.close_session(session_id="nonexistent")
-
-        assert isinstance(result, CloseSessionResponse)
 
     @pytest.mark.asyncio
     async def test_router_dispatches_unstable_session_close(

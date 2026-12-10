@@ -704,7 +704,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         # get_session restores a not-in-memory id from the DB (full AIAgent build) and waits
         # on the restore lock — off the loop, like new/load/resume/fork (#58083).
         state = await asyncio.to_thread(self.session_manager.get_session, session_id)
-        if not (state and state.cancel_event):
+        if state is not None:
+            self._interrupt_turn(state)
+
+    @staticmethod
+    def _interrupt_turn(state: SessionState) -> None:
+        if not state.cancel_event:
             return
         with state.runtime_lock:
             if state.is_running and state.current_prompt_text:
@@ -716,8 +721,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 if state.agent:
                     request_hard_interrupt(state.agent)  # this turn only: background delegations keep running
             except Exception:
-                logger.debug("Failed to interrupt ACP session %s", session_id, exc_info=True)
-        logger.info("Cancelled session %s", session_id)
+                logger.debug("Failed to interrupt ACP session %s", state.session_id, exc_info=True)
+        logger.info("Cancelled session %s", state.session_id)
 
     async def fork_session(
         self, cwd: str, session_id: str, mcp_servers: list | None = None, **kwargs: Any
@@ -773,10 +778,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         (openviking, mem0, honcho, ...) silently lost it in ACP mode
         (#87448).
         """
-        state = self.session_manager.get_session(session_id)
+        state = self.session_manager.remove_session(session_id)
         if state is None:
             # Idempotent close for an unknown / already-closed session.
             return CloseSessionResponse()
+        self._interrupt_turn(state)  # the spec's first step: as if session/cancel was called
 
         def _shutdown_memory() -> None:
             shutdown = getattr(state.agent, "shutdown_memory_provider", None)
@@ -799,7 +805,6 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 session_id,
                 exc_info=True,
             )
-        self.session_manager.remove_session(session_id)
         return CloseSessionResponse()
 
     # ---- Prompt (core) ------------------------------------------------------

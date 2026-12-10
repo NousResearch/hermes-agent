@@ -52,7 +52,7 @@ session-wide cancellation flag.
 Responsibilities:
 
 - initialize / authenticate
-- new/load/resume/fork/list/cancel session methods
+- new/load/resume/fork/list/cancel/close session methods
 - prompt execution
 - session model switching
 - wiring sync AIAgent callbacks into ACP async notifications
@@ -159,6 +159,15 @@ repair is session rotation, not another row.
 - sets the session cancel event
 - calls `agent.interrupt()` when available
 - causes the prompt response to return `stop_reason="cancelled"`
+
+### Closing
+
+`session/close` (advertised as `sessionCapabilities.close`) is the editor closing one thread while it
+keeps running. Hermes cancels its own work in that thread first, as `session/cancel` does, then stops
+viewing it: the gateway releases the editor's MCP servers for it and ends the session row once its
+queue is idle (`end_reason: acp_disconnect`, the same end an editor quitting gives). The transcript
+stays, and a later `session/load` attaches again. Without it, a closed thread stayed attached until
+the whole editor exited.
 
 ### Forking
 

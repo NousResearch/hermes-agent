@@ -146,6 +146,7 @@ import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-preset
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
+import { ContribShellFrame } from './shell-frame'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
@@ -919,17 +920,7 @@ export function ContribController() {
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
         <AppPromptOverlays />
-        <div
-          className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
-          // Window-glass hook: this div and the sidebar-wrapper above it are
-          // the app shell's two full-window opaque painters; the
-          // [data-hermes-glass] rules in styles.css clear them so the tint
-          // painted by <body> is the only thing between the page and the
-          // vibrancy material.
-          data-auxiliary-window={isAuxiliaryWindow() ? '' : undefined}
-          data-contrib-shell=""
-          style={{ '--titlebar-height': '0px' } as CSSProperties}
-        >
+        <ContribShellFrame>
           <div className="flex min-h-0 flex-1">
             <WiredPane part="globalNav" />
             <WorkspaceFrame />
@@ -948,7 +939,7 @@ export function ContribController() {
           <Butterbar />
           <TermsButterbar />
           {statusbarVisible && <WiredPane part="statusbar" />}
-        </div>
+        </ContribShellFrame>
       </ContribWiring>
     </SidebarProvider>
   )

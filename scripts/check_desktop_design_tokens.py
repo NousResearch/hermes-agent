@@ -655,15 +655,15 @@ def structure_findings(rel: str, text: str) -> list[Finding]:
 # A descendant `:has(...)` on a root or full-app container forces Blink to mark the entire shell
 # subtree as affected by `:has()` and invalidate style on every chat DOM mutation (e.g. #165125
 # jumped multitab frame p95 from ~13ms to ~40ms via `[data-contrib-shell]:not(:has(...))`).
-# Sibling-only checks (`:has(+ ...)`, `:has(~ ...)`) do not scan descendants and stay allowed.
-_SHELL_ANCESTOR_RX = re.compile(
-    r"(?:^|(?<=[^\w-]))(?::root|html|body)(?=$|[^\w-])"
-    r"|\[data-contrib-shell(?:[=~|^$*][^\]]*)?\]"
-    r"|\[data-slot=['\"]?(?:layout-cover|workspace-frame|aui_thread-viewport|aui_thread-root)['\"]?\]"
-    r"|\[data-tree-split(?:[=~|^$*][^\]]*)?\]"
-    r"|\[data-chat-surface(?:[=~|^$*][^\]]*)?\]",
+# Direct single-sibling checks (`:has(+ .x)`, `:has(~ .x)`) do not scan subtrees and stay allowed.
+_SHELL_TYPE_TARGETS = frozenset({"html", "body"})
+_SHELL_ATTR_TARGETS = frozenset({"data-contrib-shell", "data-tree-split", "data-chat-surface"})
+_SHELL_SLOT_VALUES = frozenset({"layout-cover", "workspace-frame", "aui_thread-viewport", "aui_thread-root"})
+_ATTR_SELECTOR_RX = re.compile(
+    r"^\s*([\w-]+)(?:\s*(?:[~|^$*]?=)\s*(?:'([^']*)'|\"([^\"]*)\"|([^\s\]]+))(?:\s+[is])?)?\s*$",
     re.IGNORECASE,
 )
+_LEADING_TYPE_RX = re.compile(r"^(?:[\w*-]*\|)?([a-zA-Z_][\w-]*)")
 
 
 def _split_top_level(text: str, sep: str) -> list[str]:
@@ -732,6 +732,27 @@ def _split_compounds(selector: str) -> list[str]:
     return parts
 
 
+def _read_balanced(text: str, start: int, opener: str, closer: str) -> tuple[str, int]:
+    """Read from just after ``opener`` until the matching ``closer`` (respecting quotes)."""
+    depth = 1
+    i = start
+    quote = ""
+    while i < len(text) and depth > 0:
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+        i += 1
+    body = text[start : i - 1] if depth == 0 else text[start:]
+    return body.strip(), i
+
+
 def _iter_has_args(compound: str) -> Iterator[str]:
     needle = ":has("
     lower = compound.lower()
@@ -740,58 +761,71 @@ def _iter_has_args(compound: str) -> Iterator[str]:
         idx = lower.find(needle, pos)
         if idx < 0:
             return
-        start = idx + len(needle)
-        depth = 1
-        i = start
-        quote = ""
-        while i < len(compound) and depth > 0:
-            ch = compound[i]
-            if quote:
-                if ch == quote:
-                    quote = ""
-            elif ch in "'\"":
-                quote = ch
-            elif ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-            i += 1
-        yield compound[start : i - 1].strip() if depth == 0 else compound[start:].strip()
-        pos = i
+        body, end = _read_balanced(compound, idx + len(needle), "(", ")")
+        yield body
+        pos = end
 
 
-def _strip_has_calls(compound: str) -> str:
-    """Remove `:has(...)` bodies so ancestor matching inspects only the compound's own target."""
-    needle = ":has("
-    lower = compound.lower()
-    out: list[str] = []
-    pos = 0
-    while True:
-        idx = lower.find(needle, pos)
-        if idx < 0:
-            out.append(compound[pos:])
-            return "".join(out)
-        out.append(compound[pos:idx])
-        i = idx + len(needle)
-        depth = 1
-        quote = ""
-        while i < len(compound) and depth > 0:
-            ch = compound[i]
-            if quote:
-                if ch == quote:
-                    quote = ""
-            elif ch in "'\"":
-                quote = ch
-            elif ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
+def _attr_targets_shell(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _SHELL_ATTR_TARGETS:
+        return True
+    if name != "data-slot":
+        return False
+    raw_val = match.group(2) if match.group(2) is not None else (
+        match.group(3) if match.group(3) is not None else (match.group(4) or "")
+    )
+    return raw_val.lower() in _SHELL_SLOT_VALUES
+
+
+def _compound_targets_shell(compound: str) -> bool:
+    """True when the compound selector's own positive subject targets a root/shell/thread ancestor."""
+    lead = _LEADING_TYPE_RX.match(compound)
+    if lead and lead.group(1).lower() in _SHELL_TYPE_TARGETS:
+        return True
+    i = lead.end() if lead else 0
+    n = len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_shell(body):
+                return True
+        elif ch == ":":
             i += 1
-        pos = i
+            if i < n and compound[i] == ":":
+                i += 1
+            name_start = i
+            while i < n and (compound[i].isalnum() or compound[i] in "-_"):
+                i += 1
+            pseudo = compound[name_start:i].lower()
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if pseudo in ("is", "where"):
+                    for branch in _split_top_level(body, ","):
+                        compounds = _split_compounds(branch)
+                        if compounds and _compound_targets_shell(compounds[-1]):
+                            return True
+            elif pseudo == "root":
+                return True
+        else:
+            i += 1
+    return False
 
 
 def _has_scans_descendants(arg: str) -> bool:
-    return any(rel and rel[0] not in ("+", "~") for rel in _split_top_level(arg, ","))
+    for rel in _split_top_level(arg, ","):
+        if not rel:
+            continue
+        if rel[0] not in ("+", "~"):
+            return True
+        # `+ X Y` or `+ X > Y` still scans the sibling's subtree; only a single sibling compound is flat.
+        if len(_split_compounds(rel[1:].lstrip())) > 1:
+            return True
+    return False
 
 
 def _effective_selectors(block: Block) -> list[str]:
@@ -818,7 +852,8 @@ def shell_has_findings(rel: str, text: str) -> list[Finding]:
     found: list[Finding] = []
     seen_lines: set[int] = set()
     for block in parse_css(text).walk():
-        if not block.is_rule or block.exempt or ":has(" not in block.prelude.lower():
+        # Token-exempt comments waive design-value literals, never full-shell `:has()` scans.
+        if not block.is_rule or ":has(" not in block.prelude.lower():
             continue
         if block.line in seen_lines:
             continue
@@ -826,7 +861,7 @@ def shell_has_findings(rel: str, text: str) -> list[Finding]:
             for compound in _split_compounds(selector):
                 if ":has(" not in compound.lower():
                     continue
-                if not _SHELL_ANCESTOR_RX.search(_strip_has_calls(compound)):
+                if not _compound_targets_shell(compound):
                     continue
                 if any(_has_scans_descendants(arg) for arg in _iter_has_args(compound)):
                     found.append(Finding(rel, block.line, "shell-ancestor-has", block.prelude[:120]))
@@ -835,7 +870,6 @@ def shell_has_findings(rel: str, text: str) -> list[Finding]:
             if block.line in seen_lines:
                 break
     return found
-
 
 def shell_ancestor_has_findings(src: Path) -> list[Finding]:
     found: list[Finding] = []

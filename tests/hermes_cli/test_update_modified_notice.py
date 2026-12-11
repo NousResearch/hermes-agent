@@ -140,9 +140,12 @@ def _write_hub_lock(home, monkeypatch, content):
             monkeypatch.setattr(Path, method, denied)
 
 
-@pytest.mark.parametrize("lock", [b"[1]", b"{not json", b"\xff\xfe{}", b'{"installed": []}', None],
-                         ids=["list", "malformed", "undecodable", "installed-list", "access-denied"])
-def test_unreadable_hub_lock_skips_the_notice_without_breaking_sync(tmp_path, monkeypatch, lock):
+@pytest.mark.parametrize("lock", [b"[1]", b"{not json", b"\xff\xfe{}", b'{"installed": []}',
+                                  b"[" * 100_000 + b"]" * 100_000, None],
+                         ids=["list", "malformed", "undecodable", "installed-list", "too-deep", "access-denied"])
+def test_unreadable_hub_lock_skips_the_notice(tmp_path, monkeypatch, lock):
+    """The notice's own Hub-lock read never fails the sync. The fixture has no optional catalog, so
+    the existing optional-provenance backfill, which reads the lock separately, returns early."""
     home, source, _ = _retired_fixture(tmp_path, monkeypatch, "dropped", "dropped")
     shutil.rmtree(source.parent)
     _write_hub_lock(home, monkeypatch, lock)

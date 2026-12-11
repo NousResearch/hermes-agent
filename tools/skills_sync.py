@@ -401,7 +401,7 @@ def _retired_kept(active_removed: list[tuple[str, str]]) -> list[list[str]]:
     """``[name, rel_path]`` of active leftovers of skills that left the bundle and are not Hub-managed,
     read after the optional backfill. Splitting them by catalog is left to the update report: indexing
     optional-skills/ would add measurable cost to every launch's sync. Best-effort: empty when the Hub
-    lock exists but can't be read or has the wrong shape, since unknown ownership is not proof that a
+    lock exists but can't be read or decoded or has the wrong shape, since unknown ownership is not proof that a
     copy is unmanaged, and this report must never fail the sync."""
     if not active_removed:
         return []
@@ -409,7 +409,8 @@ def _retired_kept(active_removed: list[tuple[str, str]]) -> list[list[str]]:
         data = json.loads((_skills_dir() / ".hub" / "lock.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         data = {}
-    except (OSError, ValueError):  # ValueError covers malformed JSON and undecodable bytes
+    # ValueError: malformed JSON or undecodable bytes. RecursionError: nesting too deep to decode.
+    except (OSError, ValueError, RecursionError):
         return []
     installed = data.get("installed", {}) if isinstance(data, dict) else None
     if not isinstance(installed, dict):

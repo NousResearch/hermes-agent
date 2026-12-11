@@ -483,6 +483,10 @@ CASES = {
         ["apps/desktop/src/app/chat/sidebar/profile-switcher.tsx"],
         _lanes(frontend=True, e2e_desktop_core=True),
     ),
+    "desktop terminal rail → desktop core": (
+        ["apps/desktop/src/app/right-sidebar/terminal/rail.tsx"],
+        _lanes(frontend=True, e2e_desktop_core=True),
+    ),
     "desktop update spec → desktop update, not core": (
         ["apps/desktop/e2e/update/app-update.spec.ts"],
         _lanes(frontend=True, e2e_desktop_update=True),

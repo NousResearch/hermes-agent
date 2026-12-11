@@ -124,12 +124,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <li
-          className={cn(
-            'relative flex justify-center',
-            horizontal ? 'shrink-0' : 'w-full'
-          )}
-        >
+        <li className={cn('relative flex justify-center', horizontal ? 'shrink-0' : 'w-full')}>
           {/* The vertical rail marks its active tab with an edge bar; the redesign's
               horizontal pills read from their fill alone. */}
           {active && !horizontal && (
@@ -167,7 +162,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
                 <span className="truncate">
                   {term.title}
                   {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
-                  {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
+                  <TerminalHostLabel host={shown} label={hostLabel} />
                 </span>
               )}
               {/* The icon rail's corner badge; the pill names the machine in its text instead. */}
@@ -191,6 +186,23 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   )
 }
 
+/** The `data-terminal-host` value the icon rail's badge and the tab pill's machine name both carry. */
+function terminalHostMarker(host: Exclude<TerminalHost, null>): string {
+  return host === 'removed' ? 'removed' : host.connection.id
+}
+
+function TerminalHostLabel({ host, label }: { host: TerminalHost; label: string | undefined }) {
+  if (!host || !label) {
+    return null
+  }
+
+  return (
+    <span className="text-(--ui-text-tertiary)" data-terminal-host={terminalHostMarker(host)}>
+      {` · ${label}`}
+    </span>
+  )
+}
+
 function TerminalHostBadge({ host }: { host: TerminalHost }) {
   if (!host) {
     return null
@@ -199,7 +211,7 @@ function TerminalHostBadge({ host }: { host: TerminalHost }) {
   return (
     <span
       className="pointer-events-none absolute bottom-0 right-0.5 grid place-items-center rounded-sm bg-(--ui-terminal-surface-background)"
-      data-terminal-host={host === 'removed' ? 'removed' : host.connection.id}
+      data-terminal-host={terminalHostMarker(host)}
     >
       {host === 'removed' ? (
         <Codicon className="text-(--ui-text-quaternary)" name="debug-disconnect" size="0.625rem" />

@@ -442,6 +442,18 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
     await build()
     expect(current(), `rebuilt after ${input}`).toBe(true)
   }
+  // Upgrading from an older workspace mirror prunes stale test/e2e/docs/packaging files
+  // while leaving node_modules intact (so Tailwind Oxide never scans stale tests).
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e/legacy.ts', 'apps/desktop/docs/legacy.md', 'apps/desktop/packaging/legacy.desktop',
+  ]) put(workspace, stale, 'stale from older mirror')
+  mirrorWebappInputs(source, workspace)
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e', 'apps/desktop/docs', 'apps/desktop/packaging',
+  ]) expect(existsSync(path.join(workspace, stale)), stale).toBe(false)
+  expect(existsSync(path.join(workspace, 'node_modules/vite/package.json'))).toBe(true)
   // A workspace that no longer mirrors the checkout must not publish under a current receipt.
   put(workspace, 'apps/desktop/src/main.ts', 'document.body.textContent = "stale mirror";')
   await expect(buildWebapp({ source, workspace, out })).rejects.toThrow(/does not match/)

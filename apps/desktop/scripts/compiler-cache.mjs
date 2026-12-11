@@ -9,7 +9,10 @@ const WORKER_URL = new URL('./react-compiler-worker.mjs', import.meta.url)
 
 function defaultWorkerCount(env = process.env) {
   const cap = Number.parseInt(env.RAYON_NUM_THREADS ?? '', 10)
-  const host = Math.max(1, Math.min(os.availableParallelism() - 1, 8))
+  // Each Babel worker adds ~200 MB RSS on top of Rolldown; cap workers on small-RAM hosts
+  // so multi-vCPU VPSes with 2–4 GiB RAM don't swap-thrash.
+  const memCap = Math.max(1, Math.floor((os.totalmem() / 1024 ** 3 - 2) / 0.5))
+  const host = Math.max(1, Math.min(os.availableParallelism() - 1, memCap, 8))
   return Number.isFinite(cap) && cap > 0 ? Math.min(host, cap) : host
 }
 

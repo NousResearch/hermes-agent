@@ -60,15 +60,20 @@ function productInputs(product) {
 
 const webappSkippedDesktopDirs = new Set(['e2e', 'docs', 'pr-assets', 'packaging'])
 
+function skipGenerated(name) {
+  const parts = name.split('/')
+  return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
+    || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
+    || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
+}
+
 function skipInput(product) {
   return name => {
     // Build scripts are inputs; workspace build directories are outputs.
+    if (skipGenerated(name)) return true
     const parts = name.split('/')
-    return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
-      || ((product === 'tui' || product === 'webapp') && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
+    return ((product === 'tui' || product === 'webapp') && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
       || (product === 'webapp' && parts[0] === 'apps' && parts[1] === 'desktop' && webappSkippedDesktopDirs.has(parts[2]))
-      || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
-      || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
   }
 }
 
@@ -115,10 +120,13 @@ export function sourceHash(source, product) {
   return treeHash(source, productInputs(product), skipInput(product))
 }
 
-/** The present entries a product's source hash covers, for mirroring a prepared workspace. */
-export function sourceEntries(source, product) {
+/** The present entries a product's source hash covers, for mirroring a prepared workspace.
+ *  Pass ``includeExcluded: true`` when walking an existing mirror so previously mirrored
+ *  non-input files (tests, docs, e2e) are still discovered and pruned while generated trees
+ *  such as ``node_modules`` remain untouched. */
+export function sourceEntries(source, product, { includeExcluded = false } = {}) {
   const entries = []
-  walkTree(source, productInputs(product), skipInput(product), (name, kind) => {
+  walkTree(source, productInputs(product), includeExcluded ? skipGenerated : skipInput(product), (name, kind) => {
     if (kind !== 'missing') entries.push({ name, kind })
   })
   return entries

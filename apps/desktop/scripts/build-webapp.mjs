@@ -55,7 +55,9 @@ function mirrorFile(from, target, exists, now) {
  *  frozen install needs no other workspace's manifest, so none is copied. */
 export function mirrorWebappInputs(source, workspace) {
   const wanted = new Map(sourceEntries(source, 'webapp').map(({ name, kind }) => [name, kind]))
-  const current = sourceEntries(workspace, 'webapp')
+  // Include excluded non-input files when scanning the existing workspace so upgrades from
+  // older mirrors prune stale tests/e2e/docs/packaging while leaving node_modules intact.
+  const current = sourceEntries(workspace, 'webapp', { includeExcluded: true })
   const existing = new Map()
   // Children before parents. Generated trees (node_modules) are never listed, so never removed.
   for (const { name, kind } of [...current].reverse()) {

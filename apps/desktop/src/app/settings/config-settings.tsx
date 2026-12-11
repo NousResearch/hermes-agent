@@ -790,21 +790,32 @@ function ConfigSettingsInner({
   }
 
   // An import replaces the backend-owned keys too: each one it sets differently from where the
-  // queued writes are heading is written after them; the rest is an ordinary edit.
+  // queued writes are heading is written after them; the rest is an ordinary edit. An import the
+  // user cancels (it would clear Enabled Toolsets) writes neither.
   const importConfig = (imported: HermesConfigRecord) => {
-    const pending = draft.current
+    const apply = () => {
+      const pending = draft.current
 
-    if (!pending) {
+      if (!pending) {
+        return
+      }
+
+      const owned = ownedChanges(pending, imported, 'intent')
+
+      if (Object.keys(owned).length > 0) {
+        void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
+      }
+
+      applyConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
+    }
+
+    if (config && clearsEnabledToolsets(config, imported)) {
+      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => ok && apply())
+
       return
     }
 
-    const owned = ownedChanges(pending, imported, 'intent')
-
-    if (Object.keys(owned).length > 0) {
-      void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
-    }
-
-    updateConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
+    apply()
   }
 
   const sectionFields = useMemo(() => {

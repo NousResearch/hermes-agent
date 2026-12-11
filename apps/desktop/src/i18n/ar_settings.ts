@@ -839,7 +839,7 @@ export const arSettings = {
         section: 'حاسوبك',
         title: 'التنفيذ على هذا الحاسوب',
         description:
-          'اسمح للوكلاء على أجهزتك الأخرى وفي Hermes Cloud بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. تظل موافقات الأوامر في Hermes سارية.',
+          'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
         modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
@@ -1119,6 +1119,9 @@ export const arSettings = {
       noProviders: 'لا يوجد مزوّدون متاحون لمجموعة الأدوات هذه الآن.',
       ready: 'جاهز',
       nousIncluded: 'مُضمّن مع اشتراك Nous — سجّل الدخول إلى Nous Portal للتفعيل.',
+      oauthAuthDoneTitle: provider => `تم ربط ${provider}`,
+      oauthAuthDoneMessage: 'اكتمل تسجيل الدخول. هذه الخلفية جاهزة للاستخدام.',
+      oauthAuthFailed: provider => `لم يكتمل تسجيل الدخول إلى ${provider}`,
       noApiKeyRequired: 'لا يلزم مفتاح API.',
       postSetupHint: step =>
         `تحتاج هذه الخلفية إلى تثبيت لمرة واحدة (${step}). يعمل على هذا الجهاز — قد يستغرق بضع دقائق.`,

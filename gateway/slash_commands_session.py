@@ -16,6 +16,7 @@ import shlex
 from typing import Optional, Union
 
 from agent.i18n import t
+from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
@@ -811,13 +812,11 @@ class GatewaySessionCommandsMixin:
         with _profile_runtime_scope(self._resolve_profile_home_for_source(event.source)):
             return await self._handle_compress_command_inner(event)
 
-    async def _compress_codex_app_server_session(self, session_key: str, session_id: str) -> str:
-        """Manual /compress for codex_app_server sessions: compacts the LIVE cached agent's
-        app-server thread (``force=True`` bypasses the ``codex_app_server_auto`` gate) and keeps it
-        cached. A temporary agent or a mirror rewrite cannot shrink the server-side thread.
-
-        See #73503.
-        """
+    async def _compress_codex_app_server_session(self, session_key: str, session_id: str,
+                                                 trigger: Optional[str] = None) -> str:
+        """Codex /compress: compact the LIVE cached agent's app-server thread (``force=True`` bypasses
+        the ``codex_app_server_auto`` gate), keeping it cached; a temporary agent cannot shrink the
+        server-side thread (#73503). ``trigger`` keeps background compaction off durable recency."""
         from gateway.run import _AGENT_PENDING_SENTINEL
 
         agent = self._cached_agent_for(session_key, lockless_fallback=True)
@@ -827,7 +826,7 @@ class GatewaySessionCommandsMixin:
         count_before = getattr(compressor, "compression_count", 0)
         try:
             await self._run_in_executor_with_context(
-                lambda: agent._compress_context([], "", force=True, task_id=session_id or "default"))
+                lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
         except Exception as exc:
             return t("gateway.compress.failed", error=exc)
         if getattr(compressor, "compression_count", 0) > count_before:
@@ -874,7 +873,7 @@ class GatewaySessionCommandsMixin:
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
-            return await self._compress_codex_app_server_session(session_key, session_entry.session_id)
+            return await self._compress_codex_app_server_session(session_key, session_entry.session_id, trigger=trigger)
         if not runtime_kwargs.get("api_key"):
             return t("gateway.compress.no_provider")
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
@@ -902,7 +901,8 @@ class GatewaySessionCommandsMixin:
             if result.status != "compressed":
                 return "\n".join(render_compress_result(result))
             compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
-            await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
+            await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages,
+                                                   touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
@@ -965,7 +965,7 @@ class GatewaySessionCommandsMixin:
         tmp_agent._end_session_on_close = False
         return tmp_agent
 
-    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed) -> None:
+    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> None:
         """Commit a manual /compress result to the session store.  Rotation (new continuation id)
         makes the NEW session durable (already published, else rewritten) so the original stays searchable;
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
@@ -992,7 +992,7 @@ class GatewaySessionCommandsMixin:
             logger.warning(
                 "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
                 "mode is off — preserving original transcript instead of overwriting it (#44794).")
-        await sessions.update_session(session_entry.session_key, last_prompt_tokens=0,
+        await sessions.update_session(session_entry.session_key, last_prompt_tokens=0, touch_activity=touch_activity,
                                       expected_session_id=session_entry.session_id)
 
     # ------------------------------------------------------------------------ /topic

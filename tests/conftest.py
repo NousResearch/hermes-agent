@@ -498,7 +498,7 @@ def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
         return
     from hermes_cli import web_server_session_relay
 
-    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda load=None: web_server_session_relay.LEGACY)
 
 
 # Backward-compat alias — old tests reference this fixture name. Keep it
@@ -515,6 +515,19 @@ def _reset_foreground_exit_fence():
     yield
     if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
         fg._exit_fenced = False
+
+
+@pytest.fixture(autouse=True)
+def _drop_leaked_skills_hub_path_pins():
+    """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
+
+    They resolve live via module ``__getattr__``; ``monkeypatch.setattr`` "restores" the value it
+    read as a real attribute, pinning every later test in a pooled process to that test's home.
+    Runs at setup because monkeypatch undoes after any autouse teardown here.
+    """
+    if (hub := sys.modules.get("tools.skills_hub")) is not None:
+        for name in hub._DYNAMIC_PATH_RESOLVERS:
+            hub.__dict__.pop(name, None)
 
 
 @pytest.fixture(autouse=True)

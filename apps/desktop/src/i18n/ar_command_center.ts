@@ -585,6 +585,7 @@ export const arCommandCenter = {
     failedDelete: 'فشل الحذف',
     failedCopy: 'فشل النسخ',
     failedLoadSoul: 'فشل تحميل التعليمات',
+    unfinishedDelete: 'لم يكتمل الحذف',
     failedSaveSoul: 'فشل حفظ التعليمات',
     failedCreate: 'فشل الإنشاء',
     failedRename: 'فشل إعادة التسمية'

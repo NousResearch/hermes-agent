@@ -616,7 +616,7 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
 
 
 def _host_unsupported_reason(profile: Any) -> str | None:
-    """Why *profile* cannot run behind the plugin host (it then loads in-process), or None."""
+    """Why *profile* cannot run behind the plugin host (Hermes then refuses it), or None."""
     from providers.base import ProviderProfile
     if type(profile).create_client is not ProviderProfile.create_client:
         return "it overrides create_client(), which returns a live SDK client"

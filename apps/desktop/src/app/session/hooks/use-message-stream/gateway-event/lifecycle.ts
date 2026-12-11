@@ -1,4 +1,9 @@
-import type { GatewayEvent, ProjectsChangedPayload, SessionsChangedPayload } from '@hermes/shared'
+import {
+  type GatewayEvent,
+  type ProjectsChangedPayload,
+  registryBackendScopeKey,
+  type SessionsChangedPayload
+} from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
@@ -18,6 +23,7 @@ import {
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
@@ -25,18 +31,57 @@ import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
-import { ingestBackendSkin } from '@/themes/backend-sync'
+import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
 
 import type { GatewayEventContext } from './types'
 
+function fromActiveConnection(event: GatewayEvent): boolean {
+  return (
+    registryBackendScopeKey(event.connectionId ?? null, null) ===
+    registryBackendScopeKey(activeGatewayConnectionId(), null)
+  )
+}
+
 function onGatewayReady(
   ready: GatewayEvent<'gateway.ready'>['payload'],
+  event: GatewayEvent,
   activeSource: boolean,
   connectionId: null | string
 ): void {
+  const activeConn = fromActiveConnection(event)
+  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const launchProfile = ready?.skin_profile?.trim()
+    ? normalizeProfileKey(ready.skin_profile)
+    : event.profile?.trim()
+      ? normalizeProfileKey(event.profile)
+      : null
+  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.
-  ingestBackendSkin(ready?.skin, { apply: false })
+  ingestBackendSkin(ready?.skin, {
+    apply: false,
+    profile: launchProfile,
+    activeConnection: activeConn,
+    background: activeConn && !launchIsActive
+  })
+
+  // Host-scoped multiplexed connections also report served sibling profiles'
+  // active non-default skins, kept per profile so switching to (or booting on)
+  // a secondary profile has its custom theme registered immediately.
+  if (activeConn && ready?.profile_skins && typeof ready.profile_skins === 'object') {
+    const reported = new Set(launchProfile ? [launchProfile] : [])
+
+    for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
+      const normalized = normalizeProfileKey(profile)
+      reported.add(normalized)
+      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
+    }
+
+    // The list is complete: a profile it leaves out went back to the stock skin.
+    retainBackendProfileSkins(reported)
+  }
+
   // Backends with the change watcher broadcast pet/cron/sessions change
   // events; consumers demote their legacy polls to slow backstops.
   setChangeEventsAvailable(Boolean(ready?.change_events))
@@ -101,6 +146,24 @@ function routeScopedChangeNotice(
   }
 }
 
+function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: () => boolean): void {
+  // A runtime skin switch (Hermes activating an authored skin, or `/skin`
+  // on another surface). On multiplexed host-scoped sockets the wire payload
+  // stamps its owning `profile`: a background profile's skin is kept for that
+  // profile without repainting, or replacing the skins of, the active one.
+  const skin = payload as HermesSkin | undefined
+  const wireProfile = skin?.profile?.trim() ? normalizeProfileKey(skin.profile) : null
+
+  if (wireProfile) {
+    if (fromActiveConnection(event)) {
+      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive })
+    }
+  } else if (fromActiveSource()) {
+    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null })
+  }
+}
+
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
@@ -108,7 +171,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   if (event.type === 'gateway.ready') {
     const active = fromActiveSource()
     const connId = event.connectionId?.trim() || (active ? activeGatewayConnectionId() : null)
-    onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, active, connId)
+    onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, event, active, connId)
 
     return true
   }
@@ -128,11 +191,7 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'skin.changed') {
-    // A runtime skin switch (Hermes activating an authored skin, or `/skin`
-    // on another surface). Only the active source+profile's change repaints.
-    if (fromActiveSource()) {
-      ingestBackendSkin(payload as HermesSkin | undefined, { apply: true })
-    }
+    onSkinChanged(event, payload, fromActiveSource)
 
     return true
   }

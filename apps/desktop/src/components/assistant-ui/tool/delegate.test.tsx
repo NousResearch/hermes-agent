@@ -124,3 +124,32 @@ describe('delegate card fade', () => {
     expect(ticker?.classList.contains('min-w-0')).toBe(true)
   })
 })
+
+// HADESK-597: the sweeping highlight on the activity line competed with the
+// spinner beside the command that is actually running, and a second looping
+// spinner on the card made several rows compete for the eye at once.
+describe('delegate card animation budget', () => {
+  it('keeps the live activity line steady and holds the status glyph still', () => {
+    $activeSessionId.set(SESSION)
+    upsertSubagent(
+      SESSION,
+      {
+        goal: 'Inspect the delegate card',
+        status: 'running',
+        subagent_id: 'delegate-tool:call-1:0',
+        task_index: 0,
+        text: 'Running checks'
+      },
+      true,
+      'subagent.thinking'
+    )
+
+    const { container } = renderCard()
+
+    // The activity text reports progress by changing, not by sweeping.
+    expect(container.querySelector('.shimmer')).toBeNull()
+    expect(container.querySelector('[data-tool-ticker]')?.textContent).toBe('Running checks')
+    // No looping glyph: the running command owns the only spinner on screen.
+    expect(container.querySelector('.glyph-spinner')).toBeNull()
+  })
+})

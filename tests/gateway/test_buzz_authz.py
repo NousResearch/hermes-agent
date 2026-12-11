@@ -178,6 +178,13 @@ def test_config_only_allowlist_still_denies_unlisted_sender(buzz_registered):
     assert runner._is_user_authorized(_make_source(OTHER_PUBKEY)) is False
 
 
+def test_env_allowlist_hex_entry_is_compared_as_written(monkeypatch, buzz_registered):
+    """BUZZ_ALLOWED_USERS hex entries are not passed through the adapter's normalizer."""
+    monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_PUBKEY.upper())
+    runner = _make_runner_with_adapter({})
+    assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is False
+
+
 def test_config_only_empty_allowlist_keeps_default_deny(buzz_registered):
     """No allowlist anywhere: the default-deny is preserved (SECURITY.md §2.6)."""
     runner = _make_runner_with_adapter({})

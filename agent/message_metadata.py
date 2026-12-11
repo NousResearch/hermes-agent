@@ -202,7 +202,8 @@ def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
 def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
     """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
 
-    Minted ONCE per logical message, at its first insert, and stamped on the caller's dict so every later
+    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
+    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
     insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
     derived from content, timestamp or tool-call ids: two distinct messages may share all three.
     """

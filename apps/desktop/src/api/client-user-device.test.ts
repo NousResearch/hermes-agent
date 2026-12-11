@@ -1,3 +1,4 @@
+import { userDeviceAgentKey } from '@hermes/shared'
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -58,7 +59,7 @@ const descriptor = {
   username: 'me'
 }
 
-async function dialWith(target: Pick<HermesConnection, 'launcher' | 'mode'>) {
+async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode'>) {
   const gateway = new HermesGateway({ dialTarget: () => target })
   const dial = gateway.connect('ws://backend/api/ws').catch(() => undefined)
 
@@ -71,7 +72,11 @@ async function dialWith(target: Pick<HermesConnection, 'launcher' | 'mode'>) {
 
   const probe = socket.requests().find(r => r.params.server_requests)!
 
-  socket.frame({ id: probe.id, jsonrpc: '2.0', result: { device_bridge: true, server_requests: [] } })
+  socket.frame({
+    id: probe.id,
+    jsonrpc: '2.0',
+    result: { device_bridge: true, device_bridge_connections: true, device_bridge_profiles: true, server_requests: [] }
+  })
   void dial
 
   return socket
@@ -86,7 +91,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
-      state: async () => ({ descriptor, mode: 'ask' })
+      state: async () => ({ agents: {}, descriptor })
     }
 
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { userDevice: bridge }
@@ -97,26 +102,26 @@ describe('HermesGateway offers this computer only to another machine', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('declares the descriptor on a remote connection', async () => {
-    const socket = await dialWith({ mode: 'remote' })
+  it('declares the descriptor on a remote connection: on by default for every agent there', async () => {
+    const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
-    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, mode: 'ask' })
+    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
   })
 
-  it('declares mode off while the setting is Off, instead of going silent', async () => {
-    const socket = await dialWith({ mode: 'remote' })
+  it("names that connection's agents turned Off, and no other connection's", async () => {
+    $userDevice.set({
+      agents: {
+        [userDeviceAgentKey({ connectionId: 'cloud-reviews', profile: 'default' })]: 'off',
+        [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off'
+      },
+      descriptor
+    })
 
-    await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
+    const reviews = await dialWith({ connectionId: 'cloud-reviews', mode: 'remote' })
 
-    $userDevice.set({ descriptor, mode: 'off' })
-    FakeWebSocket.instances = []
-
-    const reconnected = await dialWith({ mode: 'remote' })
-
-    await vi.waitFor(() => expect(declared(reconnected)).toHaveLength(1))
-    // Off names only the device: no hostname, username or home leaves the app.
-    expect(declared(reconnected)[0].params.device).toEqual({ device_id: descriptor.device_id, mode: 'off' })
+    await vi.waitFor(() => expect(declared(reviews)).toHaveLength(1))
+    expect(declared(reviews)[0].params.device).toMatchObject({ off_profiles: ['default'] })
   })
 
   it("never declares to This device's own gateway or a plugin-launched local backend", async () => {

@@ -29,12 +29,15 @@ vi.mock('@/store/gateway', () => ({
   retainGatewayForAgent: vi.fn(async () => sockets.release)
 }))
 
+import { startClientWakeCapture } from '@/lib/wake-client-capture'
+
 import {
   $wakeWord,
   applyWakeStartResult,
   armWakeWord,
   pauseWakeWord,
   resetWakeWordState,
+  stopClientCapture,
   toggleWakeWord
 } from './wake-word'
 
@@ -132,5 +135,52 @@ describe('one socket per arm', () => {
     await flush()
 
     expect(methods(armed)).toEqual(['wake.status', 'wake.start', 'wake.status', 'wake.start'])
+  })
+
+  it('holds no backend when nothing armed, so a later start lands on the agent on screen', async () => {
+    const unarmed = fakeSocket()
+    unarmed.request.mockResolvedValueOnce({ available: false, enabled: false, listening: false })
+    const next = fakeSocket()
+    sockets.onScreen = unarmed
+
+    await armWakeWord()
+    sockets.onScreen = next
+    await toggleWakeWord()
+
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect(methods(unarmed)).toEqual(['wake.status'])
+    expect(methods(next)).toEqual(['wake.start'])
+  })
+})
+
+describe('one mic stream', () => {
+  it('keeps one stream when two arms race to open it', async () => {
+    // A reconnect re-arm and a foreground re-open can both start the capture; the stream that
+    // opens after a newer start must close, or it keeps feeding past stop and voice.
+    const opened: { active: boolean; stop: ReturnType<typeof vi.fn> }[] = []
+    const gates: (() => void)[] = []
+
+    const racing = async () => {
+      const handle = { active: true, stop: vi.fn() }
+      opened.push(handle)
+      await new Promise<void>(resolve => gates.push(resolve))
+
+      return handle
+    }
+
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(racing).mockImplementationOnce(racing)
+    const started = { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+
+    applyWakeStartResult(started)
+    applyWakeStartResult(started)
+    await flush()
+    gates.forEach(open => open())
+    await flush()
+
+    expect(opened).toHaveLength(2)
+    expect(opened[0]?.stop).toHaveBeenCalled()
+    expect(opened[1]?.stop).not.toHaveBeenCalled()
+    stopClientCapture()
+    expect(opened[1]?.stop).toHaveBeenCalled()
   })
 })

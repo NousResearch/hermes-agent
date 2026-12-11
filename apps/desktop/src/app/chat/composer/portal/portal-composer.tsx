@@ -107,6 +107,10 @@ export function PortalComposer(props: PortalComposerProps) {
   // then undid) must not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
   const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  // Track live draft length only while transcribing so idle typing never re-renders the card.
+  const transcribingDraftLength = useAuiState(selector =>
+    dictation.status === 'transcribing' ? selector.composer.text.length : -1
+  )
   const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerGrown(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
@@ -136,6 +140,7 @@ export function PortalComposer(props: PortalComposerProps) {
     conversationMuted: conversation.muted,
     conversationStatus: conversation.status,
     getDraftLength,
+    transcribingDraftLength,
     voiceStatus: dictation.status
   })
 

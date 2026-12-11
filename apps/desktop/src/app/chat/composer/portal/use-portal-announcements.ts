@@ -16,6 +16,8 @@ interface PortalAnnouncementsOptions {
   conversationMuted: boolean
   conversationStatus: ConversationStatus
   getDraftLength: () => number
+  /** Live draft length while transcribing, or `-1` otherwise (avoids per-keystroke subscriptions when idle). */
+  transcribingDraftLength: number
   voiceStatus: VoiceStatus
 }
 
@@ -33,6 +35,7 @@ export function usePortalAnnouncements({
   conversationMuted,
   conversationStatus,
   getDraftLength,
+  transcribingDraftLength,
   voiceStatus
 }: PortalAnnouncementsOptions) {
   const { t } = useI18n()
@@ -43,14 +46,22 @@ export function usePortalAnnouncements({
     conversationActive,
     conversationMuted,
     conversationStatus,
-    draftLength: getDraftLength(),
+    draftLength: transcribingDraftLength >= 0 ? transcribingDraftLength : 0,
     voiceStatus
   })
 
   useEffect(() => {
     const before = previous.current.voiceStatus
     const beforeLength = previous.current.draftLength
-    const nextLength = getDraftLength()
+    const nextLength =
+      voiceStatus === 'transcribing'
+        ? transcribingDraftLength >= 0
+          ? transcribingDraftLength
+          : getDraftLength()
+        : voiceStatus === 'idle' && before === 'transcribing'
+          ? getDraftLength()
+          : beforeLength
+
     previous.current.voiceStatus = voiceStatus
     previous.current.draftLength = nextLength
 
@@ -63,7 +74,7 @@ export function usePortalAnnouncements({
     if (voiceStatus === 'idle' && before === 'transcribing' && nextLength > beforeLength) {
       announce(c.dictationAdded)
     }
-  }, [announce, c.dictationAdded, c.dictationStarted, getDraftLength, voiceStatus])
+  }, [announce, c.dictationAdded, c.dictationStarted, getDraftLength, transcribingDraftLength, voiceStatus])
   useEffect(() => {
     const wasBusy = previous.current.busy
     previous.current.busy = busy

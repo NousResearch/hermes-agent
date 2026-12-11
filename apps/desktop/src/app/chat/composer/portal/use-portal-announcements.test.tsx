@@ -17,6 +17,7 @@ interface Props {
   conversationMuted?: boolean
   conversationStatus?: 'idle' | 'listening' | 'speaking'
   getDraftLength?: () => number
+  transcribingDraftLength?: number
   voiceStatus?: 'idle' | 'recording' | 'transcribing'
 }
 
@@ -32,6 +33,7 @@ function Probe(props: Props) {
     conversationMuted: false,
     conversationStatus: 'idle',
     getDraftLength: () => 0,
+    transcribingDraftLength: -1,
     voiceStatus: 'idle',
     ...props
   })
@@ -74,16 +76,22 @@ describe('usePortalAnnouncements', () => {
     expect(status?.textContent).toBe('Dictation started')
 
     // recording → transcribing → idle with a longer draft: the text landed.
-    view.rerender(<Probe getDraftLength={getDraftLength} voiceStatus="transcribing" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={draft.length} voiceStatus="transcribing" />)
     draft = 'hello'
-    view.rerender(<Probe getDraftLength={getDraftLength} voiceStatus="idle" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={-1} voiceStatus="idle" />)
     expect(lastAnnouncement()).toBe('Dictation added to your message')
   })
 
   it('never says "Dictation added" for an empty, failed or canceled take', () => {
-    const getDraftLength = () => 0
-    const view = mount({ getDraftLength, voiceStatus: 'transcribing' })
-    view.rerender(<Probe getDraftLength={getDraftLength} voiceStatus="idle" />)
+    let draft = ''
+    const getDraftLength = () => draft.length
+    const view = mount({ getDraftLength, transcribingDraftLength: 0, voiceStatus: 'transcribing' })
+
+    // Typing or a debounced composer flush during transcribing updates the baseline without
+    // falsely attributing that text to a failed/empty transcription when returning to idle.
+    draft = 'typed while waiting'
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={draft.length} voiceStatus="transcribing" />)
+    view.rerender(<Probe getDraftLength={getDraftLength} transcribingDraftLength={-1} voiceStatus="idle" />)
 
     expect(lastAnnouncement()).toBe('')
   })

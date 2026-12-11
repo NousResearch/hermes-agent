@@ -157,7 +157,13 @@ function caretInPlainProseWord(editor: HTMLDivElement): boolean {
     return false
   }
 
-  const firstText = editor.firstChild?.textContent ?? ''
+  let first = editor.firstChild
+
+  while (first && first.nodeType === Node.TEXT_NODE && !first.textContent) {
+    first = first.nextSibling
+  }
+
+  const firstText = first?.textContent ?? ''
 
   return !firstText.trimStart().startsWith('/')
 }

@@ -100,6 +100,8 @@ vi.mock('@/store/profile', async () => {
 
   return {
     $activeGatewayProfile: atom('remote-worker'),
+    $newChatConnectionId: atom(null),
+    $newChatProfile: atom(null),
     $newChatRoute: atom(null),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
@@ -111,6 +113,7 @@ vi.mock('@/store/profile', async () => {
     newSessionInProfile: vi.fn(),
     normalizeProfileKey: (value: null | string | undefined) => (value ?? '').trim() || 'default',
     refreshProfiles: vi.fn(async () => profiles.get()),
+    resolveNewChatOwnerRoute: vi.fn(() => null),
     selectProfile: vi.fn(),
     setActiveProfile: vi.fn(),
     setShowAllProfiles: vi.fn()

@@ -1,6 +1,6 @@
 name: llama-cpp
 repo: https://github.com/Lazzdaycod/hermes-lang-it
-sha: b5b0cf1b644d25df21fe3da4f3ffe48a59f46ed2
+sha: db9b769f28ef899d061c402ecccb9c8d9f276385
 subdir: plugins/llama-cpp
 title: llama.cpp GPU Manager
 description: >-
@@ -15,8 +15,8 @@ description: >-
   actions, or install the full version from Lazzdaycod/hermes-lang-it (main).
   Disclosure — it reads and writes inside $HERMES_HOME (runtimes/llamacpp);
   POST /apply with set_active sets model.default through Hermes's own
-  save_config; version checks read public GitHub release metadata and use a
-  GitHub token only if the user already set GH_TOKEN/GITHUB_TOKEN. Benchmarks
+  save_config; version checks read public GitHub release metadata anonymously
+  (no token is read or written). Benchmarks
   call only the local server. Local endpoint discovery probes /models without
   credentials; no api_key is read from config.yaml. No telemetry, no
   credentials in the UI.
@@ -25,7 +25,7 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Lazzdaycod/hermes-lang-it/tree/main/plugins/llama-cpp
-version: "1.2.1"
+version: "1.2.2"
 platforms: []
 capabilities:
   provides_tools: [llama_server_status]

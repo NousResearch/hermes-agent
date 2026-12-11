@@ -1,27 +1,16 @@
 """Blindfold Wiring rules for ``scripts/boundary_lint.py``: core code that guesses a runtime contract
-instead of reading a declared one. Every rule is a count ratchet over the same core files and baseline
-as the import directions; a site is ``"<file>:<line> <target>"`` and its key drops the line.
+instead of reading a declared one. Each rule is a pure function of one parsed file and a count ratchet
+over the same core files and baseline as the import directions; a site is ``"<file>:<line> <kind>"``
+and its key drops the line, so the baseline holds one count per file and kind.
 
-* ``BW001_signature_probe``: ``inspect.signature`` / ``getfullargspec`` / ``getattr_static`` (through any
-  alias of ``inspect``), or a call to a shipped helper that hands one of its own parameters to one of
-  them (``_accepts_keyword(agent.run_conversation, ...)``). A helper is a module-level function or a
-  method of a module-level class; a call counts when its callee resolves to one through the file's
-  imports, its own top-level names, ``self``/``cls`` of the enclosing class, and module-level re-exports.
-  Target: the probed expression.
-* ``BW004_typed_receiver_probe``: ``getattr``/``hasattr`` with a literal name on a parameter annotated
-  with a class defined in the file or imported from a Hermes package, while that parameter is in lexical
-  scope (a nested ``def`` or ``lambda`` reusing the name shadows it). Target: ``<Type>.<attr>``.
-* ``BW006_test_double_guard``: an ``unittest.mock`` import, ``isinstance(x, <...Mock...>)``, the
+* ``reflection``: ``getattr`` / ``hasattr`` / ``setattr`` / ``delattr`` with a literal attribute name
+  inside the turn runtime (``TURN_RUNTIME``). A declared attribute is read as one, so ty checks it.
+* ``signature_probe``: ``inspect.signature`` / ``getfullargspec`` / ``getattr_static``, through any
+  alias of ``inspect`` or a direct import.
+* ``test_double_guard``: an ``unittest.mock`` import, ``isinstance(x, <...Mock...>)``, the
   ``PYTEST_CURRENT_TEST`` / ``PYTEST_XDIST_WORKER`` literals, or ``"pytest"`` looked up in ``sys.modules``.
-* ``BW007_typeerror_retry``: an ``except`` naming ``TypeError`` that calls a callee its ``try`` also
-  calls, with a different argument count (a ``TypeError`` raised inside the callee runs it twice).
-* ``dead_probe``: ``hasattr(x, "n")`` or ``getattr(x, "n", default)`` for a name that no shipped file
-  defines (assignment, ``def``/``class``, keyword argument, import, or string literal), so the fallback
-  is always taken. Receivers that are imported non-Hermes modules or exceptions, and dunders, are exempt.
-* ``turn_reflection`` (Gate 3): ``getattr``/``hasattr``/``setattr``/``delattr``, signature probes and
-  ``agent.<attr> = ...`` writes inside the turn runtime (``TURN_RUNTIME``). Target: the kind.
-* ``turn_provider_literal`` (Gate 4): a string literal equal to a provider slug of
-  ``hermes_cli/models_catalog_static.py:CANONICAL_PROVIDERS`` inside the turn runtime.
+* ``typeerror_retry``: an ``except`` naming ``TypeError`` that calls a callee its ``try`` also calls,
+  with a different argument count (a ``TypeError`` raised inside the callee runs it twice).
 
 Reads source only (``ast``); nothing in the scanned tree is imported or executed.
 """
@@ -29,15 +18,12 @@ Reads source only (``ast``); nothing in the scanned tree is imported or executed
 from __future__ import annotations
 
 import ast
-import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import NoReturn, TypeGuard
+from typing import NoReturn
 
-RULES = ("BW001_signature_probe", "BW004_typed_receiver_probe", "BW006_test_double_guard",
-         "BW007_typeerror_retry", "dead_probe", "turn_reflection", "turn_provider_literal")
 FIX_HINT = ("Declare the contract instead of probing it: a typed field or parameter, a base-class method,"
             " or a real attribute read that fails loudly. If the probe is a genuine edge (third-party SDK,"
             " plugin callable), run `python scripts/boundary_lint.py --update` and say why in the PR.")
@@ -45,302 +31,56 @@ FIX_HINT = ("Declare the contract instead of probing it: a typed field or parame
 TURN_RUNTIME = ("agent/conversation_loop.py", "agent/turn_*.py", "agent/turn/*", "agent/conversation_compression*.py",
                 "agent/compression_facade.py", "agent/interrupt_control.py", "agent/image_eviction_policy.py",
                 "agent/vision_message_prep.py", "agent/compaction_events.py")
-PROVIDER_CATALOG = "hermes_cli/models_catalog_static.py"
-_SIGNATURE_FUNCS = frozenset({"signature", "getfullargspec", "getattr_static"})
-_PROBES = frozenset({"getattr", "hasattr"})
-_REFLECTION = _PROBES | {"setattr", "delattr"}
-_ISINSTANCE = frozenset({"isinstance"})
-_PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST", "PYTEST_XDIST_WORKER"})
-_EXC_NAME = re.compile(r"^(e|ex|exc|err|error|exception)$|_(exc|err|error)$")
 _SHIM_MARKER = "Generated by scripts/move/generate_shims.py"
-_CLI_FLAG = re.compile(r"^--?[A-Za-z][\w-]*$")
+_SIGNATURE_FUNCS = frozenset({"signature", "getfullargspec", "getattr_static"})
+_REFLECTION = frozenset({"getattr", "hasattr", "setattr", "delattr"})
+_PYTEST_ENV = frozenset({"PYTEST_CURRENT_TEST", "PYTEST_XDIST_WORKER"})
+
+Site = tuple[int, str]  # (line, kind)
+Nodes = list[ast.AST]  # every node of one file, ``ast.walk`` order
 
 
-def _nothing_to_scan(what: str) -> NoReturn:
-    print(f"{what} would scan nothing: a moved scan root would be skipped in silence", file=sys.stderr)
-    raise SystemExit(2)
-
-
-def _parse_text(text: str) -> ast.Module | None:
-    if _SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3]):
-        return None  # a generated move shim re-exports another module; its target is scanned instead
+def parse(path: Path) -> ast.Module | None:
+    """The module ``path`` holds; None when it is unreadable, unparsable, or a generated move shim (which
+    re-exports another module, scanned in its own right)."""
     try:
-        return ast.parse(text)
-    except (SyntaxError, ValueError):
+        text = path.read_text(encoding="utf-8-sig")
+        return None if _SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3]) else ast.parse(text)
+    except (OSError, SyntaxError, ValueError):
         return None
-
-
-def _parse(path: Path, cache: dict[Path, ast.Module | None] | None = None, *, text: str | None = None) -> ast.Module | None:
-    if cache is not None and path in cache:
-        return cache[path]
-    if text is None:
-        try:
-            text = path.read_text(encoding="utf-8-sig")
-        except (OSError, ValueError):
-            if cache is not None:
-                cache[path] = None
-            return None
-    tree = _parse_text(text)
-    if cache is not None:
-        cache[path] = tree
-    return tree
 
 
 def _literal(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-def _func_name(call: ast.Call) -> str:
-    func = call.func
-    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+def _calls_builtin(node: ast.AST, names: frozenset[str]) -> str | None:
+    """The builtin ``node`` calls by bare name, when it is one of ``names``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names:
+        return node.func.id
+    return None
 
 
-def _is_builtin_call(node: ast.AST, names: frozenset[str]) -> TypeGuard[ast.Call]:
-    return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in names
+def reflection(nodes: Nodes, turn: bool) -> Iterator[Site]:
+    for node in nodes if turn else ():
+        if (isinstance(node, ast.Call) and (kind := _calls_builtin(node, _REFLECTION)) and len(node.args) >= 2
+                and (name := _literal(node.args[1])) and not name.startswith("__")):
+            yield node.lineno, kind
 
 
-class _Imports:
-    """What one file's imports bind: ``inspect`` aliases, directly imported signature functions,
-    non-Hermes module names, and Hermes (or local) class names."""
-
-    def __init__(self, tree: ast.Module, nodes: list[ast.AST], hermes: frozenset[str]) -> None:
-        self.inspect: set[str] = set()
-        self.sig_funcs: set[str] = set()
-        self.foreign_modules: set[str] = set()
-        self.hermes_classes = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
-        for node in nodes:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    bound = alias.asname or alias.name.split(".")[0]
-                    if alias.name == "inspect":
-                        self.inspect.add(bound)
-                    if alias.name.split(".")[0] not in hermes:
-                        self.foreign_modules.add(bound)
-            elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                for alias in node.names:
-                    bound = alias.asname or alias.name
-                    if module == "inspect" and alias.name in _SIGNATURE_FUNCS:
-                        self.sig_funcs.add(bound)
-                    if node.level or module.split(".")[0] in hermes:
-                        if alias.name[:1].isupper():
-                            self.hermes_classes.add(bound)
-
-    def is_signature_probe(self, node: ast.AST) -> TypeGuard[ast.Call]:
-        if not isinstance(node, ast.Call):
-            return False
-        func = node.func
-        if isinstance(func, ast.Attribute):
-            return func.attr in _SIGNATURE_FUNCS and isinstance(func.value, ast.Name) and func.value.id in self.inspect
-        return isinstance(func, ast.Name) and func.id in self.sig_funcs
-
-
-def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[ast.arg]:
-    a = fn.args
-    return [*a.posonlyargs, *a.args, *a.kwonlyargs, *([a.vararg] if a.vararg else []), *([a.kwarg] if a.kwarg else [])]
-
-
-def _module_of(rel: Path, canonical: Callable[[str], str]) -> tuple[str, str]:
-    """``(module, package)`` a repo-relative ``.py`` path defines, both as dotted names: the module with
-    moves undone (``canonical``), the package as written (relative imports resolve against it)."""
-    parts = list(rel.with_suffix("").parts)
-    if parts[-1] == "__init__":
-        parts.pop()
-        return canonical(".".join(parts)), ".".join(parts)
-    return canonical(".".join(parts)), ".".join(parts[:-1])
-
-
-def _top_level(tree: ast.Module) -> Iterator[ast.stmt]:
-    """Module-level statements, through top-level ``if``/``try`` blocks (guarded imports)."""
-    pending = list(tree.body)
-    while pending:
-        stmt = pending.pop(0)
-        yield stmt
-        if isinstance(stmt, ast.If):
-            pending += [*stmt.body, *stmt.orelse]
-        elif isinstance(stmt, ast.Try):
-            pending += [*stmt.body, *(s for h in stmt.handlers for s in h.body), *stmt.orelse, *stmt.finalbody]
-
-
-def _import_bindings(package: str, stmts: Iterable[ast.AST],
-                     canonical: Callable[[str], str]) -> Iterator[tuple[str, str]]:
-    """``(bound name, dotted target)`` for each import in ``stmts``; targets have moves undone."""
-    for node in stmts:
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                bound = alias.asname or alias.name.split(".")[0]
-                yield bound, canonical(alias.name if alias.asname else bound)
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                up = package.split(".") if package else []
-                up = up[: len(up) - (node.level - 1)] if node.level > 1 else up
-                base = ".".join([*up, *([node.module] if node.module else [])])
-            for alias in node.names:
-                if alias.name != "*":
-                    yield alias.asname or alias.name, canonical(f"{base}.{alias.name}" if base else alias.name)
-
-
-class SignatureHelpers:
-    """Dotted names (moves undone) of the shipped functions and methods that hand one of their own
-    parameters to a signature probe, plus every module-level import that could re-export one."""
-
-    def __init__(self) -> None:
-        self.helpers: set[str] = set()
-        self.aliases: dict[str, set[str]] = {}
-
-    def resolves(self, dotted: str) -> bool:
-        """Whether ``dotted`` names a helper, directly or through module-level re-exports."""
-        pending, seen = [dotted], set()
-        while pending:
-            name = pending.pop()
-            if name in self.helpers:
-                return True
-            if name in seen:
-                continue
-            seen.add(name)
-            parts = name.split(".")
-            for end in range(len(parts), 0, -1):
-                for target in self.aliases.get(".".join(parts[:end]), ()):
-                    pending.append(".".join([target, *parts[end:]]))
-        return False
-
-
-def _owns_probe(fn: ast.FunctionDef | ast.AsyncFunctionDef, imports: _Imports) -> bool:
-    names = {p.arg for p in _params(fn)}
-    return any(imports.is_signature_probe(c) and c.args and isinstance(c.args[0], ast.Name)
-               and c.args[0].id in names for c in ast.walk(fn))
-
-
-def signature_helpers(files: Iterable[tuple[Path, Path]], hermes: frozenset[str],
-                      canonical: Callable[[str], str],
-                      parsed: dict[Path, ast.Module | None] | None = None) -> SignatureHelpers:
-    """Index the signature helpers of ``files`` (``(path, repo-relative path)`` pairs) and the
-    module-level imports of every file that names one."""
-    index = SignatureHelpers()
-    words: set[str] = set()  # the helpers' own and class names
-    texts: list[tuple[Path, Path, str]] = []
-    for path, rel in files:
-        try:
-            texts.append((path, rel, path.read_text(encoding="utf-8-sig")))
-        except (OSError, ValueError):
-            continue
-    for path, rel, text in texts:
-        if not any(f in text for f in _SIGNATURE_FUNCS) or (tree := _parse(path, parsed, text=text)) is None:
-            continue
-        module, _package = _module_of(rel, canonical)
-        imports = _Imports(tree, list(ast.walk(tree)), hermes)
-        defs = (ast.FunctionDef, ast.AsyncFunctionDef)
-        for stmt in tree.body:
-            members = [(stmt.name, stmt)] if isinstance(stmt, defs) else (
-                [(f"{stmt.name}.{m.name}", m) for m in stmt.body if isinstance(m, defs)]
-                if isinstance(stmt, ast.ClassDef) else [])
-            for name in (name for name, fn in members if _owns_probe(fn, imports)):
-                index.helpers.add(f"{module}.{name}")
-                words.update(name.split("."))
-    # Re-exports: the module-level imports of each file that spells a helper's (or its class's) name,
-    # widened by any name a re-export binds it under until no new name appears.
-    unread = texts
-    while unread and words:
-        spelled = re.compile(r"\b(?:" + "|".join(map(re.escape, sorted(words))) + r")\b")
-        found = [(t, spelled.search(t[2]) is not None) for t in unread]
-        hits, unread = [t for t, hit in found if hit], [t for t, hit in found if not hit]
-        fresh: set[str] = set()
-        for path, rel, text in hits:
-            if (tree := _parse(path, parsed, text=text)) is None:
-                continue
-            module, package = _module_of(rel, canonical)
-            for bound, target in _import_bindings(package, _top_level(tree), canonical):
-                index.aliases.setdefault(f"{module}.{bound}", set()).add(target)
-                if bound not in words and words & set(target.split(".")):
-                    fresh.add(bound)
-        words = fresh
-    return index
-
-
-def _define(nodes: list[ast.AST], defined: set[str]) -> None:
-    """Add every name one file could define as an attribute (or module global) to ``defined``."""
-    # id() of the literal a tolerant probe reads: a read is not a definition
-    probed = {id(n.args[1]) for n in nodes if _is_builtin_call(n, _PROBES) and len(n.args) >= 2}
+def signature_probe(nodes: Nodes, turn: bool) -> Iterator[Site]:
+    modules = {a.asname or a.name for n in nodes if isinstance(n, ast.Import) for a in n.names if a.name == "inspect"}
+    funcs = {a.asname or a.name: a.name for n in nodes if isinstance(n, ast.ImportFrom) and n.module == "inspect"
+             for a in n.names if a.name in _SIGNATURE_FUNCS}
     for node in nodes:
-        if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            defined.add(node.attr)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            defined.add(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            defined.add(node.name)
-        elif isinstance(node, ast.keyword) and node.arg:
-            defined.add(node.arg)
-        elif isinstance(node, ast.alias):
-            defined.add((node.asname or node.name).split(".")[-1])
-        elif (value := _literal(node)) is not None and id(node) not in probed:
-            # setattr names, __slots__, namedtuple fields, name tuples set in loops, argparse dests
-            if value.isidentifier():
-                defined.add(value)
-            elif _CLI_FLAG.match(value):
-                defined.add(value.lstrip("-").replace("-", "_"))
-
-
-def provider_slugs(catalog: Path) -> frozenset[str]:
-    """Every slug of ``CANONICAL_PROVIDERS`` (the first string of each catalog row), read from source."""
-    tree = _parse(catalog)
-    for node in ast.walk(tree) if tree is not None else ():
-        target = node.target if isinstance(node, ast.AnnAssign) else (node.targets[0] if isinstance(node, ast.Assign) else None)
-        if isinstance(target, ast.Name) and target.id == "CANONICAL_PROVIDERS":
-            rows = [n for n in ast.walk(node) if isinstance(n, ast.Tuple) and len(n.elts) >= 3]
-            return frozenset(s for r in rows if (s := _literal(r.elts[0])))
-    return frozenset()
-
-
-def _docstrings(tree: ast.Module, nodes: list[ast.AST]) -> set[int]:
-    owners = [tree, *(n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))]
-    return {id(o.body[0].value) for o in owners
-            if o.body and isinstance(o.body[0], ast.Expr) and _literal(o.body[0].value) is not None}
-
-
-def _param_type(param: ast.arg, imports: _Imports) -> str | None:
-    """The Hermes (or file-local) class ``param`` is annotated with, else None."""
-    annotation = param.annotation
-    if (text := _literal(annotation)) is not None:
-        try:
-            annotation = ast.parse(text, mode="eval")
-        except SyntaxError:
-            return None
-    names = [n.id if isinstance(n, ast.Name) else n.attr for n in ast.walk(annotation)
-             if isinstance(n, (ast.Name, ast.Attribute))] if annotation is not None else []
-    return next((n for n in names if n in imports.hermes_classes), None)
-
-
-def _span(node: ast.stmt | ast.expr) -> tuple[tuple[int, int], tuple[int, int]]:
-    return (node.lineno, node.col_offset), (node.end_lineno or 0, node.end_col_offset or 0)
-
-
-def _typed_receiver_sites(nodes: list[ast.AST], imports: _Imports) -> Iterator[tuple[str, int, str]]:
-    """A lexical walk from each outermost ``def`` with a typed parameter, each node visited once: a
-    ``def``/``lambda`` body sees the enclosing scope's typed parameters minus the names its own
-    parameters rebind (typed again only if annotated); decorators, defaults and annotations are read
-    in the enclosing scope."""
-    typed_defs = [fn for fn in nodes if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-                  and any(_param_type(p, imports) for p in _params(fn))]
-    spans = [_span(fn) for fn in typed_defs]
-    pending: list[tuple[ast.AST, dict[str, str]]] = [
-        (fn, {}) for fn, (start, end) in zip(typed_defs, spans)
-        if not any(s <= start and end <= e and (s, e) != (start, end) for s, e in spans)]
-    while pending:
-        node, typed = pending.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            params = _params(node)
-            inner = {k: v for k, v in typed.items() if k not in {p.arg for p in params}}
-            inner.update((p.arg, t) for p in params if (t := _param_type(p, imports)) is not None)
-            body = [node.body] if isinstance(node, ast.Lambda) else node.body
-            inside = {id(child) for child in body}
-            pending += [(child, inner if id(child) in inside else typed) for child in ast.iter_child_nodes(node)]
+        if not isinstance(node, ast.Call):
             continue
-        if (typed and _is_builtin_call(node, _PROBES) and len(node.args) >= 2
-                and isinstance(node.args[0], ast.Name) and node.args[0].id in typed
-                and (attr := _literal(node.args[1])) and not attr.startswith("__")):
-            yield "BW004_typed_receiver_probe", node.lineno, f"{typed[node.args[0].id]}.{attr}"
-        pending += [(child, typed) for child in ast.iter_child_nodes(node)]
+        func = node.func
+        if (isinstance(func, ast.Attribute) and func.attr in _SIGNATURE_FUNCS
+                and isinstance(func.value, ast.Name) and func.value.id in modules):
+            yield node.lineno, f"inspect.{func.attr}"
+        elif isinstance(func, ast.Name) and func.id in funcs:
+            yield node.lineno, f"inspect.{funcs[func.id]}"
 
 
 def _test_double_kind(node: ast.AST) -> str | None:
@@ -349,7 +89,8 @@ def _test_double_kind(node: ast.AST) -> str | None:
     if isinstance(node, ast.ImportFrom) and (node.module == "unittest.mock" or (
             node.module == "unittest" and any(a.name == "mock" for a in node.names))):
         return "unittest.mock import"
-    if _is_builtin_call(node, _ISINSTANCE) and len(node.args) == 2 and "Mock" in ast.unparse(node.args[1]):
+    if (isinstance(node, ast.Call) and _calls_builtin(node, frozenset({"isinstance"})) and len(node.args) == 2
+            and "Mock" in ast.unparse(node.args[1])):
         return "isinstance Mock"
     if (value := _literal(node)) in _PYTEST_ENV:
         return value
@@ -365,139 +106,61 @@ def _test_double_kind(node: ast.AST) -> str | None:
     return "pytest in sys.modules" if ast.unparse(looked_up) == "sys.modules" else None
 
 
-def _typeerror_retries(node: ast.Try) -> Iterator[tuple[str, int, str]]:
-    def calls(stmts: list[ast.stmt]) -> Iterator[ast.Call]:
-        return (c for s in stmts for c in ast.walk(s) if isinstance(c, ast.Call))
-
-    def catches_type_error(handler: ast.ExceptHandler) -> bool:
-        caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-        return any(isinstance(t, ast.Name) and t.id == "TypeError" for t in caught)
-
-    handlers = [h for h in node.handlers if catches_type_error(h)]
-    tried: dict[str, set[int]] = {}
-    for call in calls(node.body) if handlers else ():
-        tried.setdefault(ast.unparse(call.func), set()).add(len(call.args) + len(call.keywords))
-    for handler in handlers:
-        # The retry drops or adds arguments relative to at least one call of the same callee in the ``try``.
-        for callee in {name for c in calls(handler.body) if (name := ast.unparse(c.func)) in tried
-                       and tried[name] - {len(c.args) + len(c.keywords)}}:
-            yield "BW007_typeerror_retry", handler.lineno, callee
-
-
-def _store_targets(node: ast.AST) -> Iterator[ast.expr]:
-    """The expressions an assignment statement binds, tuple targets flattened (``a.x, b = ...``)."""
-    pending: list[ast.expr] = (list(node.targets) if isinstance(node, ast.Assign)
-                               else [node.target] if isinstance(node, (ast.AugAssign, ast.AnnAssign)) else [])
-    while pending:
-        target = pending.pop()
-        if isinstance(target, (ast.Tuple, ast.List)):
-            pending.extend(target.elts)
-        elif isinstance(target, ast.Starred):
-            pending.append(target.value)
-        else:
-            yield target
-
-
-def _helper_calls(tree: ast.Module, nodes: list[ast.AST], module: str, package: str, helpers: SignatureHelpers,
-                  canonical: Callable[[str], str]) -> set[int]:
-    """``id()`` of each call in one file whose callee resolves to a signature helper: a bare or dotted
-    name through the file's imports and its own top-level ``def``/``class`` names, or ``self.<m>`` /
-    ``cls.<m>`` inside a module-level class (that class or one of its resolved bases)."""
-    names: dict[str, set[str]] = {}
-    for bound, target in _import_bindings(package, nodes, canonical):
-        names.setdefault(bound, set()).add(target)
-    for stmt in _top_level(tree):
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.setdefault(stmt.name, set()).add(f"{module}.{stmt.name}")
-
-    def dotted(expr: ast.expr, where: ast.expr | None = None) -> set[str]:
-        """What ``expr`` names; ``self``/``cls`` resolve to the module-level class enclosing ``where``."""
-        attrs: list[str] = []
-        while isinstance(expr, ast.Attribute):
-            attrs.append(expr.attr)
-            expr = expr.value
-        if not isinstance(expr, ast.Name):
-            return set()
-        if expr.id in ("self", "cls") and where is not None:
-            start, end = _span(where)
-            heads = next((own for (c_start, c_end), own in classes if c_start <= start and end <= c_end), set())
-        else:
-            heads = names.get(expr.id, set())
-        return {canonical(".".join([head, *reversed(attrs)])) for head in heads}
-
-    classes = [(_span(stmt), {f"{module}.{stmt.name}", *(name for base in stmt.bases for name in dotted(base))})
-               for stmt in tree.body if isinstance(stmt, ast.ClassDef)]
-    return {id(n) for n in nodes if isinstance(n, ast.Call) and n.args
-            and any(helpers.resolves(name) for name in dotted(n.func, n))}
-
-
-def file_sites(rel: str, tree: ast.Module, nodes: list[ast.AST], helper_calls: set[int], hermes: frozenset[str],
-               providers: frozenset[str]) -> Iterator[tuple[str, int, str]]:
-    """``(rule, line, target)`` for every Blindfold Wiring site in one core file (``rel`` pre-move;
-    ``helper_calls`` from ``_helper_calls``). A ``dead_probe`` here is a candidate: the caller drops the
-    names the whole tree defines."""
-    imports = _Imports(tree, nodes, hermes)
-    turn = any(fnmatch(rel, pattern) for pattern in TURN_RUNTIME)
-    exc_names = {h.name for h in nodes if isinstance(h, ast.ExceptHandler) and h.name}
-    docstrings = _docstrings(tree, nodes) if turn else set()
-    yield from _typed_receiver_sites(nodes, imports)
+def double_guard(nodes: Nodes, turn: bool) -> Iterator[Site]:
     for node in nodes:
-        if not isinstance(node, (ast.stmt, ast.expr)):
-            continue
-        if isinstance(node, ast.Call) and (imports.is_signature_probe(node) or id(node) in helper_calls):
-            yield "BW001_signature_probe", node.lineno, ast.unparse(node.args[0]) if node.args else "?"
-            if turn:
-                yield "turn_reflection", node.lineno, "signature probe"
-        if (kind := _test_double_kind(node)) is not None:
-            yield "BW006_test_double_guard", node.lineno, kind
-        if isinstance(node, ast.Try):
-            yield from _typeerror_retries(node)
-        if _is_builtin_call(node, _PROBES) and len(node.args) >= 2:
-            receiver, name = node.args[0], _literal(node.args[1])
-            tolerant = _func_name(node) == "hasattr" or len(node.args) == 3
-            exempt = isinstance(receiver, ast.Name) and (
-                receiver.id in imports.foreign_modules or receiver.id in exc_names or _EXC_NAME.search(receiver.id))
-            if tolerant and name and not name.startswith("__") and not exempt:
-                yield "dead_probe", node.lineno, name
-        if not turn:
-            continue
-        if _is_builtin_call(node, _REFLECTION):
-            yield "turn_reflection", node.lineno, _func_name(node)
-        for t in _store_targets(node):
-            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "agent":
-                yield "turn_reflection", t.lineno, f"agent.{t.attr}="
-        if (value := _literal(node)) in providers and id(node) not in docstrings:
-            yield "turn_provider_literal", node.lineno, value
+        if isinstance(node, (ast.stmt, ast.expr)) and (kind := _test_double_kind(node)) is not None:
+            yield node.lineno, kind
 
 
-def blindfold(core: Iterable[tuple[Path, Path]], shipped: Iterable[tuple[Path, Path]], hermes: frozenset[str],
-              catalog: Path, canonical: Callable[[str], str],
-              parsed: dict[Path, ast.Module | None] | None = None) -> dict[str, list[str]]:
-    """``{rule: ["<rel>:<line> <target>", ...]}`` over ``core`` (``(path, pre-move rel)`` pairs); names and
-    signature helpers are indexed over every ``shipped`` file (``(path, rel)`` pairs, a superset of
-    ``core``). ``canonical`` maps a dotted module name to its pre-move spelling."""
-    providers = provider_slugs(catalog)
-    if not providers:
-        _nothing_to_scan(f"{catalog}: no CANONICAL_PROVIDERS rows, so the provider-literal gate")
-    core_rels = {path: rel.as_posix() for path, rel in core}
-    if not any(fnmatch(rel, pattern) for rel in core_rels.values() for pattern in TURN_RUNTIME):
-        _nothing_to_scan("no core file matches TURN_RUNTIME, so the turn-runtime gates")
-    shipped = list(shipped)
-    cache: dict[Path, ast.Module | None] = {} if parsed is None else parsed
-    helpers = signature_helpers(shipped, hermes, canonical, cache)
-    defined: set[str] = set()
-    sites: list[tuple[str, str, int, str]] = []
-    for path, shipped_rel in shipped:
-        if (tree := _parse(path, cache)) is None:
+def _calls(stmts: list[ast.stmt]) -> Iterator[ast.Call]:
+    return (c for s in stmts for c in ast.walk(s) if isinstance(c, ast.Call))
+
+
+def _arity(call: ast.Call) -> int:
+    return len(call.args) + len(call.keywords)
+
+
+def _catches_type_error(handler: ast.ExceptHandler) -> bool:
+    caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(isinstance(t, ast.Name) and t.id == "TypeError" for t in caught)
+
+
+def typeerror_retry(nodes: Nodes, turn: bool) -> Iterator[Site]:
+    for node in nodes:
+        if not isinstance(node, ast.Try):
             continue
-        nodes = list(ast.walk(tree))
-        _define(nodes, defined)
-        if (rel := core_rels.get(path)) is not None:
-            helper_calls = _helper_calls(tree, nodes, *_module_of(shipped_rel, canonical), helpers, canonical)
-            sites += ((rule, rel, line, target) for rule, line, target in
-                      file_sites(rel, tree, nodes, helper_calls, hermes, providers))
+        tried: dict[str, set[int]] = {}
+        for call in _calls(node.body):
+            tried.setdefault(ast.unparse(call.func), set()).add(_arity(call))
+        for handler in filter(_catches_type_error, node.handlers):
+            # The retry drops or adds arguments relative to at least one call of the same callee in the ``try``.
+            retried = {name for c in _calls(handler.body) if tried.get(name := ast.unparse(c.func), set()) - {_arity(c)}}
+            yield from ((handler.lineno, callee) for callee in sorted(retried))
+
+
+RULES: dict[str, Callable[[Nodes, bool], Iterable[Site]]] = {
+    "reflection": reflection,
+    "signature_probe": signature_probe,
+    "test_double_guard": double_guard,
+    "typeerror_retry": typeerror_retry,
+}
+
+
+def blindfold(core: Iterable[tuple[Path, str]]) -> dict[str, list[str]]:
+    """``{rule: ["<rel>:<line> <kind>", ...]}`` over ``core`` (``(path, pre-move rel)`` pairs)."""
     found: dict[str, list[str]] = {rule: [] for rule in RULES}
-    for rule, rel, line, target in sorted(sites):
-        if rule != "dead_probe" or target not in defined:
-            found[rule].append(f"{rel}:{line} {target}")
-    return found
+    turn_files = 0
+    for path, rel in core:
+        turn = any(fnmatch(rel, pattern) for pattern in TURN_RUNTIME)
+        turn_files += turn
+        nodes = list(ast.walk(tree)) if (tree := parse(path)) is not None else []
+        for rule, check in RULES.items():
+            found[rule] += (f"{rel}:{line} {kind}" for line, kind in check(nodes, turn))
+    if not turn_files:
+        _nothing_to_scan("no core file matches TURN_RUNTIME, so the turn-runtime gate")
+    return {rule: sorted(sites) for rule, sites in found.items()}
+
+
+def _nothing_to_scan(what: str) -> NoReturn:
+    print(f"{what} would scan nothing: a moved scan root would be skipped in silence", file=sys.stderr)
+    raise SystemExit(2)

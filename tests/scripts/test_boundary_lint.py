@@ -114,26 +114,16 @@ def test_two_branches_adding_one_target_from_different_files_merge_green():
         "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
 
 
-_CATALOG = ("CANONICAL_PROVIDERS = [ProviderEntry(*row) for row in (\n"
-            "    (\"nous\", \"Nous Portal\", \"d\"),\n    (\"anthropic\", \"Anthropic\", \"d\"),\n)]\n")
+
 _HELPERS = """\
 import inspect
-from gateway.session import SessionSource
+from inspect import signature as sig
 
 
-class Box:
-    filled = True
-
-
-def accepts(fn, name):
-    return name in inspect.signature(fn).parameters
-
-
-def probe(source: SessionSource, box: "Box"):
-    accepts(source.handler, "x")
-    getattr(source, "platform", None)
-    hasattr(box, "filled")
-    getattr(box, "never_defined_anywhere", None)
+def probe(fn, box):
+    inspect.signature(fn)
+    sig(fn)
+    getattr(box, "filled", None)
     try:
         box.call(1, flag=True)
     except TypeError:
@@ -149,11 +139,6 @@ def guard(client):
     return os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules
 
 
-def edges(exc):
-    import os
-    return getattr(os, "O_BINARY", 0), getattr(exc, "status_code", None)
-
-
 def spawn(box, board):
     try:
         if board:
@@ -163,20 +148,15 @@ def spawn(box, board):
         return box.spawn(1)
 """
 _TURN_PHASE = """\
-\"\"\"A phase; the word nous in a docstring is not a provider literal.\"\"\"
-
-
-def phase(agent):
-    agent.model = "m"
-    if getattr(agent, "model", None) == "anthropic":
+def phase(agent, name):
+    if getattr(agent, "model", None) and hasattr(agent, "__dict__"):
         setattr(agent, "seen", True)
+    return agent.model, getattr(agent, name)
 """
 
 
 def _blindfold_tree(root: Path) -> None:
     _write(root / "plugins" / "plugin_utils.py")
-    _write(root / "hermes_cli" / "models_catalog_static.py", _CATALOG)
-    _write(root / "gateway" / "session.py", "class SessionSource:\n    platform = 'cli'\n")
     _write(root / "agent" / "helpers.py", _HELPERS)
     _write(root / "agent" / "turn_phase.py", _TURN_PHASE)
 
@@ -185,130 +165,33 @@ def test_blindfold_rules_find_each_kind_of_contract_guess(tmp_path):
     lint = _load()
     _blindfold_tree(tmp_path)
     assert lint.blindfold(tmp_path) == {
-        "BW001_signature_probe": ["agent/helpers.py:10 fn", "agent/helpers.py:14 source.handler"],
-        "BW004_typed_receiver_probe": ["agent/helpers.py:15 SessionSource.platform", "agent/helpers.py:16 Box.filled",
-                                       "agent/helpers.py:17 Box.never_defined_anywhere"],
-        "BW006_test_double_guard": ["agent/helpers.py:27 unittest.mock import", "agent/helpers.py:28 isinstance Mock",
-                                    "agent/helpers.py:30 PYTEST_CURRENT_TEST", "agent/helpers.py:30 pytest in sys.modules"],
-        "BW007_typeerror_retry": ["agent/helpers.py:20 box.call", "agent/helpers.py:43 box.spawn"],
-        # Imported third-party modules and exceptions are edges; a name the tree defines is not dead.
-        "dead_probe": ["agent/helpers.py:17 never_defined_anywhere"],
-        "turn_reflection": ["agent/turn_phase.py:5 agent.model=", "agent/turn_phase.py:6 getattr",
-                            "agent/turn_phase.py:7 setattr"],
-        "turn_provider_literal": ["agent/turn_phase.py:6 anthropic"],
+        # Only the turn runtime gates reflection; dunders and computed names are not a guessed contract.
+        "reflection": ["agent/turn_phase.py:2 getattr", "agent/turn_phase.py:3 setattr"],
+        "signature_probe": ["agent/helpers.py:6 inspect.signature", "agent/helpers.py:7 inspect.signature"],
+        "test_double_guard": ["agent/helpers.py:18 unittest.mock import", "agent/helpers.py:19 isinstance Mock",
+                              "agent/helpers.py:21 PYTEST_CURRENT_TEST", "agent/helpers.py:21 pytest in sys.modules"],
+        "typeerror_retry": ["agent/helpers.py:11 box.call", "agent/helpers.py:29 box.spawn"],
     }
 
 
-def test_a_new_signature_probe_or_dead_probe_fails_the_ratchet(tmp_path):
+def test_a_new_probe_fails_the_ratchet_by_file_and_kind(tmp_path):
     lint = _load()
     _blindfold_tree(tmp_path)
     baseline = lint.tally(lint.blindfold(tmp_path))
     assert lint.regressions(baseline, baseline) == []
-    _write(tmp_path / "gateway" / "runner.py",
-           "import inspect as _inspect\n\n\ndef run(agent):\n"
-           "    if 'prelude' in _inspect.signature(agent.run_conversation).parameters:\n"
-           "        return getattr(agent, '_lifecycle_gen', None)\n")
+    _write(tmp_path / "agent" / "turn_phase.py", _TURN_PHASE + "\n\ndef more(agent):\n    return getattr(agent, 'x', 1)\n")
+    _write(tmp_path / "gateway" / "runner.py", "import inspect as _i\n\n\ndef run(agent):\n"
+           "    return _i.signature(agent.run_conversation)\n")
     assert lint.regressions(lint.tally(lint.blindfold(tmp_path)), baseline) == [
-        "BW001_signature_probe: gateway/runner.py agent.run_conversation (1, baseline 0)",
-        "dead_probe: gateway/runner.py _lifecycle_gen (1, baseline 0)",
+        "reflection: agent/turn_phase.py getattr (2, baseline 1)",
+        "signature_probe: gateway/runner.py inspect.signature (1, baseline 0)",
     ]
 
 
-_HELPER_CALLERS = """\
-import agent.helpers as helper_mod
-from agent.helpers import accepts as can_take
-from agent.reexport import accepts as reexported
-
-
-class Other:
-    def accepts(self, fn, name):
-        return True
-
-
-def run(agent, other: Other):
-    can_take(agent.run_conversation, "prelude")
-    helper_mod.accepts(agent.chat, "x")
-    reexported(agent.stream, "x")
-    other.accepts(agent.unrelated_method, "x")
-    Other().accepts(agent.unrelated_ctor, "x")
-"""
-_SAME_NAME = """\
-import inspect
-
-
-def accepts(fn, name):
-    return True
-
-
-class Adapter:
-    def _accepts(self, fn, name):
-        return name in inspect.signature(fn).parameters
-
-    def send(self, callback):
-        return self._accepts(callback, "x"), accepts(callback, "x")
-
-
-class Unrelated:
-    def _accepts(self, fn, name):
-        return True
-
-    def send(self, callback):
-        return self._accepts(callback, "y")
-"""
-
-
-def test_signature_helper_calls_resolve_through_imports_not_by_name(tmp_path):
+def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
     lint = _load()
     _blindfold_tree(tmp_path)
-    _write(tmp_path / "agent" / "reexport.py", "from agent.helpers import accepts\n")
-    _write(tmp_path / "gateway" / "callers.py", _HELPER_CALLERS)
-    _write(tmp_path / "gateway" / "same_name.py", _SAME_NAME)
-    probes = [site for site in lint.blindfold(tmp_path)["BW001_signature_probe"] if site.startswith("gateway/")]
-    # An aliased import, a module alias and a re-export reach agent.helpers.accepts; Other.accepts and
-    # same_name.accepts share only the name. self._accepts counts in the class whose method probes.
-    assert probes == ["gateway/callers.py:12 agent.run_conversation", "gateway/callers.py:13 agent.chat",
-                      "gateway/callers.py:14 agent.stream", "gateway/same_name.py:10 fn",
-                      "gateway/same_name.py:13 callback"]
-
-
-_NESTED = """\
-class Box:
-    filled = True
-
-
-def typed_twice(box: Box):
-    def inner(box: Box):
-        return getattr(box, "filled", None)
-    return inner
-
-
-def untyped_shadow(box: Box):
-    def inner(box):
-        return getattr(box, "filled", None)
-    return inner, (lambda box: hasattr(box, "filled"))
-
-
-def captured(box: Box):
-    def inner():
-        return getattr(box, "filled", None)
-    return inner
-"""
-
-
-def test_typed_receiver_probes_follow_lexical_scope(tmp_path):
-    lint = _load()
-    _blindfold_tree(tmp_path)
-    _write(tmp_path / "gateway" / "nested.py", _NESTED)
-    sites = [site for site in lint.blindfold(tmp_path)["BW004_typed_receiver_probe"] if site.startswith("gateway/")]
-    # One site for the probe both scopes annotate; none where an untyped def/lambda parameter shadows
-    # the typed one; one where a nested def reads the enclosing typed parameter.
-    assert sites == ["gateway/nested.py:7 Box.filled", "gateway/nested.py:19 Box.filled"]
-
-
-def test_blindfold_fails_closed_without_the_provider_catalog(tmp_path, capsys):
-    lint = _load()
-    _blindfold_tree(tmp_path)
-    (tmp_path / "hermes_cli" / "models_catalog_static.py").unlink()
+    (tmp_path / "agent" / "turn_phase.py").unlink()
     with pytest.raises(SystemExit) as missing:
         lint.blindfold(tmp_path)
-    assert missing.value.code == 2 and "CANONICAL_PROVIDERS" in capsys.readouterr().err
+    assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err

@@ -188,8 +188,28 @@ const copy = {
   }
 } satisfies Record<BundledLocale, HiddenAgentCopy>
 
+const tr: HiddenAgentCopy = {
+  hiddenAgents: 'Gizli ajanlar',
+  hide: 'Sohbet listesinden gizle',
+  show: 'Göster',
+  showInChatList: 'Sohbet listesinde göster',
+  newChat: 'Bu ajanla yeni sohbet',
+  manageAgent: 'Ajanı görüntüle ve yönet',
+  actions: 'Ajan eylemleri',
+  hiddenNotMuted: 'Gizli, sessize alınmadı',
+  hideDescription: 'Bu ajanı yalnızca sohbet listenizden kaldırır. Sohbetleri aramada kalır ve çalışmaya devam eder.',
+  notificationsContinue: 'Bildirimler gelmeye devam eder.',
+  attentionExplanation: 'Sizin için bir onaya veya başarısız bir rutine ihtiyaç duyarsa, Gizli ajanlar altında bir nokta görünür.',
+  restoreExplanation: 'Sohbet listenizin altındaki Gizli ajanlardan istediğiniz zaman geri alın.',
+  approval: 'Onayınız bekleniyor',
+  input: 'Girdi gerekli',
+  failed: 'Başarısız',
+  running: 'Çalışıyor',
+  unread: 'Okunmadı'
+}
+
 export function useHiddenAgentCopy(): HiddenAgentCopy {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return locale === 'tr' ? tr : isBundledLocale(locale) ? copy[locale] : copy.en
 }

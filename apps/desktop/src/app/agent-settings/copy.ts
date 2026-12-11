@@ -283,7 +283,39 @@ const copy = {
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 
-export const agentSettingsCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
+const trCopy: Record<string, string> = {
+  back: 'Sohbete dön',
+  overview: 'Genel bakış',
+  history: 'Geçmiş',
+  openChat: 'Ajanla sohbet et',
+  behavior: 'Davranış',
+  instructions: 'Yönergeler',
+  channels: 'Kanallar',
+  viewHistory: 'Geçmişin tümünü gör',
+  capabilities: 'Yetenekler',
+  tools: 'Araçlar',
+  skills: 'Beceriler',
+  connectors: 'Bağlayıcılar ve MCP',
+  memory: 'Bellek',
+  provider: 'Sağlayıcı',
+  connections: 'Bağlantılar',
+  voice: 'Ses',
+  model: 'Model',
+  primary: 'Birincil',
+  fallbacks: 'Yedekler',
+  approvals: 'Erişim',
+  approvalMode: 'Onay modu',
+  recent: 'Son etkinlik',
+  openAgent: 'Ajanı aç',
+  openAgentDescription: 'Bu ajanın genel bakışını görmek ve ayarlarını değiştirmek için ajanı açın.',
+  unavailable: 'Kullanılamıyor',
+  retry: 'Yeniden dene',
+  configured: 'Yapılandırıldı',
+  connected: 'Bağlı',
+  disconnected: 'Bağlantı kesildi'
+}
+
+export const agentSettingsCopy = (locale: string) => (locale === 'tr' ? trCopy : isBundledLocale(locale) ? copy[locale] : copy.en)
 
 export function useAgentSettingsCopy() {
   const { locale } = useI18n()

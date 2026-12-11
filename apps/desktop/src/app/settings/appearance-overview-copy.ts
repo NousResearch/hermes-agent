@@ -118,6 +118,20 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
   }
 }
 
+const tr: AppearanceOverviewCopy = {
+  intro: 'Hermes’in nasıl görüneceğini seçin. Temel seçenekler aşağıda; geri kalan her şey Gelişmiş bölümündedir.',
+  reading: 'Okuma ve görüntü',
+  size: 'Metin boyutu',
+  sizeDescription: 'Sohbet metnini ve yazı alanını ölçekler.',
+  defaultBadge: 'Varsayılan',
+  languageDescription: 'Arayüz dili. Sohbetler yazdığınız dilde kalır.',
+  tips: 'İpuçları ve yönlendirmeli turlar',
+  tipsDescription: 'Uygulamayı öğrenirken ara sıra gösterilen ipuçları. 30 gün sonra kapanır.',
+  artwork: 'Arka plan görseli',
+  artworkDescription: 'Uygulamanın arkasına bir görsel çizer. Kapalıyken düz arka plan ve dokusu kalır.',
+  advancedDescription: 'Temalar, ölçek, yazı tipleri, sohbet ayrıntıları ve pencere düzeni'
+}
+
 export function appearanceOverviewCopy(locale: string): AppearanceOverviewCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }

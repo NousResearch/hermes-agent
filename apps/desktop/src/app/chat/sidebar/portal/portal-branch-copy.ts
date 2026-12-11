@@ -91,8 +91,16 @@ const COPY: Record<BundledLocale, PortalBranchCopy> = {
   }
 }
 
+const tr: PortalBranchCopy = {
+  moreBranches: count => (count === 1 ? '1 dal daha' : `${count} dal daha`),
+  branchOf: parentTitle => `${parentTitle} dalı`,
+  branchedFrom: { before: 'Şuradan dallandırıldı: ', after: '' },
+  openParentChat: parentTitle => `Üst sohbeti aç: ${parentTitle}`,
+  untitledChat: 'Başlıksız sohbet'
+}
+
 export function portalBranchCopyFor(locale: string): PortalBranchCopy {
-  return isBundledLocale(locale) ? COPY[locale] : COPY.en
+  return locale === 'tr' ? tr : isBundledLocale(locale) ? COPY[locale] : COPY.en
 }
 
 export function usePortalBranchCopy(): PortalBranchCopy {

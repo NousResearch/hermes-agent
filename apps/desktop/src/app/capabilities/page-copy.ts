@@ -55,9 +55,15 @@ export interface CapabilitiesPageCopy {
   afterAgentSettings?: string
 }
 
+const trDescription: readonly [what: string, before: string, after: string] = [
+  'Hermes’in kullanabileceği her şey: hazır olanlar, izin verilenler ve oturum açılmış olanlar.',
+  ' Bir öğeyi bir ajan için açmak veya kapatmak için ',
+  ' sayfasını açın.'
+]
+
 export function useCapabilitiesPageCopy(managedHere = false): CapabilitiesPageCopy {
   const { locale } = useI18n()
-  const [what, before, after] = DESCRIPTION[isBundledLocale(locale) ? locale : 'en']
+  const [what, before, after] = locale === 'tr' ? trDescription : DESCRIPTION[isBundledLocale(locale) ? locale : 'en']
 
   return managedHere ? { what } : { what, beforeAgentSettings: before, afterAgentSettings: after }
 }

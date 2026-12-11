@@ -455,6 +455,24 @@ interface AppearanceThemeSettingsProps {
   setQuery: (query: string) => void
 }
 
+/** Built-in theme descriptions stay English in the theme data; the gallery shows their Turkish equivalents. */
+const TR_THEME_DESCRIPTIONS: Record<string, string> = {
+  'Deep blue-violet with cool accents': 'Serin vurgulu derin mavi-menekşe',
+  'Fixed-contrast light and dark': 'Sabit kontrastlı açık ve koyu',
+  'GitHub Light Default and Dark Default': 'GitHub Açık Varsayılan ve Koyu Varsayılan',
+  'GitHub chrome, Nous blue accent': 'GitHub arayüz çerçevesi, Nous mavisi vurgu',
+  'Glass neutrals, cream on mission-blue': 'Cam tonlarında nötrler, görev mavisinde krem',
+  "Gold on navy, the CLI's original look": 'Lacivert üzerinde altın, CLI’ın özgün görünümü',
+  'Neon green on black — matrix terminal': 'Siyah üzerinde neon yeşili — matris terminali',
+  'Portal typography and the new Hermes desktop surfaces': 'Portal yazı düzeni ve yeni Hermes masaüstü yüzeyleri',
+  'Pure black and graphite — a true neutral, zero tint': 'Saf siyah ve grafit — tam nötr, renksiz',
+  'Soothing pastels — Latte and Mocha': 'Yumuşatıcı pastel tonlar — Latte ve Mocha',
+  'Warm, low-contrast forest greens': 'Sıcak, düşük kontrastlı orman yeşilleri',
+  'Warm crimson and bronze — forge vibes': 'Sıcak kızıl ve bronz — demirci atölyesi havası',
+  'Clean grayscale — minimal and focused': 'Temiz gri tonları — sade ve odaklı',
+  'Cool slate blue — focused developer theme': 'Serin arduvaz mavisi — odaklı geliştirici teması'
+}
+
 function AppearanceThemeSettings({
   compact,
   includeId = true,
@@ -572,7 +590,7 @@ function AppearanceThemeSettings({
                             </div>
                           )}
                           <div className="mt-0.5 line-clamp-2 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-                            {theme.description}
+                            {locale === 'tr' ? (TR_THEME_DESCRIPTIONS[theme.description] ?? theme.description) : theme.description}
                           </div>
                         </div>
                       </button>

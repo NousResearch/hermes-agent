@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { Tip } from '@/components/ui/tooltip'
 import type { DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
+import { isTurkishUiLocale } from '@/i18n/runtime'
 import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Cloud, Globe, Loader2, Monitor, MoreHorizontal, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
@@ -43,6 +44,13 @@ const KIND_ICONS: Record<DesktopConnectionKind, typeof Globe> = {
 }
 
 export type ConnectionKindMeta = Record<DesktopConnectionKind, { label: string; desc: string }>
+
+/** The derived local-connection label arrives in English from the registry; show it in the UI language. */
+function displayConnectionLabel(conn: DesktopRegistryConnection): string {
+  return conn.kind === 'local' && conn.label === 'This device' && isTurkishUiLocale()
+    ? 'Bu cihaz'
+    : conn.label
+}
 
 /** An empty saved-connections list: the shared empty block (a flush row inside the redesign's card). */
 export function ConnectionsEmpty({ title }: { title: string }) {
@@ -115,7 +123,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
       title={
         <span className="flex items-center gap-2">
           <Icon className="size-4 shrink-0 text-muted-foreground" />
-          <span className="truncate">{conn.label}</span>
+          <span className="truncate">{displayConnectionLabel(conn)}</span>
           {cloudOrigin && <CloudMachinePill origin={cloudOrigin} />}
           {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
           {isPrimary && <Pill>{s.primaryPill}</Pill>}

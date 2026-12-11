@@ -1,6 +1,6 @@
 import { hyphenatedSlashName, lookupSlashName } from '@hermes/shared/slash'
 
-import { translateNow } from '@/i18n/runtime'
+import { getRuntimeI18nLocale, translateNow } from '@/i18n/runtime'
 import { peekCachedSlashCompletion } from '@/lib/slash-completion-cache'
 
 import {
@@ -943,11 +943,54 @@ export function desktopSlashUnavailableMessage(command: string): string | null {
   return null
 }
 
+const TR_DESKTOP_SLASH_DESCRIPTIONS: Record<string, string> = {
+  '/new': 'Yeni bir masaüstü sohbeti başlat',
+  '/stop': 'Etkin turu ve arka plan süreçlerini durdur',
+  '/branch': 'En son iletiyi yeni bir sohbete dallandır',
+  '/yolo': 'YOLO’yu açıp kapat — tehlikeli komutları otomatik onayla',
+  '/reasoning': 'Akıl yürütme düzeyi veya gösterimi [<level> [--global]|show|hide|full|clamp]',
+  '/wake': 'Masaüstü sesli uyandırma dinleyicisini denetle [on|off|status]',
+  '/handoff': 'Bu oturumu bir mesajlaşma platformuna devret',
+  '/profile': 'Etkin Hermes profilini değiştir',
+  '/skin': 'Masaüstü temasını değiştir veya bir sonrakine geç',
+  '/title': 'Geçerli oturumu yeniden adlandır',
+  '/help': 'Masaüstü eğik çizgi komutlarını göster',
+  '/browser': 'Ajanın tarayıcısını yönet [connect|disconnect|status]',
+  '/journey': 'Bellek grafiğini aç — zaman içinde beceriler ve bellekler',
+  '/model': 'Bu oturumun modelini değiştir',
+  '/resume': 'Kaydedilmiş bir oturumu sürdür',
+  '/compress': 'Bu konuşmanın bağlamını sıkıştır',
+  '/btw': 'Bu konuşma hakkında, onu kesintiye uğratmadan yan bir soru sor',
+  '/bg': 'Arka plan oturumunda bir istem çalıştır',
+  '/undo': 'Son N kullanıcı turunu yedekleyip yeniden istemde bulun (varsayılan 1)',
+  '/retry': 'Son iletiyi yeniden dene (ajana yeniden gönder)',
+  '/steer': 'Bir iletiyi kesintiye uğratmadan bir sonraki araç çağrısından sonra enjekte et',
+  '/queue': 'Bir sonraki tur için bir istemi sıraya koy',
+  '/pet': 'Petdex maskotunu açıp kapat veya sahiplen (/pet, /pet list, /pet boba)',
+  '/hatch': 'Yeni bir evcil hayvan oluştur (evcil hayvan oluşturucuyu açar)',
+  '/rollback': 'Dosya sistemi denetim noktalarını listele, farkını göster veya geri yükle [list|diff <n>|<n> [file] [--all]]',
+  '/agents': 'Etkin alt ajanları ve arka plan süreçlerini göster',
+  '/config': 'Geçerli yapılandırmayı göster',
+  '/history': 'Konuşma geçmişini göster',
+  '/save': 'Dökümü bir dosyaya kaydet [json|md|html] [dosya adı] [redact]',
+  '/export': 'Bir profili paylaşılabilir bir arşive dışa aktar',
+  '/import': 'Paylaşılan bir profil arşivini yeni profil olarak içe aktar',
+  '/timestamps': 'İleti zaman damgalarını açıp kapat [on|off|status]',
+  '/palette': 'Komut paletini aç',
+  '/status': 'Geçerli oturum durumunu göster',
+  '/skills': 'Aşamalı beceri yazılarını ve onay modunu gözden geçir'
+}
+
 export function desktopSlashDescription(command: string, fallback = ''): string {
   const canonical = canonicalDesktopSlashCommand(command)
   const key = `composer.commandDescs.${canonical}`
   const translated = translateNow(key)
-  const description = translated !== key ? translated : SPEC_BY_NAME.get(canonical)?.description
+  const trDescription =
+    getRuntimeI18nLocale() === 'tr'
+      ? (TR_DESKTOP_SLASH_DESCRIPTIONS['/' + canonical] ?? TR_DESKTOP_SLASH_DESCRIPTIONS[canonical])
+      : undefined
+  const description =
+    translated !== key ? translated : (trDescription ?? SPEC_BY_NAME.get(canonical)?.description)
 
   if (!description) {
     return fallback

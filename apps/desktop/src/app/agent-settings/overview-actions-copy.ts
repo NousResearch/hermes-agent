@@ -87,8 +87,18 @@ const copy = {
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 
+const tr: Record<string, string> = {
+  disconnectedTitle: '{name} bağlantısı kesildi',
+  disconnectedHelp: 'Yeniden bağlanana kadar oraya gönderilen mesajlar bu ajana ulaşmaz.',
+  duplicate: 'Ajanı çoğalt',
+  setDefault: 'Varsayılan ajan olarak ayarla',
+  openInNewWindow: 'Ajanı yeni pencerede aç',
+  copyPath: 'Ajan klasör yolunu kopyala',
+  defaultUnavailable: 'Bu uygulamada bu makine için varsayılan ajan ayarlamak kullanılamıyor.'
+}
+
 export function useOverviewActionsCopy() {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return locale === 'tr' ? tr : isBundledLocale(locale) ? copy[locale] : copy.en
 }

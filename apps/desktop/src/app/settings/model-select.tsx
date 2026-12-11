@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
-import { Plus, X } from '@/lib/icons'
+import { X } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { addCustomModel, customModelSlug } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
+import { SearchableSelect } from './searchable-select'
 
 // Radix <Select> renders a blank trigger when `value` matches no <SelectItem>.
 // A custom model (e.g. one added via config that isn't in the provider's
@@ -21,7 +21,6 @@ export const withActive = (models: readonly string[], active: string): readonly 
 // Radix <Select> items cannot be typed into; an action row swaps the control
 // for a text field. Model ids live under their own prefix so no slug — this
 // feature admits any whitespace-free string — can alias the action's value.
-const CUSTOM_ITEM = 'custom'
 const MODEL_PREFIX = 'model:'
 
 export const toItemValue = (model: string): string => (model ? MODEL_PREFIX + model : '')
@@ -131,35 +130,18 @@ export function ModelSelect({
   }
 
   return (
-    <Select
-      onValueChange={next => {
-        const model = fromItemValue(next)
-
-        if (model === null) {
-          setTyping(true)
-        } else {
-          onValueChange(model)
-        }
-      }}
-      value={toItemValue(value)}
-    >
-      <SelectTrigger aria-invalid={ariaInvalid} aria-label={ariaLabel} className={cn(className, CONTROL_TEXT)}>
-        <SelectValue placeholder={m.model} />
-      </SelectTrigger>
-      <SelectContent>
-        {withActive(models, value).map(model => (
-          <SelectItem key={model} value={toItemValue(model)}>
-            {model}
-          </SelectItem>
-        ))}
-        <SelectSeparator />
-        <SelectItem className="text-muted-foreground" value={CUSTOM_ITEM}>
-          <span className="inline-flex items-center gap-1.5">
-            <Plus className="size-3" />
-            {m.customModel}
-          </span>
-        </SelectItem>
-      </SelectContent>
-    </Select>
+    <SearchableSelect
+      aria-invalid={ariaInvalid}
+      aria-label={ariaLabel}
+      className={cn(className, CONTROL_TEXT)}
+      customItemLabel={m.customModel}
+      emptyMessage={m.noModelsMatch}
+      onChange={onValueChange}
+      onCustomItem={() => setTyping(true)}
+      options={[...withActive(models, value)]}
+      placeholder={m.model}
+      searchPlaceholder={m.searchModels}
+      value={value}
+    />
   )
 }

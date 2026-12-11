@@ -546,8 +546,62 @@ const ar: DiscoveryCopy = {
 
 const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: DiscoveryCopy = {
+  classicNames: {
+    sessions: 'Oturumlar',
+    profiles: 'Profiller',
+    artifacts: 'Çıktılar',
+    cron: 'Zamanlanmış işler',
+    gateways: 'Ağ geçitleri'
+  },
+  tray: {
+    title: 'Bildirimler',
+    heading: 'Bildirimler ve güncellemeler',
+    unseen: 'Yeni bir şey var',
+    empty: 'Şu anda yeni bir şey yok.',
+    newBadge: 'Yeni',
+    markAllRead: 'Tümünü okundu işaretle',
+    dismiss: 'Kapat',
+    footnote: 'Güncellemeler temizleyene kadar burada kalır.',
+    openIntroduction: 'Tanıtımı aç'
+  },
+  renameItem: {
+    title: 'Hermes yeni bir görünüme kavuştu',
+    description: 'Yeni adları ve işinizin nerede olduğunu görün',
+    action: 'Aç'
+  },
+  updateItem: { title: 'Güncelleme kullanılabilir', description: 'Hazır olduğunuzda kurun', action: 'Güncelle' },
+  routineResult: { description: (agent, when) => `${agent} · ${when} tamamlandı`, action: 'Aç' },
+  newVersion: {
+    eyebrow: 'Güncelleme hazır',
+    title: 'Hermes’in yeni sürümü hazır',
+    description: 'Yeni bir sohbet başlattığınızda yüklenir. Yaptığınız hiçbir şey kaybolmaz.',
+    notice: 'Hermes’in yeni sürümü hazır. Yeni bir sohbet başlattığınızda yüklenir.',
+    refresh: 'Şimdi yenile',
+    later: 'Sonra'
+  },
+  renameSplash: {
+    eyebrow: 'Tekrar hoş geldiniz / Neler değişti',
+    title: 'Hermes yeni bir görünüme kavuştu',
+    subtitle: 'Yeni adlar, tanıdık kavramlar. Yeni yuvasını bulmak için bir satır seçin.',
+    listLabel: 'Yeniden adlandırılanlar',
+    renamed: (classic, current) => `${classic}, şimdi ${current}`,
+    lines: {
+      chats: 'Her sohbet, onu çalıştıran ajanın altında yer alır',
+      agents: 'Ayarları ve belleğiyle uzmanlarınız',
+      library: 'Ajanlarınızın ürettiği her şey',
+      routines: 'Zamanlamayla çalışmaya devam eden görevler',
+      machines: 'Ajanlarınızın çalıştığı yerler'
+    },
+    atLeast: count => `${count}+`,
+    footnote: 'Kapatmak için bir gezinme öğesine tıklayın veya Esc tuşuna basın. Bildirimlerden yeniden açın.',
+    done: 'Çalışmaya başlayalım'
+  },
+  formerlyLine: classic => `Önceleri ${classic}`
+}
+
 export function discoveryCopy(locale: string): DiscoveryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useDiscoveryCopy(): DiscoveryCopy {

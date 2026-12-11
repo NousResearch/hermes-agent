@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
+import { isTurkishUiLocale } from '@/i18n/runtime'
 import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -83,6 +84,24 @@ function portalStarterLines(configured: unknown, name: string): string[] {
   const rendered = (Array.isArray(configured) ? configured : [])
     .map(starter => renderStarter(starter, name))
     .filter((line): line is string => line !== null)
+
+  const turkishStarters = [
+    `${name} için bir soru yazın`,
+    `${name} için bir görev belirleyin`,
+    `${name} ile bir rutin oluşturun`
+  ]
+
+  if (isTurkishUiLocale()) {
+    // A text-only pack cannot replace the catalog arrays, so the configured lines are the
+    // bundled English ones; swap those for Turkish, keep any genuinely custom lines.
+    const bundled = en.composer.portalPlaceholders.map(starter => starter(name))
+
+    return rendered.length === bundled.length && rendered.every((line, index) => line === bundled[index])
+      ? turkishStarters
+      : rendered.length
+        ? rendered
+        : turkishStarters
+  }
 
   if (rendered.length) {
     return rendered

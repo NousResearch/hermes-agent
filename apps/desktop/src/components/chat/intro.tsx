@@ -45,6 +45,68 @@ const FALLBACK_COPY: IntroCopy[] = [
   }
 ]
 
+const TR_FALLBACK_COPY: IntroCopy[] = [
+  {
+    headline: 'Bugün neyi ilerletiyoruz?',
+    body: 'Bir hatayı, dalı, planı veya kabataslak bir fikri gönderin. Depoyu inceleyip onu bir sonraki somut adıma dönüştüreyim.'
+  },
+  {
+    headline: 'Aklınızda ne var?',
+    body: 'Kodu, soruyu veya takıldığınız yeri getirin. Değişiklik yapmadan önce ortama bakayım.'
+  },
+  {
+    headline: 'Hermes neye baksın?',
+    body: 'Görevi, başarısız yolu veya yarım kalmış planı gönderin. Eyleme dönüştürmenize yardım edeyim.'
+  },
+  {
+    headline: 'Nereden başlayalım?',
+    body: 'Sorunu, hedefi veya dosyayı getirin. Önce inceleyeyim ve bir sonraki adımı somut tutayım.'
+  },
+  {
+    headline: 'Ne ilgiye ihtiyaç duyuyor?',
+    body: 'Elinizdeki bağlamı gönderin. Onu bir plana ya da düzeltmeye çevirmenize yardım edeyim.'
+  }
+]
+
+const TR_NONE_BODIES: string[] = [
+  'Bir hatayı, dalı, planı veya kabataslak bir fikri gönderin. Depoyu inceleyip onu bir sonraki somut adıma dönüştüreyim.',
+  'Kodu, soruyu veya takıldığınız yeri getirin. Değişiklik yapmadan önce ortama bakayım.',
+  'Görevi, başarısız yolu veya yarım kalmış planı gönderin. Eyleme dönüştürmenize yardım edeyim.',
+  'Sorunu, hedefi veya dosyayı getirin. Önce inceleyeyim ve bir sonraki adımı somut tutayım.',
+  'Elinizdeki bağlamı gönderin. Onu bir plana ya da düzeltmeye çevirmenize yardım edeyim.'
+]
+
+function trFallbackCopyForPersonality(personalityKey: string): IntroCopy[] {
+  if (NEUTRAL_PERSONALITIES.has(personalityKey)) {
+    return TR_FALLBACK_COPY
+  }
+
+  const label = titleize(personalityKey)
+
+  return [
+    {
+      headline: `${label} modu açık. Neyin üzerinde çalışalım?`,
+      body: 'Görevi, dosyayı ya da kabataslak fikri gönderin. Yapılandırdığınız üslubu kullanayım ve işi bu depoya bağlı tutayım.'
+    },
+    {
+      headline: `${label} Hermes’in neyi görmesi gerekiyor?`,
+      body: 'Bağlamı ya da takıldığınız yeri getirin. Yapılandırdığınız kişiliğe uyum sağlayayım.'
+    },
+    {
+      headline: `${label} modu hazır.`,
+      body: 'Sorunu, dosyayı ya da fikri gönderin. Yapılandırdığınız kişiliği izleyeyim.'
+    },
+    {
+      headline: `${label} Hermes neyi ele alsın?`,
+      body: 'Görevi buraya bırakın. İşi bu depoya bağlı tutayım.'
+    },
+    {
+      headline: 'Nereden başlayalım?',
+      body: `Bağlamı verin, ${label} modunda yanıtlayayım.`
+    }
+  ]
+}
+
 function normalizeKey(value?: string): string {
   return normalize(value)
 }
@@ -146,8 +208,12 @@ function pickCopy(copies: IntroCopy[], seed = 0): IntroCopy {
   return copies[Math.abs(seed) % copies.length] || FALLBACK_COPY[0]
 }
 
-function resolveCopy(personality?: string, seed?: number): IntroCopy {
+function resolveCopy(personality?: string, seed?: number, isTr = false): IntroCopy {
   const personalityKey = normalizeKey(personality)
+
+  if (isTr) {
+    return pickCopy(trFallbackCopyForPersonality(personalityKey), seed)
+  }
 
   const copies = NEUTRAL_PERSONALITIES.has(personalityKey)
     ? INTRO_COPY_BY_PERSONALITY[personalityKey] || neutralCopy()
@@ -158,13 +224,18 @@ function resolveCopy(personality?: string, seed?: number): IntroCopy {
 
 export function Intro({ personality, seed }: IntroProps) {
   const [mountSeed] = useState(() => Math.floor(Math.random() * 100000))
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const isTr = locale === 'tr'
   const rotationSeed = mountSeed + (seed ?? 0)
-  const copy = resolveCopy(personality, rotationSeed)
+  const copy = resolveCopy(personality, rotationSeed, isTr)
   const key = normalizeKey(personality)
 
-  const bodies =
-    t.intro.stock[key] ?? (NEUTRAL_PERSONALITIES.has(key) ? t.intro.stock.none : t.intro.custom(personality || ''))
+  const bodies = isTr
+    ? NEUTRAL_PERSONALITIES.has(key)
+      ? TR_NONE_BODIES
+      : [copy.body]
+    : (t.intro.stock[key] ??
+      (NEUTRAL_PERSONALITIES.has(key) ? t.intro.stock.none : t.intro.custom(personality || '')))
 
   const body = bodies?.[Math.abs(rotationSeed) % bodies.length] ?? copy.body
 

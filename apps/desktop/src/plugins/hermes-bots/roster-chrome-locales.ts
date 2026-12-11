@@ -24,6 +24,17 @@ export const ROSTER_CHROME = {
     currentGateway: "Current gateway",
     hidden: "Hidden"
   },
+  'tr': {
+    title: "Botlar",
+    toastsOn: "Etkinlik bildirimleri açık — kapatmak için tıklayın",
+    toastsOff: "Etkinlik bildirimleri kapalı — açmak için tıklayın",
+    newMenu: "Yeni…",
+    filter: "Listeyi süz",
+    filtersActive: count => `Liste süzgeci, ${count} etkin`,
+    allGateways: "Tüm ağ geçitleri",
+    currentGateway: "Geçerli ağ geçidi",
+    hidden: "Gizli"
+  },
   'ja': {
     title: "ボット",
     toastsOn: "活動通知オン — クリックでオフ",

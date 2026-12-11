@@ -365,8 +365,46 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
   }
 }
 
+const tr: AgentSettingsLayoutCopy = {
+  groups: {
+    responses: 'Yanıtlar',
+    memory: 'Bellek',
+    longChats: 'Uzun sohbetler',
+    project: 'Proje',
+    execution: 'Çalıştırma'
+  },
+  summaries: {
+    model: 'Bağlam penceresi, alt ajanlar ve çok modelli kurulumlar',
+    chat: 'Ekler ve saat dilimi',
+    memory: 'Bütçeler ve sıkıştırma ayarı',
+    workspace: 'Depo bulma, kabuk ortamı ve dosya sınırları',
+    limits: 'Yeniden denemeler, zaman aşımları ve çıktı sınırları',
+    safety: 'Zaman aşımları, izin listeleri ve kurtarma',
+    browser: 'Tarayıcı profili ve özel ağ erişimi',
+    providers: 'Özel uç noktalar ve ortam değişkenleri',
+    tools: 'Bazı araç kümelerinin çağırdığı hizmetlerin API anahtarları ve uç noktaları'
+  },
+  rows: {
+    'display.personality': ['Kişilik', 'Yeni sohbetler için varsayılan üslup. Yine de her sohbette tonu yönlendirebilirsiniz.'],
+    'display.show_reasoning': ['Akıl yürütmeyi göster', 'Model düşüncesini paylaştığında nasıl göründüğü.'],
+    'memory.memory_enabled': ['Kalıcı bellek', 'Gelecek sohbetlere yardımcı olan kalıcı anıları kaydedin.'],
+    'memory.user_profile_enabled': ['Kullanıcı profili', 'Tercihlerinizin kısa bir profilini tutun.'],
+    'memory.provider': ['Bellek sağlayıcısı', 'Anıların nerede saklandığı.'],
+    'compression.enabled': ['Otomatik sıkıştırma', 'Sohbet uzadığında eski bağlamı özetleyin.'],
+    'stt.enabled': ['Konuşmayı metne çevirme', 'Sesli mesajlarınızı metne dönüştürün.'],
+    'stt.provider': ['Konuşmayı metne çevirme sağlayıcısı', 'Söylediklerinizi yazar.'],
+    'voice.auto_tts': ['Yanıtları sesli okuma', 'Bu ajanın yanıtlarını otomatik olarak seslendirin.'],
+    'tts.provider': ['Metni konuşmaya çevirme sağlayıcısı', 'Yanıtları konuşmaya dönüştürür.'],
+    'terminal.cwd': ['Çalışma dizini', 'Bu ajanın araç ve terminal işleri için varsayılan klasör.'],
+    'code_execution.mode': ['Kod çalıştırma modu', 'Kodun geçerli proje içinde kalma katılığı.'],
+    'terminal.backend': ['Çalıştırma arka ucu', 'Terminal komutlarının çalıştığı yer.'],
+    'agent.max_turns': ['En fazla ajan adımı', 'Bir çalışmanın durmadan önce yapabileceği en fazla araç çağrılı tur sayısı.'],
+    vault: ['Parolalar ve oturum açmalar', 'Tarayıcı ajanının kullanabileceği kimlik bilgileri.']
+  }
+}
+
 export function useAgentSettingsLayoutCopy(): AgentSettingsLayoutCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }

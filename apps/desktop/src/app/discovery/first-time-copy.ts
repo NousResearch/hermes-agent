@@ -1601,8 +1601,171 @@ const ar: FirstTimeCopy = {
 
 const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: FirstTimeCopy = {
+  splash: {
+    eyebrow: 'Hermes Agent',
+    title: 'Hermes’e hoş geldiniz',
+    subtitle: 'Ona bir görev verin. Nasıl çalıştığınızı öğrenir ve siz yokken çalışmaya devam eder.',
+    listLabel: 'Hermes neler yapar',
+    placeNames: { connections: 'Bağlantılar' },
+    lines: {
+      chats: {
+        line: 'Sormakla kalmayın, görev verin.',
+        example: 'örn. “en büyük 5 rakibimi araştır, fiyatlarını karşılaştır, kaynakları göster”'
+      },
+      agents: {
+        line: 'Bir uzman ekibi. Her biri zamanla daha akıllı olur.',
+        example: 'örn. sektörünüzü bilen bir araştırma ajanı'
+      },
+      routines: {
+        line: 'Bir kez ayarlayın. Hermes denetlemeye devam eder.',
+        example: 'örn. 2 kişilik bir masa açılması, tükenen bir ürünün yeniden stoğa girmesi'
+      },
+      connections: {
+        line: 'Gündelik uygulamalarınızı bağlayın.',
+        example: 'örn. “gmail’imi denetle, toplantıyı takvime ekle, notları slack’te paylaş ve Linear’da görevler oluştur”'
+      }
+    },
+    style: {
+      title: 'Üslubunuzu seçin',
+      line: 'Temayı seçin ve Hermes görselinizi belirleyin.',
+      action: 'Kendinize göre yapın'
+    },
+    theme: {
+      eyebrow: 'Hermes’iniz',
+      title: 'Kendinize göre yapın',
+      subtitle: 'Ona bir görev verin. Nasıl çalıştığınızı öğrenir ve siz yokken çalışmaya devam eder.',
+      back: 'Geri',
+      color: 'Renk',
+      colors: {
+        blue: 'Mavi',
+        violet: 'Menekşe',
+        pink: 'Pembe',
+        red: 'Kırmızı',
+        orange: 'Turuncu',
+        yellow: 'Sarı',
+        green: 'Yeşil',
+        cyan: 'Camgöbeği'
+      },
+      artwork: {
+        title: 'Güzelleştirin',
+        selected: 'Seçili',
+        names: {
+          ascend: 'Ascend',
+          cathedral: 'Katedral',
+          forest: 'Orman',
+          angel: 'Melek',
+          sword: 'Kılıç',
+          throne: 'Taht',
+          lattice: 'Kafes',
+          wing: 'Kanat',
+          karborn: 'Karborn',
+          vanilla: 'Vanilya'
+        }
+      }
+    },
+    ready: 'Başlamaya hazır mısınız?',
+    footnote: 'Kapatmak için gezinmedeki herhangi bir yere tıklayın. Bunu bildirimlerde yeniden bulun.',
+    signUp: 'Kaydol',
+    lookAround: 'Etrafı görün',
+    start: 'Çalışmaya başlayalım',
+    webApp: {
+      title: 'Hermes tarayıcınızda da çalışır',
+      body: 'Bulut makinenizin ajanlarını telefonunuzdan bile herhangi bir tarayıcıdan açın.',
+      open: 'Tarayıcıda aç',
+      dismiss: 'Kapat'
+    }
+  },
+  tray: {
+    signUp: {
+      title: 'Başlamaya hazır mısınız?',
+      description: 'Yaklaşık bir dakikada kurulan kendi Hermes’iniz.',
+      action: 'Başlamak için kaydol'
+    },
+    meet: {
+      title: 'Hermes ile tanışın',
+      description: 'Ajanınızın neler yapabildiğini görün.',
+      action: 'Aç'
+    },
+    checkIn: {
+      title: 'Hermes şimdiye kadar nasıl gidiyor?',
+      description: 'İşe yarayanla devam edin veya yeni bir şey deneyin.',
+      action: 'Aç'
+    }
+  },
+  landing: {
+    title: 'Hermes Agent’a hoş geldiniz',
+    titlePortal: 'Hermes Portal’a hoş geldiniz',
+    signUp: 'Başlamak için kaydol',
+    placeholderIdeas: 'Hermes’e bir görev verin',
+    placeholderRetired: 'Ajanınıza bir görev verin',
+    back: 'Tekrar hoş geldiniz.',
+    subtitleRetired: 'Ajanınızın üzerinde çalışmasını istediğiniz şey nedir?',
+    awayTitle: 'Sizi yeniden görmek güzel.',
+    awayLine: 'Sohbetleriniz ve Kütüphaneniz gerektiğinde burada.'
+  },
+  account: {
+    title: 'Hesap oluştur',
+    body: '200’den fazla en güncel modele ve yerleşik araçlara erişin.'
+  },
+  held: {
+    you: 'Siz',
+    hermes: 'Hermes',
+    justNow: 'Az önce',
+    title: 'Bunu yapabilirim',
+    body: 'Kaydolun, hemen başlayayım. Kendi ajanınız yaklaşık bir dakikada hazır olur.',
+    signUp: 'Başlamak için kaydol'
+  },
+  recovery: {
+    eyebrow: 'Oturum açma / Kurtarma',
+    title: 'Oturum açmayı yeniden deneyelim',
+    subtitleHeld: 'Oturum açma penceresi bitiremeden kapandı. İsteğiniz hâlâ kaydedildi.',
+    subtitle: 'Oturum açma penceresi bitiremeden kapandı.',
+    listLabel: 'Oturum açmanın durumu',
+    account: 'Hesabınız',
+    accountLine: 'Hermes ve Nous için tek hesap',
+    unverified: 'Doğrulanmamış',
+    request: 'İsteğiniz',
+    saved: 'Kaydedildi',
+    opening: 'Hermes açılıyor',
+    openingLine: 'Bu yalnızca bir an sürmeli',
+    waiting: 'Bekleniyor',
+    tryAgain: 'Yeniden dene',
+    otherEmail: 'Başka e-posta kullan',
+    expired: 'E-posta bağlantısının süresi doldu mu?',
+    requestNew: 'Yenisini iste.'
+  },
+  checkIn: {
+    eyebrow: 'Tekrar ziyaret / Denetim',
+    title: 'Hermes şimdiye kadar nasıl gidiyor?',
+    subtitle: 'İşe yarayanla devam edin veya yeni bir şey deneyin.',
+    listLabel: 'Denenecek şeyler',
+    video: 'Bir videoyu sayfaya dönüştür',
+    videoLine: 'Öğrendiklerinizi kaydetmenin yararlı bir yolu',
+    weekly: 'Beni haftalık bilgilendir',
+    weeklyLine: 'Bir konuyu sizin için bir rutinin izlemesini sağlayın',
+    tour: 'Bana yeniden etrafı göster',
+    tourLine: 'Ürün tanıtımını yeniden aç',
+    try: 'Dene',
+    open: 'Aç',
+    goingWell: 'İyi gidiyor',
+    couldBeBetter: 'Daha iyi olabilir',
+    dismiss: 'Kapat'
+  },
+  developerView: {
+    eyebrow: 'Bağlamsal öneri / Kod algılandı',
+    title: 'Geliştirici görünümü ister misiniz?',
+    body: 'Ajanınızın çalışmasını izleyin: konuşmanın yanında kullandığı terminal, dosyalar ve farklar.',
+    preview: 'İşi olurken görün',
+    previewLine: 'Konuşmanın yanında terminal, dosyalar ve farklar',
+    turnOn: 'Geliştirici görünümünü aç',
+    notNow: 'Şimdi değil',
+    settingsNote: 'Bunu istediğiniz zaman Ayarlardan değiştirin.'
+  }
+}
+
 export function firstTimeCopy(locale: string): FirstTimeCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useFirstTimeCopy(): FirstTimeCopy {

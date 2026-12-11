@@ -4,7 +4,7 @@
 // chain) while the ear still showed "listening" and no error ever surfaced.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ClientWakeCaptureHandle, startClientWakeCapture } from './wake-client-capture'
+import { type ClientWakeCaptureHandle, startClientWakeCapture, WakeFeedError } from './wake-client-capture'
 
 class FakeTrack {
   readyState = 'live'
@@ -180,7 +180,8 @@ describe('startClientWakeCapture (issue #119089)', () => {
     await flush()
     expect(onError).not.toHaveBeenCalled()
     expect(handle.active).toBe(true)
-    expect(request).toHaveBeenCalled()
+    // Armed, and a room that was quiet from the start sends nothing (no sound to lead in or trail).
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('reports a dead microphone track instead of feeding zeros', async () => {
@@ -346,4 +347,43 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(warn).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })
+
+  it('a quiet room past the 2 s tail sends nothing, and the next sound brings 1 s of lead-in', async () => {
+    const request = vi.fn(async () => ({ fed: true }))
+    const handle = await start({ request })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // A sound, then 20 s of a noise-suppressed room (peak 3e-5), then the next sound.
+    const levels = [TONE, ...Array<number>(250).fill(0.00003), TONE]
+
+    for (const [i, level] of levels.entries()) {
+      processor().emit(frameAt16k(level === TONE ? 0.2 + i / 1e6 : level))
+      await flush()
+    }
+
+    const fed = request.mock.calls.reduce(
+      (n, call) => n + Buffer.from((call as unknown as [string, { pcm: string }])[1].pcm, 'base64').length / 2 / 1280,
+      0
+    )
+
+    // 1 sound + 25 tail frames (2 s) + 13 lead-in frames (1 s) + 1 sound: not the 252 captured.
+    expect(fed).toBe(1 + 25 + 13 + 1)
+    expect(handle.active).toBe(true)
+  })
+
+  it('refused feeds fail as the link (WakeFeedError), not the microphone', async () => {
+    const onError = vi.fn()
+    const request = vi.fn(async () => ({ fed: false, reason: 'not_owner' }))
+    const handle = await start({ onError, request, maxConsecutiveFeedFailures: 3 })
+    handles.push(handle)
+
+    for (let i = 0; i < 6; i++) {
+      processor().emit(toneFrame())
+    }
+
+    await flush()
+    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(WakeFeedError)
+  })
 })
+

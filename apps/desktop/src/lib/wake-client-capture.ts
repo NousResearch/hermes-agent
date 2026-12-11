@@ -26,11 +26,21 @@ const DEFAULT_STALL_TIMEOUT_MS = 3000
 const DEFAULT_MAX_FEED_FAILURES = 5
 /** The backend's wake.feed body cap (speech/wake_word: 2 s of 16 kHz int16 mono). */
 const MAX_FEED_BYTES = 64_000
-/** Frames a feed waits to gather while others are in flight: 4 × 80 ms ≈ 3 RPCs/s steady-state. */
+/** Frames a feed waits to gather while another is in flight (an idle socket sends each frame at once). */
 const MIN_FRAMES_PER_FEED = 4
 const DEFAULT_MAX_IN_FLIGHT = 3
 /** Unsent audio kept while the backend lags; older audio is dropped past it. */
 const DEFAULT_MAX_BACKLOG_MS = 6000
+/** Under this peak a frame is quiet (a noise-suppressed room idles at ~4e-5). */
+const QUIET_PEAK = 0.001
+/** Quiet audio still sent after the last non-quiet frame: covers the detector's ~1.5 s window and
+ *  the pauses inside a phrase. Past it a quiet room sends nothing (it streamed ~43 KB/s forever). */
+const QUIET_TAIL_MS = 2000
+/** Quiet audio held back and sent just before the next non-quiet frame, as the phrase's lead-in. */
+const QUIET_PRE_ROLL_MS = 1000
+
+/** wake.feed was refused or failed: the link to the backend, not the microphone. */
+export class WakeFeedError extends Error {}
 
 export type WakeFeedRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
@@ -256,7 +266,7 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
     if (feedFailures >= maxFeedFailures) {
       fail(
-        new Error(
+        new WakeFeedError(
           `client wake capture deaf: wake.feed refused ${feedFailures} consecutive frames` +
             (reason ? ` (${reason})` : '') +
             ' — re-toggle the ear to re-arm'
@@ -289,8 +299,8 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     }
   }
 
-  // Idle socket: send at once. Feeds already in flight: wait for a batch worth a round trip,
-  // so a fast local backend sees ~3 RPCs/s instead of one per 80 ms frame.
+  // Idle socket: send at once (a backend answering within a frame gets one RPC per 80 ms frame).
+  // Feeds already in flight: wait for 4 frames, so a slow round trip carries batches, not frames.
   function pump() {
     while (!stopped && !failed && inFlight < maxInFlight && queue.length > 0) {
       if (inFlight > 0 && queue.length < MIN_FRAMES_PER_FEED) {
@@ -322,6 +332,39 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     }
 
     pump()
+  }
+
+  // Quiet frames around and inside a phrase are sent: the detector scores a continuous ~1.5 s
+  // window, and dropping every quiet frame spliced the loud fragments together so the phrase never
+  // scored (#148101). A quiet room past the tail sends nothing; the last second of it is held and
+  // sent ahead of the next sound, so a phrase always arrives with its lead-in.
+  const tailFrames = Math.ceil(QUIET_TAIL_MS / frameMs)
+  const preRollFrames = Math.ceil(QUIET_PRE_ROLL_MS / frameMs)
+  const preRoll: Float32Array[] = []
+  let framesSinceSound = Infinity
+
+  const sendOrHold = (frame: Float32Array, sound: boolean) => {
+    if (sound) {
+      preRoll.splice(0).forEach(enqueueFrame)
+      framesSinceSound = 0
+      enqueueFrame(frame)
+
+      return
+    }
+
+    framesSinceSound += 1
+
+    if (framesSinceSound <= tailFrames) {
+      enqueueFrame(frame)
+
+      return
+    }
+
+    preRoll.push(frame)
+
+    if (preRoll.length > preRollFrames) {
+      preRoll.shift()
+    }
   }
 
   processor.onaudioprocess = event => {
@@ -372,10 +415,7 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
         silentFrames = 0
       }
 
-      // Quiet frames are sent too: the detector scores a continuous ~1.5 s window, and the pauses
-      // around and inside a phrase are part of it. Dropping them spliced the loud fragments
-      // together and the phrase never scored (#148101).
-      enqueueFrame(new Float32Array(frame))
+      sendOrHold(new Float32Array(frame), peak >= QUIET_PEAK)
     }
 
     pending = merged.subarray(offset)

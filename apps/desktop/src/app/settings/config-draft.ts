@@ -91,6 +91,21 @@ export function withWritten(config: HermesConfigRecord, written: Record<string, 
   )
 }
 
+/** A fresh draft seeded from *config*, writing to *writeScope*. */
+export function newConfigDraft(config: HermesConfigRecord, writeScope: ProfileScope | undefined): ConfigSettingsDraft {
+  return {
+    config,
+    baseline: config,
+    writeScope,
+    version: 0,
+    savedVersion: 0,
+    removals: [],
+    ownedKeys: [],
+    ownedIntent: {},
+    queue: Promise.resolve()
+  }
+}
+
 /** The owner route retains one editor draft when its presentation changes. */
 export const ConfigSettingsDraftContext = createContext<RefObject<ConfigSettingsDraft | null> | null>(null)
 

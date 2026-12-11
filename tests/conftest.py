@@ -1503,6 +1503,7 @@ def pytest_runtest_setup(item):
             )
 
 
+@pytest.hookimpl(trylast=True)  # Quarantine must see only the items selected by -k/-m.
 def pytest_collection_modifyitems(config, items):
     """Apply host-OS gating, then skip ``requires_wal`` where WAL is unusable.
 

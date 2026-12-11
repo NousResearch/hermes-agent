@@ -354,6 +354,8 @@ def _build_mini_runner_repo(tmp_path: Path) -> Path:
         "    record_collectreport, record_logreport,\n"
         ")\n"
         "from tests._fixtures.quarantine_hooks import apply_quarantine_filter\n\n"
+        "import pytest\n"
+        "@pytest.hookimpl(trylast=True)\n"
         "def pytest_collection_modifyitems(config, items):\n"
         "    apply_quarantine_filter(config, items)\n"
         "    maybe_shuffle_items(items)\n"
@@ -598,6 +600,33 @@ def test_whole_file_quarantine_can_empty_an_explicit_blocking_lane(tmp_path):
         cwd=root, capture_output=True, text=True, timeout=30, check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_empty_blocking_run_requires_a_quarantined_match_after_selection(tmp_path, pooled):
+    root = _build_mini_runner_repo(tmp_path)
+    files = ["tests/test_one.py", "tests/test_two.py"] if pooled else ["tests/test_one.py"]
+    for target in files:
+        (root / target).write_text("def test_flaky(): assert False\n", encoding="utf-8")
+    entries = [_valid_entry(test_id=f"{target}::test_flaky") for target in files]
+    (root / tq.DEFAULT_MANIFEST).write_text(json.dumps({"schema": 1, "entries": entries}), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+
+    def run(*filters):
+        return subprocess.run(
+            [sys.executable, "scripts/run_tests_parallel.py", "-j", "1", "--file-retries", "0",
+             "--pooled" if pooled else "--no-pooled", "--quarantine-mode", "exclude", "--fail-on-skip",
+             *files, *filters],
+            cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False,
+        )
+
+    for flag in ("-k", "-m"):
+        missing = run(flag, "does_not_exist")
+        assert missing.returncode == 1 and "NO TESTS RAN" in missing.stdout
+    blocked = run()
+    assert blocked.returncode == 0, blocked.stdout + blocked.stderr
+    assert "NO TESTS RAN" not in blocked.stdout
 
 
 def test_has_entries_prefix_exclude_and_files_from_filters(tmp_path):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 from scripts.ci.test_quarantine import match_any_python_nodeid
@@ -51,3 +52,9 @@ def apply_quarantine_filter(config: Any, items: list[Any]) -> None:
     if deselected:
         config.hook.pytest_deselected(items=deselected)
         items[:] = kept
+        # Pytest exits 5 both here and for unmatched -k/-m. Leave evidence in
+        # this attempt's private root only if quarantine removed the last item.
+        root = os.environ.get("PYTEST_DEBUG_TEMPROOT")
+        if mode == "exclude" and not kept and root:
+            files = {item.nodeid.split("::", 1)[0]: {"quarantine_empty": 1} for item in deselected}
+            (Path(root) / "quarantine-empty.json").write_text(json.dumps(files), encoding="utf-8")

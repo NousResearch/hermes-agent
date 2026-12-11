@@ -297,6 +297,8 @@ def _run_one_batch(
             runner_mod._kill_tree(proc, pgid=pgid)
     finally:
         report = _load_batch_report(report_file)
+        if proc is not None and proc.returncode == 5 and not report:
+            report = _load_batch_report(Path(temproot) / "quarantine-empty.json")
         if junit_out is not None and junit_path is not None and junit_path.is_file():
             try:
                 junit_out.append(junit_path.read_text(encoding="utf-8-sig", errors="replace"))
@@ -313,7 +315,7 @@ def _run_one_batch(
 
 def _entry_to_summary(entry: dict[str, Any]) -> dict[str, int]:
     out: dict[str, int] = {}
-    for key in ("passed", "failed", "skipped", "errors", "xfailed", "xpassed", "collect_error"):
+    for key in ("passed", "failed", "skipped", "errors", "xfailed", "xpassed", "collect_error", "quarantine_empty"):
         val = int(entry.get(key, 0) or 0)
         if val:
             out[key] = val

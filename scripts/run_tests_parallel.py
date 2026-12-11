@@ -723,9 +723,11 @@ def _run_one_file_once(
     subproc_start = time.monotonic()
     proc, pgid = start_pytest(file, effective_args, repo_root, env, _runner_scratch_root())
 
+    quarantine_empty = False
     try:
         output, _ = proc.communicate(timeout=file_timeout)
         rc = proc.returncode
+        quarantine_empty = rc == 5 and (Path(temproot) / "quarantine-empty.json").is_file()
     except subprocess.TimeoutExpired:
         _kill_tree(proc, pgid=pgid)
         try:
@@ -774,6 +776,8 @@ def _run_one_file_once(
         # (venv without pytest, -k that matches nothing) can't report green.
         rc = 0
     summary = _parse_pytest_summary(output)
+    if quarantine_empty:
+        summary["quarantine_empty"] = 1
     if rc != 0 and _COLLECTION_ERROR_RE.search(output):
         summary["collect_error"] = 1
     crash = _describe_interpreter_crash(rc, output) if rc != 0 else None
@@ -1840,6 +1844,7 @@ def main() -> int:
     # nothing-ran guard, whereas a file that died before collection reports
     # nothing at all and must.
     tests_collected = 0
+    quarantine_emptied = False
     files_crashed = 0
     lock = threading.Lock()
 
@@ -1852,8 +1857,9 @@ def main() -> int:
         dur: float | None = None,
     ) -> None:
         nonlocal files_done, tests_done, pass_count, fail_count, tests_passed, tests_failed, tests_skipped
-        nonlocal tests_collected, files_crashed, tests_errored
+        nonlocal tests_collected, files_crashed, tests_errored, quarantine_emptied
         with lock:
+            quarantine_emptied |= bool(summary.get("quarantine_empty"))
             files_done += 1
             tests_done += test_counts.get(fpath, 0)
             tests_passed += summary.get("passed", 0)
@@ -1925,14 +1931,11 @@ def main() -> int:
                 f"SKIPPED on this host ({sys.platform}); they run on {lanes}."
             )
 
-    # Zero tests collected across the WHOLE run is NOT a pass. Per-file rc=5
-    # is deliberately tolerated above (platform-gated files), but if NOTHING
-    # ran anywhere the invocation itself was broken — a venv without pytest, a
-    # -k/-m filter that matched nothing, or collection erroring everywhere.
-    # The summary line above reads green at a glance ("0 failed ... 100%
-    # complete"), which has been misread as a successful verification, so say
-    # it plainly AND fail the exit code.
+    # A manifest alone doesn't prove that the user's selectors matched anything.
     no_tests_ran_at_all = bool(files) and tests_collected == 0 and not files_crashed
+    if no_tests_ran_at_all and quarantine_emptied and not failures:
+        print("All selected tests were excluded by quarantine.")
+        no_tests_ran_at_all = False
     if no_tests_ran_at_all:
         print()
         print(

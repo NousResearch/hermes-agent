@@ -899,6 +899,28 @@ describe('useDesktopIntegrations', () => {
         expect(navigate).not.toHaveBeenCalled()
       })
 
+      it('counts input made while the backend was still connecting', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: false, sessions: [] })
+
+        // The composer is already on screen while boot connects; the user clicks into it.
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
       it('still restores after a bare modifier press', () => {
         window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
 
@@ -957,6 +979,27 @@ describe('useDesktopIntegrations', () => {
         // No timers advanced: the restore must not wait on the other agent's owner.
         render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
 
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it('skips a same-named agent on another connection in a window launched for one connection', () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default&connectionId=remote-a')
+
+      try {
+        const otherConnectionChat = session({ connection_id: 'remote-b', id: 'remote-b-chat', profile: 'default' })
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-b-chat', owner: { connectionId: 'remote-b', profile: 'default' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), otherConnectionChat] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
         expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
       } finally {
         window.history.replaceState(null, '', previous)

@@ -164,6 +164,9 @@ class MessageEvent:
     # for any other turn. Run-owned: never ingress metadata and never part of the admission envelope.
     _webhook_delivery_platforms: Optional[tuple[str, ...]] = field(
         default=None, init=False, repr=False, compare=False)
+    # ``(chat id, request id)`` an earlier build keyed this webhook delivery's receipt by (its unsigned
+    # id header), set by the webhook adapter; only a lookup key (``webhook_ingress._pre_upgrade_retry``).
+    _webhook_pre_upgrade_key: Optional[tuple[str, str]] = field(default=None, init=False, repr=False, compare=False)
     # When this process received the event (``timestamp`` may be the platform's clock). ``/mute``
     # judges a message by when it arrived, not when a text batch flushed it (``gateway.chat_mute``).
     # Init fields (keyword-only) so a ``dataclasses.replace`` copy (plugin rewrite, envelope) keeps it.
@@ -346,3 +349,25 @@ class MessageEvent:
         args = parts[1] if len(parts) > 1 else ""
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
+
+
+def shared_sender_suffix(event: MessageEvent) -> str:
+    """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
+    of a shared session are two requests with two actors, never one merged turn under the first
+    sender. Observed-group events keep the sender on ``event.user_id`` while the shared source has
+    none, so the event's own user wins."""
+    actor = getattr(event, "user_id", None) or getattr(event.source, "user_id", None)
+    return f":from:{actor}" if actor else ""
+
+
+TextBatchKey = str | tuple[str, str]
+
+
+def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: MessageEvent) -> TextBatchKey:
+    """Keep adapter keys and sender overflow slots in disjoint namespaces."""
+    sender = shared_sender_suffix(event)
+    alternate = (key, sender)
+    if alternate in pending:
+        return alternate
+    held = pending.get(key)
+    return alternate if held is not None and shared_sender_suffix(held) != sender else key

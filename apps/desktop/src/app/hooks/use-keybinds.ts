@@ -10,12 +10,21 @@ import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-
 import { appViewForPath, isOverlayView } from '@/app/routes'
 import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
 import { goBack, historyForward } from '@/app/shell/history-position'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
   isPaneVisible,
+  restoreTreePane,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
@@ -55,6 +64,7 @@ import { toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
+  CHAT_SIDEBAR_PANE_ID,
   cycleSidebarGrouping,
   layoutHasRightSide,
   requestSessionSearchFocus,
@@ -65,6 +75,7 @@ import {
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
 import { notifyError } from '@/store/notifications'
+import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
@@ -293,6 +304,39 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     setTerminalTakeover(false)
   }
 
+  /** The narrow redesign's right sheet, the same target its button names: Overview while the
+   *  right side is clear, the sheet on screen while it is up. The tool panel toggle returns false
+   *  below wide, and without a workspace folder Files is not in the tree at all — so the old
+   *  fallback sent ⌘J to the terminal, or revealed a sheet that could never mount. The redesign's
+   *  one tool panel is the pinned Overview, so a clear side reveals that (healing a dismissed or
+   *  chrome-hidden pane first, as the button does). */
+  const toggleNarrowPortalRightSheet = () => {
+    const overlay = $narrowOverlayPaneIds.get()
+    const rightUp = overlay.size > 0 && !overlay.has(CHAT_SIDEBAR_PANE_ID)
+
+    if (rightUp) {
+      const [id = OVERVIEW_PANE_ID] = overlay
+      togglePaneReveal(id, 'close')
+      return
+    }
+    if ($routeCollapsedPanes.get().has(OVERVIEW_PANE_ID)) {
+      return
+    }
+
+    const tree = $layoutTree.get()
+
+    if (
+      $dismissedPanes.get().has(OVERVIEW_PANE_ID) ||
+      $hiddenTreePanes.get().has(OVERVIEW_PANE_ID) ||
+      !tree ||
+      !findGroupOfPane(tree, OVERVIEW_PANE_ID)
+    ) {
+      restoreTreePane(OVERVIEW_PANE_ID)
+    }
+
+    togglePaneReveal(OVERVIEW_PANE_ID, 'open')
+  }
+
   // Reasoning level up/down (#71627): step the ACTIVE session one notch
   // through off → minimal → … → xhigh (clamped; max/ultra stay behind the
   // menu). Optimistic store write with rollback, and a monotonic sequence so
@@ -422,9 +466,25 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // ⌘J toggles the physical right side — whatever column lives there in the
     // live tree (the Browser preview column, the files column). Falls back to
     // the terminal when nothing lives on the right (terminal-on-bottom).
-    // The redesign's right side is its one tool panel (as the band's button, titlebar-controls.tsx).
-    'view.toggleRightSidebar': () =>
-      toggleDeveloperToolPanel() || (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
+    // The redesign's right side is its one tool panel (as the band's button, titlebar-controls.tsx);
+    // below wide that panel is a sheet, and its target is Overview — not Files, which a window
+    // without a workspace folder does not have in the tree.
+    'view.toggleRightSidebar': () => {
+      if (toggleDeveloperToolPanel()) {
+        return
+      }
+
+      if ($portalShell.get() && $narrowViewport.get()) {
+        toggleNarrowPortalRightSheet()
+        return
+      }
+
+      if (layoutHasRightSide()) {
+        toggleRightSide()
+      } else {
+        toggleTerminalPane()
+      }
+    },
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
       $portalShell.get()

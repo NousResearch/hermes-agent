@@ -276,6 +276,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         delivery = snapshot_destination(adapter, adapter._delivery_info.get(event.source.chat_id))
         envelope['webhook_delivery'] = delivery
         envelope['webhook_route'] = route_digest(adapter, event.source.chat_id)
+        # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
+        # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
+        envelope['webhook_identity'] = 1
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:

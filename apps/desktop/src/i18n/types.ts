@@ -1827,6 +1827,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       nousAuthFailed: string
       nousAuthFailedMessage: string
       nousAuthTryAgain: string
+      oauthAuthDoneTitle: (provider: string) => string
+      oauthAuthDoneMessage: string
+      oauthAuthFailed: (provider: string) => string
       noApiKeyRequired: string
       postSetupHint: (step: string) => string
       postSetupInstalledHint: string
@@ -4131,6 +4134,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loadingResponse: string
       loadingLocalModel: (model: string) => string
       processingPrompt: string
+      waitingForModel: (model: string) => string
+      waitingForResponse: string
+      waitingFirstToken: (model: string) => string
+      waitingSlowModel: (model: string) => string
+      waitingSlowResponse: string
+      stillThinking: string
+      reviewingToolOutput: string
+      continuingWithModel: (model: string) => string
       resumeWhenBackgroundDone: (count: number) => string
       thinking: string
       thought: string

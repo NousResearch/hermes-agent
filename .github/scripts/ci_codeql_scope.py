@@ -45,6 +45,8 @@ def current_scope(workflow: Path) -> tuple[set[str], set[str]]:
             ignore_indent = len(line) - len(line.lstrip())
             continue
         if in_paths_ignore:
+            if stripped.startswith("#"):
+                continue
             indent = len(line) - len(line.lstrip())
             if stripped.startswith("-") and indent > ignore_indent:
                 paths_ignore.add(stripped[1:].strip().strip("'\""))

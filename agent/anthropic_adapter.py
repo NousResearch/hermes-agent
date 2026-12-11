@@ -5,6 +5,7 @@ Endpoint predicates, payload conversion and credentials live in ``agent/anthropi
 message_convert,credentials}.py``; import them from there."""
 
 from pm import install_hint
+import functools
 import logging
 import math
 import os
@@ -27,7 +28,7 @@ from agent.anthropic_endpoints import (
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
 )
-from agent.errors import EmptyStreamError
+from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -419,6 +420,43 @@ def _client_timeout(timeout):
     return Timeout(timeout=float(read), connect=10.0)
 
 
+def _request_origin(url) -> tuple[str, str, int | None]:
+    """``(scheme, host, port)`` exactly as httpx compares origins: host verbatim, and only an absent
+    port means the scheme default (an explicit ``:0`` is its own origin)."""
+    return url.scheme, url.host, url.port if url.port is not None else {"http": 80, "https": 443}.get(url.scheme)
+
+
+@functools.cache
+def _redirect_refused_type(sdk) -> type:
+    """``sdk.APIError`` that is also :class:`RedirectRefusedError`: the SDK re-raises its own error types unwrapped,
+    stream retries reconnect only on ``APIConnectionError``, and the classifier fails it fast instead of retrying."""
+    return type("RedirectRefused", (RedirectRefusedError, sdk.APIError), {"__module__": __name__})
+
+
+def _refuse_cross_origin_redirects(client):
+    """Let *client* follow a redirect only within the origin of the request that started it.
+
+    A 307/308 re-sends the method, the body (the conversation) and the headers, and httpx strips only
+    ``Authorization`` when the origin changes: ``x-api-key``, ``ANTHROPIC_CUSTOM_HEADERS`` and a
+    provider's ``extra_headers`` would reach whatever host the endpoint names. The first request
+    rides in the request extensions, which httpx copies onto each redirect request; a hop to another
+    origin fails before it is sent, and the error carries that first (sent, already read) request
+    rather than the unsent hop, whose body stream retry diagnostics cannot read. The hook goes on
+    the SDK's own httpx client, so its transport defaults and close-on-collection stay."""
+
+    def same_origin_only(request):
+        first = request.extensions.setdefault("hermes_redirect_start", request)
+        start, origin = _request_origin(first.url), _request_origin(request.url)
+        if start != origin:
+            raise _redirect_refused_type(_get_anthropic_sdk())(
+                "Refused a redirect from {}://{}:{} to a different origin ({}://{}:{})".format(*start, *origin),
+                first, body=None)
+
+    hooks = client._client.event_hooks
+    client._client.event_hooks = {**hooks, "request": [*hooks["request"], same_origin_only]}
+    return client
+
+
 def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
     """Shared SDK constructor kwargs -> ``(normalized_base_url, kwargs)``. Retry is delegated to
     hermes's outer loop (``max_retries=0``): the SDK default of 2 uses its own backoff that ignores
@@ -493,7 +531,9 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
-    return sdk.Anthropic(**kwargs)
+    if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
+        return sdk.Anthropic(**kwargs)
+    return _refuse_cross_origin_redirects(sdk.Anthropic(**kwargs))
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
@@ -591,11 +631,11 @@ def build_anthropic_bedrock_client(region: str, timeout: float | None = None):
     # The SDK has no opt-out for its process-env bearer fallback. Construct without IAM arguments
     # and with an explicit key, then install the selected auth before publishing the client.
     # Its IAM attributes are read at signing time; changing os.environ would race other profiles.
-    client = sdk.AnthropicBedrock(
+    client = _refuse_cross_origin_redirects(sdk.AnthropicBedrock(
         api_key=bearer or "", aws_region=region, timeout=_client_timeout(timeout),
         max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
         default_headers={**_beta_header([*_COMMON_BETAS, _CONTEXT_1M_BETA]), **bedrock_guardrail_headers()},
-    )
+    ))
     return _pin_bedrock_auth(client, {"api_key": bearer or None, **aws_kwargs}, sdk.AnthropicBedrock.copy)
 
 
@@ -604,7 +644,8 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
 
     The SDK's ``copy`` rebuilds from ``api_key or self.api_key`` (None re-reads the launch env's
     bearer, or raises beside IAM fields) and drops ``aws_profile``. The clone is therefore built from
-    a template with no auth to read, then given this client's auth (the warmer's clone, #146546)."""
+    a template with no auth to read, then given this client's auth (the warmer's clone, #146546).
+    Unlike ``Anthropic.copy`` it also builds a new httpx client, which gets the same redirect rule."""
     for name, value in auth.items():
         setattr(client, name, value)
 
@@ -613,7 +654,7 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
         for name in auth:
             setattr(template, name, None)
         template.api_key = "unused"  # any value: keeps the SDK off AWS_BEARER_TOKEN_BEDROCK
-        return _pin_bedrock_auth(sdk_copy(template, **overrides), auth, sdk_copy)
+        return _pin_bedrock_auth(_refuse_cross_origin_redirects(sdk_copy(template, **overrides)), auth, sdk_copy)
 
     client.copy = client.with_options = copy
     return client

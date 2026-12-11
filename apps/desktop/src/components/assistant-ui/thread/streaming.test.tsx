@@ -493,13 +493,13 @@ describe('assistant-ui streaming renderer', () => {
 
     const { container } = render(<StreamingHarness onControls={registerControls} />)
 
-    expect(screen.getByRole('status', { name: en.assistant.thread.loadingResponse })).toBeTruthy()
+    expect(screen.getByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeTruthy()
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk')
     })
     expect(container.textContent).not.toContain('second chunk')
-    expect(screen.queryByRole('status', { name: en.assistant.thread.loadingResponse })).toBeNull()
+    expect(screen.queryByRole('status', { name: en.assistant.thread.waitingForResponse })).toBeNull()
 
     // Producer-gated, not wall-clock-gated: the old test slept 80ms and
     // assumed a 500ms timer could not fire before the assertion. On a loaded

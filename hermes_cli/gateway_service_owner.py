@@ -16,6 +16,9 @@ from __future__ import annotations
 import os
 import plistlib
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
@@ -130,6 +133,182 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
     if mine == account_default_hermes_home().resolve():
         return None
     return unit_home
+
+
+@dataclass
+class _ServiceOperation:
+    """What one service command learned adopting system units' homes (``service_operation``)."""
+    caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
+    adopted: bool = False  # True once any sync adopted a unit home during this operation
+    foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
+
+
+_operation: ContextVar[_ServiceOperation | None] = ContextVar("gateway_service_operation", default=None)
+
+
+@contextmanager
+def service_operation():
+    """Scope of one service command (the ``gateway`` dispatcher, its install/uninstall choice wrapper,
+    and each systemd verb, so a direct caller such as the setup wizard gets one too). Adoption facts
+    live here and end with it, so a later command, or another profile's, starts clean; so does the
+    adoption itself: ``HERMES_HOME`` goes back to the caller's value, and code after the service call
+    (the wizard's config save) runs for the caller's home. Re-entering an open operation keeps it: the
+    wrapper's post-uninstall choice must see what the uninstall adopted. Usable as a decorator.
+
+    The value put back is the one the outermost operation opened with, not the one the first adoption
+    replaced: ``--all`` adopts inside its temporary host scope, whose own restore must stand. The
+    restore is process-wide (``os.environ``), so it serves synchronous callers only."""
+    if _operation.get() is not None:
+        yield
+        return
+    operation = _ServiceOperation(caller_env=os.environ.get("HERMES_HOME"))
+    token = _operation.set(operation)
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+        if operation.adopted:
+            if operation.caller_env is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = operation.caller_env
+
+
+@contextmanager
+def separate_service_operations():
+    """Run a block whose service calls each end their own ``service_operation``, even inside an open one.
+    For an interactive flow (the gateway setup wizard) that reads and saves its own home between
+    service calls: each call puts ``HERMES_HOME`` back as it returns, not when the dispatcher's
+    operation ends. Usable as a decorator."""
+    token = _operation.set(None)
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+
+
+def _system_unit_account() -> tuple[str, int | None] | None:
+    """``(User=, uid)`` of the system unit: the manager's value (drop-ins included), else the unit
+    file's. None when neither names an account; uid None when the name does not resolve here."""
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    from hermes_cli import gateway as gw
+    user = (gw._systemctl_show(("User",), system=True).get("User", "")
+            or gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True)) or "").strip()
+    if not user:
+        return None
+    if user.isdigit():
+        return user, int(user)
+    try:
+        return user, pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return user, None
+
+
+def note_adopted_system_home(unit_home: str) -> None:
+    """Record whether *unit_home*, the system unit's ``HERMES_HOME`` this process is about to run with
+    (``_sync_hermes_home_from_systemd_unit``, before it switches ``os.environ``), belongs to another account.
+
+    A system verb adopts that home so status/PID reads find the right gateway. A ``load_config`` /
+    ``save_config`` there would then have this account (root under ``sudo``) back up the service
+    account's config and build its home skeleton. The unit's account is compared by uid (a name
+    that resolves to no account here is another account); when the unit names none, the home counts
+    as another account's unless it is the ``HERMES_HOME`` the operation opened with (not an adopted
+    home, nor the host scope a ``--all`` verb sets later) or this account's own default home.
+    Outside a ``service_operation`` nothing is recorded.
+    """
+    operation = _operation.get()
+    if operation is not None:
+        operation.adopted = True
+        note_system_unit_home(unit_home)
+
+
+def note_system_unit_home(unit_home: str | Path) -> None:
+    """``note_adopted_system_home``'s account decision for the system unit's pinned *unit_home*, without
+    adopting it: a step that reads that home before the systemd verb adopts it (the live-work preflight)
+    then sees whose it is through ``foreign_service_home_account``."""
+    from hermes_constants import account_default_hermes_home
+    operation = _operation.get()
+    if operation is None:
+        return
+    prior_home = (operation.caller_env or "").strip()
+    home = Path(unit_home).expanduser().resolve()
+    account = _system_unit_account()
+    if account is not None:
+        owner = None if account[1] == os.geteuid() else account[0]  # windows-footgun: ok — systemd only
+    else:
+        own = {account_default_hermes_home().resolve()}
+        if prior_home:
+            own.add(Path(prior_home).expanduser().resolve())
+        owner = None if home in own else "the service's account"
+    if owner:
+        operation.foreign_homes[home] = owner
+    else:
+        operation.foreign_homes.pop(home, None)
+
+
+def adopted_foreign_service_account() -> str | None:
+    """The account whose system unit's home this operation adopted, when that home is the active one
+    and the account is not this process's; else None. Steps that load or save config skip then."""
+    from hermes_constants import get_hermes_home
+    return foreign_service_home_account(get_hermes_home())
+
+
+def foreign_service_home_account(home: str | Path) -> str | None:
+    """``adopted_foreign_service_account`` for *home* instead of the active home."""
+    operation = _operation.get()
+    return operation.foreign_homes.get(Path(home).resolve()) if operation else None
+
+
+def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
+    """Whether a config read for the service home *home*, run by the account *uid* (None: this process's),
+    must take the file on disk instead of the selected config backend: true for another account's home,
+    where the backend's client could lock or refresh credentials in it."""
+    return (uid is not None and uid != os.geteuid()) or bool(foreign_service_home_account(home))  # windows-footgun: ok — systemd only
+
+
+def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
+    """``systemd_watchdog_seconds`` for the unit of the service home *home* run by *uid*. This account's
+    active home goes through *load_gateway_config*, as the runner does: it sends READY=1 only when its own
+    value is positive, so a unit made Type=notify by any other reading would never become ready. Any other
+    home is read without writing there (``read_systemd_watchdog_setting``; its config.yaml on disk when it
+    is another account's, ``reads_local_config_only``)."""
+    from gateway.config_loader import read_systemd_watchdog_setting
+    from hermes_constants import get_hermes_home
+    local_only = reads_local_config_only(home, uid)
+    if local_only or Path(home).resolve() != get_hermes_home().resolve():
+        return read_systemd_watchdog_setting(Path(home), local_file=local_only)
+    return load_gateway_config().systemd_watchdog_seconds
+
+
+def timeout_config(read_raw_config) -> dict:
+    """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
+    another account's adopted home (``adopted_foreign_service_account``) the file on disk, read directly:
+    not through the selected config backend (whose client could lock or refresh credentials there),
+    and ``{}`` on a parse error without the parse-failure report, which saves a copy of the broken file
+    into the home."""
+    if not adopted_foreign_service_account():
+        return read_raw_config()
+    import hermes_yaml
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import local_file_layer
+    backend, home = local_file_layer(get_config_path())
+    try:
+        data = backend.read_user_doc(home)
+    except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def api_server_config(load_gateway_config):
+    """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait, from
+    *load_gateway_config*. None in another account's adopted home (``adopted_foreign_service_account``):
+    that loader would discover its plugins, bridge its settings into this process's env and back up its
+    config, and its address may come from the service's own env, which this process does not read. The
+    restart skips the wait there; the new gateway's bind retry covers a listener still draining."""
+    from gateway.config import Platform
+    if adopted_foreign_service_account():
+        return None
+    return load_gateway_config().platforms.get(Platform.API_SERVER)
 
 
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:

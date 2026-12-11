@@ -19,8 +19,6 @@ from hermes_cli import profile_env
 
 logger = logging.getLogger(__name__)
 
-logger = logging.getLogger(__name__)
-
 
 def load_hermes_env_vars() -> dict[str, str]:
     """``~/.hermes/.env`` values, or ``{}`` — a broken .env must not fail command execution."""

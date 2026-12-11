@@ -142,18 +142,18 @@ async def issue_window_ticket(request: Request):
 
 def _ticket_principal(request: Request) -> tuple[dict, str | None]:
     """``({user_id, provider, issuer}, session_token)`` of the caller: its verified login (no
-    token), or on an unauthenticated loopback bind ``SESSION_TOKEN_OWNER`` and the session token
-    it presented."""
+    token), or on an unauthenticated loopback bind ``SESSION_TOKEN_OWNER`` and the browser session
+    token it presented (``None`` for a provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``)."""
     session = getattr(request.state, "session", None)
     if session is not None:
         return {"user_id": session.user_id, "provider": session.provider,
                 "issuer": getattr(session, "issuer", "") or ""}, None
     if not getattr(request.app.state, "auth_required", False):
-        from hermes_cli.web_server import _SESSION_HEADER_NAME, _has_valid_session_token
-        presented = (request.headers.get(_SESSION_HEADER_NAME)
-                     or request.headers.get("authorization", "").removeprefix("Bearer "))
-        if _has_valid_session_token(request):
-            return dict(SESSION_TOKEN_OWNER), presented
+        from hermes_cli import web_server
+        from hermes_cli.web_server_boundary import loopback_browser_token
+        if web_server._has_valid_session_token(request):
+            return dict(SESSION_TOKEN_OWNER), loopback_browser_token(
+                request, web_server._SESSION_TOKEN, web_server._SESSION_HEADER_NAME)
     raise HTTPException(status_code=401, detail="Unauthorized")
 
 

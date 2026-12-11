@@ -503,7 +503,7 @@ def _run_jobs(inspect, repository: str, run_id: int) -> list[dict]:
     """Every job of the run's latest attempt, as ``{"name", "conclusion"}`` rows."""
     pages = json.loads(inspect([
         "gh", "api", "--paginate", "--slurp",
-        f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+        f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={waiver.JOBS_PAGE_SIZE}",
     ]) or "[]")
     return [{"name": job["name"], "conclusion": job.get("conclusion")}
             for page in pages for job in page.get("jobs", [])]

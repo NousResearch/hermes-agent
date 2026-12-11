@@ -1,11 +1,23 @@
 {
   "languages": [
     "actions",
-    "c-cpp",
+    "cpp",
     "csharp",
     "javascript-typescript",
     "python",
     "rust"
   ],
-  "paths-ignore": []
+  "paths-ignore": [
+    "tests/**",
+    "tests-js/**",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "**/*.test.mjs",
+    "**/*.spec.ts",
+    "**/__tests__/**",
+    "evals/**",
+    "contributors/**",
+    "${{ inputs.canaries && '.github/codeql/no-canaries-ignored-in-this-run' || '.github/codeql/canaries/**' }}",
+    "plugins/*/dashboard/dist/**"
+  ]
 }

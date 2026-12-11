@@ -557,6 +557,8 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/profiles_run_elsewhere.py",
         # The same notice reads dashboard.sessions through the session relay's switch.
         "hermes_cli/web_server_session_relay.py",
+        # The drain report (hermes_cli/update_cmd_drain_report.py) asks whose service home it names.
+        "hermes_cli/gateway_service_owner.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,

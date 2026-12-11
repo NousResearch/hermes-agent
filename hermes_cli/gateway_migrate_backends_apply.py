@@ -35,7 +35,7 @@ from hermes_cli.config import atomic_config_replace
 from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
-    _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
+    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
     idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
@@ -268,6 +268,11 @@ def _old_host(manifest: dict) -> str:
     return dial.get("old_host") or dial["host"]
 
 
+def _is_serve_manifest(manifest: dict) -> bool:
+    old = manifest.get("old_backend") or {}
+    return old.get("mode") == "serve" if "mode" in old else backend_mode(old.get("argv") or []) == "serve"
+
+
 def gateway_serving(host, manifest: dict) -> Optional[str]:
     """None once the gateway answers on every new address exactly as rule 5 requires; else why not."""
     port = manifest["dial"]["new_port"]
@@ -280,8 +285,8 @@ def gateway_serving(host, manifest: dict) -> Optional[str]:
             return f"{format_address(dial, port)}/api/status says gateway_state={status.get('gateway_state')!r}"
         statuses.append(status)
     status = statuses[0]
-    # /api/status answers even when the bundle is missing or broken; the page itself must be served.
-    if (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
+    # /api/status answers even when the bundle is missing or broken; dashboard moves verify the page too.
+    if not _is_serve_manifest(manifest) and (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
         return problem
     pid = host.gateway_pid()
     if pid is None or not host.pid_listens_on(pid, port):
@@ -361,7 +366,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     host, m = run.host, run.data
     run.step("manifest", "done")
     run.step("webapp_bundle")
-    if plan.bundle_missing:
+    if not plan.is_serve and plan.bundle_missing:
         print("→ Building the Webapp bundle (hermes webapp --build-only)...")
         host.build_bundle()
         if (reason := host.bundle_missing()) is not None:

@@ -65,20 +65,33 @@ def _with_openai_client(api_key: str, base_url: Optional[str], file_path: str, l
                 close()
     except Exception as exc:
         try:
-            from openai import APIError, APIConnectionError, APITimeoutError
+            # health: allow PLC0415 -- openai is an optional extra; callers gate on _HAS_OPENAI
+            from openai import APIError, APIConnectionError, APIStatusError, APITimeoutError
         except ImportError:  # pragma: no cover — callers gate on _HAS_OPENAI
-            APIError = APIConnectionError = APITimeoutError = ()
+            APIError = APIConnectionError = APIStatusError = APITimeoutError = ()
         if isinstance(exc, PermissionError):
             return _error_result(f"Permission denied: {file_path}")
         if isinstance(exc, STTResponseError):
             # The provider's own message already reads as an error; no "Transcription failed:" prefix.
             return _error_result(str(exc))
+        if isinstance(exc, APIStatusError):
+            # Name the provider that refused, in the client-direct path's shape: the SDK's own text
+            # ("Error code: 401 - {...}") names none, so a Groq key refusal read as an OpenAI one.
+            return _error_result(f"{log_label} STT error (HTTP {exc.status_code}): {_status_error_detail(exc)}")
         for cls, label in ((APIConnectionError, "Connection error"), (APITimeoutError, "Request timeout"),
                            (APIError, "API error")):
             if isinstance(exc, cls):
                 return _error_result(f"{label}: {exc}")
         logger.error("%s transcription failed: %s", log_label, exc, exc_info=True)
         return _error_result(f"Transcription failed: {exc}")
+
+
+def _status_error_detail(exc) -> str:
+    """The provider's own message from an SDK status error body (``{"error": {"message": ...}}``)."""
+    body = getattr(exc, "body", None)
+    error = body.get("error", body) if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else error
+    return message if isinstance(message, str) and message else str(getattr(exc, "message", exc))
 
 
 def _cloud_failure(exc: BaseException, file_path: str, label: str, detail: Optional[str] = None) -> dict[str, Any]:

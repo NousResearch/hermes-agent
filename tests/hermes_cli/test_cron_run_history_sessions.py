@@ -7,7 +7,8 @@ session detail could not say whether the scheduler still owned it. These drive t
 (``gateway/session_cron.py``) over SQLite, the real execution ledger and output docs, and read
 through the real routes in a temp default profile.
 """
-from datetime import timedelta
+import os
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -220,3 +221,19 @@ async def test_an_overlapping_attempt_claimed_before_a_runs_doc_keeps_its_own_ro
     assert [r['source'] for r in runs] == ['cron_output', 'cron'], runs
     assert runs[0]['title'].startswith('FAILED') and runs[0]['preview'] == 'owner_unavailable', runs
     assert (runs[1]['id'], runs[1]['cron_execution_id']) == (session_id, fire)
+
+
+def test_output_history_across_repeated_hour(owner, monkeypatch):
+    zone = ZoneInfo('America/New_York')
+    monkeypatch.setattr(cron_routes, '_get_timezone', lambda: zone)
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
+    first = datetime(2026, 11, 1, 1, 59, tzinfo=zone)
+    second = datetime(2026, 11, 1, 1, 1, tzinfo=zone, fold=1)
+    for instant, label in [(first, 'first'), (second, 'second')]:
+        monkeypatch.setattr(jobs, '_hermes_now', lambda now=instant: now)
+        path = jobs.save_job_output(job, label)
+        os.utime(path, (instant.timestamp(),) * 2)
+
+    [latest] = cron_routes._list_cron_job_runs_sync(job, profile='default', limit=1)['runs']
+    assert latest['title'] == 'second'
+    assert [row['started_at'] for row in _runs(job)] == [second.timestamp(), first.timestamp()]

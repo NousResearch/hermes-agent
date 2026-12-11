@@ -19,12 +19,16 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-// The window's sockets: `onScreen` is the one the agent on screen routes to right now.
-const sockets = vi.hoisted(() => ({ onScreen: null as unknown }))
+// The window's sockets: `primary` lives as long as the window; `onScreen` is the one the agent
+// on screen routes to right now (a pooled secondary when that agent is a named one).
+const sockets = vi.hoisted(() => ({ onScreen: null as unknown, primary: null as unknown }))
 
 vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => sockets.onScreen },
-  ensureActiveGatewayOpen: async () => sockets.onScreen
+  gatewayRouteState: (connectionId: null | string, profile: string) => ({
+    gateway: connectionId === null && profile === 'default' ? sockets.primary : null
+  }),
+  primaryGatewayProfile: () => 'default'
 }))
 
 import {
@@ -73,17 +77,18 @@ describe('one socket per arm', () => {
     )
   })
 
-  it('feeds, pauses and stops over the socket that armed the listener after the agent on screen moves', async () => {
+  it("arms, feeds, pauses and stops over the window's primary socket whichever agent is on screen", async () => {
     // The backend leases the listener to the transport that sent wake.start and refuses the
-    // rest from any other: following the route to the new agent's socket left the ear deaf
+    // rest from any other: following the route to an agent's pooled socket left the ear deaf
     // and every re-toggle answered "another surface owns the listener".
     const armed = fakeSocket()
     const other = fakeSocket()
-    sockets.onScreen = armed
+    sockets.primary = armed
+    sockets.onScreen = other
 
     await armWakeWord()
     await flush()
-    sockets.onScreen = other
+    sockets.onScreen = fakeSocket()
     await capture.options?.request('wake.feed', { pcm: 'AAAA', sample_rate: 16000 })
     await pauseWakeWord()
     await toggleWakeWord()

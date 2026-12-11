@@ -725,7 +725,14 @@ export default class Ink {
         enableMouseTrackingFor(this.altScreenMouseTracking) +
         (this.altScreenActive ? '' : '\x1b[?1049l') +
         // exit alt (non-fullscreen only)
-        '\x1b[?25l' // hide cursor (Ink manages)
+        // Cursor visibility on the way back: hide in alt/fullscreen (Ink anchors
+        // the physical cursor and draws its own UI) or when no caret is declared;
+        // otherwise SHOW it. On the main screen the focused composer's caret IS
+        // the hardware cursor (nativeCursor mode). This line hid the cursor
+        // unconditionally, so the caret vanished after Ctrl+G — the declared-cursor
+        // park only MOVES the cursor and the composer's ?25h is gated on a
+        // hideHardwareCursor transition that never fires across a suspend.
+        (this.altScreenActive || this.cursorDeclaration === null ? '\x1b[?25l' : '\x1b[?25h')
     )
     this.resumeStdin()
 

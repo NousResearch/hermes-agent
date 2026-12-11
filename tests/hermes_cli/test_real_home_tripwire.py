@@ -216,6 +216,28 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+def test_manifest_json_at_a_guarded_root_reads_as_install_metadata():
+    """The payload-manifest probe (pm.environments._payload_manifest) asks
+    ``<checkout>/../manifest.json`` on every startup, and its contract is that a
+    missing or mistyped manifest reads as "not a payload" and never becomes an
+    error. A default install checks the repo out INSIDE the home, so for a
+    nested checkout that first candidate is the guarded root's own manifest.json
+    — install metadata, not Hermes state. Refusing it raises an AssertionError
+    the probe's (OSError, ValueError) catch cannot absorb, failing every
+    bootstrap import from a nested checkout. Writes still refuse."""
+    from tests.home_io_guard import HomeIOGuard
+
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    # The file need not exist: the probe asks, gets a miss, and moves on.
+    guard.check(PROJECT_ROOT.parent / "manifest.json")
+    guard.check(PROJECT_ROOT.parent / "manifest.json", metadata=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "manifest.json", destructive=True)
+    # A sibling that is not the install manifest stays refused.
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(PROJECT_ROOT.parent / "config.yaml")
+
+
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])
 def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
     """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the

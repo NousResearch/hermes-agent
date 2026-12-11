@@ -440,7 +440,10 @@ describe('FlakeReporter', () => {
     )
     expect(maxFailRun.status, maxFailRun.stdout + maxFailRun.stderr).toBe(1)
     expect(maxFailRun.stdout).toContain('::warning file=flaky-probe.spec.ts,line=3,title=FLAKY Desktop core E2E (shard 1/1)::')
-    expect(fs.readFileSync(maxFailSummary, 'utf8')).toContain('flaky-probe.spec.ts:3')
+    const maxFailSummaryText = fs.readFileSync(maxFailSummary, 'utf8')
+    expect(maxFailSummaryText).toContain('flaky-probe.spec.ts:3')
+    // The shard failed: the summary must describe the flaky tests, not claim the shard passed.
+    expect(maxFailSummaryText).not.toMatch(/shard passed/i)
     expect(fs.readFileSync(maxFailOutput, 'utf8')).toBe('flaky_count=1\nhas_flaky=true\n')
   }, 180_000)
 })

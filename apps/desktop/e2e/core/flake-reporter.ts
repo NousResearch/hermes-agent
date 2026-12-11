@@ -251,7 +251,7 @@ export function formatFlakyStepSummary(flakyTests: FlakyTestRecord[], options: F
   const lines = [
     `### FLAKY: Desktop core E2E${shardTag} — ${flakyTests.length} ${noun} passed on retry`,
     '',
-    `> This shard passed only after in-job test-level retry. Attempt-1 failure traces, screenshots, \`results.json\`, and the HTML report are retained in ${artifactRef}.`,
+    `> These tests failed on attempt 1 and passed on an in-job retry. Attempt-1 failure traces, screenshots, \`results.json\`, and the HTML report are retained in ${artifactRef}.`,
     '',
     '| Spec | Test | Attempts | Attempt 1 | Initial error | Retained artifacts |',
     '|---|---|---|---|---|---|'

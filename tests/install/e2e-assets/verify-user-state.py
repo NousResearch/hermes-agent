@@ -48,6 +48,14 @@ Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
 enforced separately, so this tool does not double-own them.
 
+Both modes first wait (up to ``INSTALL_SETTLE_SECONDS``) for every automatic
+plugin install the product started to finish: while its
+``cache/default-plugins.installing-<name>`` (or ``left-core.installing-<name>``)
+marker exists in the home or any profile, that install is still writing config
+and its timestamped ``backups/config`` copy, so a walk then records half-written
+files and the verify reports them as modified. A marker that outlives the wait
+is a hard error (exit 2) naming it.
+
 Unreadable paths are a hard error (exit 2), never a silent skip: a scanner that
 cannot see a file cannot defend it. An empty snapshot is refused as
 inconclusive (exit 3) rather than reported as a pass.
@@ -68,6 +76,7 @@ import re
 import sqlite3
 import stat
 import sys
+import time
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -107,6 +116,10 @@ EMPTY_VALUE_DIGEST = hashlib.sha256(b"").hexdigest()[:12]
 # Counting rows rather than hashing bytes: a live SQLite file changes for
 # benign reasons (WAL checkpoint, migration, a later turn).
 COUNTED_TABLES = ("sessions", "messages", "usage", "cron_jobs")
+# hermes_cli.default_plugins.installing_marker / left_core_migration.homes: present
+# while an automatic plugin install into that home runs, removed once it reported.
+INSTALL_MARKER_PREFIXES = ("default-plugins.installing-", "left-core.installing-")
+INSTALL_SETTLE_SECONDS = 120.0
 
 
 class ScanError(Exception):
@@ -522,6 +535,34 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix
                 yield rel, abs_path, entry_judged
 
 
+def in_flight_installs(home: str, profiles_dir: str | None = None) -> list[str]:
+    """Install markers in *home* and in every profile under it (or under *profiles_dir*)."""
+    home = os.path.abspath(home)
+    homes = [home]
+    for root in dict.fromkeys([os.path.join(home, PROFILES_DIR),
+                               os.path.abspath(profiles_dir or os.path.join(home, PROFILES_DIR))]):
+        if os.path.isdir(root):
+            homes.extend(os.path.join(root, name) for name in sorted(os.listdir(root)))
+    markers = []
+    for profile_home in homes:
+        cache = os.path.join(profile_home, CACHE_DIR)
+        if os.path.isdir(cache) and not _is_link(cache):
+            markers.extend(os.path.join(cache, name) for name in sorted(os.listdir(cache))
+                           if name.startswith(INSTALL_MARKER_PREFIXES))
+    return markers
+
+
+def wait_for_plugin_installs(home: str, profiles_dir: str | None = None,
+                             timeout: float = INSTALL_SETTLE_SECONDS) -> list[str]:
+    """Poll until no install marker remains; return the ones still present at *timeout* (empty = settled)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        markers = in_flight_installs(home, profiles_dir)
+        if not markers or time.monotonic() >= deadline:
+            return markers
+        time.sleep(0.2)
+
+
 def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
     home = os.path.abspath(home)
     entries: dict[str, dict] = {}
@@ -785,6 +826,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"env-keys failed: {exc}", file=sys.stderr)
             return 2
         return 0
+
+    unsettled = wait_for_plugin_installs(args.home, args.profiles_dir)
+    if unsettled:
+        print(f"{args.mode} failed: an automatic plugin install was still running after "
+              f"{INSTALL_SETTLE_SECONDS:.0f}s, so its files are not final: " + ", ".join(unsettled),
+              file=sys.stderr)
+        return 2
 
     if args.mode == "snapshot":
         try:

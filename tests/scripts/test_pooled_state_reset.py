@@ -228,6 +228,20 @@ def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
     assert model_metadata.detect_local_server_type(url) == "lm-studio"
 
 
+def test_cross_file_teardown_forgets_a_blackholed_endpoint():
+    """A mocked connect timeout against a loopback port in one file must not make the next
+    file's probe of that port short-circuit to None for the blackhole TTL."""
+    from agent import model_metadata
+
+    url = "http://127.0.0.1:1234"
+    model_metadata._note_endpoint_blackholed(url)
+    assert model_metadata._endpoint_blackholed(url)
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+    assert not model_metadata._endpoint_blackholed(url)
+
+
 def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypatch):
     """A file that first imported ``hermes_cli.setup`` while ``config.get_env_value`` was patched
     leaves setup's re-export on the double after undo; the next file's setup reads env through it."""

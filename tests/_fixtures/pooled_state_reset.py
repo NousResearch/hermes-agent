@@ -49,6 +49,12 @@ _SOURCE_BOUND_REEXPORTS = (
     ("hermes_cli.setup", "get_env_value", "hermes_cli.config"),
     ("hermes_cli.gateway", "get_env_value", "hermes_cli.config"),
 )
+# agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
+# context probe, Bedrock probe failure, endpoint catalog memo): each answers the next file.
+_MODEL_METADATA_VERDICT_CACHES = (
+    "_endpoint_probe_path_cache", "_endpoint_blackhole_cache", "_LOCAL_CTX_PROBE_CACHE",
+    "_BEDROCK_PROBE_FAILURE_CACHE", "_endpoint_model_metadata_cache", "_endpoint_model_metadata_cache_time",
+)
 
 _LEAKED_ENV_VARS_TO_CLEAR = (
     "HERMES_CONFIG_BACKEND",
@@ -578,7 +584,8 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         metadata = sys.modules.get("agent.model_metadata")
         if metadata is not None:
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
-            metadata._endpoint_probe_path_cache.clear()
+            for cache in _MODEL_METADATA_VERDICT_CACHES:
+                getattr(metadata, cache).clear()
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()

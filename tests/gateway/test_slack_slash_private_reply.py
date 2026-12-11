@@ -554,6 +554,9 @@ class TestSlashOwnerScope:
             await async_wait_until(lambda: status("A") == "started", what="A runs")
             queued = asyncio.create_task(second())  # Slack runs each slash in its own task
             await async_wait_until(lambda: status("B") == "queued", what="B waits behind A")
+            if row != "cancelled":  # the row is visible before its write publishes its lane data
+                await async_wait_until(lambda: admission("B")[1].admission_id in authority.admission_raw,
+                                       what="B's lane data recorded")
             if row == "cancelled":
                 sid, b = admission("B")
                 actor = SessionActor("U2", "default", frozenset({"session:submit", "session:control"}), "slack")
@@ -748,7 +751,8 @@ class TestSlashOwnerScope:
             await _wait_status(find, "A", "started")
             queued = asyncio.create_task(wire.slash("/queue B", user="U2"))
             await _wait_status(find, "B", "queued")
-            assert list(authority.admission_raw) == [find("B").admission_id]
+            # The row is visible before its write publishes its lane data.
+            await _wait(lambda: list(authority.admission_raw) == [find("B").admission_id], "B's lane data recorded")
             if path == "retired":
                 retire = asyncio.create_task(_retire_profile_authority(authority, timeout=10))
                 await _wait(lambda: authority.retiring, "retiring")

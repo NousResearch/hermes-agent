@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from agent import curator
+from agent import curator, curator_revision
 from agent.curator_revision import record_observation
 from agent.curator_rules import index_rules, package_hash, parse_dispositions, revise_rules
 from tools import skill_usage
@@ -134,6 +134,16 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     revised_cases = [case | {"scenario": "Prepare a report for public distribution."}
                      if case["id"] == "near-miss" else case for case in _CASES]
     suite.write_text(json.dumps({"cases": revised_cases}), encoding="utf-8")
+    write_revision = curator_revision._write_revision
+    edited_reference = _NEW_RULE + "\nKeep a copy of the verified source."
+
+    def edit_reference_after_write(*args, **kwargs):
+        outcome = write_revision(*args, **kwargs)
+        if outcome.status == "applied":
+            reference.write_text(edited_reference, encoding="utf-8")
+        return outcome
+
+    monkeypatch.setattr(curator_revision, "_write_revision", edit_reference_after_write)
     curator.run_curator_review(synchronous=True, consolidate=False)
     assert gates[-2:] == ["conflict", "eval"]
     assert skill.read_text(encoding="utf-8") == _PREFIX + revised + "\n"
@@ -143,6 +153,16 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     assert record["status"] == "applied"
     disposition = next(row for row in record["dispositions"] if row["id"] == "R2")
     assert disposition["status"] == "retired" and disposition["replacement_ids"] == ["R5"]
+
+    def review_edited_reference(prompt, *, read_only):
+        assert read_only
+        request = json.loads(prompt.split("\n\n", 1)[1])
+        assert request["existing_references"][_REFERENCE] == edited_reference
+        return _reply({"no_change": True})
+
+    monkeypatch.setattr(curator, "_run_llm_review", review_edited_reference)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert "reporting: no change" in curator.load_state()["last_run_summary"]
 
 
 def test_curator_rejects_new_state_in_an_already_flagged_body(tmp_path, monkeypatch):
@@ -183,6 +203,43 @@ def test_curator_rejects_new_state_in_an_already_flagged_body(tmp_path, monkeypa
     curator.run_curator_review(synchronous=True, consolidate=False)
     assert skill.read_text(encoding="utf-8") == original
     assert "revision adds project state (score-snapshot)" in curator.load_state()["last_run_summary"]
+
+
+@pytest.mark.parametrize("filename", [_REFERENCE, "evals.json"])
+def test_curator_retries_no_change_when_review_inputs_change(tmp_path, monkeypatch, filename):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    skill_dir = tmp_path / "skills" / "reporting"
+    changed = skill_dir / filename
+    changed.parent.mkdir(parents=True)
+    skill = skill_dir / "SKILL.md"
+    original = _PREFIX + "\n\n".join((_TRIGGER, _OLD_RULE)) + "\n"
+    skill.write_text(original, encoding="utf-8")
+    initial = json.dumps({"cases": _CASES}) if filename == "evals.json" else _OLD_RULE
+    changed.write_text(initial, encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+    assert _capture(_NEW_RULE, "session", "user", _NEW_RULE)
+    snapshots = []
+
+    def model(_prompt, *, read_only):
+        assert read_only
+        snapshots.append(changed.read_text(encoding="utf-8"))
+        if len(snapshots) == 2:
+            changed.write_text(initial + "\n\n", encoding="utf-8")
+        return _reply({"no_change": True})
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert "reporting: no change" in curator.load_state()["last_run_summary"]
+
+    changed.write_text(initial + "\n", encoding="utf-8")
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    stale_summary = curator.load_state()["last_run_summary"]
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert snapshots == [initial, initial + "\n", initial + "\n\n"]
+    assert "inputs changed while the revision was being reviewed" in stale_summary
+    assert "reporting: no change" in curator.load_state()["last_run_summary"]
+    assert skill.read_text(encoding="utf-8") == original
 
 
 def test_curator_preserves_provisional_evidence_and_protects_user_rules(tmp_path, monkeypatch):

@@ -582,6 +582,14 @@ def _apply_receipt(receipt: Receipt, path: Path) -> dict:
     return result
 
 
+def _applied_outcome(receipt: Receipt, path: Path) -> ReviewOutcome:
+    """Capture the resulting package while the skill write lock is held."""
+    record = receipt.record
+    applied = _review_inputs(path, record["skill"])
+    return ReviewOutcome("applied", record["after"], frozenset(record["used_observations"]),
+                         review_fingerprint=applied.fingerprint if applied is not None else None)
+
+
 def _write_revision(
     candidate: Candidate, inputs: ReviewInputs, book: RuleBook, draft: Draft,
     cases: tuple[Case, ...], rule_digest: str | None, used: frozenset[str],
@@ -630,7 +638,7 @@ def _write_revision(
                                  review_fingerprint=latest.fingerprint)
         result = _commit_receipt(receipt, candidate.path)
         if result.get("success"):
-            return ReviewOutcome("applied", draft.content, used)
+            return _applied_outcome(receipt, candidate.path)
         status = _DEMOTION_EVIDENCE_CHANGED if result.get("error") == _DEMOTION_EVIDENCE_CHANGED else "blocked"
         return ReviewOutcome(status, candidate.content)
 
@@ -697,7 +705,7 @@ def apply_approved_revision(payload: dict) -> str:
         record = receipt.record
         observations = tuple(Observation(**row) for row in record["observations"])
         _record_review_outcome(
-            name, path, observations, ReviewOutcome("applied", record["after"], frozenset(record["used_observations"])),
+            name, path, observations, _applied_outcome(receipt, path),
             int(skill_usage.get_record(name).get("patch_count") or 0), inputs,
         )
         return json.dumps({"success": True, "message": f"Curator revision applied to '{name}'."})
@@ -759,10 +767,9 @@ def _record_review_outcome(
             _save_inbox([o for o in _inbox() if o.source().id not in outcome.used])
         remaining = tuple(o for o in observed if o.source().id not in outcome.used)
         _, body = parse_frontmatter(outcome.content)
-        latest = _review_inputs(path, name) if outcome.status in {"applied", "no change"} else inputs
         atomic_json_write(_checkpoint(name), {
             "body_chars": len(body), "patches": patch_count, "input": _input_key(outcome.content, remaining),
-            "review_inputs": outcome.review_fingerprint or (latest.fingerprint if latest is not None else ""),
+            "review_inputs": outcome.review_fingerprint or inputs.fingerprint,
             "demotion_rules": demotion_rules,
         }, mode=0o600)
 
@@ -778,8 +785,10 @@ def review_candidate(candidate: Candidate, review: Callable[[str], dict]) -> str
     if outcome.status == "model unavailable":
         return f"{candidate.name}: {outcome.status}"
     with _skill_mutation_lock(candidate.name):
-        if outcome.status == "no change" and _read(candidate.path, _MAX_SKILL_CHARS) != outcome.content:
-            return f"{candidate.name}: skill changed while the revision was being reviewed"
+        if outcome.status == "no change":
+            latest = _review_inputs(candidate.path, candidate.name)
+            if latest is None or latest.fingerprint != inputs.fingerprint:
+                return f"{candidate.name}: skill, reference, or evaluation inputs changed while the revision was being reviewed"
         patch_count = (int(skill_usage.get_record(candidate.name).get("patch_count") or 0)
                        if outcome.status == "applied" else candidate.patches)
         _record_review_outcome(candidate.name, candidate.path, candidate.observations, outcome, patch_count, inputs,

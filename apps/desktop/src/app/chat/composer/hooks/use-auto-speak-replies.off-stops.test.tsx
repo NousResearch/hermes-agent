@@ -22,7 +22,7 @@ vi.mock('@/lib/voice-playback', () => ({
   stopVoicePlayback: vi.fn()
 }))
 
-const IDLE = { audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' as const }
+const IDLE = { audioElement: null, messageId: null, sequence: 0, sessionId: null, source: null, status: 'idle' as const }
 
 function reply(id: string): ChatMessage {
   return { id, parts: [assistantTextPart('a long answer being read')], role: 'assistant' }

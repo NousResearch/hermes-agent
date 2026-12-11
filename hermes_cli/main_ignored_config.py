@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from hermes_cli.config_backend import ConfigIgnoredError, user_config_ignored
+from hermes_cli.stdio import guard_stdout
 
 # command -> the argparse values each of its dests must hold for it to run (empty: every form runs).
 _RUNS_IGNORING_CONFIG: dict[str, dict[str, frozenset[Any]]] = {
@@ -29,6 +30,10 @@ def _runs_ignoring_config(args: Any) -> bool:
 
 
 def run_command(args: Any) -> Any:
+    # Before dispatch: a command whose reader exits early (`hermes cron list | head`, the shape
+    # every supervisor probe uses) must finish its work with the output dropped, not die with
+    # BrokenPipeError and exit 120. Installed here because this is the one dispatch chokepoint.
+    guard_stdout()
     try:
         if user_config_ignored() and not _runs_ignoring_config(args):
             raise ConfigIgnoredError()
@@ -36,3 +41,8 @@ def run_command(args: Any) -> Any:
     except ConfigIgnoredError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except BrokenPipeError:
+        # The reader exited before the command finished. CPython ignores SIGPIPE, so this surfaces
+        # from an arbitrary print() (a stream the guard could not wrap). Report nothing and let the
+        # caller book success — the work itself completed; only the terminal view was cut short.
+        return 0

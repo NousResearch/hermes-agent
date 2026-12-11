@@ -468,6 +468,28 @@ export function enumOptionsFor(
   return current && !opts.includes(current) ? [...opts, current] : opts
 }
 
+// Names an older backend's `context.engine` schema offered that no engine answers to.
+const PLACEHOLDER_ENGINE_OPTIONS = new Set(['default', 'custom'])
+
+/** The `context.engine` select: the built-in compressor first, then the engines the backend discovered,
+ * then the current value. An older backend sends only placeholder names, which leaves Built-in plus the
+ * current engine. */
+function contextEngineOptions(schemaOptions: readonly unknown[] | undefined, value: unknown): string[] {
+  const discovered = (schemaOptions ?? []).map(String).filter(name => !PLACEHOLDER_ENGINE_OPTIONS.has(name))
+  const current = asText(value)
+
+  return [...new Set(['compressor', ...discovered, ...(current ? [current] : [])])]
+}
+
+/** A select field's options from its schema; `context.engine` goes through `contextEngineOptions`. */
+export function schemaSelectOptions(key: string, schema: ConfigFieldSchema, value: unknown): string[] | undefined {
+  if (schema.type !== 'select') {
+    return undefined
+  }
+
+  return key === 'context.engine' ? contextEngineOptions(schema.options, value) : (schema.options ?? []).map(String)
+}
+
 // Built-in memory (MEMORY.md/USER.md) is controlled by memory_enabled, not
 // memory.provider — only a real external plugin name gets provider-shaped
 // affordances (config panel, OAuth connect). See #49513. Mirrors

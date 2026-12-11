@@ -67,6 +67,14 @@ def find_engine_dir(name: str) -> Optional[Path]:
     return user if user and user.is_dir() and _is_context_engine_dir(user) else None
 
 
+def is_turned_off(name: str) -> bool:
+    """True for a user engine parked in ``plugins.disabled``: ``load_context_engine`` refuses it even when
+    ``context.engine`` names it, so a picker must not offer it."""
+    engine_dir = find_engine_dir(name)
+    return (engine_dir is not None and not _is_bundled(engine_dir)
+            and _loader.read_plugin_choice().is_disabled(engine_dir, name))
+
+
 def load_context_engine(name: str) -> Optional[ContextEngine]:
     """Load a ContextEngine instance by name; None if not found or it fails to load."""
     engine_dir = find_engine_dir(name)

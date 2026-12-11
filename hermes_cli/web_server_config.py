@@ -16,6 +16,7 @@ from hermes_cli.config import (
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
 from hermes_cli.plugins_cmd_toggle import _discover_context_engines
+from plugins.context_engine import is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
@@ -362,9 +363,10 @@ def _memory_provider_schema_options(cfg: dict[str, Any]) -> list[str]:
 
 def _context_engine_schema_options(cfg: dict[str, Any]) -> list[str]:
     """The built-in compressor first, then every discovered engine (bundled, user-installed and
-    plugin-registered: the `hermes plugins` picker's list), plus the configured one so an engine
+    plugin-registered: the `hermes plugins` picker's list) the loader would run — a user engine parked in
+    ``plugins.disabled`` is left out — plus the configured one so an engine
     whose plugin was removed never vanishes from the select."""
-    options = ["compressor", *(name for name, _desc in _discover_context_engines())]
+    options = ["compressor", *(name for name, _desc in _discover_context_engines() if not is_turned_off(name))]
     current = cfg_get(cfg, "context", "engine")
     if isinstance(current, str) and current.strip():
         options.append(current.strip())

@@ -46,7 +46,7 @@ mcp_servers:
 | `url` | string | HTTP | 远程 MCP 端点 |
 | `headers` | mapping | HTTP | 远程服务器请求的请求头 |
 | `enabled` | bool | 两者 | 为 false 时完全跳过该服务器 |
-| `timeout` | number | 两者 | 工具调用超时时间 |
+| `timeout` | number | 两者 | 工具调用空闲超时时间（秒，默认 `300`）。服务器每发送一次进度通知就重新计时；持续报告进度的调用最长可运行该值的 4 倍 |
 | `connect_timeout` | number | 两者 | 初始连接超时时间 |
 | `supports_parallel_tool_calls` | bool | 两者 | 允许该服务器的工具并发执行 |
 | `tools` | mapping | 两者 | 过滤及工具策略 |

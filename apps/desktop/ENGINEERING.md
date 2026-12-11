@@ -155,6 +155,37 @@ strands stale rows. After any swap, the active socket, active profile, and
 connection atoms must agree, or REST and filesystem calls route to the wrong
 backend.
 
+## Plugin scoping
+
+A unified plugin package has two halves, and each one has a single scope:
+
+- **The desktop half is app-level.** The app runs exactly one copy of a package's
+  `plugin.js`, the copy in `<root>/desktop-plugins/<name>/`, whichever agent is on
+  screen. Panes never appear, disappear or re-scope when you switch agents. The copy
+  keeps following the package it was taken from while that package is installed. A
+  name with no copy yet takes the first home that has it, the default home first
+  (`reconcilePass` in `electron/desktop-plugins-root.ts` and its Python twin in
+  `hermes_cli/desktop_plugin_halves.py`).
+- **The agent half is per agent.** Each agent runs the `plugin.yaml` package
+  installed in its own home.
+- **"The current agent" is the agent the plugin is being used for.** That is the
+  owner of the focused chat, or a draft's agent, else the window's own agent. It is
+  never the socket's home: one multiplexed backend serves every agent, so the socket
+  stays where it was when you open another agent's chat. `store/focused-agent.ts` is
+  the one derivation. `host.state.profile`, `focusedSessionOwner` and
+  `focusedSessionProfile` read it, and so do `ctx.rest` and `ctx.socket` (a plugin's
+  backend calls carry that agent's profile and connection). A plugin that has to
+  fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
+  `gateway`.
+- **A mismatch is shown, never resolved silently.** When an agent's installed package
+  (its `plugin.yaml` version, or the catalog commit when both name one) differs from
+  the app's copy (the package marker stamps both), the plugin's detail sheet and
+  that agent's Plugins row say so: "work has v2.0.0 · the app is running v1.0.0". The
+  only way to switch copies is the explicit "Use v2.0.0 in the app". It re-copies
+  through the same reconcile copy and marker (`adoptDesktopHalf`), and later passes
+  keep following that choice. A remote backend's packages are not on this machine,
+  so that case keeps saying "unavailable (remote backend)".
+
 ## Cross everything as an observable ladder
 
 Desktop lives at the seams: versions, profiles, local vs remote vs cloud,

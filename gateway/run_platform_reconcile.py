@@ -64,9 +64,10 @@ class BuildPrint:
     """Log-safe hashes of what one adapter build read: ``config`` = the platform's typed settings and
     ``extra`` plus whether a plugin registers it and which plugin that is, by its plugin key (two plugins
     can share a manifest name; it used to be the registration alone, so a platform another plugin took
-    over kept its old adapter); ``env`` = the profile ``.env`` values the platform owns
-    (its env prefixes), which adapters read directly at connect (Slack's app token never reaches the
-    config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    over kept its old adapter) and that plugin's code revision (an updated plugin's adapter is rebuilt
+    from the new code; one a reload merely re-imported keeps running); ``env`` = the profile ``.env``
+    values the platform owns (its env prefixes), which adapters read directly at connect (Slack's app
+    token never reaches the config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
     ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
     taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
     (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
@@ -118,6 +119,18 @@ def _platform_owner(name: str) -> str:
     return str(getattr(entry, "plugin_name", "") or "")
 
 
+def _owner_revision(owner: str) -> str:
+    """The code revision of the plugin ``owner`` (a plugin key) as its current load read it, "" when
+    this scope's manager holds no such plugin (a platform core registers). It is a digest of the
+    plugin's source, never a load count: a forced re-discovery re-imports every plugin, and only the
+    one whose code changed may read as changed. Call inside ``settled_plugin_registrations()``."""
+    if not owner:
+        return ""
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_revision import plugin_revision
+    return plugin_revision(get_plugin_manager()._plugins.get(owner))
+
+
 def _requirements_met(entry: Any) -> Optional[bool]:
     """The registered entry's passive requirements probe (no install); None without an entry."""
     check = getattr(entry, "check_fn", None) if entry is not None else None
@@ -140,10 +153,11 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
         registered = platform.value in platform_registry.registered_names()  # no load, no probe side effects
         entry = platform_registry.get(platform.value) if registered and home is not None else None
         owner = _platform_owner(platform.value) if registered else ""
+        revision = _owner_revision(owner)
     settings = {f.name: getattr(platform_config, f.name) for f in fields(platform_config)
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
-    config = _digest([settings, registered, owner])
+    config = _digest([settings, registered, owner, revision])
     if home is None:
         return BuildPrint(config)
     from hermes_cli.profile_channels import platform_env_prefixes

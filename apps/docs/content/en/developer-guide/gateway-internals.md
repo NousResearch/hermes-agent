@@ -1038,6 +1038,10 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 - **`reload-plugins` control verb** — other processes (`hermes plugins install`, `hermes serve`) ask the
   running gateway to force-rescan the requested (served) home; the answer carries `plugins`, per-plugin
   `activations` and `adapters_rewired`, so the caller can say "active now" truthfully.
+- **Updated platform plugins** — an adapter's build print carries the owning plugin's code revision (a
+  digest of its source, equal across reloads of an untouched plugin). The reload reconciles the
+  profile's platforms, so a platform plugin whose code changed gets its adapter drained and rebuilt from
+  the reloaded module (`platforms_restarted` in the answer) while every other adapter keeps running.
 - **Scope limit** — handlers only. Tools and system-prompt sections of a late plugin wait for the next
   session (prompt-cache invariant); portable MCP servers wait for `mcp.reload`. Nothing un-wires on disable.
 

@@ -166,7 +166,11 @@ def native_signature(cache: Path) -> str:
     for partition in partitions:
         entries.append(f"partition:{partition.name}")
         for bucket in sorted(partition.glob("sdists-v*")):
-            entries.extend(f"{partition.name}/{bucket.name}/{entry}" for entry in _files(bucket))
+            # Only the built wheels: the checkout's own editable build (sdists-v*/editable/) is
+            # rebuilt by every preparation, and unpacked sources and build scratch beside a
+            # wheel are not what a compile adds.
+            entries.extend(f"{partition.name}/{bucket.name}/{entry}" for entry in _files(bucket)
+                           if not entry.startswith("editable/") and entry.split(":", 1)[0].endswith(".whl"))
     # Not all of native/: the Windows provider rewrites its build.log there every run.
     archives = cache / "native/vcpkg-archives"
     if archives.is_dir():

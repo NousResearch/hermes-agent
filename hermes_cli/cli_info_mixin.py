@@ -520,6 +520,18 @@ class CLIInfoMixin:
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""
         return self._busy_inline_command(text, has_images, ("stop",))
 
+    def _should_handle_goal_command_inline(
+        self, text: str, has_images: bool = False
+    ) -> bool:
+        """Apply controls such as ``/goal gate add`` before the active goal can finish (#87446)."""
+        from hermes_cli.goal_command import is_goal_control
+
+        if not self._busy_inline_command(text, has_images, ("goal",)):
+            return False
+        # The shared parser owns control-word ambiguity and /goal -- <literal text>.
+        tokens = text.split(maxsplit=1)
+        return is_goal_control(tokens[1] if len(tokens) == 2 else "")
+
     def _quick_command(self, name: str) -> tuple[str, dict] | None:
         """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first
         (report_now ≠ report-now). Idle dispatch tries it before any plugin command, so a quick command

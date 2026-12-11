@@ -36,6 +36,7 @@ _ROUTES = (
     ("_should_handle_steer_command_inline", _run_now),
     ("_should_handle_background_command_inline", _run_now),
     ("_should_handle_stop_command_inline", _run_now),
+    ("_should_handle_goal_command_inline", _run_now),
     ("_should_handle_plugin_command_inline", _run_beside_turn),
 )
 

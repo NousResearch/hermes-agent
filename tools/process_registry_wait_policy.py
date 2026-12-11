@@ -217,12 +217,13 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         return _with_poll_to_wait_note(action, session.id, result)
     if not _caller_receives_completion(session):
         return _with_poll_to_wait_note(action, session.id, result)  # the completion goes to its owner
-    if not session.notify_on_complete:
-        # Hold BEFORE enabling notify_on_complete so an already-running watcher cannot race an exit
+    if finite_turn_delivers_completions():
+        # The note below promises this turn the result, so hold it whether this call or an earlier turn
+        # armed the notice; BEFORE enabling notify_on_complete, so a running watcher cannot race an exit
         # between claim and promote and deliver a duplicate notice.
-        if finite_turn_delivers_completions():
-            from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
-            hold_for_finite_turn(session)
+        from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
+        hold_for_finite_turn(session)
+    if not session.notify_on_complete:
         if not _claim_notify_if_running(process_registry, session):
             # Exited between the wait/poll and this check, before the flag was set: no completion
             # was queued, so hand back the exit itself instead of promising a message.

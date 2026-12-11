@@ -103,3 +103,27 @@ def test_the_gateway_drain_leaves_a_held_completion_for_its_turn():
         assert [evt["session_id"] for evt in list(queue.queue)] == [held.id]
     _drain_gateway_watch_events(queue)  # the turn ended: the watcher owns it again
     assert queue.empty()
+
+
+def test_a_completion_the_drain_puts_back_never_reads_as_gone(monkeypatch):
+    """The stop gate runs on the agent's thread while the gateway drains the queue. An event the drain
+    hands back must count as pending the whole time, or the gate ends the one-shot without it."""
+    from terminal_backends import hosted_scope
+    from agent.completion_notices.awaiting import awaits_notification
+    from gateway.run import _drain_gateway_watch_events
+    from terminal_backends.process_registry import ProcessRegistry
+
+    registry = ProcessRegistry()
+    registry.completion_queue.put({"type": "completion", "session_id": "proc_turn", "owner_task_id": "owner_turn"})
+    seen = []
+
+    def gate_reads_mid_drain(_evt):
+        seen.append(awaits_notification(registry, ["owner_turn"]))
+        return True
+
+    monkeypatch.setattr(hosted_scope, "event_visible", gate_reads_mid_drain)
+    with finite_turn_scope(True):
+        hold_for_finite_turn(SimpleNamespace(id="proc_turn"))
+        _drain_gateway_watch_events(registry.completion_queue)
+    assert seen == [True]
+    assert awaits_notification(registry, ["owner_turn"])  # back on the queue

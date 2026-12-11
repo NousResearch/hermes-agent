@@ -11,7 +11,8 @@ const capture = vi.hoisted(() => ({
   stop: vi.fn()
 }))
 
-vi.mock('@/lib/wake-client-capture', () => ({
+vi.mock('@/lib/wake-client-capture', async () => ({
+  ...(await vi.importActual<Record<string, unknown>>('@/lib/wake-client-capture')),
   startClientWakeCapture: vi.fn(async (options: typeof capture.options) => {
     capture.options = options
 
@@ -35,7 +36,7 @@ vi.mock('@/store/gateway', () => ({
   retainGatewayForAgent: vi.fn(async () => sockets.release)
 }))
 
-import { startClientWakeCapture } from '@/lib/wake-client-capture'
+import { startClientWakeCapture, WakeFeedError } from '@/lib/wake-client-capture'
 import { retainGatewayForAgent } from '@/store/gateway'
 
 import {
@@ -347,6 +348,112 @@ describe('a client mic failure holds the ear off (#145749)', () => {
     await flush()
 
     expect(calls(socket).map(([m]) => m)).not.toContain('wake.stop')
+    expect($wakeWord.get().listening).toBe(true)
+  })
+})
+
+describe('a lost link is not a dead mic (#145749 review)', () => {
+  const linkSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
+
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+        if (socket.connectionState !== 'open') {
+          throw new Error('socket is not open')
+        }
+
+        return method === 'wake.status'
+          ? { available: true, capture: 'client', enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { fed: true, stopped: true }
+      }),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const refused = () =>
+    new WakeFeedError('client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm')
+
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.onPrimary = true
+  })
+
+  it('a backend restart stops the capture, and the reconnect re-arms it', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+    capture.stop.mockClear()
+
+    // hermes update / sleep / a Wi-Fi blip: the socket drops. Capture stops with it, and a
+    // watchdog trip from the feeds that were already rejected changes nothing.
+    socket.setState('closed')
+    expect(capture.stop).toHaveBeenCalled()
+    capture.options?.onError?.(refused())
+    socket.request.mockClear()
+    socket.setState('open')
+    await flush()
+    await armWakeWord() // the gateway-open effect too
+    await flush()
+
+    expect(socket.request.mock.calls.map(([m]) => m)).toContain('wake.start')
+    expect($wakeWord.get().listening).toBe(true)
+  })
+
+  it('feeds refused on an open socket stop the capture without holding the ear off', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+
+    capture.options?.onError?.(refused())
+    expect($wakeWord.get().listening).toBe(false)
+    socket.request.mockClear()
+    await armWakeWord()
+    await flush()
+
+    expect(socket.request.mock.calls.map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
+  })
+
+  it('`/wake on` after a mic failure lifts the hold, so the next voice turn re-arms', async () => {
+    const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+      method === 'wake.status'
+        ? { available: true, capture: 'client', enabled: true, frame_length: 1280, listening: true }
+        : method === 'wake.start'
+          ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+          : { fed: true, resumed: true, stopped: true }
+    )
+
+    sockets.onScreen = { connectionState: 'open', onState: (h: (s: string) => void) => (h('open'), () => undefined), request }
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    await flush()
+
+    // slash.ts `/wake on`: wake.start persist:true, then applyWakeStartResult.
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await flush()
+    // "hey hermes" fires (client PCM stops), the voice turn ends.
+    stopClientCapture()
+    vi.mocked(startClientWakeCapture).mockClear()
+    await resumeWakeAfterVoice()
+    await flush()
+
+    expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
     expect($wakeWord.get().listening).toBe(true)
   })
 })

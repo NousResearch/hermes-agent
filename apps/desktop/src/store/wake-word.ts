@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { type ClientWakeCaptureHandle, startClientWakeCapture } from '@/lib/wake-client-capture'
+import { type ClientWakeCaptureHandle, startClientWakeCapture, WakeFeedError } from '@/lib/wake-client-capture'
 import {
   $gateway,
   activeGatewayRoute,
@@ -104,15 +104,22 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     return
   }
 
-  const failed = (message: string) => {
+  const failed = (error: Error) => {
     if (epoch !== captureEpoch) {
       return // a newer start or stop owns the mic and the switch now
     }
 
     stopClientCapture()
+    $wakeWord.set({ ...$wakeWord.get(), engineFailing: false, listening: false, notice: error.message, pending: false, unheard: [] })
+
+    // Refused or failed feeds are the link (a backend restart, sleep, a Wi-Fi blip, a lease lost
+    // to a reconnect), not the mic: keep the home and its reconnect re-arm, and no hold.
+    if (error instanceof WakeFeedError || owner?.isOpen() === false) {
+      return
+    }
+
     heldOffByCaptureFailure = true
     captureHoldEpoch += 1
-    $wakeWord.set({ ...$wakeWord.get(), engineFailing: false, listening: false, notice: message, pending: false, unheard: [] })
 
     // Best-effort: release the server lease this capture held.
     void (owner?.request ?? wakeRequester)('wake.stop', {})
@@ -132,7 +139,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       // graph, sustained silence, refused feeds — #119089). A "listening" ear
       // that can never fire is worse than an honest off state, so mirror the
       // start-failure path: drop the capture, show the reason, release the lease.
-      onError: error => failed(error.message)
+      onError: failed
     })
 
     if (epoch === captureEpoch) {
@@ -141,7 +148,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       capture.stop()
     }
   } catch (error) {
-    failed(error instanceof Error ? error.message : 'Failed to open the client microphone for wake word')
+    failed(error instanceof Error ? error : new Error('Failed to open the client microphone for wake word'))
   }
 }
 
@@ -241,6 +248,8 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
 interface WakeHome {
   /** The registry connection of the backend whose listener this is (null: local / unknown). */
   connectionId: null | string
+  /** The home socket is open (an explicit requester has no socket state: always). */
+  isOpen: () => boolean
   leave: () => void
   request: WakeRequester
   /** A registered secondary socket: a connection apply closes only the primary and the legacy
@@ -293,7 +302,13 @@ export function releaseWakeForConnectionSwitch(): void {
 async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   if (socket) {
     leaveWakeHome()
-    home = { connectionId: null, leave: () => undefined, request: socket, survivesConnectionSwitch: false }
+    home = {
+      connectionId: null,
+      isOpen: () => true,
+      leave: () => undefined,
+      request: socket,
+      survivesConnectionSwitch: false
+    }
 
     return socket
   }
@@ -333,7 +348,14 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
 
   const unwatch = gateway.onState(state => {
     const reopened = state === 'open' && !open
+    const dropped = state !== 'open' && open
     open = state === 'open'
+
+    if (dropped && clientCapture) {
+      // The backend's listener went with the connection: stop feeding it (no hold, the mic is fine).
+      stopClientCapture()
+      $wakeWord.set({ ...$wakeWord.get(), listening: false })
+    }
 
     if (reopened) {
       void armWakeWord()
@@ -342,6 +364,7 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
 
   home = {
     connectionId: route.connectionId,
+    isOpen: () => open,
     leave: () => {
       unwatch()
       release()
@@ -431,6 +454,9 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
   const current = $wakeWord.get()
 
   if (result?.started) {
+    // Passive arms never get here while held (they return early or go stale), so a start that
+    // lands now is a gesture: the toggle, `/wake on`, any surface that turned it on again.
+    heldOffByCaptureFailure = false
     $wakeWord.set({
       ...current,
       available: true,

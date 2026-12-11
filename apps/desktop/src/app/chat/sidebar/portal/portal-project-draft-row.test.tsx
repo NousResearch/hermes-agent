@@ -261,4 +261,51 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
 
     expect($portalProjectExpanded.get().p_atlas).toBe(false)
   })
+
+  it("opens only the moved chat's agent's project when another agent has one on the same folder", async () => {
+    const other = { connectionId: null, profile: 'work' }
+    $portalAgentProjects.set({
+      ...$portalAgentProjects.get(),
+      [agentSidebarKey(other)]: {
+        projects: [{ createdAt: 1, folders: ['/work/atlas'], id: 'p_atlas_work', name: 'Atlas', path: '/work/atlas' }],
+        sessionProject: {}
+      }
+    })
+    $portalProjectExpanded.set({ p_atlas: false, p_atlas_work: false })
+    setNewChatWorkspaceTarget(null)
+
+    mount()
+    const cwd = await mountCwdActions(null)
+
+    await act(async () => {
+      await cwd.changeSessionCwd('/work/atlas')
+    })
+
+    expect($portalProjectExpanded.get()).toMatchObject({ p_atlas: true, p_atlas_work: false })
+  })
+
+  it("opens the project in a draft tab's own agent block, not another agent's on the same folder", async () => {
+    const other = { connectionId: null, profile: 'work' }
+    $portalAgentProjects.set({
+      ...$portalAgentProjects.get(),
+      [agentSidebarKey(other)]: {
+        projects: [{ createdAt: 1, folders: ['/work/atlas'], id: 'p_atlas_work', name: 'Atlas', path: '/work/atlas' }],
+        sessionProject: {}
+      }
+    })
+    $portalProjectExpanded.set({ p_atlas: false, p_atlas_work: false })
+    $freshDraftReady.set(false)
+    setUnlistedSessionOwnerRows([makeSessionInfo({ cwd: '/srv/launch', id: 'tab-w', profile: 'work' })])
+    $sessionTiles.set([{ runtimeId: 'rt-tab-w', storedSessionId: 'tab-w' }])
+    noteDraftTabFolder('rt-tab-w', '')
+
+    mount()
+    const cwd = await mountCwdActions(null)
+
+    await act(async () => {
+      await cwd.changeSessionCwd('/work/atlas', 'rt-tab-w')
+    })
+
+    expect($portalProjectExpanded.get()).toMatchObject({ p_atlas: false, p_atlas_work: true })
+  })
 })

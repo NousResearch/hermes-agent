@@ -144,6 +144,8 @@ export interface WakeStatusResponse {
   configured_surface?: string
   /** Config truth (wake_word.enabled) — drives post-voice re-arm. */
   enabled?: boolean
+  /** Armed, but the engine fails on every frame: detection cannot fire (see `hint`). */
+  engine_error?: string
   frame_length?: number
   hint?: string
   input_device?: WakeInputDeviceStatus
@@ -391,10 +393,10 @@ function offNotice(status: WakeStatusResponse | null | undefined, current: WakeW
 export function applyWakeStatus(status: WakeStatusResponse | null | undefined): void {
   const current = $wakeWord.get()
   const listening = Boolean(status?.listening)
-  // "Armed but deaf" keeps its input-device hint visible in the tooltip even
-  // though the toggle shows listening.
-  const silent = Boolean(status?.audio_silent)
-  const notice = listening && !silent ? '' : offNotice(status, current)
+  // "Armed but deaf" (a silent input, or an engine failing every frame) keeps its hint visible
+  // in the tooltip even though the toggle shows listening.
+  const deaf = Boolean(status?.audio_silent || status?.engine_error)
+  const notice = listening && !deaf ? '' : offNotice(status, current)
 
   $wakeWord.set({
     ...current,

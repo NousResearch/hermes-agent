@@ -80,6 +80,16 @@ describe('client capture failure surfacing (issue #119089)', () => {
   })
 })
 
+describe('an armed but failing engine (#127034)', () => {
+  it('keeps the backend hint on a listening ear whose engine fails every frame', () => {
+    const hint = 'The wake engine fails on every frame, so the phrase cannot be detected: RuntimeError: boom'
+
+    applyWakeStatus({ available: true, enabled: true, engine_error: 'RuntimeError: boom', hint, listening: true })
+
+    expect($wakeWord.get()).toMatchObject({ listening: true, notice: hint })
+  })
+})
+
 describe('the off reason wins over the unheard list', () => {
   const taken = [{ phrase: 'hey work', profile: 'work', reason: 'taken_by', taken_by: 'x' }]
 

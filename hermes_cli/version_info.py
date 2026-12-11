@@ -286,7 +286,8 @@ _RESOLVE_LOCK = threading.Lock()
 
 
 def _reset_version_info_cache() -> None:
-    """Test-only cache reset (synchronized with _RESOLVE_LOCK so a racing prefetch cannot repopulate stale state)."""
+    """Drop the cached provenance (``get_code_identity(refresh=True)``, tests). Under ``_RESOLVE_LOCK``,
+    so a resolver already running finishes first and cannot repopulate the cache afterwards."""
     global _cached_version_info
     with _RESOLVE_LOCK:
         _cached_version_info = None
@@ -307,16 +308,15 @@ def _stamp_or_none() -> VersionInfo | None:
         return None
 
 
-def _resolve_version_info(*, refresh: bool = False) -> VersionInfo:
-    """Resolve provenance under ``_RESOLVE_LOCK``. ``refresh=True`` clears the cache inside the lock so
-    a concurrent prefetch that started before the checkout moved can never satisfy the refresh."""
+def get_version_info() -> VersionInfo:
+    """Return cached provenance from install stamp, git, or unknown. Resolved once per process under
+    ``_RESOLVE_LOCK``: a caller arriving while another thread resolves it (:func:`prefetch_version_info`)
+    waits for that answer instead of running git again."""
     global _cached_version_info
-    if not refresh and (info := _cached_version_info) is not None:
+    if (info := _cached_version_info) is not None:
         return info
     with _RESOLVE_LOCK:
-        if refresh:
-            _cached_version_info = None
-        elif (info := _cached_version_info) is not None:
+        if (info := _cached_version_info) is not None:
             return info
 
         # 1. Install stamp (packaged builds: Docker, Nix)
@@ -334,12 +334,6 @@ def _resolve_version_info(*, refresh: bool = False) -> VersionInfo:
 
         _cached_version_info = info
         return info
-
-
-def get_version_info() -> VersionInfo:
-    """Return cached provenance from install stamp, git, or unknown. Resolved once per process: a caller
-    arriving while another thread resolves it (:func:`prefetch_version_info`) waits for that answer."""
-    return _resolve_version_info(refresh=False)
 
 
 def prefetch_version_info() -> None:
@@ -381,7 +375,11 @@ def get_code_identity(refresh: bool = False) -> dict:
     it to re-read identity after swapping the checkout out from under the
     running process.
     """
-    info = _resolve_version_info(refresh=True) if refresh else get_version_info()
+    if refresh:
+        # Taking the lock waits out a resolver already running, so nothing it read before the
+        # checkout moved can land after this clear.
+        _reset_version_info_cache()
+    info = get_version_info()
     return {
         "sha": info.commit,
         "short_sha": info.commit[:8] if info.commit else None,

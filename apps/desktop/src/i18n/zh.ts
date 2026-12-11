@@ -1020,13 +1020,6 @@ export const zhOverrides = {
         maxRecordingSeconds: '最长录音时长',
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
-        geminiLive: {
-          model: 'Gemini Live 模型',
-          voice: 'Gemini Live 音色',
-          instructions: 'Gemini Live 人设',
-          googleSearch: 'Gemini Live Google 搜索',
-          turnDetection: 'Gemini Live 轮次检测'
-        }
       },
       stt: {
         enabled: '语音转文字',
@@ -1201,13 +1194,6 @@ export const zhOverrides = {
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
           'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gemini-live：一个全双工的 Google 语音模型（Gemini Live）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。需要 Gemini API 密钥。',
-        geminiLive: {
-          model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
-          voice: 'Gemini Live 模式使用的音色。',
-          instructions: '附加到 Gemini Live 语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。',
-          googleSearch: '允许 Gemini Live 使用 Google 搜索辅助快速语音回答。',
-          turnDetection: 'Gemini Live 语音活动与轮次检测灵敏度。'
-        }
       },
       stt: {
         enabled: '启用本地或提供方支持的语音转写。',

@@ -807,13 +807,6 @@ export const jaOverrides = {
       voice: {
         maxRecordingSeconds: '最大録音時間',
         autoTts: '応答を読み上げる',
-        geminiLive: {
-          model: 'Gemini Live モデル',
-          voice: 'Gemini Live 音声',
-          instructions: 'Gemini Live ペルソナ',
-          googleSearch: 'Gemini Live Google 検索',
-          turnDetection: 'Gemini Live ターン検出'
-        }
       },
       stt: {
         enabled: '音声認識',
@@ -974,14 +967,6 @@ export const jaOverrides = {
       },
       voice: {
         autoTts: 'アシスタントの応答を自動で読み上げます。',
-        geminiLive: {
-          model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
-          voice: 'Gemini Live モードで使用する音声。',
-          instructions:
-            'Gemini Live の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。',
-          googleSearch: 'Gemini Live が短い音声回答で Google 検索を参照できるようにします。',
-          turnDetection: 'Gemini Live の発話検出感度。'
-        }
       },
       stt: {
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',

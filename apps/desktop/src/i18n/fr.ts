@@ -1298,13 +1298,6 @@ export const frOverrides = {
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
         voiceChatMode: 'Mode de conversation vocale',
-        geminiLive: {
-          model: 'Modèle Gemini Live',
-          voice: 'Voix Gemini Live',
-          instructions: 'Personnalité Gemini Live',
-          googleSearch: 'Recherche Google Gemini Live',
-          turnDetection: 'Détection des tours Gemini Live'
-        }
       },
       stt: {
         enabled: 'Reconnaissance vocale',
@@ -1481,14 +1474,6 @@ export const frOverrides = {
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
           'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gemini-live : un modèle vocal Google full-duplex (Gemini Live) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API Gemini.',
-        geminiLive: {
-          model: 'Modèle audio natif Gemini Live utilisé pour la conversation vocale en duplex intégral.',
-          voice: 'Voix du mode Gemini Live.',
-          instructions:
-            'Phrases supplémentaires pour la personnalité vocale Gemini Live (ton, rythme, langue). Hermes conserve son propre prompt système.',
-          googleSearch: 'Autorise Gemini Live à appuyer ses réponses rapides sur la recherche Google.',
-          turnDetection: 'Sensibilité de la détection d’activité vocale pour les tours Gemini Live.'
-        }
       },
       tts: {
         xai: {

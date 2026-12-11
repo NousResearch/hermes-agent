@@ -21,7 +21,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
-from hermes_cli.subcommands import peer as peer_mod
+from hermes_cli import peer_cmd as peer_mod
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 

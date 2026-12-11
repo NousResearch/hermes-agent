@@ -1,7 +1,9 @@
 """Helpers shared by the Bitwarden and 1Password ``hermes secrets`` CLIs.
 
 Import-light on purpose: ``hermes_cli.secrets_cli`` must stay free of the Bitwarden backend
-(``cryptography``) at import time, so nothing here touches a secret-source backend.
+(``cryptography``) at import time, so nothing here touches a secret-source backend. The
+``hermes secrets`` parser (built for every whole-tree parse) imports this module too, so
+``rich`` loads in the helpers that print.
 """
 
 from __future__ import annotations
@@ -13,15 +15,13 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Sequence
-
-from rich.console import Console
-from rich.markup import escape as _escape_markup
-from rich.panel import Panel
-from rich.table import Table
+from typing import TYPE_CHECKING, Callable, Iterable, Optional, Sequence
 
 from hermes_cli.config import load_config, save_config
 from hermes_cli.secret_prompt import masked_secret_prompt
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -34,7 +34,14 @@ def console_safe(text: str) -> str:
     embedded ANSI/OSC sequences cannot reach the terminal, then escapes Rich
     markup so ``[...]`` sequences print literally.
     """
-    return _escape_markup(_CONTROL_CHARS_RE.sub("", text))
+    from rich.markup import escape
+
+    return escape(_CONTROL_CHARS_RE.sub("", text))
+
+
+# The 1Password CLI's default; here so the ``hermes secrets`` parser's help names it without
+# importing that CLI.
+OP_DEFAULT_TOKEN_ENV = "OP_SERVICE_ACCOUNT_TOKEN"
 
 
 def yn(b: bool) -> str:
@@ -94,6 +101,9 @@ def require_enabled(console: Console, cfg: dict, product: str, command: str) -> 
 
 def print_status_panel(console: Console, title: str, rows: Iterable) -> None:
     """Two-column key/value table inside a cyan panel (the ``status`` layout)."""
+    from rich.panel import Panel
+    from rich.table import Table
+
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_column("", style="bold")
     table.add_column("")
@@ -108,6 +118,8 @@ def print_table(console: Console, columns: Sequence, rows: Iterable,
 
     ``warnings`` are echoed after the table, one ``warning:`` line each.
     """
+    from rich.table import Table
+
     table = Table(show_header=True, header_style="bold")
     for col in columns:
         header, kwargs = (col, {}) if isinstance(col, str) else col
@@ -205,5 +217,7 @@ def disable_secret_source(section: str, message: str) -> int:
     cfg = load_config()
     cfg.setdefault("secrets", {}).setdefault(section, {})["enabled"] = False
     save_config(cfg)
+    from rich.console import Console
+
     Console().print(message)
     return 0

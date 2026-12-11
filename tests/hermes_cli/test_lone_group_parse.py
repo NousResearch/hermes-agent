@@ -51,3 +51,28 @@ def test_a_lone_parse_that_fails_says_nothing_and_defers_to_the_full_tree(capsys
 
     assert parse_one_group(lambda: parse_cli_args(parser, subparsers, ["config", "--no-such-flag"])) is None
     assert capsys.readouterr() == ("", "")
+
+
+def test_building_the_whole_tree_loads_no_handler_module(tmp_path):
+    """Bare ``hermes``, ``hermes --help`` and any run with a leading flag build every group, so a
+    builder that imports its handlers' module (and with it rich, the kanban kernel, the LSP manager,
+    an HTTP client) costs every one of those starts. Handlers load when they run."""
+    import os
+    import subprocess
+    import sys
+
+    handler_side = (
+        "agent.lsp.manager", "agent.skill_commands", "asyncio", "hermes_cli.fallback_cmd",
+        "hermes_cli.kanban_db", "hermes_cli.moa_cmd", "hermes_cli.onepassword_secrets_cli",
+        "hermes_cli.peer_cmd", "hermes_cli.projects_db", "hermes_cli.proxy_cli",
+        "hermes_cli.release_channels", "hermes_cli.secrets_cli", "http.client", "persistence",
+        "rich.console", "webbrowser",
+    )
+    code = ("import sys\nfrom hermes_cli import main\nmain._build_cli_parser(None)\n"
+            f"print(sorted(m for m in {handler_side!r} if m in sys.modules))")
+    env = {**os.environ, "HERMES_HOME": str(tmp_path / "home")}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
+                            check=False)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"

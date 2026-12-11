@@ -12,7 +12,9 @@ from typing import Any, Dict, Mapping, Optional
 from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
-from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX
+from agent.skill_utils import (
+    AMBIGUOUS_SKILL_PREFIX, command_snapshot, diff_command_snapshots, resolve_slash_key, slugify_skill_name,
+)
 from session_rules.turns import (
     _AUTO_LOAD_HEADER_RE,
     _AUTO_LOAD_PREFIX,
@@ -57,11 +59,6 @@ _profile_skill_commands_by_key: dict[
     tuple[Optional[str], str], tuple[tuple, dict[str, Optional[tuple[dict, str, str]]]]
 ] = {}
 _publish_lock = threading.Lock()
-# ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
-# instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
-# applied by hermes_cli/commands_platforms.py, not here.
-_SKILL_INVALID_CHARS = re.compile(r"[^\w-]")
-_SKILL_MULTI_HYPHEN = re.compile(r"-{2,}")
 
 
 # SQL LIKE pattern for listing queries that recognize scaffolding before the row
@@ -83,13 +80,6 @@ def _skills_off() -> bool:
     from agent.safe_worker_policy import safe_worker_enabled
     from tools.context import host_feature_enabled
     return safe_worker_enabled() or not host_feature_enabled("skills")
-
-
-def slugify_skill_name(name: str) -> str:
-    """Normalize a skill/bundle name to a ``/command`` slug (``Foo Bar`` -> ``foo-bar``);
-    strips chars (``+``, ``/``) that would make invalid Telegram command names."""
-    cmd = _SKILL_INVALID_CHARS.sub("", name.lower().replace(" ", "-").replace("_", "-"))
-    return _SKILL_MULTI_HYPHEN.sub("-", cmd).strip("-")
 
 
 def append_user_instruction(parts: list, instruction: str) -> str:
@@ -808,22 +798,6 @@ def get_interactive_skill_commands() -> dict[str, dict[str, Any]]:
     return commands
 
 
-def diff_command_snapshots(before: dict[str, str], after: dict[str, str]) -> dict[str, Any]:
-    """Diff two {name: description} snapshots into added/removed/unchanged/total.
-    Removed entries carry the pre-rescan description (the file may be gone)."""
-    return {
-        "added": [{"name": n, "description": after[n]} for n in sorted(set(after) - set(before))],
-        "removed": [{"name": n, "description": before[n]} for n in sorted(set(before) - set(after))],
-        "unchanged": sorted(set(after) & set(before)),
-        "total": len(after),
-    }
-
-
-def command_snapshot(cmds: dict[str, dict[str, Any]]) -> dict[str, str]:
-    """``{"/slug": info}`` -> ``{"slug": description}`` for diff_command_snapshots."""
-    return {key.lstrip("/"): (info or {}).get("description") or "" for key, info in cmds.items()}
-
-
 def reload_skills() -> dict[str, Any]:
     """Re-scan skill dirs and return a diff of the slash-command map (``added``
     / ``removed`` / ``unchanged`` / ``total`` / ``commands``; descriptions are the
@@ -873,17 +847,6 @@ def resolve_skill_command_key(command: str, *, interactive: bool = False) -> Opt
     callers retain the filesystem-only lookup; plugin skills are interactive.
     """
     return resolve_slash_key(command, get_interactive_skill_commands() if interactive else get_skill_commands())
-
-
-def resolve_slash_key(command: str, table: Mapping[str, Any]) -> Optional[str]:
-    """``command`` -> ``"/slug"`` when present in *table* (``_`` normalized to ``-``), else None."""
-    if not command:
-        return None
-    exact_key = f"/{command.lower()}"
-    if exact_key in table:
-        return exact_key
-    cmd_key = f"/{command.replace('_', '-').lower()}"
-    return cmd_key if cmd_key in table else None
 
 
 def build_skill_invocation_message(

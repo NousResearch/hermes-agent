@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from hermes_cli._parser import lazy_handler
+
 
 def build_moa_parser(subparsers) -> None:
     """Attach the ``moa`` subcommand to ``subparsers``."""
-    from hermes_cli.moa_cmd import cmd_moa
-
     moa_parser = subparsers.add_parser(
         "moa", help="Configure Mixture of Agents provider/model slots",
         description="Configure the provider/model set used by /moa <prompt>.")
@@ -16,4 +16,4 @@ def build_moa_parser(subparsers) -> None:
     moa_configure.add_argument("name", nargs="?", help="Preset name to create or update")
     moa_delete = moa_subparsers.add_parser("delete", aliases=["rm"], help="Delete a MoA preset")
     moa_delete.add_argument("name", help="Preset name to delete")
-    moa_parser.set_defaults(func=cmd_moa)
+    moa_parser.set_defaults(func=lazy_handler("hermes_cli.moa_cmd", "cmd_moa"))

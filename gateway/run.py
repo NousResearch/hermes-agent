@@ -2590,7 +2590,7 @@ def _skill_slug_from_frontmatter(skill_md: Path) -> tuple[str | None, str | None
     if not declared_name:
         return None, None
     slug = declared_name.lower().replace(" ", "-").replace("_", "-")
-    # Mirrors _SKILL_INVALID_CHARS / _SKILL_MULTI_HYPHEN from skill_commands
+    # Mirrors _SKILL_INVALID_CHARS / _SKILL_MULTI_HYPHEN from skill_utils
     slug = re.sub(r"[^a-z0-9-]", "", slug)
     slug = re.sub(r"-{2,}", "-", slug).strip("-")
     return (slug or None), declared_name

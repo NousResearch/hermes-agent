@@ -408,6 +408,18 @@ def attach_from(module: str, builder: str, subparsers, **handlers):
     return getattr(importlib.import_module(module), builder)(subparsers, **handlers)
 
 
+def lazy_handler(module: str, attr: str):
+    """``<module>.<attr>``, imported on its first call: ``hermes <cmd>`` runs one handler, and importing
+    every handler's module cost each start ~10 ms. Looked up per call, so patching
+    ``<module>.<attr>`` intercepts it."""
+
+    def call(*args, **kwargs):
+        return getattr(importlib.import_module(module), attr)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = attr
+    return call
+
+
 def lone_group_command(argv: list[str], lone_commands: frozenset[str]) -> str | None:
     """The command group a parse of *argv* needs alone, or ``None`` for the whole tree.
 

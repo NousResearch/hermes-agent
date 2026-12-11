@@ -11,9 +11,10 @@ from __future__ import annotations
 import atexit
 import logging
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from agent.lsp.manager import LSPService
+if TYPE_CHECKING:
+    from agent.lsp.manager import LSPService
 
 logger = logging.getLogger("agent.lsp")
 
@@ -48,6 +49,7 @@ def get_service() -> Optional[LSPService]:
     process group) kills whatever is left then.
     """
     global _service
+    from agent.lsp.manager import LSPService
     from hermes_constants import get_hermes_home_override, hermes_home_key
     if get_hermes_home_override() is not None:
         home_key = hermes_home_key()
@@ -99,6 +101,16 @@ def _atexit_shutdown() -> None:
         shutdown_service()
     except Exception as e:
         logger.debug("atexit LSP shutdown failed: %s", e)
+
+
+def __getattr__(name: str):
+    # PEP 562: ``hermes lsp``'s parser lives in agent.lsp.cli, so building ``hermes --help`` (and
+    # any whole-tree parse) imports this package; the manager pulls asyncio and the server table
+    # (~16 ms) that only a started service needs.
+    if name == "LSPService":
+        from agent.lsp.manager import LSPService
+        return LSPService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["LSPService", "get_service", "release_workspace", "shutdown_service"]

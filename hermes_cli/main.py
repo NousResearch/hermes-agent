@@ -261,7 +261,7 @@ from typing import Optional
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 
-from hermes_cli._parser import attach_from, lone_group_command, parse_cli_args, parse_one_group
+from hermes_cli._parser import attach_from, lazy_handler as _lazy, lone_group_command, parse_cli_args, parse_one_group
 
 
 def _require_tty(command_name: str) -> None:
@@ -552,20 +552,7 @@ import logging
 import threading
 from datetime import datetime
 
-def _lazy(module: str, attr: str):
-    """``<module>.<attr>``, imported on its first call: ``hermes <cmd>`` runs one handler, and importing
-    every handler's module cost each start ~10 ms. Looked up per call, so patching either
-    ``<module>.<attr>`` or this module's name intercepts it (see :func:`_forward_command`)."""
-
-    def call(*args, **kwargs):
-        import importlib
-
-        return getattr(importlib.import_module(module), attr)(*args, **kwargs)
-
-    call.__name__ = call.__qualname__ = attr
-    return call
-
-
+# Patching ``<module>.<attr>`` or this module's name intercepts each (see :func:`_forward_command`).
 _model_flow_openrouter = _lazy("hermes_cli.model_setup_flows", "_model_flow_openrouter")
 _model_flow_nous = _lazy("hermes_cli.model_setup_flows", "_model_flow_nous")
 _model_flow_openai_codex = _lazy("hermes_cli.model_setup_flows", "_model_flow_openai_codex")
@@ -2985,8 +2972,8 @@ _CLI_GROUPS = (
     (("webhook",), lambda sp, p: attach_from("hermes_cli.subcommands.webhook", "build_webhook_parser", sp, cmd_webhook=cmd_webhook)),
     (("peer",), lambda sp, p: attach_from("hermes_cli.subcommands.peer", "build_peer_parser", sp)),
     (("portal",), lambda sp, p: attach_from("hermes_cli.portal_cli", "add_parser", sp)),
-    (("kanban",), lambda sp, p: attach_from("hermes_cli.kanban", "build_parser", sp).set_defaults(func=cmd_kanban)),
-    (("project",), lambda sp, p: attach_from("hermes_cli.projects_cmd", "build_parser", sp).set_defaults(
+    (("kanban",), lambda sp, p: attach_from("hermes_cli.kanban_parser", "build_parser", sp).set_defaults(func=cmd_kanban)),
+    (("project",), lambda sp, p: attach_from("hermes_cli.subcommands.project", "build_project_parser", sp).set_defaults(
         func=cmd_project)),
     (("hooks",), lambda sp, p: attach_from("hermes_cli.subcommands.hooks", "build_hooks_parser", sp, cmd_hooks=cmd_hooks)),
     (("doctor",), lambda sp, p: attach_from("hermes_cli.subcommands.doctor", "build_doctor_parser", sp, cmd_doctor=cmd_doctor)),

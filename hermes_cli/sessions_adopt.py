@@ -14,8 +14,6 @@ from collections import Counter
 import sqlite3
 import sys
 
-from persistence import STORE_FAILURES
-
 _PROGRESS_EVERY = 25
 
 
@@ -114,6 +112,7 @@ def cmd_adopt(args) -> int:
     from websockets.exceptions import WebSocketException
     from hermes_cli.gateway_client import GatewayClientError
     from hermes_constants import display_hermes_home, get_hermes_home
+    from persistence.core.errors import STORE_FAILURES  # the parser module: ``hermes --help`` builds it
 
     path = get_hermes_home() / 'state.db'
     if not path.exists():

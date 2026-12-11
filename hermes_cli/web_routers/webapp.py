@@ -151,9 +151,10 @@ def _ticket_principal(request: Request) -> tuple[dict, str | None]:
     if not getattr(request.app.state, "auth_required", False):
         from hermes_cli import web_server
         from hermes_cli.web_server_boundary import loopback_browser_token
+        from hermes_cli.web_server_surface import session_token_for
         if web_server._has_valid_session_token(request):
             return dict(SESSION_TOKEN_OWNER), loopback_browser_token(
-                request, web_server._SESSION_TOKEN, web_server._SESSION_HEADER_NAME)
+                request, session_token_for(request.app.state), web_server._SESSION_HEADER_NAME)
     raise HTTPException(status_code=401, detail="Unauthorized")
 
 

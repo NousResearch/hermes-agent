@@ -215,7 +215,10 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
     return _app_state_default(app, "pty_active_session_files", dict)
 
 
+from hermes_cli.web_server_surface import ListenerAwareState as _ListenerAwareState
+
 app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
+app.state = _ListenerAwareState(app.state)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 
@@ -312,12 +315,14 @@ def _has_valid_session_token(request: Request) -> bool:
     older dashboard bundles.
     """
     from hermes_cli.web_server_boundary import matches_loopback_session_token
+    from hermes_cli.web_server_surface import session_token_for
     state = request.app.state
+    expected = session_token_for(state)
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
+    if session_header and matches_loopback_session_token(session_header, expected, state):
         return True
     auth = request.headers.get("authorization", "")
-    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], expected, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -334,7 +339,9 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
     from hermes_cli.web_server_boundary import matches_loopback_session_token
-    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
+    from hermes_cli.web_server_surface import session_token_for
+    state = request.app.state
+    return matches_loopback_session_token(request.query_params.get("token", ""), session_token_for(state), state)
 
 
 def _require_token(request: Request) -> None:
@@ -902,7 +909,10 @@ app.include_router(_dashboard_auth_router)
 mount_spa(app)
 
 
-def _no_auth_provider_message(host: str) -> str:
+_UNSET_LISTENER_URL: Any = object()
+
+
+def _no_auth_provider_message(host: str, *, listener_public_url: Any = _UNSET_LISTENER_URL) -> str:
     """Actionable SystemExit text for a gated bind with no registered auth provider.
 
     Names the exact trigger: on a loopback bind the ONLY trigger is the public URL
@@ -922,7 +932,7 @@ def _no_auth_provider_message(host: str) -> str:
 
     # A listener that declares its own public URL (the gateway's Webapp: webapp.public_url) is
     # gated by that setting, never by dashboard.public_url.
-    own_url = getattr(app.state, "listener_public_url", None)
+    own_url = getattr(app.state, "listener_public_url", None) if listener_public_url is _UNSET_LISTENER_URL else listener_public_url
     setting = "dashboard.public_url" if own_url is None else "webapp.public_url"
     if host in _LOOPBACK_HOST_VALUES:
         public_url = own_url or ""
@@ -1020,42 +1030,56 @@ def _sign_in_plugin_load_gaps() -> list[str]:
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
 
 
-def _configure_auth_gate(
-    host: str,
-    allow_public: bool,
-    ssh_session_token: Optional[str],
-    ssh_owner_nonce: Optional[str],
-) -> None:
-    """Resolve the trusted public hosts + auth-gate flag onto ``app.state``.
+def _verify_auth_providers_registered(host: str, *, listener_public_url: Optional[str]) -> None:
+    """Fail closed (:class:`DashboardAuthRefusal`) when no dashboard auth provider is registered."""
+    from hermes_cli.dashboard_auth import list_providers
 
-    Fails closed (``SystemExit`` with an actionable message) when the gate
-    engages but no dashboard auth provider is registered.
+    if not list_providers():
+        gaps = _sign_in_plugin_load_gaps()
+        message = _no_auth_provider_message(host, listener_public_url=listener_public_url)
+        if gaps:
+            message += "\n\nA restart may register a provider:\n" + "\n".join(f"  • {gap}" for gap in gaps)
+        raise DashboardAuthRefusal(message, retryable=bool(gaps))
+    _log.info(
+        "Dashboard binding to %s with auth gate enabled. Providers: %s",
+        host,
+        ", ".join(p.name for p in list_providers()),
+    )
+    from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
+    if multi_account := multi_account_providers():
+        _log.warning("%s", multi_account_warning(multi_account))
+
+
+def compute_auth_gate_boundary(
+    host: str,
+    allow_public: bool = False,
+    ssh_session_token: Optional[str] = None,
+    ssh_owner_nonce: Optional[str] = None,
+    *,
+    listener_public_url: Optional[str] = None,
+    verify_providers: bool = True,
+) -> tuple[bool, frozenset[str], frozenset[tuple[str, str, int]]]:
+    """Compute ``(auth_required, trusted_public_hosts, trusted_public_origins)`` without mutating ``app.state``.
+
+    Fails closed (:class:`DashboardAuthRefusal`) when the gate engages with no registered sign-in provider
+    (unless *verify_providers* is False for callers that stage state first and verify immediately after).
+    Providers are read dynamically from ``dashboard_auth.registry`` on every call.
     """
-    # dashboard.public_url is also the exact Host/Origin trust declaration for
-    # reverse-proxy deployments; resolved once so middleware never reloads
-    # config. A non-loopback public hostname engages the gate even on a loopback
-    # backend, else the SPA's local session token becomes remotely reachable.
-    # A listener that declares its own public URL (``listener_public_url``: the
-    # gateway's, from webapp.public_url) is judged by that one instead.
-    own_url = getattr(app.state, "listener_public_url", None)
-    app.state.trusted_public_hosts = (
-        _dashboard_public_hosts() if own_url is None else public_url_hosts(own_url))
-    app.state.trusted_public_origins = (  # its exact loopback origin: a proxy on another local port
-        _dashboard_public_origins() if own_url is None else public_url_origins(own_url))
-    # auth_required drives middleware, SPA-token injection, WS auth, the
-    # startup refusal, the gate-on banner and uvicorn proxy_headers.
-    if own_url is None and _desktop_loopback_auth_exempt(host, ssh_session_token, ssh_owner_nonce):
-        # public_url describes the operator's PUBLIC deployment, not this
-        # Desktop-owned loopback backend (#96490), which authenticates with the
-        # per-spawn session token the ticket-only gate would refuse.
-        app.state.auth_required = should_require_auth(host)
+    trusted_public_hosts = (
+        _dashboard_public_hosts() if listener_public_url is None else public_url_hosts(listener_public_url)
+    )
+    trusted_public_origins = (  # its exact loopback origin: a proxy on another local port
+        _dashboard_public_origins() if listener_public_url is None else public_url_origins(listener_public_url)
+    )
+    if listener_public_url is None and _desktop_loopback_auth_exempt(host, ssh_session_token, ssh_owner_nonce):
+        auth_required = should_require_auth(host)
         _log.info(
             "Desktop-owned loopback backend: dashboard.public_url does not "
             "engage the ticket gate for this process; the public deployment "
             "keeps its own gate.",
         )
     else:
-        app.state.auth_required = should_require_dashboard_auth(host, app.state.trusted_public_hosts)
+        auth_required = should_require_dashboard_auth(host, trusted_public_hosts)
 
     # ``--insecure`` no longer disables the gate (June 2026 hermes-0day
     # hardening); warn that it is a no-op rather than silently ignore it.
@@ -1068,23 +1092,37 @@ def _configure_auth_gate(
             "Tailscale.", host,
         )
 
-    if app.state.auth_required:
-        # No escape hatch serves a gated dashboard without a provider.
-        from hermes_cli.dashboard_auth import list_providers
-        if not list_providers():
-            gaps = _sign_in_plugin_load_gaps()
-            message = _no_auth_provider_message(host)
-            if gaps:
-                message += "\n\nA restart may register a provider:\n" + "\n".join(f"  • {gap}" for gap in gaps)
-            raise DashboardAuthRefusal(message, retryable=bool(gaps))
-        _log.info(
-            "Dashboard binding to %s with auth gate enabled. Providers: %s",
-            host,
-            ", ".join(p.name for p in list_providers()),
-        )
-        from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
-        if multi_account := multi_account_providers():
-            _log.warning("%s", multi_account_warning(multi_account))
+    if auth_required and verify_providers:
+        _verify_auth_providers_registered(host, listener_public_url=listener_public_url)
+
+    return auth_required, trusted_public_hosts, trusted_public_origins
+
+
+def _configure_auth_gate(
+    host: str,
+    allow_public: bool,
+    ssh_session_token: Optional[str],
+    ssh_owner_nonce: Optional[str],
+) -> None:
+    """Resolve the trusted public hosts + auth-gate flag onto ``app.state``.
+
+    Fails closed (``SystemExit`` with an actionable message) when the gate
+    engages but no dashboard auth provider is registered.
+    """
+    own_url = getattr(app.state, "listener_public_url", None)
+    auth_required, trusted_hosts, trusted_origins = compute_auth_gate_boundary(
+        host,
+        allow_public,
+        ssh_session_token,
+        ssh_owner_nonce,
+        listener_public_url=own_url,
+        verify_providers=False,
+    )
+    app.state.trusted_public_hosts = trusted_hosts
+    app.state.trusted_public_origins = trusted_origins
+    app.state.auth_required = auth_required
+    if auth_required:
+        _verify_auth_providers_registered(host, listener_public_url=own_url)
 
 
 def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, external_supervisor: bool = False):

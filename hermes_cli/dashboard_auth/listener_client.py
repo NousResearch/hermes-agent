@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 _current: Optional[tuple[str, str]] = None
+_owner: Optional[object] = None
 _swap: Optional[Callable[[], Callable[[], None]]] = None
 
 
@@ -30,20 +31,28 @@ def offer(swap: Callable[[], Callable[[], None]]) -> None:
 def use(client_id: str, portal_url: str) -> Optional[Callable[[], None]]:
     """Sign in with *client_id* on *portal_url* until the returned undo runs, which puts the
     configured provider (or none) back. None, changing nothing, where the Nous sign-in plugin is
-    not loaded (``plugins.disabled``)."""
-    global _current
+    not loaded (``plugins.disabled``). Identity-conditional so a superseded listener's undo during
+    a hot rebind never clears its replacement's client."""
+    global _current, _owner
     if _swap is None:
         return None
+    previous_current, previous_owner = _current, _owner
+    marker = object()
     _current = (client_id, portal_url)
+    _owner = marker
     try:
         restore = _swap()
     except BaseException:
-        _current = None
+        if _owner is marker:
+            _current, _owner = previous_current, previous_owner
         raise
 
     def undo() -> None:
-        global _current
+        global _current, _owner
+        if _owner is not marker:
+            return
         _current = None
+        _owner = None
         restore()
 
     return undo

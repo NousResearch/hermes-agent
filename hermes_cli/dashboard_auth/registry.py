@@ -111,4 +111,68 @@ def unregister_global_provider(name: str, provider: DashboardAuthProvider) -> bo
     return False
 
 
+_refreshed_plugin_providers: dict[str, set[str]] = {}
+
+
+def _refresh_one_auth_plugin(plugin_key: str, loaded, disabled: set[str]) -> None:
+    """Re-evaluate a single bundled ``dashboard_auth/*`` plugin without touching other plugins."""
+    name = getattr(getattr(loaded, "manifest", None), "name", "")
+    prev_names = {
+        reg.key for reg in getattr(loaded, "registrations", ())
+        if getattr(reg, "kind", None) == "dashboard_auth_provider"
+    } | set(_refreshed_plugin_providers.get(plugin_key, ()))
+    if plugin_key in disabled or name in disabled:
+        for prov_name in prev_names:
+            with _lock:
+                _providers.pop(prov_name, None)
+        _refreshed_plugin_providers.pop(plugin_key, None)
+        return
+    module = getattr(loaded, "module", None)
+    register_fn = getattr(module, "register", None) if module is not None else None
+    if not callable(register_fn):
+        return
+    registered: dict[str, DashboardAuthProvider] = {}
+
+    class _RefreshCtx:
+        def register_dashboard_auth_provider(self, provider: DashboardAuthProvider) -> None:
+            register_global_provider(provider)
+            registered[provider.name] = provider
+
+    try:
+        register_fn(_RefreshCtx())
+    except Exception:  # health: allow BLE001 -- one broken auth plugin must not block sibling providers or crash reload
+        _log.warning("dashboard-auth: refresh of %s failed", plugin_key, exc_info=True)
+        return
+    _refreshed_plugin_providers[plugin_key] = set(registered)
+    for stale_name in prev_names - set(registered):
+        with _lock:
+            _providers.pop(stale_name, None)
+
+
+def refresh_dashboard_auth_providers() -> None:
+    """Refresh ONLY bundled ``dashboard_auth/*`` providers from current config/env.
+
+    Unlike ``discover_plugins(force=True)``, never unloads or re-discovers non-auth plugins
+    (platforms, tools, hooks, memory) while turns are active. Safe to call off the event loop
+    before hot-starting or reconfiguring the Webapp listener.
+    """
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    manager = get_plugin_manager()
+    if not getattr(manager, "_discovered", False):
+        discover_plugins(force=False)
+    try:
+        cfg = load_config_readonly()
+        disabled = set((cfg.get("plugins") or {}).get("disabled") or ())
+    except Exception:  # health: allow BLE001 -- unreadable config falls back to no extra disabled plugins
+        _log.debug("dashboard-auth refresh: could not read plugins.disabled", exc_info=True)
+        disabled = set()
+    plugins = dict(getattr(manager, "_plugins", {}) or {})
+    for plugin_key, loaded in plugins.items():
+        if not plugin_key.startswith("dashboard_auth/"):
+            continue
+        _refresh_one_auth_plugin(plugin_key, loaded, disabled)
+
+
 clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations.

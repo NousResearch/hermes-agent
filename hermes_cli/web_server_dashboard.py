@@ -212,9 +212,10 @@ def mount_spa(application: FastAPI):
         # local account, or a sandbox reaching host loopback, can fetch this page. The
         # gateway-hosted listener (gateway/run_api.py) never publishes it either: local clients
         # use tickets.
+        from hermes_cli.web_server_surface import session_token_for
         withheld = (gated or bool(getattr(_server().app.state, "withhold_session_token", False))
                     or not policy(application.state).html_token)
-        token_js = "" if withheld else f'window.__HERMES_SESSION_TOKEN__="{_server()._SESSION_TOKEN}";'
+        token_js = "" if withheld else f'window.__HERMES_SESSION_TOKEN__="{session_token_for(application.state)}";'
         # Launcher-preselected profile (``--open-profile``): the SPA's fallback scope when the URL
         # omits ``?profile=`` (#73085). ``</`` escaped so a hostile name cannot close the script tag.
         initial_profile_js = json.dumps(str(getattr(application.state, "initial_profile", "") or "")).replace("</", "<\\/")

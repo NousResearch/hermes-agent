@@ -99,12 +99,13 @@ def session_token_of(request: Request) -> str | None:
     provisioned ``HERMES_DASHBOARD_SESSION_TOKEN``)."""
     from hermes_cli import web_server
     from hermes_cli.web_server_boundary import loopback_browser_token
+    from hermes_cli.web_server_surface import session_token_for
 
     if (getattr(request.app.state, "auth_required", False)
             or getattr(request.state, "native_http_principal", None)
             or getattr(request.state, "token_authenticated", False)):
         return None
-    return loopback_browser_token(request, web_server._SESSION_TOKEN, web_server._SESSION_HEADER_NAME)
+    return loopback_browser_token(request, session_token_for(request.app.state), web_server._SESSION_HEADER_NAME)
 
 
 def mint(route: str, query: Mapping[str, str], *, authority: FileAuthority,

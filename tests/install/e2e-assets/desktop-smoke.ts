@@ -15,7 +15,7 @@ import { _electron, type ElectronApplication, type Page, z } from '../../../test
 import { validateMockUrl, writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config.ts'
 import { type MockServer, startMockServer } from '../../../tests-js/scripts/mock-server.ts'
 
-import { type SmokeEnvironment, smokeEnvironment, within } from './smoke-env.mjs'
+import { isolatedKeychainArgs, type SmokeEnvironment, smokeEnvironment, within } from './smoke-env.mjs'
 import { sourceRuntimeSettleCommand } from './source-runtime-settle.mjs'
 
 const require = createRequire(import.meta.url)
@@ -153,7 +153,7 @@ export function resolveSmokeLaunch(options: SmokeOptions): Launch {
       }
     }
   }
-  return { executablePath: options.exe, args, cwd, env }
+  return { executablePath: options.exe, args: isolatedKeychainArgs(args), cwd, env }
 }
 
 /** Select local through the persisted connection contract before any baked remote default can dial. */

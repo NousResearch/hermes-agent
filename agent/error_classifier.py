@@ -451,16 +451,17 @@ _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
 }
 _PARAM_REJECTION_WORDS = ("not supported", "unsupported", "unknown", "unrecognized")
 
-# Anthropic thinking-block 400 wordings (see _provider_special_cases).
 _THINKING_MUTATION_WORDS = ("signature", "cannot be modified", "must remain as they were")
 
 
-def _is_anthropic_thinking_rejection(msg: str) -> bool:
-    """A thinking block the upstream will not verify: a signature broken by transcript mutation, or a
-    ``redacted_thinking`` blob it cannot open (another model's sealed reasoning after a /model switch or
-    fallback: ``Invalid `data` in `redacted_thinking` block``). Both heal by stripping the replayed blocks."""
-    return "thinking" in msg and (
-        any(p in msg for p in _THINKING_MUTATION_WORDS) or ("redacted_thinking" in msg and "invalid" in msg))
+def _is_anthropic_thinking_rejection(c: _Ctx) -> bool:
+    """A rejected signed or sealed thinking block; non-400 SSE errors need a typed payload."""
+    if c.status_code != 400 and not (
+        c.status_code in (200, None) and _error_payload(c.body).get("type") == "invalid_request_error"
+    ):
+        return False
+    return "thinking" in c.msg and (
+        any(p in c.msg for p in _THINKING_MUTATION_WORDS) or ("redacted_thinking" in c.msg and "invalid" in c.msg))
 
 
 # Local MoA streaming adapter-shape bugs (see _moa_special_cases).
@@ -1088,9 +1089,8 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
     if status == 400 and (c.code == "thinking_signature_invalid" or "thinking_signature_invalid" in msg):
         return _V_INVALID_ENCRYPTED
-    # Anthropic thinking-block 400s (signature mismatch after transcript mutation, or a sealed blob
-    # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
-    if status == 400 and _is_anthropic_thinking_rejection(msg):
+    # OpenRouter also proxies Anthropic replay rejections; don't gate on provider.
+    if _is_anthropic_thinking_rejection(c):
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:

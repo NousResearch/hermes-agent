@@ -155,6 +155,32 @@ afterEach(() => {
 })
 
 describe('MarkdownTextContent streaming render path', () => {
+  it('keeps literal asterisks in a finished cron example', () => {
+    const text = 'The cron expression is 0 8 * * *; it runs daily.'
+    const { container } = render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    expect(container.querySelector('p')?.textContent).toBe(text)
+    expect(container.querySelector('em')).toBeNull()
+  })
+
+  it('repairs incomplete emphasis only until the stream settles', async () => {
+    const text = 'Keep *complete* emphasis and the literal *suffix'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={text} />)
+
+    await waitFor(() => {
+      expect([...container.querySelectorAll('em')].map(node => node.textContent)).toEqual(['complete', 'suffix'])
+    })
+
+    // The final event need not carry any new text. It must still remove the
+    // synthetic closing delimiter while preserving authored emphasis.
+    rerender(<MarkdownTextContent isRunning={false} text={text} />)
+
+    await waitFor(() => {
+      expect(container.querySelector('p')?.textContent).toBe('Keep complete emphasis and the literal *suffix')
+    })
+    expect([...container.querySelectorAll('em')].map(node => node.textContent)).toEqual(['complete'])
+  })
+
   it('keeps the full-text preprocess off the urgent render of a flush', async () => {
     const before = CORPUS.slice(0, 400)
     const after = CORPUS.slice(0, 480)

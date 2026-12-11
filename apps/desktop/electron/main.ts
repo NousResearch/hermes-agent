@@ -10691,7 +10691,7 @@ async function stopRegistryConnectionBackends(connectionId) {
 
   for (const key of [...backendPool.keys()]) {
     if (String(key).startsWith(prefix)) {
-      stopPoolBackend(key)
+      void stopPoolBackend(key)
     }
   }
 
@@ -11098,21 +11098,13 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
   // the --profile argv and the child env all derive from the same read, so a
   // hermes:profile:remember landing mid-startup becomes the NEXT boot's
   // preference instead of splitting routing identity from the launch
-  // argument. An explicit profile-scoped caller names both — unless a primary
-  // is already pinned. Forgetting the canonical endpoint clears the connection
-  // promise without clearing that pin. Adopting the caller's profile here
-  // re-homes the process out from under the window socket.
+  // argument. A live pin stays booted, so a forgotten endpoint cannot re-home it.
   const launch = resolveStartLaunchProfile(primaryProfilePin.booted, requestedProfile, readActiveDesktopProfile)
-
   const activeProfile = launch.argvProfile
   let primaryProfile = launch.routingProfile
-
-  // Keep routing and native paths on this attempt's effective launch profile.
-  // A live pin already names it; pinning again would hide a re-home.
   if (primaryProfilePin.booted !== primaryProfile) {
     primaryProfilePin.pin(primaryProfile)
   }
-
   setActiveGatewayProfile(primaryProfile)
 
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure
@@ -15983,7 +15975,7 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
     hideQuickEntryWindow()
 
     if (process.platform === 'darwin') {
-      app.dock?.show()
+      void app.dock?.show()
     }
 
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -16958,7 +16950,7 @@ app.on('open-url', (event, url) => {
   handleDeepLink(url)
 })
 
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   if (secondaryBundleHandoff) {
     await runSecondaryBundleHandoff({
       app,

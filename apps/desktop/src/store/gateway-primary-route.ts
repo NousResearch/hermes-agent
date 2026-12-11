@@ -22,6 +22,19 @@ export interface PrimaryGatewayRoute {
  *  A pooled profile on another port or URL still needs its own socket. An
  *  unknown primary endpoint fails closed: guessing would mint on the wrong
  *  owner. */
+export function primaryRouteFields(
+  connectionId: null | string,
+  mode: 'local' | 'remote' | null,
+  endpoint?: { baseUrl?: string; port?: number } | null
+): PrimaryGatewayRoute {
+  return {
+    baseUrl: String(endpoint?.baseUrl ?? '').trim() || null,
+    connectionId,
+    mode,
+    port: typeof endpoint?.port === 'number' ? endpoint.port : null
+  }
+}
+
 export function sameLocalPrimaryEndpoint(
   primary: PrimaryGatewayRoute,
   conn: { baseUrl?: string; mode?: string; port?: number } | null | undefined

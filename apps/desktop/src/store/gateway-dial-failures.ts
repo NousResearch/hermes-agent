@@ -37,6 +37,15 @@ export function isCallStackOverflow(error: unknown): boolean {
   return error instanceof RangeError && message.includes('Maximum call stack size exceeded')
 }
 
+export function parkStackOverflow(entry: { wantOpen: boolean }, clearTimer: () => void, error: unknown): void {
+  if (!isCallStackOverflow(error)) {
+    return
+  }
+
+  entry.wantOpen = false
+  clearTimer()
+}
+
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial
 // timeout, never a fast transport error) before a secondary parks. A
 // tile-pinned scope stays wantOpen for the tile's lifetime, so an owner

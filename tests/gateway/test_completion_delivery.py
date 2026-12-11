@@ -431,6 +431,31 @@ async def test_a_batch_off_the_queue_still_counts_as_queued_for_the_orphan_sweep
     assert queued() == set()
 
 
+
+@pytest.mark.asyncio
+async def test_a_ledger_op_cancelled_before_it_runs_leaves_nothing_counted():
+    """A queued sweep whose task is cancelled before a worker picks it up is no longer counted, so
+    later shutdowns can still close state.db."""
+    from gateway import run_notifications_ledger as ledger
+
+    started, unblock = Event(), Event()
+
+    def busy():
+        started.set()
+        unblock.wait(10)
+
+    ledger._submit_op(busy, ledger._SWEEP_POOL)
+    assert started.wait(5)
+    runner = SimpleNamespace(_sweep_orphaned_completion_ledgers=lambda: None)
+    sweep = asyncio.create_task(ledger.run_orphan_sweep(runner, lambda: 0.0))
+    await asyncio.sleep(0)
+    sweep.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+    unblock.set()
+    assert ledger.quiesce(5) == 0
+
+
 def test_a_late_claim_is_deferred_even_after_its_event_loop_closes():
     """Shutdown can close the loop while a claim is still stuck behind the lock; the claim that lands
     afterwards is still deferred, by the worker that made it."""

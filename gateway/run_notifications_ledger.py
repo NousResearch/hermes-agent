@@ -1,13 +1,14 @@
 """Async-delegation ledger calls from the gateway loop, run on a worker thread (#146507).
 
 Split out of ``gateway/run_notifications.py``. Every ledger op opens ``state.db`` under the module
-``_DB_LOCK`` and waits out its 10 s busy timeout, so on the event loop a busy ``state.db`` freezes
-every adapter heartbeat. Ops run on a daemon pool that keeps each caller's context, so the profile
+``_DB_LOCK`` and waits out the store's busy timeout and write retries, so on the event loop a busy
+``state.db`` freezes every adapter heartbeat. Ops run on a daemon pool that keeps each caller's context, so the profile
 scope that picked this ledger's ``state.db`` follows the hop, and an op wedged behind a held SQLite
 lock (#160366) cannot hold process exit open (the ledger already survives a crash mid-op: leases
 expire).
 
-A cancelled caller never leaves a row claimed. A claim hands its cleanup to the worker that makes it:
+While the process runs, a cancelled caller never leaves a row claimed (a claim still stuck at exit
+expires with its lease). A claim hands its cleanup to the worker that makes it:
 whenever the claim lands, a cancelled caller's row is deferred (refunding the attempt: nothing was
 delivered). A settle on the way out of a cancel is waited for at most ``CANCEL_LAND_TIMEOUT_S`` and
 then finishes on the pool. Shutdown counts every op still on the pool through :func:`quiesce` and
@@ -41,26 +42,26 @@ CANCEL_LAND_TIMEOUT_S = 5.0
 WATCHER_WAIT_S = 1.0
 
 
-def _counted(fn: Callable[[], Any]) -> Callable[[], Any]:
-    """Wrap a pool op so :func:`quiesce` sees it from submission until it returns."""
+def _op_done(_future: Any = None) -> None:
     global _inflight
     with _inflight_changed:
-        _inflight += 1
-
-    def run() -> Any:
-        global _inflight
-        try:
-            return fn()
-        finally:
-            with _inflight_changed:
-                _inflight -= 1
-                _inflight_changed.notify_all()
-    return run
+        _inflight -= 1
+        _inflight_changed.notify_all()
 
 
 def _submit_op(fn: Callable[[], Any], pool: DaemonThreadPoolExecutor = _POOL):
-    """Run ``fn`` on a ledger pool in the caller's context; the concurrent future."""
-    return pool.submit(_counted(fn))
+    """Run ``fn`` on a ledger pool in the caller's context; the concurrent future. :func:`quiesce`
+    counts it from submission until the future is done, which includes a cancel before it ran."""
+    global _inflight
+    with _inflight_changed:
+        _inflight += 1
+    try:
+        future = pool.submit(fn)
+    except BaseException:
+        _op_done()
+        raise
+    future.add_done_callback(_op_done)
+    return future
 
 
 def _submit(fn: Callable[[], Any]) -> asyncio.Future:
@@ -85,7 +86,7 @@ async def _landed(future: asyncio.Future) -> None:
                        CANCEL_LAND_TIMEOUT_S)
     except asyncio.CancelledError:
         raise
-    # health: allow BLE001 -- the cancelled caller is already unwinding; the op logs its own failure
+    # health: allow BLE001 -- the cancelled caller is already unwinding; the failure is logged at DEBUG
     except Exception:
         logger.debug("Ledger settle failed after its caller was cancelled", exc_info=True)
 
@@ -187,7 +188,7 @@ async def claim_async_delegation_siblings(runner, deliverable) -> Optional[list[
 
 
 async def run_orphan_sweep(runner, monotonic: Callable[[], float]) -> None:
-    """One best-effort orphan sweep on its own daemon thread (a stuck sweep must not hold
+    """One best-effort orphan sweep on the sweep pool's daemon thread (a stuck sweep must not hold
     ``asyncio.run()`` open at shutdown); ``monotonic`` is the watcher's clock, so the next sweep's
     interval is measured on the same clock as the check that schedules it."""
     try:

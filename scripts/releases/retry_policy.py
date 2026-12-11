@@ -297,15 +297,27 @@ def _root_summary_gates(
     return roots or summary_gates
 
 
-def _gate_explained(
-    gate: tuple[str, workflow_jobs.Job] | None,
-    unexcused: list[tuple[str, workflow_jobs.Job] | None],
-) -> bool:
-    """Whether a failed summary gate waits on an unexcused root failure (an unplaced one counts)."""
+def _caller_of(name: str, resolved: tuple[str, workflow_jobs.Job] | None) -> str | None:
+    """The top-level caller a failed job runs under, or None when no single caller owns it.
+
+    A job this checkout's workflows cannot place (renamed since the claimed commit) usually
+    still carries its caller's name.
+    """
+    if resolved is not None:
+        return resolved[0]
+    owners = [caller for caller in workflow_jobs.jobs_of(workflow_jobs.ROOT) if workflow_jobs.owns(caller, name)]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _gate_explained(gate: tuple[str, workflow_jobs.Job] | None, unexcused: list[str | None]) -> bool:
+    """Whether a failed summary gate waits on the caller of an unexcused root failure.
+
+    ``unexcused`` holds each failure's caller; an unplaced one (None) explains every gate.
+    """
     if gate is None or gate[1].workflow != workflow_jobs.ROOT:
         return bool(unexcused)
     waits_on = workflow_jobs.ancestors(workflow_jobs.ROOT, gate[1].id)
-    return any(item is None or item[0] in waits_on for item in unexcused)
+    return any(caller is None or caller in waits_on for caller in unexcused)
 
 
 def _select_root_failures(
@@ -350,7 +362,7 @@ def _select_root_failures(
     roots = leaf_or_needed + unexplained_aggregators
     # A failed summary gate is judged too unless an unexcused root failure it waits on explains
     # it: a gate that failed beside an unrelated or waived failure failed for its own reason.
-    unexcused = [resolved for job, resolved in roots if str(job["name"]) not in excused]
+    unexcused = [_caller_of(str(job["name"]), resolved) for job, resolved in roots if str(job["name"]) not in excused]
     gates = [item for item in _root_summary_gates(summary_gates) if not _gate_explained(item[1], unexcused)]
     return [*roots, *gates]
 

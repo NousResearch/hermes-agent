@@ -381,3 +381,25 @@ def test_summary_gate_failing_beside_a_failure_it_does_not_wait_on_is_judged():
     )
     assert not waived.retryable
     assert [item.name for item in waived.non_retryable] == [acceptance["name"]]
+
+
+def test_unresolved_failure_explains_only_the_gates_that_wait_on_its_caller():
+    from scripts.releases import retry_policy
+
+    acceptance = _failed_job("All release acceptance checks pass", job_id=61, step_name="Run gate")
+    complete = _failed_job("Stable release is green", job_id=62, step_name="Run gate")
+    deterministic_log = lambda _id: "ValueError: candidate manifest digest mismatch\n"
+
+    # A Docker publish job this checkout's workflows don't name (renamed since the claimed
+    # commit) still runs under publish-docker, which acceptance does not wait on.
+    renamed = _failed_job("Publish tested Docker image / Renamed publish job (slim/amd64)",
+                          job_id=60, conclusion="cancelled")
+    burned = retry_policy.classify_attempt([renamed, acceptance, complete], read_log=deterministic_log)
+    assert not burned.retryable
+    assert [item.name for item in burned.non_retryable] == [acceptance["name"]]
+
+    # A job no top-level caller owns cannot be placed, so it may be what acceptance waited on.
+    unknown = _failed_job("Unrecognized custom check job", job_id=63, conclusion="cancelled")
+    retried = retry_policy.classify_attempt([unknown, acceptance, complete], read_log=deterministic_log)
+    assert retried.retryable, retried.reason
+    assert [item.name for item in retried.failures] == [unknown["name"]]

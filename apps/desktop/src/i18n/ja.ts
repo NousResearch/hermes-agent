@@ -3262,7 +3262,9 @@ export const jaOverrides = {
       smart: 'スマート',
       smartDescription: '必要な場合にのみ確認します',
       off: 'オフ',
-      offDescription: '承認プロンプトなしで実行します'
+      offDescription: '承認プロンプトなしで実行します',
+      unread: '不明',
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
     },
     statusbar: {
       unknown: '不明',

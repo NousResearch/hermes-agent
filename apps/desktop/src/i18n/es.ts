@@ -4806,7 +4806,9 @@ export const esOverrides = {
       smart: 'Inteligente',
       smartDescription: 'Evaluar automáticamente las acciones y preguntar cuando sea necesario',
       off: 'Desactivado',
-      offDescription: 'Ejecutar sin solicitudes de aprobación'
+      offDescription: 'Ejecutar sin solicitudes de aprobación',
+      unread: 'Desconocido',
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
     },
     statusbar: {
       unknown: 'desconocido',

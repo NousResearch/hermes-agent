@@ -34,6 +34,11 @@ export function approvalModeKey(owner: ApprovalOwner): string {
   return `${owner.connectionId?.trim() || 'local'}::${profileKey(backendProfile(owner))}`
 }
 
+/** Whether `owner`'s mode has been read from (or written to) its gateway in this snapshot. */
+export function approvalModeRead(modes: Readonly<Record<string, ApprovalMode>>, owner: ApprovalOwner): boolean {
+  return approvalModeKey(owner) in modes
+}
+
 /** The cached mode for `owner` in a `$approvalModes` snapshot; an unread agent reads Smart. */
 export function approvalModeIn(modes: Readonly<Record<string, ApprovalMode>>, owner: ApprovalOwner): ApprovalMode {
   return modes[approvalModeKey(owner)] ?? 'smart'
@@ -72,6 +77,21 @@ export function approvalModeForOwner(owner: ApprovalOwner): ApprovalMode {
 
 function cacheApprovalMode(key: string, mode: ApprovalMode): void {
   $approvalModes.set({ ...$approvalModes.get(), [key]: mode })
+}
+
+// A failed write returns to what the gateway last said; with nothing read yet the mode is unread
+// again, not an assumed Smart.
+function rollBackApprovalMode(key: string): void {
+  const confirmed = confirmedModes.get(key)
+
+  if (confirmed) {
+    cacheApprovalMode(key, confirmed)
+
+    return
+  }
+
+  const { [key]: _failed, ...rest } = $approvalModes.get()
+  $approvalModes.set(rest)
 }
 
 export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unknown): ApprovalMode {
@@ -134,7 +154,7 @@ export async function setApprovalModeForOwner(
     return authoritative
   } catch (error) {
     if (revisions.get(key) === revision) {
-      cacheApprovalMode(key, confirmedModes.get(key) ?? 'smart')
+      rollBackApprovalMode(key)
     }
 
     throw error

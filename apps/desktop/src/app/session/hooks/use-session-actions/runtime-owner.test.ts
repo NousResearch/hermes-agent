@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $approvalModes, approvalModeForOwner } from '@/store/approval-mode'
 import * as gateway from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
+import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
+import { sessionInfoApprovalOwner } from './runtime-owner'
 import { applyRuntimeInfo } from './utils'
 
 const modeOf = (connectionId: string, profile: string) => approvalModeForOwner({ connectionId, profile })
@@ -58,6 +60,27 @@ describe('applyRuntimeInfo approval mode owner scoping', () => {
     } finally {
       primary.mockRestore()
       connection.mockRestore()
+    }
+  })
+})
+
+describe('session.info approval owner', () => {
+  it("files a mapped remote override's event under the backend profile its route serves", () => {
+    setSessionOwnerHint('mapped-chat', { connectionId: 'box', profile: 'research', targetProfile: 'default' })
+
+    try {
+      expect(sessionInfoApprovalOwner('mapped-chat', 'box', 'research')).toEqual({
+        connectionId: 'box',
+        profile: 'research',
+        targetProfile: 'default'
+      })
+      // Another agent's event for that id names no override.
+      expect(sessionInfoApprovalOwner('mapped-chat', 'local', 'research')).toEqual({
+        connectionId: 'local',
+        profile: 'research'
+      })
+    } finally {
+      _resetSessionOwnerHintsForTests({ storage: true })
     }
   })
 })

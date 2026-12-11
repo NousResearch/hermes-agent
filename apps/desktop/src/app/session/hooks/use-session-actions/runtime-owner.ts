@@ -7,10 +7,11 @@
 // rule keys on registryBackendScopeKey, where the two differ). Another agent's
 // `approvals.mode` written under the active agent shows "Manual" on an agent
 // that auto-approves, or the reverse.
-import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
+import { type ApprovalOwner, reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { activeGatewayConnectionId, isActivePrimary } from '@/store/gateway'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import type { SessionOwnerRoute, SessionOwnerScope } from '@/store/session-request-router'
+import { isSessionOwnerRoute, type SessionOwnerRoute, type SessionOwnerScope } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 // A bare profile dials the profile door (the primary, or a connection-less pool
@@ -77,4 +78,23 @@ export function runtimeOwner(
  *  profile, else the requested one. */
 export function runtimeOwnerProfile(route: null | SessionOwnerRoute | undefined, profile: string): string {
   return route ? route.targetProfile || route.profile : profile
+}
+
+/** The agent a session.info event's approval mode belongs to: the event's (connection, profile),
+ *  plus the backend profile its runtime's route serves when a remote override maps that
+ *  Desktop-side profile to another name (the key a tile composer and the chip read). */
+export function sessionInfoApprovalOwner(
+  runtimeId: null | string,
+  connectionId: null | string | undefined,
+  profile: string
+): ApprovalOwner {
+  const owner: ApprovalOwner = { connectionId: connectionId ?? activeGatewayConnectionId(), profile }
+  const route = knownOwnerForSession(runtimeId)
+
+  const sameAgent =
+    isSessionOwnerRoute(route) &&
+    (route.connectionId.trim() || 'local') === (owner.connectionId?.trim() || 'local') &&
+    normalizeProfileKey(route.profile) === normalizeProfileKey(profile)
+
+  return sameAgent && route.targetProfile ? { ...owner, targetProfile: route.targetProfile } : owner
 }

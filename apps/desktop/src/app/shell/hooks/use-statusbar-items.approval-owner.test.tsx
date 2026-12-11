@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { $approvalModes } from '@/store/approval-mode'
 import type * as Gateway from '@/store/gateway'
+import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $selectedStoredSessionId, $sessions } from '@/store/session'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -33,32 +34,24 @@ function answer(connectionId: null | string, profile: string, method: string, pa
   return Promise.resolve({ value: configured[key] })
 }
 
-// Box's own socket, so a test can drop and reopen it.
+// Box's own socket. Its state reports reach route-state readers the way the real registry's do
+// (reportGatewayState), and gatewayRouteState hands out a socket only while it is open.
 const boxSocket = {
   connectionState: 'open',
-  listeners: new Set<(state: string) => void>(),
-  onState(listener: (state: string) => void) {
-    this.listeners.add(listener)
-
-    return () => this.listeners.delete(listener)
-  },
   emit(state: string) {
     this.connectionState = state
-
-    for (const listener of [...this.listeners]) {
-      listener(state)
-    }
+    noteGatewaySocketState()
   }
 }
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof Gateway>()),
   activeGatewayConnectionId: () => 'local',
-  gatewayRouteState: (connectionId: null | string) => ({
-    gateway: connectionId === 'box' ? boxSocket : null,
-    key: String(connectionId),
-    open: connectionId === 'box'
-  }),
+  gatewayRouteState: (connectionId: null | string) => {
+    const open = connectionId === 'box' ? boxSocket.connectionState === 'open' : true
+
+    return { gateway: open ? {} : null, key: String(connectionId), open }
+  },
   activeGatewayProfileKey: () => 'default',
   requestGatewayForAgent: (
     connectionId: null | string,
@@ -104,7 +97,6 @@ beforeEach(() => {
   configured['box::default'] = 'smart'
   configured['local::default'] = 'off'
   calls.length = 0
-  boxSocket.listeners.clear()
   boxSocket.connectionState = 'open'
   $approvalModes.set({})
   $activeGatewayProfile.set('default')
@@ -159,29 +151,32 @@ describe("approval chip follows the selected chat's own gateway (#166589)", () =
     await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
   })
 
-  it("re-reads when the selected chat's gateway reconnects, though the window's gateway never moved", async () => {
+  it("re-reads when the selected chat's gateway reconnects, and shows no mode while it is down", async () => {
     act(() => $selectedStoredSessionId.set('box-chat'))
     render(<ApprovalChip />, { wrapper })
     await waitFor(() => expect(screen.getByRole('button', { name: /^smart$/i })).toBeTruthy())
-    await waitFor(() => expect(boxSocket.listeners.size).toBe(1))
 
     // Box restarts with approvals off; only its own socket drops and reopens.
-    configured['box::default'] = 'off'
     act(() => boxSocket.emit('closed'))
-    act(() => boxSocket.emit('open'))
+    expect(screen.getByRole('button', { name: /^unknown$/i })).toBeTruthy()
 
+    configured['box::default'] = 'off'
+    act(() => boxSocket.emit('open'))
     await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
   })
 
-  it("reads once the selected chat's gateway comes up after a read that found it down", async () => {
+  it("reads once the selected chat's gateway comes up after it was down when selected", async () => {
     boxSocket.connectionState = 'closed'
     act(() => $selectedStoredSessionId.set('box-chat'))
     render(<ApprovalChip />, { wrapper })
-    await waitFor(() => expect(boxSocket.listeners.size).toBe(1))
+    await waitFor(() => expect(calls.some(call => call.connectionId === 'box')).toBe(true))
+    // Never read: neither the optimistic Smart nor This device's Off.
+    expect(screen.getByRole('button', { name: /^unknown$/i })).toBeTruthy()
 
-    configured['box::default'] = 'manual'
+    configured['box::default'] = 'off'
+    act(() => boxSocket.emit('connecting'))
     act(() => boxSocket.emit('open'))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
   })
 })

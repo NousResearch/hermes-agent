@@ -11,6 +11,7 @@ import {
   gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
+import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionOwnerHintsVersion, getSessionOwnerHints } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -76,51 +77,51 @@ export function useApprovalOwnerRequester(owner: ApprovalOwner): ApprovalModeReq
   )
 }
 
+/** Whether `owner`'s gateway socket is open now. Follows every socket's state reports, so a route
+ *  other than the window's active one (whose state `$gatewayState` does not carry) is tracked too. */
+export function useApprovalOwnerOpen(owner: ApprovalOwner): boolean {
+  const connectionId = owner.connectionId ?? null
+  const profile = owner.profile
+
+  return useStoresSelector(
+    [$gatewaySocketStates, $gateway, $activeGatewayRoute],
+    () => gatewayRouteState(connectionId, profile).open
+  )
+}
+
 /**
- * Read `owner`'s mode while `enabled`, again whenever `routeIdentity` moves, and again when the
- * owner's OWN socket drops and reopens: a gateway other than the window's active one reconnects
- * without moving the window's gateway state or route, and its session.info never reconciles here.
+ * Read `owner`'s mode while `enabled`, again whenever `routeIdentity` moves, and again each time
+ * the owner's OWN socket comes up: a gateway other than the window's active one connects or
+ * reconnects without moving the window's gateway state or route, and its session.info never
+ * reconciles here. A read on an owner with no socket yet dials it; one that fails while the
+ * gateway is down is retried by that gateway's next open. Returns whether the socket is open.
  */
-export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, routeIdentity?: unknown): void {
+export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, routeIdentity?: unknown): boolean {
   const requestGateway = useApprovalOwnerRequester(owner)
+  const ownerOpen = useApprovalOwnerOpen(owner)
   const connectionId = owner.connectionId ?? null
   const profile = owner.profile
   const targetProfile = owner.targetProfile
 
+  const sync = useCallback(
+    () =>
+      void syncApprovalModeForOwner(requestGateway, { connectionId, profile, targetProfile }).catch(() => undefined),
+    [connectionId, profile, requestGateway, targetProfile]
+  )
+
+  // An owner with no open socket: this read dials it. If its gateway is down the read fails and
+  // the effect below reads once that socket opens.
   useEffect(() => {
-    if (!enabled) {
-      return
+    if (enabled && !gatewayRouteState(connectionId, profile).open) {
+      sync()
     }
+  }, [connectionId, enabled, profile, routeIdentity, sync])
 
-    let live = true
-    let unwatch = () => {}
-    const target = { connectionId, profile, targetProfile }
-    const sync = () => syncApprovalModeForOwner(requestGateway, target).catch(() => undefined)
-
-    // Watch the socket the first read reached (that read may be what dialled it).
-    void sync().then(() => {
-      const { gateway } = gatewayRouteState(connectionId, profile)
-
-      if (!live || !gateway) {
-        return
-      }
-
-      // A socket that was down for that read (the read failed) re-reads on its first open.
-      let dropped = gateway.connectionState !== 'open'
-
-      unwatch = gateway.onState(state => {
-        if (state !== 'open') {
-          dropped = true
-        } else if (dropped) {
-          dropped = false
-          void sync()
-        }
-      })
-    })
-
-    return () => {
-      live = false
-      unwatch()
+  useEffect(() => {
+    if (enabled && ownerOpen) {
+      sync()
     }
-  }, [connectionId, enabled, profile, requestGateway, routeIdentity, targetProfile])
+  }, [enabled, ownerOpen, routeIdentity, sync])
+
+  return ownerOpen
 }

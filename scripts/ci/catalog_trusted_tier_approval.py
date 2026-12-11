@@ -244,7 +244,10 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
             query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
             candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
     def judged(pr: dict) -> bool:
-        return pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
+        # The commit lookup also returns PRs filed in OTHER repos (a fork's own PR whose head is
+        # this branch); they are not ours to judge and `/repos/{repo}/pulls/<n>` 404s on them.
+        into_repo = (pr["base"].get("repo") or {}).get("full_name") == repo
+        return into_repo and pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
 
     # The single-PR read carries changed_files (the lists omit it) and is the authoritative
     # state: a PR retargeted or pushed between the two reads drops out here.

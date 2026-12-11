@@ -19,10 +19,14 @@ TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
 
 
 def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
-        into: str = "main", fork: bool | str = False, indexed: bool = True) -> dict:
+        into: str = "main", fork: bool | str = False, indexed: bool = True,
+        base_repo: str = "o/r") -> dict:
     """An open PR on head ``h``; a fork PR (``fork`` = its owner, or True) is invisible to the
-    commit lookup, as on GitHub."""
-    return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
+    commit lookup, as on GitHub. ``base_repo`` other than ``o/r`` is a PR filed in another repo
+    (e.g. a fork's own PR whose head is our branch): the commit lookup returns it, but
+    ``/repos/o/r/pulls/<n>`` does not know it."""
+    return {"number": number, "state": "open",
+            "base": {"sha": "b", "ref": into, "repo": {"full_name": base_repo}},
             "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": (fork if isinstance(fork, str) else "fork") if fork else "o"}}},
             "changed_files": len(files) if changed_files is None else changed_files,
             "_files": files, "_reviews": reviews, "_fork": fork,
@@ -60,7 +64,9 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict], search_
         if route.startswith("/repos/o/r/compare/"):
             return 200, {"merge_base_commit": {"sha": "mb"}}
         parts = route.split("/")  # ['', 'repos', 'o', 'r', 'pulls', N, (files|reviews)]
-        pr = by_number[int(parts[5])]
+        pr = by_number.get(int(parts[5]))
+        if pr is None or pr["base"]["repo"]["full_name"] != "o/r":
+            return 404, None
         if len(parts) == 6:
             return 200, pr
         return 200, pr[f"_{parts[6]}"] if page_one else []
@@ -172,6 +178,11 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
     fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
     assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"
+    # A PR filed in ANOTHER repo whose head is this commit (a fork's own PR from our branch) comes
+    # back from the commit lookup; it is not judged, and the run still gives its verdict.
+    elsewhere = _pr(132, promotion, [], base_repo="someone/fork-of-r", indexed=False)
+    fetch, posted = _github(base, head, [approved, elsewhere])
+    assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
 
 def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
     """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under

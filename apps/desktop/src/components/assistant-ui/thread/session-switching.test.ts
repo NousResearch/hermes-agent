@@ -1,11 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  holdSessionSwitching,
-  SESSION_SWITCHING_ATTRIBUTE,
-  SESSION_SWITCHING_SAFETY_MS
-} from './session-switching'
+import { holdSessionSwitching, SESSION_SWITCHING_ATTRIBUTE, SESSION_SWITCHING_SAFETY_MS } from './session-switching'
 
 function surfaceWithChild() {
   const surface = document.createElement('div')

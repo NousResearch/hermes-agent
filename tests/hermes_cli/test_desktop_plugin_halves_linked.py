@@ -121,3 +121,19 @@ def test_a_linked_checkout_with_a_relative_folder_link_is_not_recopied_when_noth
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
 
     assert reconcile_desktop_halves(root, app_root) == []
+
+
+@pytest.mark.parametrize("link_text", ["missing.js", "lnk"], ids=["dangling", "looping"])
+def test_a_linked_checkout_whose_unresolvable_link_did_not_change_is_kept(tmp_path, link_text):
+    root = tmp_path / "hermes"
+    checkout = tmp_path / "src" / "media"
+    (checkout / "desktop").mkdir(parents=True)
+    (checkout / "plugin.yaml").write_text("name: media\n", encoding="utf-8")
+    (checkout / "desktop" / "plugin.js").write_text("export default {}", encoding="utf-8")
+    (checkout / "desktop" / "lnk").symlink_to(link_text)
+    (root / "plugins").mkdir(parents=True)
+    (root / "plugins" / "media").symlink_to(checkout, target_is_directory=True)
+    app_root = root / "desktop-plugins"
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+
+    assert reconcile_desktop_halves(root, app_root) == []

@@ -472,10 +472,41 @@ async function copyHolds(sourceDir: string, target: string, skip: ReadonlySet<st
   return true
 }
 
+/** Two links that resolve nowhere (dangling or looping) hold when they carry the same text (a verbatim copy)
+ *  or name the same place once read against their own real folders (`fs.cp` writes the link resolved), as the
+ *  gateway's `_same_unresolved_link` decides; anything else would re-copy the half on every pass. */
+async function sameUnresolvedLink(
+  source: string,
+  sourceText: null | string,
+  copy: string,
+  copyText: null | string
+): Promise<boolean> {
+  if (sourceText === null || copyText === null) {
+    return false
+  }
+
+  if (sourceText === copyText) {
+    return true
+  }
+
+  // Read against each link's real folder: the source is usually reached through the package link.
+  const [sourceDir, copyDir] = await Promise.all([
+    fs.promises.realpath(path.dirname(source)).catch(() => null),
+    fs.promises.realpath(path.dirname(copy)).catch(() => null)
+  ])
+
+  return (
+    sourceDir !== null &&
+    copyDir !== null &&
+    path.resolve(sourceDir, sourceText) === path.resolve(copyDir, copyText)
+  )
+}
+
 /** A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve to
  *  the same place, when both keep the same relative text into the half (its target is then compared as part
  *  of the tree), or when both resolve to files with the same bytes: the copy may keep a link verbatim or
- *  resolved, and a checkout that repoints `plugin.js` at another build must still be re-copied (the
+ *  resolved, and a checkout that repoints `plugin.js` at another build must still be re-copied. A link that
+ *  resolves on neither side (dangling or looping) holds by its text alone (`sameUnresolvedLink`; the
  *  gateway's `_same_entry`). */
 async function sameEntry(kind: TreeEntry[0], sourceDir: string, target: string, rel: string): Promise<boolean> {
   const source = path.join(sourceDir, rel)
@@ -499,6 +530,10 @@ async function sameEntry(kind: TreeEntry[0], sourceDir: string, target: string, 
     fs.promises.readlink(source).catch(() => null),
     fs.promises.readlink(copy).catch(() => null)
   ])
+
+  if (sourceReal === null && copyReal === null) {
+    return await sameUnresolvedLink(source, sourceText, copy, copyText)
+  }
 
   if (
     sourceText !== null &&

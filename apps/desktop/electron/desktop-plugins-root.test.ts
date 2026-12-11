@@ -776,6 +776,22 @@ describe('desktop tree publication', () => {
     }
   )
 
+  it.skipIf(process.platform === 'win32').each([
+    ['dangling', 'missing.js'],
+    ['looping', 'lnk']
+  ])('keeps a linked checkout whose %s link did not change', async (_case, linkText) => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const checkout = path.join(home, 'src', 'media')
+    write(path.join(checkout, 'desktop', 'plugin.js'), 'export default {}')
+    fs.symlinkSync(linkText, path.join(checkout, 'desktop', 'lnk'))
+    fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+    fs.symlinkSync(checkout, path.join(home, 'plugins', 'media'))
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+  })
+
   it.skipIf(process.platform === 'win32')(
     'names each refused package and its reason beside the halves it did publish',
     async () => {

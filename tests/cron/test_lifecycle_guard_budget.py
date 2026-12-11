@@ -154,6 +154,7 @@ def test_line_budget_fails_closed_before_tokenizing_every_line(
         lexers += 1
         return real_shlex(*args, **kwargs)
 
+    # Patch only the guard's own `shlex`, so the count covers the guard's tokenizing and nothing else.
     monkeypatch.setattr(lifecycle_guard, "shlex", SimpleNamespace(shlex=counting))
     root = f"bash {shlex.quote(str(script))}"
     assert guard(root) is True

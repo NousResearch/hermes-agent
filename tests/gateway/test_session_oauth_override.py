@@ -292,6 +292,8 @@ def test_plugin_oauth_session_override_follows_refresh_and_relogin(tmp_path, mon
             "expires_at_ms": int((time.time() + 3600) * 1000),
         }
 
+    from hermes_cli import auth_plugin_providers
+
     register_provider(ProviderProfile(
         name=slug,
         auth_type="oauth_external",
@@ -301,7 +303,9 @@ def test_plugin_oauth_session_override_follows_refresh_and_relogin(tmp_path, mon
     ))
     request.addfinalizer(lambda: (
         providers._REGISTRY.pop(slug, None),
+        providers._SOURCES.pop(slug, None),
         hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
     ))
 
     runner = _runner(monkeypatch, tmp_path)
@@ -386,3 +390,43 @@ def test_builtin_oauth_providers_managed_classification(monkeypatch):
     monkeypatch.setenv("HERMES_QWEN_BASE_URL", "https://staging-qwen.invalid/v1")
     assert _session_override_uses_managed_oauth({"provider": "nous", "base_url": "https://staging-nous.invalid/v1"})
     assert _session_override_uses_managed_oauth({"provider": "qwen-oauth", "base_url": "https://staging-qwen.invalid/v1"})
+
+
+def test_oauth_alias_override_canonicalizes_and_registry_api_key_stops_fallthrough(monkeypatch, request):
+    """Profile aliases (e.g. ``codex``) classify and validate against their canonical id, while
+    a provider registered with ``registry_auth_type='api_key'`` never falls through to ``profile.auth_type``."""
+    import hermes_cli.auth
+    from hermes_cli import auth_plugin_providers
+    import providers
+    from gateway.run_turn_prepare import _resolve_session_override_runtime, _session_override_uses_managed_oauth
+    from providers import ProviderProfile, register_provider
+
+    codex_url = PROVIDER_REGISTRY["openai-codex"].inference_base_url
+    assert _session_override_uses_managed_oauth({"provider": "codex", "base_url": codex_url})
+    monkeypatch.setattr(
+        "gateway.run_turn_prepare.resolve_override_runtime_kwargs",
+        lambda provider, model, base_url: {
+            "provider": "openai-codex", "base_url": codex_url, "api_key": "fresh-codex-token",
+        },
+    )
+    resolved = _resolve_session_override_runtime(
+        {"provider": "codex", "model": "gpt-5.4", "base_url": codex_url},
+        managed_oauth=True,
+    )
+    assert resolved["api_key"] == "fresh-codex-token"
+
+    slug = "test-api-key-setup-oauth-plugin"
+    endpoint = "https://api-key-plugin.invalid/v1"
+    register_provider(ProviderProfile(
+        name=slug,
+        auth_type="oauth_external",
+        registry_auth_type="api_key",
+        base_url=endpoint,
+    ))
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(slug, None),
+        providers._SOURCES.pop(slug, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
+    ))
+    assert not _session_override_uses_managed_oauth({"provider": slug, "base_url": endpoint})

@@ -146,6 +146,7 @@ def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
     """
     from agent.anthropic_credentials import is_native_anthropic_host
     from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_plugin_providers import registry_auth_type
     from providers import get_provider_profile
 
     if not override or override.get("owns_credentials"):
@@ -159,7 +160,9 @@ def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
         # a turn that ran on the pool's Console-key backup must still return to the subscription.
         return is_native_anthropic_host(base_url)
     pconfig = PROVIDER_REGISTRY.get(provider)
-    if pconfig is not None and pconfig.auth_type in _MANAGED_OAUTH_AUTH_TYPES:
+    if pconfig is not None:
+        if pconfig.auth_type not in _MANAGED_OAUTH_AUTH_TYPES:
+            return False
         managed_hosts = {
             (pconfig.inference_base_url or "").rstrip("/"),
             str((pconfig.extra or {}).get("cn_inference_base_url") or "").rstrip("/"),
@@ -167,10 +170,12 @@ def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
         } - {""}
         return base_url in managed_hosts
     profile = get_provider_profile(provider)
-    if profile is not None and profile.auth_type in _MANAGED_OAUTH_AUTH_TYPES:
+    if profile is not None and registry_auth_type(profile) in _MANAGED_OAUTH_AUTH_TYPES:
+        canonical = PROVIDER_REGISTRY.get(profile.name)
         managed_hosts = {
             (profile.base_url or "").rstrip("/"),
-            _managed_oauth_env_host(profile.name).rstrip("/"),
+            str(((canonical.extra if canonical else None) or {}).get("cn_inference_base_url") or "").rstrip("/"),
+            _managed_oauth_env_host(profile.name, profile.base_url_env_var).rstrip("/"),
         } - {""}
         return base_url in managed_hosts
     return False
@@ -208,11 +213,17 @@ def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) ->
     runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
         from hermes_cli.auth import PROVIDER_REGISTRY
+        from providers import get_provider_profile
 
-        expected = {override["provider"]}
-        pconfig = PROVIDER_REGISTRY.get(str(override["provider"]).strip().lower())
+        raw_provider = str(override["provider"]).strip().lower()
+        expected = {override["provider"], raw_provider}
+        pconfig = PROVIDER_REGISTRY.get(raw_provider)
         if pconfig is not None and pconfig.id:
             expected.add(pconfig.id)
+        else:
+            profile = get_provider_profile(raw_provider)
+            if profile is not None and profile.name:
+                expected.add(profile.name)
         if (runtime.get("provider") not in expected
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")
                 or not runtime.get("api_key")):

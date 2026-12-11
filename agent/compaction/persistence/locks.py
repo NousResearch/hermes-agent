@@ -362,6 +362,9 @@ class CompressionCommitFence:
         self._lock_release_guard = threading.Lock()
         self._cancelled_lock_release: Optional[Callable[[], None]] = None
         self._cancelled_lock_release_requested = False
+        self._probe_release_guard = threading.Lock()
+        self._cancelled_probe_release: Optional[Callable[[], None]] = None
+        self._cancelled_probe_release_requested = False
         self.clock = CompressionClock(self._monotonic)
         self._last_progress = self._monotonic()
         self._progress_observed = False
@@ -536,11 +539,41 @@ class CompressionCommitFence:
 
     def release_cancelled_compression_lock(self) -> None:
         """After cancellation won: release the worker's lock (a request ahead of hook publication is retained)."""
+        self.release_cancelled_recovery_probe()
         if self._retain_cancelled_lock_until_worker_done:
             return
         with self._lock_release_guard:
             self._cancelled_lock_release_requested = True
             release = self._cancelled_lock_release
+        if release is not None:
+            release()
+
+    def register_cancelled_recovery_probe_release(self, release: Callable[[], None]) -> bool:
+        """Publish a token-qualified release, honoring cancellation before publication."""
+        with self._probe_release_guard:
+            requested = self._cancelled_probe_release_requested or self.is_cancelled
+            self._cancelled_probe_release = None if requested else release
+        if requested and not self._commit_started:
+            release()
+        return requested
+
+    def clear_cancelled_recovery_probe_release(self, release: Callable[[], None]) -> None:
+        """Unpublish this callback, releasing on a cancellation the worker observed first."""
+        with self._probe_release_guard:
+            if self._cancelled_probe_release is not release:
+                return
+            self._cancelled_probe_release = None
+        if self.is_cancelled and not self._commit_started:
+            release()
+
+    def release_cancelled_recovery_probe(self) -> None:
+        """Release the probe after cancellation won, independently of durable lease retention."""
+        if self._commit_started:
+            return
+        with self._probe_release_guard:
+            self._cancelled_probe_release_requested = True
+            release = self._cancelled_probe_release
+            self._cancelled_probe_release = None
         if release is not None:
             release()
 

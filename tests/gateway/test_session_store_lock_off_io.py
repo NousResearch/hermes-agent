@@ -958,12 +958,13 @@ def test_a_fast_save_of_the_legacy_slack_key_never_restores_it_after_adoption(tm
     paused, release = threading.Event(), threading.Event()
     store = _make_store(tmp_path)
     scoped = _dm(Platform.SLACK, chat_id="D1", scope_id="T1")
-    legacy = SessionEntry(session_key=store._legacy_slack_session_key(scoped), session_id="sid-old",
+    legacy_key = store._legacy_slack_session_key(scoped)
+    legacy = SessionEntry(session_key=legacy_key, session_id="sid-old",
                           created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
                           origin=_dm(Platform.SLACK, chat_id="D1"), platform=Platform.SLACK, chat_type="dm")
     store._loaded = store._routing_db_loaded = True
-    store._entries = {legacy.session_key: legacy}
-    routing = _FakeRouting({legacy.session_key: json.dumps(legacy.to_dict())})
+    store._entries = {legacy_key: legacy}
+    routing = _FakeRouting({legacy_key: json.dumps(legacy.to_dict())})
     _fake_routing_store(monkeypatch, routing)
     fake = SessionStore._routing_persistence.fget(store)
 
@@ -976,7 +977,7 @@ def test_a_fast_save_of_the_legacy_slack_key_never_restores_it_after_adoption(tm
     monkeypatch.setattr(SessionStore, "_routing_persistence", property(_routing_persistence))
     monkeypatch.setattr(store, "_record_gateway_session_peer", lambda *a, **k: None)
     key = store._generate_session_key(scoped)
-    stale = threading.Thread(target=store.update_session, args=(legacy.session_key,), name="stale", daemon=True)
+    stale = threading.Thread(target=store.update_session, args=(legacy_key,), name="stale", daemon=True)
     stale.start()
     try:
         assert paused.wait(5.0)
@@ -985,7 +986,7 @@ def test_a_fast_save_of_the_legacy_slack_key_never_restores_it_after_adoption(tm
         release.set()
         stale.join(5.0)
     assert not stale.is_alive()
-    assert legacy.session_key not in routing.rows and legacy.session_key not in store._entries
+    assert legacy_key not in routing.rows and legacy_key not in store._entries
     assert json.loads(routing.rows[key])["session_id"] == "sid-old"
 
 

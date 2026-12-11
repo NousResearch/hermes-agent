@@ -249,6 +249,7 @@ class SessionLifecycleMixin:
             save = self._routing_save_locked() if changed else None
         if save is not None:
             self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db takes the verdict too
         return changed
 
     def suspend_session(self, session_key: str) -> bool:
@@ -388,6 +389,7 @@ class SessionLifecycleMixin:
             save = self._routing_save_locked() if removed_keys else None
         if save is not None:
             self._persist_routing_data(*save)
+            self._ensure_loaded()  # a fallback-only load reconciles now: state.db drops the routes too
         if removed_keys:
             logger.info("SessionStore pruned %d entries older than %d days",
                         len(removed_keys), max_age_days)

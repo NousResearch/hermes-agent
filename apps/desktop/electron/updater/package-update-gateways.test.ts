@@ -10,17 +10,33 @@ import { packageGatewayPauseRecord } from './relaunch-waiter'
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
   const events: string[] = []
 
-  const run = (async (python: string, module: string, options: { args?: readonly string[]; env?: NodeJS.ProcessEnv; waitForExit?: boolean }) => {
-    events.push(`${module} ${(options.args ?? []).join(' ')} home=${options.env?.HERMES_HOME} wait=${options.waitForExit}`)
+  const run = (async (
+    python: string,
+    module: string,
+    options: { args?: readonly string[]; env?: NodeJS.ProcessEnv; waitForExit?: boolean }
+  ) => {
+    events.push(
+      `${module} ${(options.args ?? []).join(' ')} home=${options.env?.HERMES_HOME} wait=${options.waitForExit}`
+    )
 
     return { code: 0, stdout: '{"gateways": []}' }
   }) as unknown as typeof runAppInstallerChecker
 
   const handoff = packageUpdateGateways({
-    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'C:\\Users\\me\\.hermes', ownerPid: 77,
-    log: () => {}, run, record: 'C:\\Temp\\pause.json',
-    teardown: () => { events.push('teardown') },
-    restore: async () => { events.push('restore') }
+    python: 'python.exe',
+    pythonPath: 'payload',
+    env: {},
+    hermesHome: 'C:\\Users\\me\\.hermes',
+    ownerPid: 77,
+    log: () => {},
+    run,
+    record: 'C:\\Temp\\pause.json',
+    teardown: () => {
+      events.push('teardown')
+    },
+    restore: async () => {
+      events.push('restore')
+    }
   })
 
   await handoff.teardown()
@@ -46,8 +62,15 @@ test('each quitting app names its own pause record, so concurrent installs never
 
   for (const ownerPid of [77, 78]) {
     await packageUpdateGateways({
-      python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid,
-      log: () => {}, run, teardown: () => {}, restore: async () => {}
+      python: 'python.exe',
+      pythonPath: 'payload',
+      env: {},
+      hermesHome: 'home',
+      ownerPid,
+      log: () => {},
+      run,
+      teardown: () => {},
+      restore: async () => {}
     }).teardown()
   }
 

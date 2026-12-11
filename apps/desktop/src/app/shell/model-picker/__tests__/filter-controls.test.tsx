@@ -89,7 +89,9 @@ describe('the portal model picker filter row', () => {
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
     expect(within(menu).getByRole('checkbox', { name: 'Favorites only' }).className).toContain('mp-option-checkbox')
-    expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')).toBeTruthy()
+    expect(
+      within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')
+    ).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Most recently used' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).getAttribute('aria-checked')).toBe('true')
     expect(within(menu).getByRole('radio', { name: 'Coding tasks' })).toBeTruthy()
@@ -291,9 +293,13 @@ describe('the portal model picker filter row', () => {
     })
 
     try {
-      const { unmount } = render(<Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />)
+      const { unmount } = render(
+        <Harness initialState={{ ...DEFAULT_MODEL_PICKER_FILTER_STATE, favoritesOnly: true }} />
+      )
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
       const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
       const filterButton = screen.getByRole('button', { name: 'Filter models' })
       const providerButton = screen.getByRole('button', { name: 'All providers' })
@@ -355,7 +361,9 @@ describe('the portal model picker filter row', () => {
         )
       })
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
       const searchInput = screen.getByRole('textbox', { name: 'Search models' }) as HTMLInputElement
       const filterButton = screen.getByRole('button', { name: 'Filter models' })
       const providerButton = screen.getByRole('button', { name: 'All providers' })
@@ -408,7 +416,9 @@ describe('the portal model picker filter row', () => {
     try {
       render(<Harness />)
 
-      const bar = screen.getByRole('textbox', { name: 'Search models' }).closest('[data-slot="model-picker-filter-bar"]')!
+      const bar = screen
+        .getByRole('textbox', { name: 'Search models' })
+        .closest('[data-slot="model-picker-filter-bar"]')!
 
       expect(bar.getAttribute('data-compact')).toBe('true')
       expect(screen.getByRole('button', { name: 'Filter models' })).toBeTruthy()

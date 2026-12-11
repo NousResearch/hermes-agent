@@ -16,7 +16,13 @@ import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
 
 vi.mock('../data/queries', () => ({
-  useConnectorTools: () => ({ refresh: () => undefined, retry: () => undefined, signedOut: false, status: null, tools: [] })
+  useConnectorTools: () => ({
+    refresh: () => undefined,
+    retry: () => undefined,
+    signedOut: false,
+    status: null,
+    tools: []
+  })
 }))
 
 const ok = (): Promise<WriteOutcome> => Promise.resolve({ ok: true })
@@ -36,7 +42,9 @@ const HOSTED: HostedConnectorsView = {
   titles: {}
 }
 
-function pluginCard(localOverrides: Partial<NonNullable<ConnectorCardModel['ways']['local']>> = {}): ConnectorCardModel {
+function pluginCard(
+  localOverrides: Partial<NonNullable<ConnectorCardModel['ways']['local']>> = {}
+): ConnectorCardModel {
   return {
     description: 'Generate 3D models via Meshy',
     inCatalog: false,

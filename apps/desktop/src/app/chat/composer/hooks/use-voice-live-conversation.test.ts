@@ -75,6 +75,7 @@ vi.mock('@/lib/gemini-live', () => ({
 
     constructor(handlers: VoiceLiveHandlers) {
       transport.geminiHandlers.push(handlers)
+      transport.sessions.push(this)
     }
 
     async start(): Promise<void> {
@@ -636,5 +637,117 @@ describe('Live voice while Hermes works', () => {
     await wait(400)
 
     expect(session.speak.mock.calls).toEqual([['d2', 'Rome is 24 degrees.']])
+  })
+
+  /** Every sentence the voice was handed, in order (speak chunks split back into sentences). */
+  const spokenSentences = (speak: ReturnType<typeof vi.fn>, delegationId: string) =>
+    speak.mock.calls
+      .filter(([id]) => id === delegationId)
+      .flatMap(([, text]) => String(text).split(/(?<=[.!?])\s+/))
+      .map(sentence => sentence.trim())
+
+  it('after a steer, every sentence of the redirected answer is spoken exactly once, under the same delegation', async () => {
+    const onSteer = vi.fn(async () => true)
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        mode: 'gemini-live',
+        onSteer,
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.geminiHandlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+    act(() => {
+      handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    reply = { id: 'a1', pending: true, text: 'Madrid will be cooler with highs around 12 degrees. Paris' }
+    await wait(2_000)
+
+    // "Actually, swap Paris for Rome." The redirect seals the partial answer and the turn restarts:
+    // busy reads false for a beat in between.
+    await act(async () => {
+      handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
+    })
+    reply = { id: 'a1', pending: false, text: 'Madrid will be cooler with highs around 12 degrees. Paris' }
+    hook.rerender({ busy: false })
+    await wait(400)
+    hook.rerender({ busy: true })
+    reply = {
+      id: 'a1',
+      pending: true,
+      text: 'Madrid will be cooler with highs around 12 degrees. Paris\n\nRome will be 22 degrees. Lisbon is warmest'
+    }
+    await wait(2_000)
+    reply = {
+      id: 'a1',
+      pending: false,
+      text: 'Madrid will be cooler with highs around 12 degrees. Paris\n\nRome will be 22 degrees. Lisbon is warmest at 24 degrees.'
+    }
+    hook.rerender({ busy: false })
+    await wait(5_000)
+
+    const said = spokenSentences(session.speak, 'd1')
+    expect(said.filter(s => s === 'Madrid will be cooler with highs around 12 degrees.')).toHaveLength(1)
+    expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
+    expect(said.filter(s => s === 'Lisbon is warmest at 24 degrees.')).toHaveLength(1)
+    expect(hook.result.current.status).toBe('listening')
+  })
+
+  it('a request superseding a running one still gets its answer spoken across the turn gap', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    await wait(3_000)
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'actually make it Rome' }])
+    })
+    await wait(400)
+    // The interrupted turn ends; the new one starts a couple of seconds later.
+    hook.rerender({ busy: false })
+    await wait(2_500)
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    turn.reply = { id: 'a2', pending: false, text: 'Rome is 22 degrees and sunny.' }
+    hook.rerender({ busy: false })
+    await wait(400)
+
+    expect(session.speak).toHaveBeenCalledWith('d2', 'Rome is 22 degrees and sunny.')
+  })
+
+  it('a settled answer is spoken in full once the voice stops talking, however long that takes', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    await wait(4_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    turn.reply = { id: 'a1', pending: false, text: 'Lisbon is warmest at 24 degrees. Madrid is 12. Rome is 22.' }
+    hook.rerender({ busy: false })
+    await wait(20_000)
+    expect(session.speak).not.toHaveBeenCalled()
+
+    act(() => handlers.onSpeakingChange?.(false))
+    await wait(1_000)
+    expect(spokenSentences(session.speak, 'd1')).toEqual([
+      'Lisbon is warmest at 24 degrees.',
+      'Madrid is 12.',
+      'Rome is 22.'
+    ])
   })
 })

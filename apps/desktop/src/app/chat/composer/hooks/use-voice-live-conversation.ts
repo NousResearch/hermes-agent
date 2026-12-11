@@ -2,7 +2,6 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
   type LiveEngineMode,
   type LiveHistoryMessage,
@@ -12,6 +11,7 @@ import {
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
+import { replySentences, SpokenLedger } from '@/lib/voice-live-reply'
 import { voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
@@ -24,6 +24,8 @@ import type { ConversationStatus } from './use-voice-conversation'
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
 const SUBMIT_SETTLE_GRACE_MS = 15_000
 const IDLE_SETTLE_MS = 1_500
+/** Idle hold after an accepted steer: the redirect seals the partial answer and restarts the turn. */
+const STEER_SETTLE_MS = 4_000
 /** Quiet after the last user transcript fragment before the utterance is judged
  *  as a whole ("stop" ends the chat; "stop the container" is a request). */
 const UTTERANCE_SETTLE_MS = 1_500
@@ -206,8 +208,14 @@ export function useVoiceLiveConversation({
   const utteranceTimerRef = useRef<null | number>(null)
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
-  const spokenLengthRef = useRef(0)
-  const spokenResponseIdRef = useRef<null | string>(null)
+  // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
+  const ledgerRef = useRef<null | SpokenLedger>(null)
+  ledgerRef.current ??= new SpokenLedger()
+  const ledger = ledgerRef.current
+  // Submitted while the superseded turn still ran: its busy is not this request's.
+  const awaitingFreshTurnRef = useRef(false)
+  // How long idle must hold before the turn counts as over (longer right after a steer).
+  const idleHoldMsRef = useRef(IDLE_SETTLE_MS)
   // The newest status note for this delegation, and the one the voice was last given.
   const progressNoteRef = useRef<null | string>(null)
   const sentNoteRef = useRef<null | string>(null)
@@ -291,14 +299,13 @@ export function useVoiceLiveConversation({
     const session = sessionRef.current
     sessionRef.current = null
     setDelegation(null)
-    spokenResponseIdRef.current = null
-    spokenLengthRef.current = 0
+    ledger.clear()
     speakingRef.current = false
     session?.close()
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [levelStore, setDelegation])
+  }, [ledger, levelStore, setDelegation])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -387,8 +394,7 @@ export function useVoiceLiveConversation({
         if (options?.action === 'cancel') {
           void latest.current.onInterrupt?.()
           setDelegation(null)
-          spokenResponseIdRef.current = null
-          spokenLengthRef.current = 0
+          ledger.clear()
           progressNoteRef.current = null
           sentNoteRef.current = null
           resultFlowingRef.current = false
@@ -433,11 +439,12 @@ export function useVoiceLiveConversation({
           }
 
           setDelegation(delegationId)
-          spokenResponseIdRef.current = null
-          spokenLengthRef.current = 0
+          ledger.clear()
           progressNoteRef.current = null
           sentNoteRef.current = null
           turnObservedRef.current = false
+          awaitingFreshTurnRef.current = busyRef.current
+          idleHoldMsRef.current = IDLE_SETTLE_MS
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
           floor.touch(submittedAtRef.current)
@@ -459,6 +466,8 @@ export function useVoiceLiveConversation({
         const onSteer = latest.current.onSteer
 
         if (options?.action === 'steer' && busyRef.current && onSteer) {
+          // The redirect restarts the turn: a longer quiet spell before it counts as over.
+          idleHoldMsRef.current = STEER_SETTLE_MS
           void Promise.resolve(onSteer(prompt))
             .catch(() => false)
             .then(accepted => {
@@ -525,7 +534,7 @@ export function useVoiceLiveConversation({
       setStatus('idle')
       latest.current.onFatalError?.()
     }
-  }, [end, floor, levelStore, refreshStatus, setDelegation, voiceCopy])
+  }, [end, floor, ledger, levelStore, refreshStatus, setDelegation, voiceCopy])
 
   // Drive the reply back into the voice: stream commentary as Hermes writes
   // it (sentence-chunked), quiet tool progress as thinking appends, and clear
@@ -545,9 +554,14 @@ export function useVoiceLiveConversation({
       }
 
       if (busyRef.current) {
-        turnObservedRef.current = true
+        // Still the superseded turn: the new request has not started running yet.
+        if (!awaitingFreshTurnRef.current) {
+          turnObservedRef.current = true
+        }
+
         idleSinceRef.current = null
       } else {
+        awaitingFreshTurnRef.current = false
         idleSinceRef.current ??= Date.now()
       }
 
@@ -570,48 +584,34 @@ export function useVoiceLiveConversation({
       const now = Date.now()
 
       // A long task with nobody talking: one short spoken progress line, then at most one per interval.
-      if (!response && spokenLengthRef.current === 0 && floor.progressDue(now, lastProgressAtRef.current)) {
+      if (!response && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
         lastProgressAtRef.current = now
         session.progress(delegationId, progressNoteRef.current)
       }
 
+      // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
+      // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
+      // the turn, and busy reads false for a beat in both while Hermes is still working.
+      const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
+
       if (response) {
         turnObservedRef.current = true
 
-        if (spokenResponseIdRef.current !== response.id) {
-          spokenResponseIdRef.current = response.id
-          spokenLengthRef.current = 0
-        }
-
-        const spoken = sanitizeTextForSpeech(response.text)
+        const final = !response.pending && !busyRef.current
+        const unsaid = ledger.unsaid(replySentences(response.text, { final, sealed: idleSettled }))
         // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
-        // newer delegation (submit resets the cursor and consumes this reply) drops them.
+        // newer delegation (submit clears the ledger and consumes this reply) drops them.
         const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
 
-        const release = (end: number) => {
-          session.speak(delegationId, spoken.slice(spokenLengthRef.current, end))
-          spokenLengthRef.current = end
+        if (unsaid.length > 0 && mayRelease) {
+          session.speak(delegationId, unsaid.join(' '))
+          ledger.mark(unsaid)
           resultFlowingRef.current = true
         }
 
-        // Append only completed sentences while streaming; the tail lands on settle.
-        if (response.pending || busyRef.current) {
-          const boundary = spoken.lastIndexOf('. ', spoken.length - 2)
-          const cut = boundary > spokenLengthRef.current ? boundary + 1 : spokenLengthRef.current
-
-          if (cut > spokenLengthRef.current && mayRelease) {
-            release(cut)
-          }
-
+        // Settled only once the turn has stayed over AND every sentence has been handed over.
+        if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease)) {
           return
-        }
-
-        if (spoken.length > spokenLengthRef.current) {
-          if (!mayRelease) {
-            return
-          }
-
-          release(spoken.length)
         }
 
         latest.current.consumePendingResponse()
@@ -623,16 +623,12 @@ export function useVoiceLiveConversation({
 
       // The submit ack lags: give the turn time to be seen running before
       // reading "idle and no reply" as a finished turn.
-      // Idle must hold for a moment: the first submit in a new chat re-homes the draft onto its
-      // real session, and busy reads false for a beat in between while Hermes is still working.
-      const idleSettled = idleSinceRef.current !== null && Date.now() - idleSinceRef.current >= IDLE_SETTLE_MS
-
       if (
         idleSettled &&
         (turnObservedRef.current || Date.now() - submittedAtRef.current > SUBMIT_SETTLE_GRACE_MS)
       ) {
         // Turn settled without a speakable reply (tool-only, error, interrupted).
-        if (spokenLengthRef.current === 0) {
+        if (ledger.empty) {
           session.think(delegationId, 'Hermes finished that request without a spoken result.')
         }
 
@@ -645,7 +641,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, floor, refreshStatus, setDelegation, status])
+  }, [activeDelegation, busy, floor, ledger, refreshStatus, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

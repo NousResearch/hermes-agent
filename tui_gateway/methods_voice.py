@@ -319,8 +319,9 @@ def _wake_resume_if_owner(owner: Transport, *, retry_seconds: float = 15.0,
     return False
 
 
-def _persist_wake_enabled(enabled: bool) -> bool:
-    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off)."""
+def _persist_wake_enabled(enabled: object) -> bool:
+    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off), or to
+    put back the value a failed gesture replaced (``None`` removes the key)."""
     try:
         from cli import save_config_value
         return bool(save_config_value("wake_word.enabled", enabled))
@@ -412,11 +413,21 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"pong": True})
 
 
-def _undo_wake_persist(persisted: bool) -> None:
-    """A gesture whose listener could not start after all must not leave ``wake_word.enabled``
-    flipped on (the same rule as refusing an un-armable setup before persisting)."""
+def _saved_wake_enabled() -> object:
+    """``wake_word.enabled`` as this profile's config file has it, ``None`` when it is unset."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+    section = (read_user_config_raw(get_hermes_home() / "config.yaml") or {}).get("wake_word")
+    return section.get("enabled") if isinstance(section, dict) else None
+
+
+def _undo_wake_persist(persisted: bool, saved: object) -> None:
+    """A gesture whose listener could not start after all must leave ``wake_word.enabled`` as it
+    was (the same rule as refusing an un-armable setup before persisting). Unset goes back to
+    unset, not to an explicit ``false``: that would read as an opt-out and drop the agent from
+    every other agent's listener."""
     if persisted:
-        _persist_wake_enabled(False)
+        _persist_wake_enabled(saved)  # the value as it was; None unsets
 
 
 @method("wake.start")
@@ -444,6 +455,7 @@ def _(rid, params: dict) -> dict:
     if not reqs["available"]:
         logger.warning("wake.start(%s): not available — %s", surface, reqs.get("hint"))
         return refused("unavailable", hint=reqs.get("hint") or "", capture=capture_mode)
+    saved_enabled = _saved_wake_enabled()
     enabled_persisted = bool(params.get("persist")) and not cfg.get("enabled") and _persist_wake_enabled(True)
     if enabled_persisted:
         cfg = {**cfg, "enabled": True}
@@ -468,10 +480,10 @@ def _(rid, params: dict) -> dict:
     except WakeWordInUse:
         return refused("owned", owner_surface=existing_surface or None)
     except NoHearablePhrase as e:  # the engine logged each phrase it dropped
-        _undo_wake_persist(enabled_persisted)
+        _undo_wake_persist(enabled_persisted, saved_enabled)
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
-        _undo_wake_persist(enabled_persisted)
+        _undo_wake_persist(enabled_persisted, saved_enabled)
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
         return _err(rid, 5026, str(e))
     with _wake_lock:

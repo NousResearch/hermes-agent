@@ -2,6 +2,8 @@
 
 import types
 
+import pytest
+
 from speech.wake_word import listener as wake_word
 from speech.wake_word.phrases import NoHearablePhrase, UnheardPhrase
 from tui_gateway import server
@@ -82,24 +84,25 @@ def test_a_listener_that_can_hear_no_phrase_refuses_with_the_list(monkeypatch):
                        "unheard": [{"phrase": "hey josé", "profile": "default", "reason": "cannot_spell"}]}
 
 
-def test_a_gesture_that_can_hear_no_phrase_leaves_wake_off_in_config(monkeypatch):
+@pytest.mark.parametrize("saved", [None, False])
+def test_a_gesture_that_can_hear_no_phrase_leaves_wake_enabled_as_it_was(monkeypatch, saved):
     # The click flips wake_word.enabled on before the engine builds; when it then hears nothing,
-    # config must end where it started, as for every other un-armable setup.
-    config = {"enabled": False, "phrase": "hey worker", "surface": "auto", "capture": "client",
-              "start_new_session": True}
-    persisted: list[bool] = []
+    # the file must end as it started. Unset stays UNSET: an explicit false would read as an
+    # opt-out and drop Hermes from every other agent's listener.
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
 
-    def persist(enabled: bool) -> bool:
-        persisted.append(enabled)
-        config["enabled"] = enabled
-        return True
-
-    monkeypatch.setattr(server, "_persist_wake_enabled", persist)
-    monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: dict(config))
+    config_path = get_hermes_home() / "config.yaml"
+    line = "" if saved is None else "  enabled: false\n"
+    config_path.write_text(f"wake_word:\n  phrase: hey worker\n{line}", encoding="utf-8")
+    monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: {
+        "enabled": False, "phrase": "hey worker", "surface": "auto", "capture": "client",
+        "start_new_session": True})
     monkeypatch.setattr(wake_word, "check_wake_word_requirements", lambda _cfg: {
         "available": True, "phrase": "hey worker", "provider": "sherpa", "hint": "", "capture": "client"})
 
     def deaf(_cfg):
+        assert read_user_config_raw(config_path)["wake_word"]["enabled"] is True  # the flip landed
         raise NoHearablePhrase((UnheardPhrase("hey josé", "default", "cannot_spell"),))
 
     monkeypatch.setattr(wake_word, "_build_engine", deaf)
@@ -114,5 +117,5 @@ def test_a_gesture_that_can_hear_no_phrase_leaves_wake_off_in_config(monkeypatch
         server._wake_owner_transport, server._wake_owner_surface = None, ""
 
     assert started["started"] is False and started["reason"] == "unheard"
-    assert config["enabled"] is False
-    assert persisted == [True, False]
+    wake = read_user_config_raw(config_path)["wake_word"]
+    assert wake.get("enabled", "unset") == ("unset" if saved is None else False)

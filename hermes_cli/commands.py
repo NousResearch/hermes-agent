@@ -378,9 +378,10 @@ def desktop_surface_registry() -> dict[str, str | None]:
     }
 
 
-# Retired name -> the invocation that replaced it. A retired name runs nothing on any surface
-# (CLI, gateway, TUI, Desktop): it answers ``commands.retired`` and stays reserved, so no skill,
-# plugin or prefix expansion can take it over. Keys are normalized names (hyphen spelling).
+# Retired name -> the invocation that replaced it. Retired names answer ``commands.retired``
+# and stay reserved, so no skill, plugin or prefix expansion can take them over. The gateway's
+# read-only /sessions listing forms are the sole exception (is_gateway_sessions_listing).
+# Keys are normalized names (hyphen spelling).
 RETIRED_COMMANDS: dict[str, str] = {
     "set-home": "sethome",
     "platform": "platforms",
@@ -426,6 +427,16 @@ _COMMAND_LOOKUP: dict[str, CommandDef] = {
 def resolve_command(name: str) -> CommandDef | None:
     """Resolve a command name or alias (leading slash optional, ``_`` = ``-``) to its CommandDef."""
     return _COMMAND_LOOKUP.get(normalize_command_name(name))
+
+
+def is_gateway_sessions_listing(name: str | None, args: str) -> bool:
+    """Gateway-only compatibility for the four read-only /sessions listing forms.
+
+    Keep targets, search, flags and every other retired form out of this route; /resume
+    retains its native syntax and busy policy on every surface.
+    """
+    return bool(name and normalize_command_name(name) == "sessions"
+                and tuple(args.split()) in {(), ("all",), ("full",), ("all", "full")})
 
 
 def registered_command_key(names: Iterable[str], name: str) -> str | None:

@@ -264,6 +264,23 @@ def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
     return numbered[0]["id"] if numbered else (exact["id"] if exact else None)
 
 
+def list_session_title_candidates(holder: StoreHolder, title: str) -> list[dict[str, Any]]:
+    """Numeric continuations newest first, then exact titles, with full authorization provenance."""
+    rows = holder._read_all(
+        "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved "
+        "FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
+        "WHERE s.title = ? OR s.title LIKE ? ESCAPE '\\' ORDER BY s.started_at DESC, s.id DESC",
+        (title, f"{_escape_like(title)} #%"))
+    numbered = re.compile(re.escape(title) + r" #[0-9]+")
+    exact, continuations = [], []
+    for row in rows:
+        if row["title"] == title:
+            exact.append(_session_row_dict(row))
+        elif numbered.fullmatch(row["title"]):
+            continuations.append(_session_row_dict(row))
+    return exact + continuations if title == CANONICAL_BOT_CHAT_TITLE else continuations + exact
+
+
 def get_next_title_in_lineage(holder: StoreHolder, base_title: str) -> str:
     """Next title in a lineage ("my session" -> "my session #2")."""
     return holder._read_retrying_ioerr(lambda conn: next_title_in_lineage(conn, base_title))

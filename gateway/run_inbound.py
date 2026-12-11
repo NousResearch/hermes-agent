@@ -23,7 +23,7 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_busy import approval_input_words
+from gateway.run_busy import _busy_accepted, approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -646,9 +646,11 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
+        from hermes_cli.commands import (is_gateway_sessions_listing,
+                                         resolve_command as _resolve_cmd_inner, retired_command_notice)
         _evt_cmd = event.get_command()
-        _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+        _sessions_listing = is_gateway_sessions_listing(_evt_cmd, event.get_command_args() or "")
+        _cmd_def_inner = _resolve_cmd_inner("resume" if _sessions_listing else _evt_cmd) if _evt_cmd else None
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
@@ -662,6 +664,10 @@ class GatewayInboundMixin(
             _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
+            if _sessions_listing:
+                # Only these read-only forms may use the session handler mid-run.
+                await _busy_accepted()
+                return await self._hm_dispatch_canonical_command(event, source, _quick_key, "resume")
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key)
@@ -904,12 +910,13 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
+        from hermes_cli.commands import (is_gateway_known_command, is_gateway_sessions_listing, is_interrupt_then_dispatch,
                                          resolve_command as _resolve_cmd, retired_command_notice)
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
-            _def = _resolve_cmd(cmd) if cmd else None
+            _name = "resume" if is_gateway_sessions_listing(cmd, event.get_command_args() or "") else cmd
+            _def = _resolve_cmd(_name) if _name else None
             return _def, (_def.name if _def else cmd)
 
         command = event.get_command()

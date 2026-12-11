@@ -99,37 +99,42 @@ def query_session_listing(
     interface handle) when given, else through ``session_db``.
     """
     search = (search_query or "").strip()
-    if persistence is not None:
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-        scoped = None if include_all_sources else source
-        entries = persistence.sessions.list_sessions(SessionQuery(
-            sources=(scoped,) if scoped else None,
-            session_key=session_key,
-            exclude_sources=tuple(exclude_sources or ()),
-            search_text=search or None,
-            order=SessionOrder.LAST_ACTIVE if search or order_by_last_active else SessionOrder.STARTED_AT,
-        ), SessionWindow(limit=max(limit * 4, limit)))
-        rows = [entry.as_list_row() for entry in entries]
-    else:
-        rows = session_db.list_sessions_rich(
-            source=None if include_all_sources else source,
-            session_key=session_key,
-            exclude_sources=exclude_sources,
-            limit=max(limit * 4, limit),
-            search_query=search or None,
-            order_by_last_active=bool(search) or order_by_last_active,
-        )
     result: list[dict[str, Any]] = []
-    for row in rows:
-        is_current = bool(current_session_id and row.get("id") == current_session_id)
-        if (is_current and not include_current_session) or (
-            not include_unnamed and not row.get("title") and not search and not is_current
-        ):
-            continue
-        result.append({**row, "is_current_session": True} if is_current else row)
-        if len(result) >= limit:
+    page_size, offset = max(limit * 4, 1), 0
+    while len(result) < limit:
+        rows = _session_listing_page(
+            session_db, persistence=persistence, source=None if include_all_sources else source,
+            session_key=session_key, exclude_sources=exclude_sources, search=search,
+            order_by_last_active=bool(search) or order_by_last_active, limit=page_size, offset=offset)
+        offset += len(rows)
+        for row in rows:
+            is_current = bool(current_session_id and row.get("id") == current_session_id)
+            if (is_current and not include_current_session) or (
+                not include_unnamed and not row.get("title") and not search and not is_current
+            ):
+                continue
+            result.append({**row, "is_current_session": True} if is_current else row)
+            if len(result) >= limit:
+                break
+        if len(rows) < page_size:
             break
     return result
+
+
+def _session_listing_page(session_db, *, persistence, source, session_key, exclude_sources,
+                          search, order_by_last_active, limit, offset) -> list[dict[str, Any]]:
+    """One raw page, with the offset applied before display filters."""
+    if persistence is not None:
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+        entries = persistence.sessions.list_sessions(SessionQuery(
+            sources=(source,) if source else None, session_key=session_key,
+            exclude_sources=tuple(exclude_sources or ()), search_text=search or None,
+            order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT,
+        ), SessionWindow(limit=limit, offset=offset))
+        return [entry.as_list_row() for entry in entries]
+    return session_db.list_sessions_rich(
+        source=source, session_key=session_key, exclude_sources=exclude_sources,
+        limit=limit, offset=offset, search_query=search or None, order_by_last_active=order_by_last_active)
 
 
 def format_gateway_session_listing(

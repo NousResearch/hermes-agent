@@ -4,6 +4,7 @@ Tests the _handle_resume_command handler (switch to a previously-named session)
 across gateway messenger platforms.
 """
 
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -15,7 +16,19 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, build_session_key
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_messages, seed_session as _seed_session
+
+
+def seed_session(db, sid, platform, **fields):
+    """Ordinary gateway fixtures persist the same complete origin as the routing store."""
+    if fields.get("chat_id") and fields.get("user_id") and "origin" not in fields:
+        source = SessionSource(platform=Platform(platform), chat_id=fields["chat_id"],
+                               user_id=fields["user_id"], chat_type=fields.get("chat_type", "dm"),
+                               thread_id=fields.get("thread_id"))
+        fields.setdefault("chat_type", source.chat_type)
+        fields.setdefault("session_key", build_session_key(source))
+        fields["origin"] = source.to_dict()
+    return _seed_session(db, sid, platform, **fields)
 
 
 def _make_event(text="/resume", platform=Platform.TELEGRAM,
@@ -641,7 +654,7 @@ class TestHandleSessionsCommand:
     @pytest.mark.asyncio
     async def test_sessions_admin_all_preserves_cross_origin_widening(self, tmp_path):
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/resume all")
+        event = _make_event(text="/sessions all")
         lane_key = _session_key_for_event(event)
         seed_session(
             db, "tg_named", "telegram", session_key=lane_key,
@@ -840,8 +853,12 @@ class TestHandleSessionsCommand:
         # Regression: an EXPLICITLY-shared group is unaffected — participant
         # scoping doesn't apply, so an alt-keyed co-member still resumes.
         runner.config.group_sessions_per_user = False
-        assert await runner._resume_target_allowed(attacker, "victim_alt_group",
-                                                   allow_override=False) is True
+        shared = SessionSource(platform=Platform.SIGNAL, chat_id="signal-group", chat_type="group",
+                               user_id="peer", shared_session=True)
+        seed_session(db, "shared_group", "signal", user_id=shared.user_id, chat_id=shared.chat_id,
+                     chat_type=shared.chat_type, origin=shared.to_dict(),
+                     session_key=build_session_key(shared, group_sessions_per_user=False))
+        assert await runner._resume_target_allowed(attacker, "shared_group", allow_override=False) is True
         db.close()
         tg_db.close()
 
@@ -1024,6 +1041,9 @@ class TestBlankChatTypeOwnershipProof:
     @pytest.mark.parametrize("chat_type", ["", "  ", None])
     def test_blank_caller_cannot_prove_other_members_group_row(self, chat_type):
         runner = _make_runner()
-        row = {"source": "telegram", "chat_id": "-100", "chat_type": "group", "user_id": "victim"}
+        victim = self._src("victim", "group")
+        row = {"source": "telegram", "chat_id": "-100", "chat_type": "group", "user_id": "victim",
+               "thread_id": None, "origin_json": json.dumps(victim.to_dict()),
+               "session_key": build_session_key(victim)}
         assert runner._persisted_row_proves_owner(self._src("mallory", chat_type), row) is False
         assert runner._persisted_row_proves_owner(self._src("victim", chat_type), row) is True

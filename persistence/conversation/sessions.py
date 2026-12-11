@@ -1157,6 +1157,13 @@ class SessionRepository(Protocol):
         """The newest ``"<title> #N"`` row, else the exact title; the canonical Bot Chat title resolves exactly, through ``get_by_title``, never to a numbered row."""
         ...
 
+    def title_candidates(self, title: str) -> tuple[SessionRecord, ...]:
+        """Numeric continuations and exact-title rows, ranked with full origin provenance.
+
+        The canonical Bot Chat exact title ranks first. Callers authorize each candidate and its continuation.
+        """
+        ...
+
     def next_title_in_lineage(self, base_title: str) -> str:
         """The base title when unused, else ``"<base> #N"`` past the highest number (the unnumbered title counts as #1)."""
         ...

@@ -772,6 +772,13 @@ class SQLiteSessionRepository:
             found = resolve_session_by_title(holder, title)
         return SessionId(found) if found else None
 
+    def title_candidates(self, title: str) -> tuple[SessionRecord, ...]:
+        from persistence.sqlite.conversation._store.titles import list_session_title_candidates
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = list_session_title_candidates(holder, title)
+        return tuple(session_record(row) for row in rows)
+
     def next_title_in_lineage(self, base_title: str) -> str:
         holder = self._store.holder()
         with refusals(holder):

@@ -273,8 +273,10 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
                 for entry in entries)),
             get_title=AsyncMock(side_effect=titles.get),
             get=AsyncMock(return_value=None),
-            resolve_by_title=AsyncMock(return_value=None)),
-        lineage=SimpleNamespace(resolve_resume_target=AsyncMock(side_effect=lambda sid: sid)),
+            title_candidates=AsyncMock(side_effect=lambda title: tuple(
+                SimpleNamespace(session_id=sid) for sid, value in titles.items() if value == title))),
+        lineage=SimpleNamespace(resolve_resume_target=AsyncMock(side_effect=lambda sid: sid),
+                                resume_lineage_ids=AsyncMock(side_effect=lambda sid: (sid,))),
         bindings=SimpleNamespace(handoff_head=AsyncMock(side_effect=lambda sid: (None, sid))),  # no local owner
         usage=SimpleNamespace(recent_route=AsyncMock(return_value=None))))
     return runner
@@ -314,14 +316,14 @@ async def test_matrix_resume_quoted_title_same_room():
         source_b, "session-b-current", "Current Project B"
     )
     runner.session_store.switch_session.return_value = entry_b
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-b-old"
+
 
     result = await runner._handle_resume_command(
         _event('/resume "Project B Plan"', source_b)
     )
 
     assert "Resumed session" in result
-    runner.persistence.aio.sessions.resolve_by_title.assert_called_once_with("Project B Plan")
+    runner.persistence.aio.sessions.title_candidates.assert_called_once_with("Project B Plan")
 
 
 @pytest.mark.asyncio
@@ -332,7 +334,7 @@ async def test_matrix_resume_cross_room_requires_explicit_flag_and_warns():
     entry_b = _entry(source_b, "session-b", "Project B Plan")
     runner = _make_runner(source_b, [entry_a, entry_b])
     runner.session_store.switch_session.return_value = entry_a
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    runner.config.platforms[Platform.MATRIX].extra["group_allow_admin_from"] = [SENDER]
 
     result = await runner._handle_resume_command(
         _event("/resume --cross-room Project A Plan", source_b)

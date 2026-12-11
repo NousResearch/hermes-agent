@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from agent.i18n import t
 from agent.turn_context import extract_api_content_sidecar
@@ -23,6 +23,10 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_resume_origin import (
+    corroborated_origin, decode_origin, decorate_matrix_row, has_identity,
+    legacy_telegram_origin, normalized_resume_source, same_profile,
+)
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
@@ -411,13 +415,29 @@ class GatewaySessionCommandsMixin:
                 and current.platform == Platform.MATRIX and origin.chat_id == current.chat_id
                 and _sattr(current, "thread_id") == _sattr(origin, "thread_id"))
 
-    def _same_origin_chat(self, current: SessionSource, origin: Optional[SessionSource]) -> bool:
+    def _same_origin_chat(self: Any, current: SessionSource, origin: Optional[SessionSource]) -> bool:
         """Platform-agnostic counterpart to ``_same_matrix_room``.  Per-participant sessions must be
         participant-scoped here too, else a co-member could resume another member's live session
         (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
-        if origin.platform != current.platform or origin.chat_id != current.chat_id:
+        if not same_profile(current, origin) or not has_identity(self, current):
+            return False
+        participantless_shared_origin = (
+            current.shared_session and origin.chat_type != "dm" and origin.chat_id
+            and not (origin.user_id_alt or origin.user_id))
+        if not has_identity(self, origin) and not participantless_shared_origin:
+            return False
+        if origin.platform != current.platform:
+            return False
+        if (_sattr(current, "chat_type").strip() and _sattr(origin, "chat_type").strip()
+                and origin.chat_type != current.chat_type):
+            return False
+        # Equal canonical keys also cover DM identity/alias namespace transitions.
+        key_for_source = self._session_key_for_source
+        if key_for_source(current) == key_for_source(origin):
+            return True
+        if origin.chat_id != current.chat_id or origin.scope_id != current.scope_id:
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
         # a conversation between them (#57821). Every other thread is a different session.
@@ -485,82 +505,60 @@ class GatewaySessionCommandsMixin:
             return False
 
     def _persisted_row_proves_owner(self, source: SessionSource, row: dict) -> bool:
-        """Whether a persisted (inactive) session *row* provably belongs to *source*'s session key.
-        Rows once stored only source + user_id, so the persisted chat/thread origin is compared too
-        and legacy NULL rows fail closed.  The table has no user_id_alt column, so an alt-keyed
-        (Signal/Feishu) caller is never proven by user_id alone (CWE-639)."""
-        caller_src = source.platform.value if source.platform else None
-        row_src = row.get("source")
-        caller_uid = _sattr(source, "user_id")
-        if not caller_uid:
-            return False
-        row_thread = str(row.get("thread_id") or "")
-        caller_dm = _telegram_private_chat_owner(source.platform, _sattr(source, "chat_type"),
-                                                 _sattr(source, "chat_id"), caller_uid)
-        if caller_dm and caller_dm == _telegram_private_chat_owner(
-                row_src, row.get("chat_type"), row.get("chat_id"), row.get("user_id")):
-            return True  # another topic lane of the caller's own Telegram DM (#57821)
-        if not (row_src and caller_src and str(row_src) == str(caller_src)
-                and row_thread == _sattr(source, "thread_id")):
-            return False  # blank/legacy source cannot prove the platform; other thread = other session
-        row_uid = str(row.get("user_id") or "")
-        row_chat = str(row.get("chat_id") or "")
-        caller_chat = _sattr(source, "chat_id")
-        caller_keys_on_alt = bool(_sattr(source, "user_id_alt"))
-        # A no-chat_id DM is keyed PURELY on the participant (alt-keyed caller fails closed).
-        dm_proven = (not (caller_keys_on_alt and not (row_chat and caller_chat))
-                     and bool(row_uid) and row_uid == caller_uid and row_chat == caller_chat)
-        chat_type = _sattr(source, "chat_type").lower()
-        if chat_type in _DM_CHAT_TYPES:
-            return dm_proven
-        # A blank chat_type could be either scope: the DM reading must hold too.
-        if not (chat_type.strip() or dm_proven):
-            return False
-        # Non-DM: both sides must carry chat_id and match (legacy NULL-chat rows fail closed).
-        if not (row_chat and caller_chat and row_chat == caller_chat):
-            return False
-        # A SHARED group/thread is one session for everyone: same-chat proof suffices (a user-id
-        # check would block co-members). A per-user key still requires the same owner. The ROW's key
-        # decides, not the caller's: an observe-mode caller is shared but the chat still holds
-        # members' per-user rows (#151756).
-        if self._row_is_shared_session(source, row):
-            return True
-        if caller_keys_on_alt:
-            return False
-        return bool(row_uid) and row_uid == caller_uid
+        """Full durable provenance must corroborate the canonical origin and stored fields."""
+        origin = decode_origin(row.get("origin_json"))
+        return origin is not None and corroborated_origin(self, source, row, origin)
 
     async def _resume_target_allowed(self, source: SessionSource, target_id: str,
-                                     allow_override: bool = False) -> bool:
-        """Whether *source* may resume session *target_id* (IDOR guard for every adapter).  The live
-        origin decides when the target is active; otherwise the DB row must PROVE ownership or fail
-        closed.  Admin ``--all`` bypasses."""
-        if allow_override and self._resume_caller_is_admin(source):
-            return True
-        # Only a real SessionSource origin decides; unresolvable/error falls through to DB scoping.
-        try:
-            origin = self._gateway_session_origin_for_id(target_id)
-        except Exception:
-            origin = None
+                                     allow_override: bool = False, *, include_all_sources: bool = False) -> bool:
+        """One read-only policy for live, durable and narrowly recoverable historical origins."""
+        override = allow_override and self._resume_caller_is_admin(source)
+        origin = self._gateway_session_origin_for_id(target_id)
         if isinstance(origin, SessionSource):
+            if override:
+                return include_all_sources or origin.platform == source.platform
             return self._same_origin_chat(source, origin)
         if (store := self.persistence) is None:
             return False
         try:
             record = await store.aio.sessions.get(target_id)
+            if record is None:
+                return False
+            row = record.as_session_row()
+            if override:
+                return include_all_sources or row.get("source") == source.platform.value
+            if row.get("origin_json") is not None:
+                return self._persisted_row_proves_owner(source, row)
+            origin = await legacy_telegram_origin(self, source, row)
+            return origin is not None and corroborated_origin(self, source, row, origin)
         except Exception:
+            logger.debug("Unable to prove resume ownership", exc_info=True)
             return False
-        row = record.as_session_row() if record is not None else {}
-        return self._persisted_row_proves_owner(source, row)
 
-    async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
-        """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
-        ids/previews); Matrix is room-scoped, ``--all`` needs a configured admin everywhere."""
-        if allow_all and self._resume_caller_is_admin(source):
-            return True
-        sid = str(row.get("id") or "")
-        if source.platform == Platform.MATRIX:
-            return self._same_matrix_room(source, self._gateway_session_origin_for_id(sid))
-        return await self._resume_target_allowed(source, sid, allow_override=False)
+    async def _authorized_resume_target(self: Any, source, target_id: str, allow_override: bool = False,
+                                        *, include_all_sources: bool = False) -> str | None:
+        """Authorize the requested handle and every segment the resolved transcript will load."""
+        try:
+            lineage = self.persistence.aio.lineage
+            tip = await lineage.resolve_resume_target(target_id)
+            segments = await lineage.resume_lineage_ids(tip)
+            for sid in dict.fromkeys((target_id, *segments, tip)):
+                if not await self._resume_target_allowed(
+                        source, sid, allow_override=allow_override, include_all_sources=include_all_sources):
+                    return None
+            return tip
+        except Exception:
+            logger.debug("Unable to authorize resume lineage", exc_info=True)
+            return None
+
+    async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool,
+                                  *, include_all_sources: bool = False) -> bool:
+        """Projected listing rows must prove both the root and their displayed continuation."""
+        for sid in dict.fromkeys((row.get("_lineage_root_id") or row.get("id"), row.get("id"))):
+            if not sid or await self._authorized_resume_target(
+                    source, sid, allow_all, include_all_sources=include_all_sources) is None:
+                return False
+        return True
 
     # ------------------------------------------------------------------ /retry, /undo
 
@@ -1172,43 +1170,59 @@ class GatewaySessionCommandsMixin:
 
     # -------------------------------------------------------------- /resume
 
-    async def _resume_listing_rows(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
-                                   search_query: str | None) -> tuple[list[dict], bool, str | None]:
-        """``(rows, cross_origin, scope_notice)`` behind ``/resume``'s listing and its numbers.
-
-        Named sessions of this chat (``full`` adds unnamed, ``search`` filters), the current one
-        marked, ranked by lineage activity (#114271); ``all`` widens to every origin for an admin
-        only (else any caller could enumerate other origins' ids/titles/previews), and a non-admin
-        gets an explicit note instead of a silent narrowing.
-        """
-        from hermes_cli.session_listing import query_session_listing
-        store = self.persistence
+    async def _resume_listing_rows(self: Any, source, session_key: str, allow_all: bool, include_unnamed: bool,
+                                   search_query: str | None, *, include_all_sources: bool = False
+                                   ) -> tuple[list[dict], bool, str | None]:
+        """Fill a page after authorization, advancing the raw SQL offset past invisible rows."""
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
         cross_origin = allow_all and self._resume_caller_is_admin(source)
         scope_notice = t("gateway.sessions.all_requires_admin") if allow_all and not cross_origin else None
         current_entry = await self.async_session_store.get_or_create_session(source)
-        rows = await asyncio.to_thread(
-            query_session_listing, store, persistence=store,
-            source=source.platform.value if source.platform else None,
-            session_key=None if cross_origin else session_key,
-            current_session_id=current_entry.session_id, include_current_session=True,
-            include_all_sources=cross_origin, include_unnamed=include_unnamed,
-            search_query=search_query, order_by_last_active=True,
-            # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
-            # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
-            # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
-            limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
-        if not cross_origin:
-            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
-        return rows[:10], cross_origin, scope_notice
+        query = SessionQuery(
+            sources=None if cross_origin and include_all_sources else (source.platform.value,),
+            session_key=None if cross_origin else session_key, exclude_sources=("tool", "cron"),
+            search_text=search_query or None, order=SessionOrder.LAST_ACTIVE)
+        visible, offset = [], 0
+        while len(visible) < 10:
+            entries = await self.persistence.aio.sessions.list_sessions(
+                query, SessionWindow(limit=50, offset=offset))
+            offset += len(entries)
+            for entry in entries:
+                row = entry.as_list_row()
+                current = row.get("id") == current_entry.session_id
+                if not (include_unnamed or row.get("title") or search_query or current):
+                    continue
+                if not await self._resume_row_visible(source, row, cross_origin,
+                                                       include_all_sources=include_all_sources):
+                    continue
+                visible.append({**row, "is_current_session": True} if current else row)
+                if len(visible) == 10:
+                    break
+            if len(entries) < 50:
+                break
+        return visible, cross_origin, scope_notice
 
-    async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool,
-                                     include_unnamed: bool = False):
-        """``(target_id, name)`` for a numbered row of the matching ``/resume`` listing, a session id
-        or a title; else the error reply."""
-        store = self.persistence
+    async def _resolve_visible_title_target(self: Any, source, title: str, allow_override: bool) -> str | None:
+        """Try every same-origin candidate before an explicitly requested administrative override."""
+        candidates = await self.persistence.aio.sessions.title_candidates(title)
+        modes = (False, True) if allow_override and self._resume_caller_is_admin(source) else (False,)
+        for override in modes:
+            for candidate in candidates:
+                target = await self._authorized_resume_target(source, candidate.session_id, override)
+                if target is not None:
+                    return target
+        return None
+
+    async def _resolve_resume_target(self: Any, source, session_key: str, name: str, allow_all: bool,
+                                     include_unnamed: bool = False, allow_cross_room: bool = False,
+                                     *, include_all_sources: bool = False):
+        """Numbers, direct ids and titles all require authorization before routing can change."""
+        override = allow_all or (allow_cross_room and source.platform == Platform.MATRIX)
         if name.isdigit():
             try:
-                rows, _, _ = await self._resume_listing_rows(source, session_key, allow_all, include_unnamed, None)
+                rows, _, _ = await self._resume_listing_rows(
+                    source, session_key, allow_all, include_unnamed, None,
+                    include_all_sources=include_all_sources)
             except Exception as e:
                 logger.debug("Failed to list sessions for numeric resume: %s", e)
                 return t("gateway.resume.list_failed", error=e)
@@ -1216,36 +1230,25 @@ class GatewaySessionCommandsMixin:
             index = int(name)
             if index < 1 or index > len(picks):
                 return t("gateway.resume.out_of_range", index=index)
-            target = picks[index - 1]
-            target_id, name = target.get("id"), target.get("title") or target.get("id") or name
-        else:  # session id first, then title
-            session = await store.aio.sessions.get(name)
-            target_id = session.session_id if session else await store.aio.sessions.resolve_by_title(name)
-        if not target_id:
-            return t("gateway.resume.not_found", name=name)
-        # Follow compression continuations to the live transcript (matches CLI /resume).
-        try:
-            # Follow that chain so gateway /resume matches CLI behavior (#15000).
-            target_id = await store.aio.lineage.resolve_resume_target(target_id)
-        except Exception as e:
-            logger.debug("Failed to resolve resume continuation for %s: %s", target_id, e)
-        return target_id, name
+            row = picks[index - 1]
+            target_id = row.get("_lineage_root_id") or row["id"]
+            name = row.get("title") or row["id"]
+        else:
+            session = await self.persistence.aio.sessions.get(name)
+            if session is None:
+                target = await self._resolve_visible_title_target(source, name, override)
+                return (target, name) if target else t("gateway.resume.not_found", name=name)
+            target_id = session.session_id
+        target = await self._authorized_resume_target(source, target_id, override)
+        return (target, name) if target else t("gateway.resume.not_found", name=name)
 
     async def _resume_access_denied_reply(self, source, target_id: str, name: str, allow_all: bool,
                                           allow_cross_room: bool) -> Optional[str]:
-        """IDOR guard: a session id/title is a routing handle, not authority — bind /resume to the
-        caller's own room (Matrix) or platform/user/chat (other adapters)."""
-        if source.platform == Platform.MATRIX:
-            target_origin = self._gateway_session_origin_for_id(target_id)
-            if self._same_matrix_room(source, target_origin) or allow_cross_room:
-                return None
-            if target_origin is None:
-                return t("gateway.resume.matrix_blocked_no_origin", name=name)
-            return t("gateway.resume.matrix_blocked_other_room", name=name,
-                     room=target_origin.chat_name or target_origin.chat_id)
-        if await self._resume_target_allowed(source, target_id, allow_override=(allow_all or allow_cross_room)):
+        """Recheck a local handoff head without exposing whether a foreign handle exists."""
+        override = allow_all or (allow_cross_room and source.platform == Platform.MATRIX)
+        if await self._authorized_resume_target(source, target_id, override) is not None:
             return None
-        return t("gateway.resume.blocked_not_owner", name=name)
+        return t("gateway.resume.not_found", name=name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""
@@ -1258,16 +1261,20 @@ class GatewaySessionCommandsMixin:
             return t("gateway.resume.parse_error", error=exc)
         if search_query == "":
             return t("gateway.sessions.usage_search")
-        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
+        source = await asyncio.to_thread(normalized_resume_source, self, event.source)
         session_key = self._session_key_for_source(source)
+        include_all_sources = event.get_command() == "sessions"
         if not name:
             try:
-                return await self._resume_listing_reply(source, session_key, allow_all, include_unnamed, search_query)
+                return await self._resume_listing_reply(source, session_key, allow_all, include_unnamed, search_query,
+                                                        include_all_sources=include_all_sources)
             except Exception as e:
                 logger.debug("Failed to list sessions: %s", e)
                 return t("gateway.resume.list_failed", error=e)
 
-        resolved = await self._resolve_resume_target(source, session_key, name, allow_all, include_unnamed)
+        resolved = await self._resolve_resume_target(
+            source, session_key, name, allow_all, include_unnamed, allow_cross_room,
+            include_all_sources=include_all_sources)
         if isinstance(resolved, str):
             return resolved
         target_id, name = resolved
@@ -1280,6 +1287,7 @@ class GatewaySessionCommandsMixin:
         denied = await self._resume_access_denied_reply(source, target_id, name, allow_all, allow_cross_room)
         if denied is not None:
             return denied
+        same_origin = await self._authorized_resume_target(source, target_id) is not None
         current_entry = await self.async_session_store.get_or_create_session(source)
         if current_entry.session_id == target_id:
             return t("gateway.resume.already_on", name=name)
@@ -1326,7 +1334,7 @@ class GatewaySessionCommandsMixin:
             # The resume itself succeeded; only the count is missing — say so rather than "empty".
             return t("gateway.resume.resumed_no_count", title=title) + "\n" + history_unreadable() + left_notice
         msg_count = len([m for m in history if m.get("role") == "user"]) if history else 0
-        if source.platform == Platform.MATRIX and allow_cross_room:
+        if source.platform == Platform.MATRIX and allow_cross_room and not same_origin:
             msg_part = t("gateway.resume.msg_count_one" if msg_count == 1 else "gateway.resume.msg_count_other",
                          count=msg_count) if msg_count else ""
             return t("gateway.resume.matrix_cross_room_success", title=title,
@@ -1338,18 +1346,17 @@ class GatewaySessionCommandsMixin:
         return t("gateway.resume.resumed_many", title=title, count=msg_count) + left_notice
 
     async def _resume_listing_reply(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
-                                    search_query: str | None) -> str:
-        """The numbered ``/resume`` listing (Matrix rooms name each row's room when widened)."""
+                                    search_query: str | None, *, include_all_sources: bool = False) -> str:
+        """Render authorized rows, adding Matrix room labels only after selection."""
         from hermes_cli.session_listing import format_gateway_session_listing
         rows, cross_origin, scope_notice = await self._resume_listing_rows(
-            source, session_key, allow_all, include_unnamed, search_query)
+            source, session_key, allow_all, include_unnamed, search_query,
+            include_all_sources=include_all_sources)
         if source.platform == Platform.MATRIX:
             if not rows and not (allow_all or include_unnamed or search_query):
                 return t("gateway.resume.matrix_no_named_sessions")
             if cross_origin:
-                for row in rows:
-                    if origin := self._gateway_session_origin_for_id(str(row.get("id") or "")):
-                        row["title"] = f"{row.get('title') or '—'} — {origin.chat_name or origin.chat_id}"
+                rows = [decorate_matrix_row(self, row) for row in rows]
         if search_query:
             title = t("gateway.sessions.title_matching", query=search_query)
         else:
@@ -1357,7 +1364,8 @@ class GatewaySessionCommandsMixin:
         words = " ".join(word for word, on in (("all", allow_all), ("full", include_unnamed)) if on)
         return format_gateway_session_listing(
             rows, include_source=cross_origin, title=title, notice=scope_notice,
-            resume_command=None if search_query else f"/resume {words}".rstrip())
+            resume_command=None if search_query or include_all_sources else (
+                f"/{'sessions' if include_all_sources else 'resume'} {words}".rstrip()))
 
     # ----------------------------------------------------------------------- /branch
 

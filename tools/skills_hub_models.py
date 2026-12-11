@@ -6,18 +6,20 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
 from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
 
+from tools import skills_hub_http
+from tools.skills_hub_paths import _validate_bundle_rel_path
+
 logger = logging.getLogger("tools.skills_hub")
 
 
 def hub():
-    """``tools.skills_hub`` resolved at call time: its cache / HTTP / index helpers are the test-patch targets
+    """``tools.skills_hub`` resolved at call time: its cache / index helpers are the test-patch targets
     (``patch("tools.skills_hub._read_index_cache")`` ...), so adapters look them up on every call, not at import."""
     import tools.skills_hub as mod
     return mod
@@ -77,7 +79,7 @@ def _memo_json(key: str, compute: Callable[[], Any], valid: Callable[[Any], bool
 def _get_json(url: str, *, timeout: int = 20, **kwargs) -> Optional[Any]:
     """Policy-checked GET + JSON decode; None on non-200 or transport/decode error."""
     try:
-        resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
+        resp = skills_hub_http._skills_hub_http_get(url, timeout=timeout, **kwargs)
         return resp.json() if resp.status_code == 200 else None
     except (httpx.HTTPError, json.JSONDecodeError):
         return None
@@ -86,7 +88,7 @@ def _get_json(url: str, *, timeout: int = 20, **kwargs) -> Optional[Any]:
 def _get_text(url: str, *, timeout: int = 20, **kwargs) -> Optional[str]:
     """Policy-checked GET; body text on 200, None on any other status or transport error."""
     try:
-        resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
+        resp = skills_hub_http._skills_hub_http_get(url, timeout=timeout, **kwargs)
     except httpx.HTTPError:
         return None
     return resp.text if resp.status_code == 200 else None
@@ -162,12 +164,12 @@ class GuardedFetchMixin:
 
     @staticmethod
     def _fetch_text(url: str) -> Optional[str]:
-        resp = hub()._guarded_http_get(url, timeout=20)
+        resp = skills_hub_http._guarded_http_get(url, timeout=20)
         return resp.text if resp is not None and resp.status_code == 200 else None
 
     @staticmethod
     def _fetch_bytes(url: str) -> Optional[bytes]:
-        resp = hub()._guarded_http_get(url, timeout=20)
+        resp = skills_hub_http._guarded_http_get(url, timeout=20)
         return resp.content if resp is not None and resp.status_code == 200 else None
 
 
@@ -203,51 +205,6 @@ def source_url_for_bundle(bundle: SkillBundle) -> str:
             suffix = f"/tree/main/{parts[2]}" if len(parts) == 3 else ""
             return f"https://github.com/{parts[0]}/{parts[1]}{suffix}"
     return bundle.identifier
-
-
-# --- Bundle path validation -------------------------------------------------
-def _normalize_bundle_path(path_value: str, *, field_name: str, allow_nested: bool) -> str:
-    """Normalize and validate bundle-controlled paths before touching disk."""
-    if not isinstance(path_value, str):
-        raise ValueError(f"Unsafe {field_name}: expected a string")
-    raw = path_value.strip()
-    if not raw:
-        raise ValueError(f"Unsafe {field_name}: empty path")
-    normalized = raw.replace("\\", "/")
-    path = PurePosixPath(normalized)
-    parts = [part for part in path.parts if part not in {"", "."}]
-    # A colon in any component is rejected: on Windows it marks a drive (``C:foo``) or an NTFS Alternate Data
-    # Stream (``file.py:payload`` writes scanner-invisible bytes); ``/`` is the only legal separator once normalized.
-    if (normalized.startswith("/") or path.is_absolute() or not parts or any(part == ".." for part in parts)
-            or any(":" in part for part in parts) or (not allow_nested and len(parts) != 1)):
-        raise ValueError(f"Unsafe {field_name}: {path_value}")
-    return "/".join(parts)
-
-
-def _validate_skill_name(name: str) -> str:
-    return _normalize_bundle_path(name, field_name="skill name", allow_nested=False)
-
-
-def _validate_install_parent_path(category: str) -> str:
-    return _normalize_bundle_path(category, field_name="install parent path", allow_nested=True)
-
-
-def _validate_bundle_rel_path(rel_path: str) -> str:
-    return _normalize_bundle_path(rel_path, field_name="bundle file path", allow_nested=True)
-
-
-def _normalize_lock_install_path(install_path: str, skill_name: str) -> str:
-    """Validate a lock-file ``install_path`` (the ``uninstall_skill`` rmtree target).
-
-    Must be relative, traversal-free, and end with ``<skill_name>`` — nested official skills legitimately
-    live at ``mlops/training/<skill_name>``; an empty/``"."``/absolute/mismatched entry could point rmtree
-    at the whole ``skills/`` tree or outside it.
-    """
-    safe_skill_name = _validate_skill_name(skill_name)
-    normalized = _normalize_bundle_path(install_path, field_name="install path", allow_nested=True)
-    if normalized.split("/")[-1] != safe_skill_name:
-        raise ValueError(f"Unsafe install path: {install_path}")
-    return normalized
 
 
 # --- Referenced support-file extraction from SKILL.md -----------------------

@@ -7,10 +7,11 @@ import re
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote, urljoin, urlparse, urlunparse
 
+from tools import skills_hub_http
+from tools.skills_hub_paths import _validate_bundle_rel_path, _validate_skill_name
 from tools.skills_hub_models import (
     GuardedFetchMixin, SkillBundle, SkillMeta, SkillSource, _first_matching, _get_json, _get_text,
-    _hermes_tags, _memo_json, _parse_frontmatter, _referenced_support_paths,
-    _validate_bundle_rel_path, _validate_skill_name, hub,
+    _hermes_tags, _memo_json, _parse_frontmatter, _referenced_support_paths, hub,
 )
 
 logger = logging.getLogger("tools.skills_hub")
@@ -133,7 +134,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
 
     def _parse_index(self, index_url: str) -> Optional[dict]:
         def compute():
-            resp = hub()._guarded_http_get(index_url, timeout=20)
+            resp = skills_hub_http._guarded_http_get(index_url, timeout=20)
             if resp is None or resp.status_code != 200:
                 return None
             try:

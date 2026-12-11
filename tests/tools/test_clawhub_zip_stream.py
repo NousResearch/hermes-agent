@@ -80,7 +80,7 @@ def test_rate_limit_exhaustion_closes_responses_and_sleeps_only_between_attempts
 
 @pytest.mark.parametrize("destination", ["https://download.example/bundle", "http://127.0.0.1/private", "https://blocked.example/bundle"])
 def test_stream_rechecks_redirect_policy_and_closes_clients(monkeypatch, destination):
-    from tools import skills_hub
+    from tools import skills_hub_http
     from utils import url_safety
 
     requests = []
@@ -98,9 +98,9 @@ def test_stream_rechecks_redirect_policy_and_closes_clients(monkeypatch, destina
         return result
 
     monkeypatch.setattr(url_safety, "create_ssrf_safe_client", client)
-    monkeypatch.setattr(skills_hub, "is_safe_url", lambda url: "127.0.0.1" not in url)
-    monkeypatch.setattr(skills_hub, "check_website_access", lambda url: {"host": "blocked.example", "rule": "test"} if "blocked.example" in url else None)
-    with skills_hub._guarded_http_stream("https://api.example/download", params={"slug": "secret"}) as response:
+    monkeypatch.setattr(skills_hub_http, "is_safe_url", lambda url: "127.0.0.1" not in url)
+    monkeypatch.setattr(skills_hub_http, "check_website_access", lambda url: {"host": "blocked.example", "rule": "test"} if "blocked.example" in url else None)
+    with skills_hub_http._guarded_http_stream("https://api.example/download", params={"slug": "secret"}) as response:
         if "download.example" in destination:
             assert response.read() == b"bundle"
             assert str(requests[1].url) == destination

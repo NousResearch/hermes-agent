@@ -14,6 +14,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from tools import skills_hub_http
 from tools.skills_hub_clawhub import ClawHubSource
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
@@ -51,7 +52,7 @@ def _load_hermes_index() -> Optional[dict]:
     data = None
     for accept_encoding in ("gzip, deflate", "identity"):
         try:
-            resp = hub()._skills_hub_http_get(
+            resp = skills_hub_http._skills_hub_http_get(
                 HERMES_INDEX_URL, timeout=15,
                 headers={"Accept-Encoding": accept_encoding},
             )

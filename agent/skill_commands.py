@@ -13,7 +13,8 @@ from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import (
-    AMBIGUOUS_SKILL_PREFIX, command_snapshot, diff_command_snapshots, resolve_slash_key, slugify_skill_name,
+    AMBIGUOUS_SKILL_PREFIX, command_snapshot, diff_command_snapshots, resolve_slash_key, skill_command_collision_note,
+    slugify_skill_name,
 )
 from session_rules.turns import (
     _AUTO_LOAD_HEADER_RE,
@@ -360,22 +361,6 @@ def _scaffold_header(
 
 
 _SCAN_SKIP_PARTS = {'.git', '.github', '.hub', '.archive', '.locks'}
-
-
-def skill_command_collision_note(name: str) -> Optional[str]:
-    """User-facing note when *name*'s slash slug is a core command (name or alias), else None.
-
-    The single source of the collision predicate: ``scan_skill_commands`` uses it to skip
-    auto-registration (the shadowing guard from 370ebf2d3 — the skill map is consulted before
-    built-in handlers), and the ``/skills`` listing plus the command palette render the note so
-    the skipped skill is explained where the user looks, not only in the log.
-    """
-    from hermes_cli.commands import resolve_command, retired_command
-    cmd_name = slugify_skill_name(name)
-    # A retired name stays reserved: it answers its rename notice on every surface.
-    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
-        return None
-    return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 
 
 def _scan_skill_md(

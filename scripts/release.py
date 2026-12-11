@@ -802,6 +802,13 @@ def main():
         "publish", help="Publish a green stable release through the ordered sequencer")
     publish_cmd.add_argument("--version", required=True)
     publish_cmd.add_argument("--remote", type=str)
+    publish_cmd.add_argument("--accept-waived", action="store_true",
+                             help="Publish an attempt whose run auto-waived failed test legs, after reading "
+                                  "the failure report this command prints")
+    publish_cmd.add_argument("--accept-pending", action="store_true",
+                             help="Publish an attempt whose builds, signatures, staged artifacts, smokes and "
+                                  "Docker image passed while its test jobs still run (and any already failed), "
+                                  "after reading the report this command prints")
     abandon_cmd = subcommands.add_parser(
         "abandon", help="Clear the outstanding attempt, keeping its attempt ref and writing an abandon marker")
     abandon_cmd.add_argument("--version", required=True)

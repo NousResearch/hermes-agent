@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, stable, waiver
+from scripts.releases import failure_report, lanes as lane_set, stable, waiver
 from scripts.releases.draft_warning import draft_body
 from scripts.releases.versioning import (
     SEED, attempt_ref, derive_next_version, marker_ref, next_attempt,
@@ -427,9 +427,86 @@ def _preflight_publish(version: str, repository: str, inspect, head_version,
         raise ReleaseRefused(f"stable {version} is burned or has no release draft")
 
 
+def failure_state(version: str, *, repository: str, inspect, repo: Path, remote: str,
+                  read_log=None) -> dict:
+    """The outstanding attempt's auto-waived (or, mid-run, failed) test jobs, its still-running
+    test jobs and its failure report, read live from the run's latest attempt (so a rerun of
+    a fixed test updates them).
+
+    ``{"auto": [job names], "pending": [job names], "report": markdown, "run_url": str}``.
+    A finished run reports its reds; a run still in progress reports only once its
+    ``Stable release is publishable`` gate passed (every job whose output ships is green),
+    and then lists every unfinished and every failed test job. Otherwise all are empty.
+    """
+    ref = _outstanding_ref(repo, remote, version)
+    commit = _claim_commit(repo, ref)
+    listed = _attempt_run(inspect, repository, ref, commit)
+    empty = {"auto": [], "pending": [], "report": "", "run_url": (listed or {}).get("url", "")}
+    if listed is None:
+        return empty
+    run_id = int(listed["databaseId"])
+    rows = waiver.latest_rows(repository, run_id, inspect)
+    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
+    title = f"Failure report: {ref} ({listed.get('url', '')})"
+    if listed["status"] != "completed":
+        if jobs.get(waiver.PUBLISHABLE) != "success":
+            return empty
+        auto, pending = waiver.failed_tests(jobs), waiver.pending_in_run(jobs)
+        failures = failure_report.collect(rows, failure_report.pending_verdicts(jobs), read_log=read_log)
+        report = failure_report.markdown(failures, title=title, auto=auto, pending=pending,
+                                         publish_hint="Publishing ships before they finish.")
+        return {**empty, "auto": auto, "pending": pending, "report": report}
+    recorded = waiver.read(repository, ref, commit, inspect)
+    auto = waiver.auto_waived(jobs, recorded, run_id)
+    verdict = failure_report.verdicts(jobs, recorded, run_id)
+    if not verdict:
+        return {**empty, "auto": auto}
+    failures = failure_report.collect(rows, verdict, read_log=read_log)
+    report = failure_report.markdown(failures, title=title, auto=auto, publish_hint="Publishing ships past them.",
+                                     lost=failure_report.lost_coverage(jobs))
+    return {**empty, "auto": auto, "report": report}
+
+
+def _refuse_unaccepted(version: str, found: dict, *, accept_waived: bool, accept_pending: bool) -> None:
+    if found["pending"] and not accept_pending:
+        raise ReleaseRefused(
+            f"{found['report']}\n\nv{version} is publishable: every build, signature, staged artifact, "
+            f"smoke and Docker image passed, but {len(found['pending'])} test job(s) above are still running"
+            + (f" and {len(found['auto'])} failed" if found["auto"] else "") + ". "
+            "Wait for them, or ship now with --accept-pending (the release notes end with the list).")
+    if found["auto"] and not (accept_waived or accept_pending):
+        raise ReleaseRefused(
+            f"{found['report']}\n\nv{version} is green with {len(found['auto'])} auto-waived test failure(s) above. "
+            f"Read the report; to publish past them, run again with --accept-waived "
+            f"(the release notes end with one line per waived test).")
+
+
+_UNFINISHED_RUN = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+
+
+def _refuse_running_publication(inspect, repository: str) -> None:
+    """An --accept-pending pass while another publication pass is queued or running would
+    stack a second pass behind it; refuse until that one finished."""
+    listed = json.loads(inspect([
+        "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
+        "--json", "databaseId,url,status", "--limit", "20"]) or "[]")
+    busy = [row for row in listed if row.get("status") in _UNFINISHED_RUN]
+    if busy:
+        raise ReleaseRefused(f"a Stable Release Publication pass is {busy[0]['status']} ({busy[0].get('url', '')}); "
+                             "wait for it to finish, then publish again")
+
+
 def publish(version: str, *, repository: str, dispatch, inspect=None, head_version=None,
-            repo: Path | None = None, remote: str | None = None) -> dict:
-    """Request ordered publication through the one production sequencer."""
+            repo: Path | None = None, remote: str | None = None, accept_waived: bool = False,
+            accept_pending: bool = False, state=None) -> dict:
+    """Request ordered publication through the one production sequencer.
+
+    ``state()`` is the attempt's ``failure_state``. An attempt with auto-waived test legs is
+    refused, with its report, unless ``accept_waived``; one whose tests still run is refused
+    unless ``accept_pending`` (which also accepts any test already red). The dispatch then
+    carries the acceptance, because the sequencer holds such an attempt otherwise.
+    """
     tag = f"v{version}"
     from hermes_cli.update_channel import STABLE_TAG_RE
 
@@ -437,11 +514,18 @@ def publish(version: str, *, repository: str, dispatch, inspect=None, head_versi
         raise ReleaseRefused(f"{version} is not a stable version")
     if inspect is not None and head_version is not None:
         _preflight_publish(version, repository, inspect, head_version, repo, remote)
+    found = {"auto": [], "pending": [], "report": "", **(state() if state is not None else {})}
+    _refuse_unaccepted(version, found, accept_waived=accept_waived, accept_pending=accept_pending)
+    if found["pending"] and inspect is not None:
+        _refuse_running_publication(inspect, repository)
     dispatch([
         "gh", "workflow", "run", "stable-release-publication.yml",
         "--repo", repository, "--raw-field", f"version={version}",
+        *(["--raw-field", "accept-waived=true"] if found["auto"] and not found["pending"] else []),
+        *(["--raw-field", "accept-pending=true"] if found["pending"] else []),
     ])
-    return {"requested": tag, "version": version, "repository": repository}
+    return {"requested": tag, "version": version, "repository": repository,
+            "auto_waived": list(found["auto"]), "pending": list(found["pending"]), "report": found["report"]}
 
 
 def _in_progress_runs(inspect, repository: str, tag: str, commit: str) -> list[dict]:
@@ -698,7 +782,15 @@ def _inspect(repo: Path, command: list[str]) -> str:
 def publish_steps(result: dict) -> str:
     """Say that publication was requested, and where to watch it."""
     version = result["version"]
-    lines = [
+    lines = [result["report"], ""] if result.get("report") else []
+    if result.get("pending"):
+        lines.append(f"Accepted {len(result['pending'])} still-running test job(s)"
+                     + (f" and {len(result['auto_waived'])} failed" if result.get("auto_waived") else "")
+                     + "; they keep running and reporting in the release run, and the notes end with the list.")
+    elif result.get("auto_waived"):
+        lines.append(f"Accepted {len(result['auto_waived'])} auto-waived test failure(s); "
+                     "the release notes end with one line per waived test.")
+    lines += [
         f"Requested publication of v{version}.",
         f"Workflow: {result['run_url']}" if result.get("run_url") else "Workflow: the run is not listed yet. Open the Actions tab.",
         "Wait for that workflow to finish. It publishes the draft and moves the stable channel.",
@@ -722,11 +814,18 @@ def abandon_steps(results: list[dict]) -> str:
 def cmd_publish(args) -> None:
     repo, remote, repository = _command_repository(args)
     from scripts.releases.versioning import published_stable_version
+
+    def inspect(command: list[str]) -> str:
+        return _inspect(repo, command)
+
     result = publish(args.version, repository=repository,
                      dispatch=lambda command: _execute(repo, command),
-                     inspect=lambda command: _inspect(repo, command),
+                     inspect=inspect,
                      head_version=lambda: published_stable_version(repository),
-                     repo=repo, remote=remote)
+                     repo=repo, remote=remote, accept_waived=args.accept_waived,
+                     accept_pending=args.accept_pending,
+                     state=lambda: failure_state(args.version, repository=repository, inspect=inspect,
+                                                 repo=repo, remote=remote))
     listed = _inspect(repo, [
         "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
         "--json", "databaseId,url,headBranch,status", "--limit", "1",

@@ -1,8 +1,10 @@
-"""``release.py waive`` lets a maintainer publish past a flaky TEST red once the run finished.
+"""A red TEST leg never blocks a stable release; a red build, signature, stage or smoke does.
 
-The waiver is a permanent annotated tag on the attempt; the acceptance and final gates of
-the rerun read it and treat only the named red test jobs as passed. Builds, signing,
-staging, Docker and publication jobs, and jobs that are green or absent, are refused.
+The gates auto-waive a red test caller whose every red is an executed test leg (or an
+aggregator of them) from the run's own job listing, and ``release.py publish`` must accept
+those legs explicitly. ``release.py waive`` still records an admin's waiver as a permanent
+annotated tag; a leg it names needs no acceptance at publish. Builds, signing, staging,
+Docker and publication jobs, planners, and jobs that are green or absent are never waived.
 """
 import json
 import re
@@ -34,7 +36,7 @@ def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...
     def run(argv):
         assert argv[:2] == ["gh", "api"], argv
         if argv[2] == "--paginate" and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
-            return "".join(json.dumps([name, "failure"]) + "\n" for name in failed)
+            return "".join(json.dumps({"name": name, "conclusion": "failure"}) + "\n" for name in failed)
         if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
             return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
                                 "object": {"type": "tag", "sha": f"{n}" * 40}} for n in range(1, len(waivers) + 1)])
@@ -59,27 +61,29 @@ def _gate(tmp_path, results: dict, waivers: list[dict] | None, *, commit: str = 
     stable.gate(REQUIRED, env, run=no_lookup if waivers is None else _github(waivers, commit=commit, failed=failed))
 
 
-def test_a_waiver_for_a_failed_test_job_makes_the_gate_pass_and_nothing_else(tmp_path):
-    # No waiver, or no claim to read it from: the red blocks exactly as before.
-    for waivers in (None, []):
-        with pytest.raises(ValueError, match="install-e2e=failure"):
-            _gate(tmp_path, {"install-e2e": "failure"}, waivers)
-    # The waived test job of THIS run reads as passed, whether its rerun failed again or passed.
+def test_a_red_test_leg_is_auto_waived_and_a_red_build_still_blocks(tmp_path):
+    # No claim to read the run against (not a stable claim's gate): the red blocks as before.
+    with pytest.raises(ValueError, match="install-e2e=failure"):
+        _gate(tmp_path, {"install-e2e": "failure"}, None)
+    # A red test leg is auto-waived from the run's own listing: no tag, no rerun, no wait.
+    _gate(tmp_path, {"install-e2e": "failure"}, [])
+    assert "install-e2e: failure AUTO-WAIVED (1 failed test leg" in (tmp_path / "summary.md").read_text()
+    # A manual waiver of this run still reads as passed, whether its rerun failed again or passed.
     _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()])
     _gate(tmp_path, {"install-e2e": "success"}, [_waiver()])
     assert "WAIVED install-e2e: failure waived" in (tmp_path / "summary.md").read_text()
-    # It excuses nothing it does not name: another run, another test caller, a build.
-    with pytest.raises(ValueError, match="install-e2e=failure"):
-        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver(runId=RUN_ID + 1)])
+    # Two red test callers: both auto-waived, each from its own failed legs.
+    _gate(tmp_path, {"install-e2e": "failure", "ci": "failure"}, [], failed=(LEG, CI_JOB))
+    # A red caller whose listing shows no red under it is not explained, so it blocks.
     with pytest.raises(ValueError, match="ci=failure"):
-        _gate(tmp_path, {"install-e2e": "failure", "ci": "failure"}, [_waiver()])
+        _gate(tmp_path, {"install-e2e": "failure", "ci": "failure"}, [])
+    # A build is never waived.
     with pytest.raises(ValueError, match="candidates-win32-x64=failure"):
         _gate(tmp_path, {"install-e2e": "failure", "candidates-win32-x64": "failure"}, [_waiver()])
-    # The rerun of failed jobs turned a sibling leg of the waived caller red: nobody read it.
+    # A rerun turned a sibling leg red: it is auto-waived too, and listed.
     sibling = "Install and update E2E / linux: installer-script -> hermes-update (v0.22.0 -> HEAD) / install & update"
-    with pytest.raises(ValueError, match="install-e2e=failure"):
-        _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], failed=(LEG, sibling))
-    assert f"NOT waived, a red no waiver names: {sibling}" in (tmp_path / "summary.md").read_text()
+    _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], failed=(LEG, sibling))
+    assert sibling in (tmp_path / "summary.md").read_text()
     # A waiver tag that is not on the claim's commit is refused, not trusted.
     with pytest.raises(ValueError, match="does not point at"):
         _gate(tmp_path, {"install-e2e": "failure"}, [_waiver()], commit="d" * 40)
@@ -160,7 +164,7 @@ def test_waive_records_the_waiver_on_the_finished_attempt_then_reruns_its_failed
     assert waive("0.22.1", [CI_JOB], "again", inspect=finished, **arguments)["waiver"] == "waived-rc.1-v0.22.1-2"
 
 
-def test_the_published_notes_open_with_each_waived_job_once(tmp_path):
+def test_the_published_notes_end_with_each_waived_job_once(tmp_path):
     body = {"id": 42, "tag_name": "rc.1-v0.22.1", "draft": True, "prerelease": False, "body": "## Notes"}
 
     def run(argv):
@@ -171,9 +175,13 @@ def test_the_published_notes_open_with_each_waived_job_once(tmp_path):
         return json.dumps(body)
 
     for _pass in range(2):  # a publication pass that is retried edits the same draft again
-        stable.edit_draft_release("example/hermes-agent", 42, "v0.22.1", COMMIT, waivers=[_waiver()], run=run)
-    assert body["body"] == (f"> [!NOTE]\n> Published with waived test: `{LEG}` (runner disk blip, waived by @maint)"
-                            "\n\n## Notes")
+        stable.edit_draft_release("example/hermes-agent", 42, "v0.22.1", COMMIT, waivers=[_waiver()],
+                                  auto_waived=[CI_JOB], run_url="https://example.test/runs/777", run=run)
+    # Owner rule: the waiver note goes at the BOTTOM of the notes, never the top.
+    assert body["body"] == ("## Notes\n\n"
+                            f"> [!NOTE]\n> Published with waived test: `{LEG}` (runner disk blip, waived by @maint)\n"
+                            f"> Published with auto-waived test: `{CI_JOB}` (failed in "
+                            "[the release run](https://example.test/runs/777); accepted at publish)")
 
 
 def test_publication_reads_the_attempts_waivers_and_skips_a_malformed_one():
@@ -208,7 +216,7 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
 
         def run(argv):
             if argv[:3] == ["gh", "api", "--paginate"] and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
-                return "".join(json.dumps([name, result]) + "\n" for name, result in jobs.items())
+                return "".join(json.dumps({"name": name, "conclusion": result}) + "\n" for name, result in jobs.items())
             return base(argv)
         (record,) = discover("example/hermes-agent", run)
         return record["state"]
@@ -216,8 +224,10 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
     green = {LEG: "failure", CI_JOB: "success", "All release acceptance checks pass": "success",
              "Stable release is green": "success"}
     assert state(green) == "green"
-    # A red no waiver names keeps it red, and so does a final gate that did not pass.
-    assert state({**green, "nix / build": "failure"}) == "burned"
+    # Another red test leg is auto-waived; a red build keeps it red, and so does a final
+    # gate that did not pass.
+    assert state({**green, CI_JOB: "failure"}) == "green"
+    assert state({**green, "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)": "failure"}) == "burned"
     assert state({**green, "Stable release is green": "failure"}) == "burned"
 
 
@@ -245,7 +255,11 @@ def test_only_an_executed_leg_is_waivable_and_its_lanes_gate_is_excused_only_alo
     # The waived leg was the only Windows leg that ran: the gate's Windows coverage is gone.
     lone = {**ran, **{name: "skipped" for name in _source_legs("") if "/ windows:" in name}}
     excused, notes = waiver.apply(needs, [_waiver()], RUN_ID, lone)
-    assert excused["install-e2e"]["result"] == "failure" and "no windows source leg passed" in notes[0], notes
+    # A manual waiver keeps the coverage rule; auto-waiving passes the red and names the loss,
+    # for the person who must accept it at publish.
+    assert "NOT waived, no windows source leg passed" in notes[0], notes
+    assert excused["install-e2e"]["result"] == "success" and "COVERAGE LOST: no windows leg passed" in notes[1]
+    assert waiver.auto_waive(lone)[0]["install-e2e"].lost == ("windows",)
 
 
 def test_a_waived_red_caller_needs_a_listed_red_it_names(tmp_path):

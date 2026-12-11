@@ -1036,6 +1036,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       minimizeToTrayUnavailable: string
       none: string
       noneParen: string
+      builtinEngine: string
       builtinOnly: string
       notSet: string
       commaSeparated: string

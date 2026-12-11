@@ -15,6 +15,7 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
@@ -143,7 +144,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
     "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
     "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
-    "context.engine": _select("Context management engine", "default", "custom"),
+    "context.engine": _select("Context management engine", "compressor"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
     "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
     "agent.service_tier": _select(
@@ -359,6 +360,17 @@ def _memory_provider_schema_options(cfg: dict[str, Any]) -> list[str]:
     return options
 
 
+def _context_engine_schema_options(cfg: dict[str, Any]) -> list[str]:
+    """The built-in compressor first, then every discovered engine (bundled, user-installed and
+    plugin-registered: the `hermes plugins` picker's list), plus the configured one so an engine
+    whose plugin was removed never vanishes from the select."""
+    options = ["compressor", *(name for name, _desc in _discover_context_engines())]
+    current = cfg_get(cfg, "context", "engine")
+    if isinstance(current, str) and current.strip():
+        options.append(current.strip())
+    return list(dict.fromkeys(options))
+
+
 def _schema_select_options(key: str) -> Optional[list[str]]:
     entry = CONFIG_SCHEMA.get(key)
     options = entry.get("options") if isinstance(entry, dict) else None
@@ -393,6 +405,7 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
             merge(f"{kind}.provider", _custom_provider_options(kind, list(existing), cfg))
 
     merge("memory.provider", _memory_provider_schema_options(cfg))
+    merge("context.engine", _context_engine_schema_options(cfg))
 
     tb_options = _schema_select_options("terminal.backend")
     if tb_options is not None:

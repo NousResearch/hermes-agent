@@ -303,6 +303,9 @@ function ListField({
   )
 }
 
+/** The value a discovery-driven select uses for its built-in choice, labelled as such rather than by name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
 interface EnumControlProps {
   schemaKey: string
   value: unknown
@@ -329,7 +332,8 @@ function EnumControl({
 
   const label = (option: string) =>
     option
-      ? (optionLabels?.[option] ?? prettyName(option))
+      ? (optionLabels?.[option] ??
+        (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
       : schemaKey === 'display.personality'
         ? c.none
         : schemaKey === 'memory.provider'

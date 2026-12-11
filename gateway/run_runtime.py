@@ -831,6 +831,13 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     store = getattr(runner, 'session_ticket_store', None)
     if store is not None:
         store.revoke()
+    webapp_handle = getattr(runner, 'webapp_api', None)
+    if webapp_handle is not None:
+        await stop_gateway_api(webapp_handle)
+        runner.webapp_api = None
     handle = getattr(runner, 'session_api', None)
     if handle is not None:
         await stop_gateway_api(handle)
+    app_host = getattr(runner, 'app_host', None)
+    if app_host is not None:
+        await app_host.close()

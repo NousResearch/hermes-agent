@@ -474,7 +474,7 @@ async def _start_gateway_start_control_socket(runner):
         # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
         from gateway.webapp_listener import register_control_verbs
         from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
+        register_control_verbs(runner, get_hermes_home(), server=_control_server, loop=_main_loop)
         if not await _control_server.start():
             _control_server = None
         else:

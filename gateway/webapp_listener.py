@@ -285,8 +285,10 @@ def parse_listen_address(raw: str) -> tuple[str, int]:
     return host, port
 
 
-def resolve_listen_override(listen: str | None = None) -> tuple[str, int] | None:
+def resolve_listen_override(listen: str | tuple[str, int] | None = None) -> tuple[str, int] | None:
     """Resolve runtime ``--listen`` override, or None when unset."""
+    if isinstance(listen, tuple):
+        return listen
     if listen is not None:
         return parse_listen_address(listen)
     return _LISTEN_OVERRIDE.get()
@@ -306,7 +308,7 @@ def scoped_listen_override(listen: str | None):
         _LISTEN_OVERRIDE.reset(token)
 
 
-def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappMount | None, str | None]:
+def listener_plan(home, *, listen: str | tuple[str, int] | None = None) -> tuple[str, int, WebappMount | None, str | None]:
     """The gateway listener's ``(host, port, webapp, reason)`` for the gateway serving *home*;
     *reason* says why a ``webapp:`` block that asks for the Webapp cannot be used."""
     override = resolve_listen_override(listen)
@@ -435,19 +437,128 @@ def bundle_missing_reason(dist) -> str | None:
     return f"{NOT_BUILT} ({Path(dist) / 'index.html'} is missing). Run hermes webapp to build it."
 
 
+def _webapp_listener_state(runner):
+    """The Webapp listener's overlay/state, or None when no Webapp listener is mounted."""
+    candidates = [getattr(runner, "webapp_api", None)]
+    if getattr(runner, "webapp_status", {}).get("state") == "serving":
+        # Backward-compat for unit tests that mock a single listener on runner.session_api.
+        candidates.append(getattr(runner, "session_api", None))
+    for handle in candidates:
+        mount = getattr(handle, "app", None)
+        if mount is None:
+            continue
+        if hasattr(mount, "state"):
+            return mount.state
+        web = getattr(mount, "web", None)
+        state = getattr(getattr(web, "app", None), "state", None)
+        if state is not None:
+            return state
+    return None
+
+
+def _bundle_missing_for_state(state) -> str | None:
+    """:func:`bundle_missing_reason` for the bundle *state* serves, or None."""
+    dist = getattr(state, "web_dist", None)
+    return None if dist is None else bundle_missing_reason(dist)
+
+
 def _bundle_missing(web) -> str | None:
     """:func:`bundle_missing_reason` for the bundle the mounted Webapp serves, or None."""
-    dist = getattr(getattr(getattr(web, "app", None), "state", None), "web_dist", None)
-    return None if dist is None else bundle_missing_reason(dist)
+    return _bundle_missing_for_state(getattr(getattr(web, "app", None), "state", None))
 
 
 #: ``webapp-status`` from the control socket's start until the listener settles on serving, off or
 #: unavailable: Web Access keeps waiting on it, as on a gateway that has not restarted yet.
 STARTING = {"state": "starting", "url": None, "reason": None}
 _STILL_STARTING = "The Webapp is still starting; try again in a moment."
+#: How long the ``webapp-reload`` control verb waits for the shielded reload task before returning
+#: ``STARTING`` so the caller can poll ``webapp-status``.
+_RELOAD_VERB_TIMEOUT_SECONDS = 15.0
 
 
-def register_control_verbs(runner, home, server=None, *, links_checked: bool | None = None) -> None:
+def webapp_status_snapshot(runner) -> dict:
+    """Compute the ``webapp-status`` response payload from *runner*'s Webapp listener state."""
+    status = dict(runner.webapp_status)
+    state = _webapp_listener_state(runner)
+    missing = _bundle_missing_for_state(state)
+    if status["state"] == "serving" and missing:
+        unavailable = {"state": "unavailable", "url": None, "reason": missing}
+        if status.get("url"):
+            unavailable["listener_url"] = status["url"]
+        if status.get("address"):
+            unavailable["address"] = status["address"]
+        return unavailable
+    if status["state"] == "serving" and state is not None and getattr(state, "auth_required", False):
+        # Web Access warns when the sign-in this gateway serves can admit more than one account.
+        from hermes_cli.dashboard_auth.single_owner import multi_account_providers
+        if multi_account := multi_account_providers():
+            status["multi_account_sign_in"] = multi_account
+    bound = getattr(state, "bound_host", None)
+    if status["state"] == "serving" and isinstance(bound, str):
+        # The host this listener bound, loopback and wildcard included (``address`` names only a
+        # specific one), so hermes webapp can tell 127.0.0.1 from 0.0.0.0 and reload onto its config.
+        status["bind_host"] = bound
+    return status
+
+
+def _sign_out_sync(runner, home, serving_fn) -> dict:
+    from hermes_cli import browser_credential
+
+    if runner.webapp_status["state"] == "starting":
+        raise RuntimeError(_STILL_STARTING)
+    if runner.webapp_status["state"] != "serving":
+        browser_session_token(home, rotate=True)
+        return {"signed_out": True, "serving": False, "sign_in_gate": False, "connections_closed": 0}
+    _, state = serving_fn()
+    ended = browser_credential.rotate(browser_session_token(home, rotate=True))
+    return {
+        "signed_out": True,
+        "serving": True,
+        "sign_in_gate": bool(getattr(state, "auth_required", False)),
+        "connections_closed": ended.get("sockets", 0),
+    }
+
+
+def _make_webapp_reload_handler(runner, home, loop):
+    import asyncio
+    import concurrent.futures
+
+    def webapp_reload(_params, _peer):
+        active_loop = loop or getattr(runner, "_webapp_loop", None)
+        if active_loop is None or active_loop.is_closed():
+            raise RuntimeError("Gateway event loop is not running.")
+        if getattr(runner, "_draining", False):
+            raise RuntimeError("Cannot reload Webapp while the gateway is draining.")
+
+        async def _start_shielded():
+            from gateway.run_runtime_listener import reload_webapp_listener
+
+            existing = getattr(runner, "_webapp_reload_task", None)
+            if existing is not None and not existing.done():
+                task = existing
+            else:
+                task = asyncio.create_task(reload_webapp_listener(runner, home=home), name="webapp-reload")
+                runner._webapp_reload_task = task
+            return await asyncio.shield(task)
+
+        future = asyncio.run_coroutine_threadsafe(_start_shielded(), active_loop)
+        try:
+            return future.result(timeout=_RELOAD_VERB_TIMEOUT_SECONDS)
+        except concurrent.futures.TimeoutError:
+            # Never cancel the in-flight reload task: return current status (STARTING) so the caller polls.
+            return webapp_status_snapshot(runner)
+
+    return webapp_reload
+
+
+def register_control_verbs(
+    runner,
+    home,
+    server=None,
+    *,
+    links_checked: bool | None = None,
+    loop=None,
+) -> None:
     """The private control-socket verbs ``hermes webapp`` uses on *server* (the runner's control
     server by default); only an authenticated same-user peer reaches them. The gateway registers them
     before its control socket answers, so they answer from its first moment: :data:`STARTING` until
@@ -456,47 +567,39 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
     redeems such a link (macOS, the BSDs, WSL) it is marked private, for the user to open by hand.
     ``webapp-sign-out`` replaces the browser credential, which also ends every login bound to it
     behind the sign-in gate, closes the browser sockets those opened, and reports how many it closed.
+    ``webapp-reload`` starts, stops, or reconfigures ``runner.webapp_api`` in place without restarting
+    the gateway or disturbing ``runner.session_api``.
 
     *links_checked* is whether such a link can be checked here; None asks this host
     (:func:`_one_use_links_work`) at each launch. Tests pass False to take the printed-link path on
     any host, as the gateway does on macOS, the BSDs and WSL."""
+    import asyncio
+
     server = server if server is not None else getattr(runner, "session_control_server", None)
     if server is None:
         return
+    if loop is not None:
+        runner._webapp_loop = loop
     if getattr(runner, "webapp_status", None) is None:
         runner.webapp_status = dict(STARTING)
 
     def serving():
         status = runner.webapp_status
         if status["state"] == "off":
-            raise RuntimeError("The Webapp is off. Set webapp.enabled: true in config.yaml and restart the gateway.")
+            raise RuntimeError(
+                "The Webapp is off. Run `hermes webapp` or set webapp.enabled: true in config.yaml to turn it on."
+            )
         if status["state"] == "starting":
             raise RuntimeError(_STILL_STARTING)
         if status["state"] != "serving":
             raise RuntimeError(f"The Webapp is unavailable: {status['reason']}")
-        web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
-        if web is None:
+        state = _webapp_listener_state(runner)
+        if state is None:
             raise RuntimeError(_STILL_STARTING)
-        return status, web
+        return status, state
 
     def webapp_status(_params, _peer):
-        # Serving only while the bundle is built; the listener serves one as soon as it appears.
-        status = dict(runner.webapp_status)
-        web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
-        missing = _bundle_missing(web)
-        if status["state"] == "serving" and missing:
-            return {"state": "unavailable", "url": None, "reason": missing}
-        if status["state"] == "serving" and web is not None and getattr(web.app.state, "auth_required", False):
-            # Web Access warns when the sign-in this gateway serves can admit more than one account.
-            from hermes_cli.dashboard_auth.single_owner import multi_account_providers
-            if multi_account := multi_account_providers():
-                status["multi_account_sign_in"] = multi_account
-        bound = getattr(getattr(getattr(web, "app", None), "state", None), "bound_host", None)
-        if status["state"] == "serving" and isinstance(bound, str):
-            # The host this listener bound, loopback and wildcard included (``address`` names only a
-            # specific one), so hermes webapp can tell 127.0.0.1 from 0.0.0.0 and restart onto its config.
-            status["bind_host"] = bound
-        return status
+        return webapp_status_snapshot(runner)
 
     def webapp_launch(params, _peer):
         from hermes_cli.web_routers.webapp import LAUNCH_TICKET_TTL_SECONDS, launch_url
@@ -505,54 +608,43 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
         if profile is not None and not (isinstance(profile, str) and PROFILE_ID_RE.match(profile)):
             raise ValueError("profile must be a profile name")
         query = f"?profile={profile}" if profile else ""  # the page opens on that profile
-        status, web = serving()
-        missing = _bundle_missing(web)
+        status, state = serving()
+        missing = _bundle_missing_for_state(state)
         if missing:
             raise RuntimeError(f"The Webapp is unavailable: {missing}")
         from hermes_cli.web_server_surface import private_launch
-        if not private_launch(web.app.state):
-            # Behind the dashboard's sign-in the page asks for it; a launch link opens only a private Webapp.
-            # Sign-in returns to a callback the provider must know and checks a state cookie set where it
-            # started, so the browser starts at that callback's origin: webapp.public_url when set (the
-            # listener's own public URL), else a specific address the listener is bound to, else on the
-            # LAN the address Web Access registered Nous sign-in for, else the loopback address (a password
-            # provider, or sign-in set up by hand for it). Native clients keep the loopback address.
+        if not private_launch(state):
             from hermes_cli.dashboard_auth.prefix import resolve_public_url
             from hermes_cli.webapp_access import sign_in_address
-            address, note = sign_in_address(home, getattr(web.app.state, "bound_host", ""),
+            address, note = sign_in_address(home, getattr(state, "bound_host", ""),
                                             urlsplit(status["url"]).port,
-                                            resolve_public_url(web.app.state))
+                                            resolve_public_url(state))
             link = {"url": f"{address or status['url']}/{query}", "private": False, "expires_in_seconds": None,
                     "sign_in": True}
             return link if note is None else {**link, "note": note}
-        # Where the browser's connection cannot be checked (macOS, the BSDs, WSL), the link is for the user
-        # to open by hand ("private": printed, never passed to a browser launcher), and its ticket spends
-        # without that check. Either way it works once, for 60 seconds, and carries no lasting credential.
         checked = _one_use_links_work() if links_checked is None else links_checked
-        return {"url": launch_url(web.app.state, status["url"], query, checked=checked), "private": not checked,
+        return {"url": launch_url(state, status["url"], query, checked=checked), "private": not checked,
                 "expires_in_seconds": LAUNCH_TICKET_TTL_SECONDS}
 
     def webapp_sign_out(_params, _peer):
-        from hermes_cli import browser_credential
-        if runner.webapp_status["state"] == "starting":
-            # The starting listener may already hold the stored credential in memory, where replacing
-            # the file never reaches it: the caller waits for the listener to settle.
-            raise RuntimeError(_STILL_STARTING)
-        if runner.webapp_status["state"] != "serving":
-            # No browser reaches this gateway's Webapp and it holds no browser credential: replacing
-            # the stored one is the whole sign-out, and the next start serves the new one.
-            browser_session_token(home, rotate=True)
-            return {"signed_out": True, "serving": False, "sign_in_gate": False, "connections_closed": 0}
-        _, web = serving()
-        # Every tab loses access at once: every grant made under the old credential ends, and the
-        # sockets and media links it opened end now, not when each tab next reconnects. Behind the
-        # sign-in gate every login is bound to the credential (hermes_cli.webapp_sign_in), so those
-        # browsers are signed out and their sockets close too. Native clients never held it and stay
-        # connected.
-        ended = browser_credential.rotate(browser_session_token(home, rotate=True))
-        return {"signed_out": True, "serving": True,
-                "sign_in_gate": bool(getattr(web.app.state, "auth_required", False)),
-                "connections_closed": ended.get("sockets", 0)}
+        active_loop = loop or getattr(runner, "_webapp_loop", None)
+        if active_loop is not None and active_loop.is_running():
+            try:
+                running_here = asyncio.get_running_loop() is active_loop
+            except RuntimeError:
+                running_here = False
+            if not running_here:
+                async def _locked_sign_out():
+                    from gateway.run_runtime_listener import _webapp_lifecycle_lock
+                    async with _webapp_lifecycle_lock(runner):
+                        return await asyncio.to_thread(_sign_out_sync, runner, home, serving)
+
+                return asyncio.run_coroutine_threadsafe(_locked_sign_out(), active_loop).result(timeout=15.0)
+        return _sign_out_sync(runner, home, serving)
 
     server.private_handlers.update({
-        "webapp-status": webapp_status, "webapp-launch": webapp_launch, "webapp-sign-out": webapp_sign_out})
+        "webapp-status": webapp_status,
+        "webapp-launch": webapp_launch,
+        "webapp-sign-out": webapp_sign_out,
+        "webapp-reload": _make_webapp_reload_handler(runner, home, loop),
+    })

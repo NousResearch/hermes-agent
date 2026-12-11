@@ -51,8 +51,8 @@ def use(client_id: str, portal_url: str) -> Optional[Callable[[], None]]:
         global _current, _owner
         if _owner is not marker:
             return
-        _current = None
-        _owner = None
+        _current = previous_current
+        _owner = previous_owner
         restore()
 
     return undo

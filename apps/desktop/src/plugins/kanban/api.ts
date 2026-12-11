@@ -34,9 +34,9 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  KanbanAgentProject,
   KanbanBoard,
   KanbanProfile,
-  KanbanProject,
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
@@ -446,7 +446,8 @@ export const fetchBoards = () => call<BoardsResponse>('/boards')
 export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profiles')
 
 /** First-class Hermes projects, for scoping a board's default workspace. */
-export const fetchProjects = () => call<{ projects: KanbanProject[] }>('/projects')
+/** Every agent's projects, each tagged with its owning agent (boards are shared by all agents). */
+export const fetchAgentProjects = () => call<{ projects: KanbanAgentProject[] }>('/projects/all')
 
 export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestration')
 
@@ -511,10 +512,16 @@ export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/r
 export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
   call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
 
-export const createBoard = (slug: string, name: string, projectId?: string) =>
+/** A board's project and the agent whose store holds it ('' / '' = no project). */
+export interface BoardProjectChoice {
+  id: string
+  profile: string
+}
+
+export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) =>
   call<{ board: { slug: string } }>('/boards', {
     method: 'POST',
-    body: { slug, name, ...(projectId ? { project_id: projectId } : {}) }
+    body: { slug, name, ...(project?.id ? { project_id: project.id, project_profile: project.profile } : {}) }
   })
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a

@@ -2,7 +2,7 @@ import { defaultNewSessionTarget } from '@/app/session/new-session-route'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
-import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -67,8 +67,8 @@ function ownedByDefault(routes: AgentProfileRoute[], legacyProfile: string): boo
 }
 
 // The project a folder belongs to; Home (no folder) and folders outside every
-// project are no project. A Home tab reports the gateway's fallback folder, not
-// '', so drafts compare by project rather than by path.
+// project are no project. A tab is judged by the folder it was opened in: its
+// live cwd for a Home tab is the gateway's fallback folder, not ''.
 const projectOf = (cwd: string): null | string => (cwd.trim() ? projectIdForCwd(cwd) : null)
 
 /**
@@ -99,7 +99,10 @@ export function isUntouchedDraftTile(tile: SessionTile): boolean {
     state.messages.length === 0 &&
     !state.busy &&
     ownedByDefault(getSessionOwnerHints(tile.storedSessionId), tile.ownerProfile || 'default') &&
-    inNewChatProject(state.cwd ?? '', tile.ownerRoute?.profile || tile.ownerProfile) &&
+    inNewChatProject(
+      draftTabFolder(tile.storedSessionId) ?? state.cwd ?? '',
+      tile.ownerRoute?.profile || tile.ownerProfile
+    ) &&
     !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&
     draftIsEmpty(`tile:${tile.storedSessionId}`, tile.storedSessionId) &&
     !hasQueued(tile.storedSessionId, tile.runtimeId)

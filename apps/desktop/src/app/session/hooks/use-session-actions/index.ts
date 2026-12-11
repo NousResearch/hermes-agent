@@ -37,7 +37,7 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
-import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -556,9 +556,8 @@ export function useSessionActions({
       creatingSessionRef.current = true
 
       try {
-        // The draft's folder (resolveFreshDraftCwd): a one-shot target wins, Home
-        // scope stays detached so a stale live cwd from the previously selected
-        // project cannot leak in (#84220), else the live cwd, else the default.
+        // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
+        // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
         const cwd = resolveFreshDraftCwd()
 
         // The EXACT owner for this create: an explicit agent route, else the
@@ -1029,6 +1028,7 @@ export function useSessionActions({
         }
 
         markSessionCreatedThisRun(stored)
+        noteDraftTabFolder(stored, cwd)
 
         // Seed the per-runtime cache so the tile renders immediately without a
         // redundant resume. Only add the row to the SIDEBAR when `listed` — an

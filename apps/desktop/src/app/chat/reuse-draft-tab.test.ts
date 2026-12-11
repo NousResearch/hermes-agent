@@ -7,6 +7,7 @@ import * as model from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { clearSessionDraft, freshDraftScope, onComposerDraftSyncRequest, stashSessionDraft } from '@/store/composer'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
@@ -40,7 +41,7 @@ beforeAll(() => {
   return disposeWorkspace
 })
 
-const TILE_IDS = ['draft-a', 'used-b', 'bot-c']
+const TILE_IDS = ['draft-a', 'used-b', 'bot-c', 'home-d', 'proj-e']
 
 function idleState(messages = 0, cwd = ''): ClientSessionState {
   return {
@@ -181,16 +182,21 @@ describe('the tab-strip "+" starts in Home, not in a blank project draft', () =>
     expect(frontUntouchedDraftTab()).toBe(true)
   })
 
-  it('passes over a blank project tab but fronts a blank Home tab, whatever folder the gateway gave it', () => {
+  it('judges a tab by the folder it was opened in, not the folder the gateway reports', () => {
     session.$selectedStoredSessionId.set('loaded-chat')
+    // A blank project tab: never fronted for a generic new chat.
+    noteDraftTabFolder('proj-e', ATLAS)
+    openTile('proj-e', 'rt-e', 0, 'sessions', ATLAS)
+    // A tab with no recorded folder falls back to its live folder.
     openTile('draft-a', 'rt-a', 0, 'sessions', `${ATLAS}/src`)
 
     expect(frontUntouchedDraftTab()).toBe(false)
 
-    // A Home tab reports the gateway's fallback folder, which belongs to no project.
-    openTile('used-b', 'rt-b', 0, 'sessions', '/home/user')
+    // A Home tab whose gateway fallback folder happens to sit inside a project is still Home.
+    noteDraftTabFolder('home-d', '')
+    openTile('home-d', 'rt-d', 0, 'sessions', `${ATLAS}/launch-dir`)
     openTile('bot-c', 'rt-c', 1)
     expect(frontUntouchedDraftTab()).toBe(true)
-    expect(activePane()).toBe('session-tile:used-b')
+    expect(activePane()).toBe('session-tile:home-d')
   })
 })

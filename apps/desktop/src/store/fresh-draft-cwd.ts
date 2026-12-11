@@ -23,3 +23,17 @@ export function resolveFreshDraftCwd(
 
   return liveCwd.trim() || resolveNewSessionCwd(profile)
 }
+
+// The folder each draft tab was opened in, as requested ('' = Home). The gateway
+// answers a Home create with its own fallback folder, which can sit inside a
+// project, so a tab's live cwd cannot tell a Home draft from a project draft.
+const requestedTabFolders = new Map<string, string>()
+
+export function noteDraftTabFolder(storedSessionId: string, cwd: string): void {
+  requestedTabFolders.set(storedSessionId, cwd.trim())
+}
+
+/** The folder a draft tab was opened in this run; undefined for a tab opened elsewhere. */
+export function draftTabFolder(storedSessionId: string): string | undefined {
+  return requestedTabFolders.get(storedSessionId)
+}

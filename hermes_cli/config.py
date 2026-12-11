@@ -10,7 +10,6 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 drop_stale_root_modules()
 
 import copy
-import difflib
 import json
 import logging
 import os
@@ -46,6 +45,7 @@ from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_on
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
+from hermes_cli.config_key_validation import _suggest_closest_key, _validate_platform_hints_key
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
@@ -2796,11 +2796,6 @@ def _known_top_level_keys() -> set[str]:
     return set(DEFAULT_CONFIG) | _EXTRA_KNOWN_ROOT_KEYS | _OPEN_SUBKEY_TOP_LEVEL_KEYS
 
 
-def _suggest_closest_key(key: str, candidates: set[str], cutoff: float = 0.6) -> Optional[str]:
-    """Closest candidate key name for a typo'd ``key``, or None."""
-    return next(iter(difflib.get_close_matches(key, sorted(candidates), n=1, cutoff=cutoff)), None)
-
-
 def _validate_config_key(key: str) -> tuple[bool, Optional[str]]:
     """CLI-syntax key (``\\.`` escapes a dot) -> ``(is_known, suggestion)``: the schema walk, then (only for a
     refused key) the runtime-read keys DEFAULT_CONFIG leaves unseeded (config_runtime_keys)."""
@@ -2831,6 +2826,8 @@ def _validate_schema_key(key: str) -> tuple[bool, Optional[str]]:
         rest = ".".join(segments[1:])
         return False, f"{suggestion}.{rest}" if rest else suggestion
 
+    if top == "platform_hints":
+        return _validate_platform_hints_key(segments)
     if top in _OPEN_SUBKEY_TOP_LEVEL_KEYS:
         return True, None
 

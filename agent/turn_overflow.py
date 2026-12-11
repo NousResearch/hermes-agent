@@ -109,10 +109,11 @@ class _Recovery(OverflowVerdict):
         retryable: bool = False, **extra: Any,
     ) -> OverflowVerdict:
         """End the turn as failed/partial. ``notices`` flush the buffered retry trace
-        first so the user sees what compression attempts were made. Only a context
-        overflow that compression could not shrink passes ``compression_exhausted``: the
-        gateway moves future input off the session on it, so every other failure (413,
-        summariser timeout, output cap) keeps the session."""
+        first so the user sees what compression attempts were made. Within overflow
+        recovery, only a context overflow that compression could not shrink passes
+        ``compression_exhausted``: the gateway moves future input off the session on it,
+        so every other overflow-recovery failure (413, summariser timeout, output cap)
+        keeps the session."""
         agent = self.agent
         if notices:
             agent._flush_status_buffer()
@@ -447,7 +448,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
                 f"(max_tokens over provider cap): {error_msg[:200]}",
             ),
             # A request-parameter rejection, not a full conversation: the gateway keeps the turn (#134261).
-            compression_exhausted=False, reason=FailoverReason.format_error.value,
+            reason=FailoverReason.format_error.value,
         )
 
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
@@ -481,7 +482,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
                 "%sProvider context rejection not explained by request size (~%s of %s tokens); "
                 "skipping compression: %s", agent.log_prefix, f"{request_tokens:,}", f"{window:,}", error_msg[:200],
             ),
-            compression_exhausted=False, reason=FailoverReason.server_error.value, retryable=True,
+            reason=FailoverReason.server_error.value, retryable=True,
         )
 
     exhausted = st.count_attempt(context_overflow=True)

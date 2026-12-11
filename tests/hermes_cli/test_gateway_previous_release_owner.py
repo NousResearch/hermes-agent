@@ -23,6 +23,7 @@ from hermes_cli import gateway as gw
 from hermes_cli import gateway_profile_lifecycle as lifecycle
 from hermes_cli import gateway_service_owner as owner
 from tests.gateway.test_control_resolve_previous_release import PREVIOUS_OWNER
+from tests.hermes_cli import test_gateway_system_service_home as home_tests
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -143,3 +144,31 @@ def test_the_previous_owners_unknown_account_placeholder_never_becomes_a_command
     assert "Not writing the planned-stop marker" in out and "Not writing the stale gateway.pid removal" in out
     assert "--run-as-user <account>" in out
     assert "the service's account" not in out and "sudo -u" not in out and "--run-as-user '" not in out
+
+
+service_account = home_tests.service_account  # the system-service fixture, shared with its own file
+
+
+def _previous_unit_owner(monkeypatch) -> None:
+    """The previous owner, whose ``unit_belongs_to_caller`` has no unknown-account refusal (0eede3c076's)."""
+    _hold_previous_owner(monkeypatch, unit_belongs_to_caller=lambda unit_path, system, action, run_as_user=None: (
+        owner.definition_belongs_to_home(unit_path, owner.service_home_for_unit(unit_path, system), action)))
+
+
+@pytest.mark.parametrize("verb", ["start", "restart"])
+def test_refresh_never_regenerates_an_unknown_account_as_the_sudo_caller(service_account, monkeypatch, verb):
+    """A quoted ``User=`` leaves the unit's account unknown. With the previous owner held, its home check
+    passes the unit on to refresh, which must still leave it as installed rather than regenerate it for
+    the installer's default account (``SUDO_USER``)."""
+    home_tests._install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n",
+                                             f'User="{home_tests.SERVICE_USER}"\n'))
+    before = unit.read_text()
+    monkeypatch.setenv("SUDO_USER", "root")
+    monkeypatch.delenv("HERMES_HOME")  # sudo clears it: the unit's home is the one judged
+    _previous_unit_owner(monkeypatch)
+
+    home_tests._cli(verb, "--system", *(("--yes",) if verb == "restart" else ()))
+
+    assert unit.read_text() == before

@@ -3160,8 +3160,7 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     # Every boot/start/restart lands here: never rewrite a unit pinning another home (checked before the adoption).
     if not gateway_service_owner.unit_belongs_to_caller(unit_path, system, "rewrite"):
         return False
-    # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
-    current = systemd_unit_is_current(system=system)
+    current = systemd_unit_is_current(system=system)  # the HERMES_HOME-sync chokepoint; lasts for the regenerate below
     if _retire_hermes_replace_dropin(system=system):
         _run_systemctl(["daemon-reload"], system=system, check=True, timeout=30)
         print(f"↻ Removed the stale Hermes --replace drop-in from the gateway {_service_scope_label(system)} service")
@@ -3170,9 +3169,10 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     elif current:
         return False
 
+    if system and gateway_service_writes.refuse_unknown_unit_account(unit_path):  # whatever owner module is loaded
+        return False  # an unknown account is never regenerated as the installer's default (SUDO_USER)
     expected_user = installed_unit_account(unit_path) if system else None
     new_unit = generate_systemd_unit(system=system, run_as_user=expected_user)
-
     # Test safety belt: the user unit path is under Path.home(), which conftest does NOT sandbox, and a
     # pytest-tmp HERMES_HOME baked into the developer's real unit breaks their gateway on next reboot.
     if not system and any(m in new_unit for m in ("/pytest-of-", '/hermes_test"', "/hermes_test/")):

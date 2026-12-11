@@ -30,6 +30,7 @@ import {
 } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { deferred } from '@/test/deferred'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { PortalSidebar } from './portal-sidebar'
@@ -78,10 +79,12 @@ function mount() {
 }
 
 /** The real folder actions every UI path (status-bar chip, composer, Change workspace) calls. */
-async function mountCwdActions(activeRuntimeId: null | string) {
-  const requestGateway = vi.fn(
+async function mountCwdActions(
+  activeRuntimeId: null | string,
+  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T> = vi.fn(
     async (_method: string, params?: Record<string, unknown>) => ({ cwd: params?.cwd }) as never
   )
+) {
   let actions: null | ReturnType<typeof useCwdActions> = null
 
   function Harness() {
@@ -216,5 +219,46 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
 
     expect($portalProjectExpanded.get().p_atlas).toBe(false)
     expect(draftRows(view.container)).toHaveLength(0)
+  })
+
+  it('leaves a collapsed project collapsed when the user moves the draft within it', async () => {
+    setPortalProjectExpanded('p_atlas', false)
+    setNewChatWorkspaceTarget('/work/atlas/src')
+
+    mount()
+    const cwd = await mountCwdActions(null)
+
+    await act(async () => {
+      await cwd.changeSessionCwd('/work/atlas')
+    })
+
+    expect($portalProjectExpanded.get().p_atlas).toBe(false)
+  })
+
+  it('keeps a collapse the user makes while the moved folder is still resolving', async () => {
+    setPortalProjectExpanded('p_atlas', false)
+    setNewChatWorkspaceTarget(null)
+    const resolving = deferred<{ cwd: string }>()
+
+    const view = mount()
+    const cwd = await mountCwdActions(null, (() => resolving.promise) as never)
+    let move: Promise<void> = Promise.resolve()
+
+    act(() => {
+      move = cwd.changeSessionCwd('/work/atlas')
+    })
+
+    expect(projectOf(draftRows(view.container)[0]!)).toContain('Atlas')
+
+    act(() => {
+      setPortalProjectExpanded('p_atlas', false)
+    })
+
+    await act(async () => {
+      resolving.resolve({ cwd: '/work/atlas' })
+      await move
+    })
+
+    expect($portalProjectExpanded.get().p_atlas).toBe(false)
   })
 })

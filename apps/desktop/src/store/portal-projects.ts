@@ -1843,17 +1843,20 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
   $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [projectId]: open })
 }
 
-/** The user just moved the chat on screen into `cwd`: open the project that folder files it
- *  under, as a move through the project menu does. A collapsed project renders none of its
- *  chats, so the moved chat would otherwise have no row. Only this action opens it: a folder
- *  restored at boot is no move, so a project the user collapsed stays collapsed. Every
- *  agent's match opens: the expand state is keyed by project id alone, and the moved chat's
- *  row sits in one of them. */
-export function openPortalProjectsForMovedFolder(cwd: string): void {
+/** The user just moved the chat on screen from folder `from` to `to`: open the project `to`
+ *  files it under, as a move through the project menu does. A collapsed project renders none
+ *  of its chats, so the moved chat would otherwise have no row. Only a move into another
+ *  project opens one: a folder change inside the same project, or a folder restored at boot
+ *  (which never runs this), leaves a project the user collapsed as it is. Every agent's match
+ *  opens: the expand state is keyed by project id alone, and the moved chat's row sits in
+ *  one of them. */
+export function openPortalProjectsForFolderMove(from: string, to: string): void {
   for (const entry of Object.values($portalAgentProjects.get())) {
-    const projectId = matchActiveFolderPortalProject(activePortalProjects(entry.projects), [cwd])
+    const projects = activePortalProjects(entry.projects)
+    const projectId = matchActiveFolderPortalProject(projects, [to])
+    const movedIn = projectId !== matchActiveFolderPortalProject(projects, [from])
 
-    if (projectId && !$portalProjectExpanded.get()[projectId]) {
+    if (projectId && movedIn && !$portalProjectExpanded.get()[projectId]) {
       setPortalProjectExpanded(projectId, true)
     }
   }

@@ -1,9 +1,9 @@
 import { type MutableRefObject, useCallback } from 'react'
 
 import { translateNow, useI18n } from '@/i18n'
-import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { draftTabFolder, noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
-import { openPortalProjectsForMovedFolder } from '@/store/portal-projects'
+import { openPortalProjectsForFolderMove } from '@/store/portal-projects'
 import {
   $currentCwd,
   $newChatWorkspaceTargetGeneration,
@@ -12,6 +12,7 @@ import {
   setCurrentCwdExplicit,
   setNewChatWorkspaceTarget
 } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 import type { SessionRuntimeInfo } from '@/types/hermes'
 
 interface CwdActionsOptions {
@@ -25,6 +26,12 @@ function cwdChangeError(err: unknown): unknown {
   const busy = (err as { data?: { reason?: string } } | null)?.data?.reason === 'session_busy'
 
   return busy ? new Error(translateNow('sidebar.projects.moveBusy')) : err
+}
+
+// The folder a session works in before a move: the one the client last asked a tab to
+// use, else the live runtime readout.
+function sessionFolder(runtimeId: string): string {
+  return draftTabFolder(runtimeId) ?? $sessionStates.get()[runtimeId]?.cwd ?? ''
 }
 
 export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, requestGateway }: CwdActionsOptions) {
@@ -74,12 +81,13 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
       const primary = sessionId === activeSessionIdRef.current
 
       if (!sessionId) {
+        const previousCwd = resolveFreshDraftCwd()
         setCurrentCwd(trimmed)
         // A folder chosen here is a deliberate workspace pick (#52589) — the
         // gateway must let it beat a named profile's configured terminal.cwd.
         setCurrentCwdExplicit(true)
         const workspaceGeneration = setNewChatWorkspaceTarget(trimmed)
-        openPortalProjectsForMovedFolder(trimmed)
+        openPortalProjectsForFolderMove(previousCwd, trimmed)
 
         try {
           const info = await requestGateway<{ branch?: string; cwd?: string }>('config.get', {
@@ -96,7 +104,9 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           if (info.cwd) {
             setCurrentCwd(info.cwd)
             setNewChatWorkspaceTarget(info.cwd)
-            openPortalProjectsForMovedFolder(info.cwd)
+            // Expand again only if normalizing moved it into another project: the user may
+            // have collapsed the one just opened while this request ran.
+            openPortalProjectsForFolderMove(trimmed, info.cwd)
           }
 
           setCurrentBranch(info.branch || '')
@@ -108,6 +118,8 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
 
         return
       }
+
+      const previousCwd = sessionFolder(sessionId)
 
       try {
         const info = await requestGateway<SessionRuntimeInfo>('session.cwd.set', {
@@ -123,7 +135,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         }
 
         noteDraftTabFolder(sessionId, nextCwd)
-        openPortalProjectsForMovedFolder(nextCwd)
+        openPortalProjectsForFolderMove(previousCwd, nextCwd)
         onSessionRuntimeInfo?.(sessionId, { branch: info.branch || '', cwd: nextCwd })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)

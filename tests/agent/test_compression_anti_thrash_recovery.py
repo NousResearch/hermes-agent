@@ -29,11 +29,13 @@ The recovery contract pinned here:
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 
 from agent.context_compressor import ContextCompressor
+from agent.conversation_compression import CompressionCommitFence, compress_context
 from persistence_assembly import open_persistence, profile_scope
+from tests.agent.test_compression_attempt_lifecycle import _build_agent
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -329,6 +331,60 @@ class TestDurableDeadline:
             assert cc._automatic_compression_blocked_locally() is True
         assert cc._owns_anti_thrash_probe is False
 
+    def test_precommit_cancellation_releases_probe_claim(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
+        db.lineage.set_compression_ineffective_count("sess-1", 2)
+        cc = self._bound(db)
+        now = 5000.0
+        with patch("agent.context_compressor.time.time", return_value=now):
+            assert cc.should_compress(cc.threshold_tokens + 1) is False
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
+        token = cc._anti_thrash_probe_token
+        assert token and cc._owns_anti_thrash_probe
+
+        fence = CompressionCommitFence()
+        assert fence.register_cancelled_recovery_probe_release(cc.release_anti_thrash_recovery_probe) is False
+        assert fence.cancel_before_commit()
+        fence.release_cancelled_recovery_probe()
+
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["probe_token"] == ""
+        assert state["probe_until"] == 0.0
+        assert state["recovery_at"] > 0.0
+        assert cc._owns_anti_thrash_probe is False
+
+    def test_commit_keeps_probe_claim(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
+        db.lineage.set_compression_ineffective_count("sess-1", 2)
+        cc = self._bound(db)
+        now = 5000.0
+        with patch("agent.context_compressor.time.time", return_value=now):
+            assert cc.should_compress(cc.threshold_tokens + 1) is False
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
+        token = cc._anti_thrash_probe_token
+        assert token and cc._owns_anti_thrash_probe
+
+        fence = CompressionCommitFence()
+        assert fence.register_cancelled_recovery_probe_release(cc.release_anti_thrash_recovery_probe) is False
+        assert fence.begin_commit()
+        fence.release_cancelled_compression_lock()
+
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["probe_token"] == token
+        assert state["probe_until"] > now + cc._ANTI_THRASH_RECOVERY_SECONDS
+        assert cc._owns_anti_thrash_probe is True
+        fence.finish_commit()
+
     def test_backward_clock_jump_is_bounded_to_one_window(self, tmp_path):
         db = storage_handle(tmp_path)
         seed_session(db, "sess-1", "telegram")
@@ -518,3 +574,112 @@ class TestAtomicRecoveryProbe:
         sibling.bind_session_state(db, "child", persistence=db)
         with patch("agent.context_compressor.time.time", return_value=base + 902.0):
             assert not sibling.should_compress(sibling.threshold_tokens + 1)
+
+    def test_committed_fence_keeps_the_probe_claim(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        owner = _compressor()
+        owner.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+        base = 70_000.0
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert owner.should_compress(owner.threshold_tokens + 1) is True
+        fence = CompressionCommitFence()
+        fence.register_cancelled_recovery_probe_release(owner.release_anti_thrash_recovery_probe)
+        assert fence.begin_commit() is True
+        fence.release_cancelled_compression_lock()
+        assert db.lineage.get_compression_breaker_state("sess-1")["probe_token"]
+        fence.finish_commit()
+
+    def test_cancelled_fence_releases_matching_probe_for_immediate_reclaim(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
+        owner = _compressor()
+        owner.bind_session_state(db, "sess-1", persistence=db)
+        base = 30_000.0
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert owner.should_compress(owner.threshold_tokens + 1)
+            fence = CompressionCommitFence()
+            fence.register_cancelled_recovery_probe_release(owner.release_anti_thrash_recovery_probe)
+            assert fence.try_cancel_before_commit() is True
+            fence.release_cancelled_compression_lock()
+
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["probe_until"] == 0.0
+        assert state["probe_token"] == ""
+        assert state["recovery_at"] == base + 901.0
+
+        successor = _compressor()
+        successor.bind_session_state(db, "sess-1", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=base + 902.0):
+            assert successor.should_compress(successor.threshold_tokens + 1)
+
+    def test_compress_context_publishes_probe_release_before_provider_work(self, tmp_path):
+        db, agent = _build_agent(tmp_path, "probe-cancel")
+        base = 35_000.0
+        db.lineage.set_compression_breaker_state(
+            "probe-cancel", ineffective_count=2, fallback_streak=0, recovery_at=base,
+        )
+        agent.context_compressor.bind_session_state(db, "probe-cancel", persistence=db)
+        agent.context_compressor.protect_first_n = 3
+        agent.context_compressor.protect_last_n = 5
+        entered, resume = Event(), Event()
+
+        def held_summary(*_args, **_kwargs):
+            entered.set()
+            assert resume.wait(3.0)
+            return "summary"
+
+        agent.context_compressor._generate_summary = held_summary
+        fence = CompressionCommitFence()
+        messages = [
+            {"role": "user", "content": f"historical turn {index} with durable detail " * 50}
+            for index in range(40)
+        ]
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0), ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(compress_context, agent, messages, "sys", approx_tokens=500_000, commit_fence=fence)
+            assert entered.wait(3.0)
+            assert fence._cancelled_probe_release is not None
+            assert fence.try_cancel_before_commit() is True
+            fence.release_cancelled_compression_lock()
+            state = db.lineage.get_compression_breaker_state("probe-cancel")
+            assert state["probe_until"] == 0.0
+            assert state["probe_token"] == ""
+            resume.set()
+            returned, _ = future.result(timeout=5.0)
+        assert returned == messages
+        fresh = _compressor()
+        with patch("agent.context_compressor.time.time", return_value=base + 902.0):
+            fresh.bind_session_state(db, "probe-cancel", persistence=db)
+            assert fresh.should_compress(fresh.threshold_tokens + 1) is True
+
+
+def test_recovery_owner_survives_guard_refresh_and_loses_a_replaced_claim(tmp_path):
+    from agent.conversation_compression import _refresh_persisted_compression_guards
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "refresh-fixture", "cli")
+    owner = _compressor()
+    owner.bind_session_state(db, "refresh-fixture", persistence=db)
+    with patch("agent.context_compressor.time.time", return_value=1_000.0):
+        _trip(owner)
+        assert owner.should_compress(owner.threshold_tokens + 1) is False
+    with patch("agent.context_compressor.time.time", return_value=1_901.0):
+        assert owner.should_compress(owner.threshold_tokens + 1)
+        sibling = _compressor()
+        sibling.bind_session_state(db, "refresh-fixture", persistence=db)
+        for include_cooldown in (True, False):
+            _refresh_persisted_compression_guards(owner, include_cooldown=include_cooldown)
+            assert not owner._automatic_compression_blocked()
+            assert not sibling.should_compress(sibling.threshold_tokens + 1)
+
+        state = db.lineage.get_compression_breaker_state("refresh-fixture")
+        state["probe_token"] = "replacement-owner"
+        db.lineage.set_compression_breaker_state("refresh-fixture", **state)
+        _refresh_persisted_compression_guards(owner)
+        assert owner._automatic_compression_blocked()

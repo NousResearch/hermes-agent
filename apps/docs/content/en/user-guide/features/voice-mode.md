@@ -223,24 +223,40 @@ voice:
 
 Client-direct wire support: OpenAI (incl. Nous-managed audio), Groq, Mistral, and DeepInfra via the OpenAI-compatible shapes, xAI Grok STT, and ElevenLabs STT + TTS. xAI configured through OAuth stays on the relay (the OAuth bearer refreshes server-side).
 
-### Desktop: GPT-Live voice chat mode (full duplex, delegates to Hermes)
+### Desktop: live voice engines (GPT-Live, Grok Voice, Gemini Live)
 
-The chained loop above is one of two voice chat modes in the desktop app. The other replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, OpenAI's `gpt-live-1`: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own**. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.
+The chained loop above is one way to wire the desktop voice chat. The others replace the whole STT → turn → TTS chain with **one full-duplex speech-to-speech model** — the "mouth" — while Hermes stays the "brain". The live model listens while it speaks, handles interruptions, backchannels and background noise itself, and answers what it can on its own: greetings and small talk, general knowledge, arithmetic, and follow-ups about what was already said. Anything that needs tools, your files, accounts, apps or memory, current information (news, weather, prices) or starting and steering work is *delegated* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals.
+
+| Engine | `voice_chat_mode` | Needs | How Hermes' answer is spoken |
+|---|---|---|---|
+| OpenAI GPT-Live (`gpt-live-1`, WebRTC) | `gpt-live` | `OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key` | paraphrased by the voice; $0.05 per minute of session time |
+| xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | `XAI_API_KEY`, `hermes auth add xai`, or `voice.grok_live.api_key` | spoken word for word as it streams |
+| Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GEMINI_LIVE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
 
 ```yaml
 voice:
-  voice_chat_mode: gpt-live     # chained (default) | gpt-live
+  voice_chat_mode: auto         # auto (new installs) | chained | gpt-live | grok-live | gemini-live
+  greeting: true                # the voice says "Hey, what can I do?" when a call connects
   gpt_live:
     voice: marin                # marin, cedar, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
-    greeting: ""                # optional line the voice says when the call connects (empty = silent start)
+  grok_live:
+    model: grok-voice-latest
+    voice: eve                  # eve, ara, rex, sal, leo
+    instructions: ""
+  gemini_live:
+    model: gemini-3.8-live      # any bidiGenerateContent model your key lists
+    voice: Laomedeia
+    instructions: ""
+    google_search: false        # let Gemini ground answers itself instead of asking Hermes
+    turn_detection: balanced    # patient | balanced | snappy
 ```
 
-Requirements: an OpenAI API key (`OPENAI_API_KEY`, `VOICE_TOOLS_OPENAI_KEY`, or `voice.gpt_live.api_key`). The voice layer is billed by OpenAI at **$0.05 per minute of session time** (idle time counts); the Hermes turn is billed on its own provider as always. The mode is also in Settings → Voice → *Voice Chat Mode*.
+`auto` mounts the first engine whose key resolves **for the profile you are talking to**, in the order GPT-Live, Grok Voice, Gemini Live, and falls back to chained when none does. New installs default to `auto`; an existing config that never picked an engine is pinned to `chained` on upgrade, so nothing starts billing a live voice model unasked. The composer's voice menu lists every engine with the one `auto` would pick, and greys out the ones without a key; Settings → Voice → *Voice Chat Mode* is the same switch. An engine selected explicitly without its key falls back to chained with a notice.
 
-How it works: pressing the voice button opens a WebRTC session from the desktop to GPT-Live; the desktop only ever receives a session id and an SDP answer — the key stays on the machine, which performs the session creation (`POST /api/audio/voice-live/session`). Each `session.delegation.created` becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation. If `gpt-live` is selected but no key resolves, the button falls back to the chained mode with a notice.
+How it works: the vendor key never leaves the machine. For GPT-Live the machine exchanges the desktop's WebRTC offer for the session (`POST /api/audio/voice-live/session`); for Grok Voice and Gemini Live it mints a short-lived token with the persona and the hand-off tools (`ask_hermes`, `steer_hermes`, `cancel_hermes`) locked in, and the desktop dials the vendor with that token. The token fetch is prewarmed when you hover the voice button, so a call starts without waiting on it. Each delegation becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose); `steer_hermes` redirects the turn already running. Tool activity is fed to the voice as quiet context so it can tell you what is happening if you ask, and the answer is streamed back sentence by sentence. Hanging up does not stop a delegated turn: it finishes in the chat. Saying the stop phrase ends the conversation.
 
-Not supported in this mode: the Nous-managed audio proxy (direct key only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
+Not supported in these modes: the Nous-managed audio proxy (direct keys only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
 
 ### Voice chat model
 
@@ -258,7 +274,7 @@ An unset or empty voice effort inherits the live session's thinking, even when a
 
 It applies to every chained voice turn: CLI and TUI voice mode, the Desktop voice conversation, and voice notes on messaging platforms. The voice turn has the full toolset; only the model answering it changes. The next typed message goes back to the session's model, and so do memory and skill reviews after the turn. Usage is recorded under the `voice_chat` task, so the session keeps the model you picked as its own.
 
-The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. GPT-Live voice chat ignores this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
+The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. The live voice engines ignore this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
 
 ### Barge-in
 

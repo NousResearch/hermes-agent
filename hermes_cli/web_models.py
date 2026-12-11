@@ -276,14 +276,14 @@ class TTSSpeakRequest(BaseModel):
     text: str
 
 class VoiceLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior
-    text turns (``{"type":"message","role":..,"content":[..]}``) to seed the live voice model."""
-    sdp: str
-    history: Optional[list[dict[str, Any]]] = None
+    """POST /api/audio/voice-live/session: open a session on one live voice engine.
 
-class GeminiLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/gemini/session: optional prior text turns plus model/voice
-    overrides and session-resumption handle for minting a constrained ephemeral token."""
+    ``engine`` names the row in ``speech.voice.live_engines.LIVE_ENGINES`` (``gpt-live`` when
+    absent: the original GPT-Live-only body). GPT-Live needs the renderer's WebRTC ``sdp`` offer;
+    the WebSocket engines mint a token instead. ``history`` seeds the voice model with prior text
+    turns; ``model``/``voice``/``resume_handle``/``no_search`` are Gemini Live's reconnect knobs."""
+    engine: str = "gpt-live"
+    sdp: str = ""
     history: Optional[list[Any]] = None
     model: Optional[str] = None
     voice: Optional[str] = None

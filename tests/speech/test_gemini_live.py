@@ -10,16 +10,14 @@ import pytest
 from starlette.testclient import TestClient
 
 from agent import secret_scope
-from gateway import session_tui_config
 from hermes_cli import web_server
-from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
-from hermes_cli.web_server_config import CONFIG_SCHEMA
 from speech.voice import gemini_live
-from speech.voice import live as voice_live
+from speech.voice.live_policy import LIVE_PERSONA
 
 # Built at runtime so no key-shaped literal sits in the tree.
 _FAKE_GOOGLE_KEY = "AIzaSy" + "TestKeyValue0123456789abcdefghijk"
 _FAKE_GOOGLE_KEY_2 = "AIzaSy" + "OtherKeyValue9876543210zyxwvutsrq"
+_FAKE_GOOGLE_AQ_KEY = "AQ." + "Ab8RN6TestKeyValue0123456789abcdefghijklmn"
 
 
 class _FakeHTTPResponse:
@@ -45,63 +43,6 @@ def _http_error(code: int, body: dict | str) -> urllib.error.HTTPError:
         {},
         io.BytesIO(raw),
     )
-
-
-class TestConstantsAndConfigSchema:
-    def test_defaults_and_voices(self):
-        assert gemini_live.GEMINI_LIVE_MODE == "gemini-live"
-        assert voice_live.GEMINI_LIVE_MODE == "gemini-live"
-        assert gemini_live.DEFAULT_GEMINI_LIVE_MODEL == "gemini-3.8-live"
-        assert gemini_live.DEFAULT_GEMINI_LIVE_VOICE == "Laomedeia"
-        assert len(gemini_live.GEMINI_LIVE_VOICES) == 30
-        assert "Laomedeia" in gemini_live.GEMINI_LIVE_VOICES
-        assert gemini_live.TURN_DETECTION == ("patient", "balanced", "snappy")
-
-        defaults = VOICE_DEFAULTS["gemini_live"]
-        assert defaults == {
-            "model": "gemini-3.8-live",
-            "voice": "Laomedeia",
-            "instructions": "",
-            "google_search": True,
-            "turn_detection": "balanced",
-        }
-
-    def test_web_server_config_schema_registers_gemini_live(self):
-        mode_field = CONFIG_SCHEMA["voice.voice_chat_mode"]
-        assert mode_field["type"] == "select"
-        assert set(mode_field["options"]) == {"chained", "gpt-live", "gemini-live"}
-
-        assert CONFIG_SCHEMA["voice.gemini_live.model"]["type"] == "string"
-        assert CONFIG_SCHEMA["voice.gemini_live.voice"]["type"] == "string"
-        assert CONFIG_SCHEMA["voice.gemini_live.instructions"]["type"] == "string"
-        assert CONFIG_SCHEMA["voice.gemini_live.google_search"]["type"] == "boolean"
-        td_field = CONFIG_SCHEMA["voice.gemini_live.turn_detection"]
-        assert td_field["type"] == "select"
-        assert td_field["options"] == ["patient", "balanced", "snappy"]
-
-    @pytest.mark.parametrize(
-        "raw, expected",
-        [
-            ("gemini-live", "gemini-live"),
-            ("gemini_live", "gemini-live"),
-            ("geminilive", "gemini-live"),
-            ("  Gemini_Live ", "gemini-live"),
-            ("gpt-live", "gpt-live"),
-            ("gpt_live", "gpt-live"),
-            ("chained", "chained"),
-            ("unknown", "chained"),
-            (None, "chained"),
-        ],
-    )
-    def test_voice_chat_mode_normalization(self, raw, expected):
-        assert voice_live.voice_chat_mode({"voice_chat_mode": raw}) == expected
-
-    def test_gateway_session_tui_config_accepts_gemini_live(self):
-        cfg = {}
-        result, written = session_tui_config._set_profile_leaf(cfg, "voice.voice_chat_mode", "Gemini-Live")
-        assert result == {"value": "gemini-live"}
-        assert written == ("voice.voice_chat_mode",)
-        assert cfg["voice"]["voice_chat_mode"] == "gemini-live"
 
 
 class TestKeyResolutionAndScrubbing:
@@ -164,6 +105,16 @@ class TestKeyResolutionAndScrubbing:
         assert _FAKE_GOOGLE_KEY not in str(exc_info2.value)
         assert "[redacted]" in str(exc_info2.value)
 
+    def test_scrub_redacts_the_newer_aq_key_format(self, monkeypatch):
+        """Google's ``AQ.`` keys must be scrubbed like ``AIza`` ones: the rig's key is that shape."""
+        def fail_http(*_a, **_k):
+            raise _http_error(400, {"error": {"message": f"API key not valid: {_FAKE_GOOGLE_AQ_KEY}"}})
+
+        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_http)
+        with pytest.raises(RuntimeError) as exc_info:
+            gemini_live._google_request(gemini_live.TOKEN_URL, _FAKE_GOOGLE_AQ_KEY, {"uses": 1})
+        assert _FAKE_GOOGLE_AQ_KEY not in str(exc_info.value)
+
 
 class TestSetupLockingAndSessionMint:
     def test_build_gemini_setup_locks_tools_transcription_compression_vad_and_history(self):
@@ -191,7 +142,7 @@ class TestSetupLockingAndSessionMint:
         )
 
         sys_text = setup["systemInstruction"]["parts"][0]["text"]
-        assert voice_live.LIVE_PERSONA in sys_text
+        assert LIVE_PERSONA in sys_text
         assert "ask_hermes" in sys_text
         assert "steer_hermes" in sys_text
         assert "cancel_hermes" in sys_text
@@ -348,92 +299,12 @@ class TestModelListingAndCache:
         assert len(calls) == 4
 
 
-class TestVoiceLiveStatusBackwardsCompat:
-    def test_status_preserves_gpt_live_top_level_when_chained_or_gpt_live(self, monkeypatch):
-        monkeypatch.setattr(
-            voice_live,
-            "_voice_section",
-            lambda: {
-                "voice_chat_mode": "chained",
-                "gpt_live": {"model": "gpt-live-1", "voice": "marin"},
-                "gemini_live": {"model": "gemini-3.8-live", "voice": "Aoede"},
-            },
-        )
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("", voice_live.DEFAULT_LIVE_BASE_URL))
-        monkeypatch.setattr(
-            gemini_live,
-            "resolve_gemini_live_api_key",
-            lambda section=None: (_FAKE_GOOGLE_KEY, "GEMINI_API_KEY"),
-        )
-
-        status = voice_live.resolve_gpt_live_status()
-        assert status["mode"] == "chained"
-        assert status["available"] is False
-        assert status["model"] == "gpt-live-1"
-        assert status["voice"] == "marin"
-        assert status["gpt_live"]["available"] is False
-        assert status["gemini_live"] == {
-            "available": True,
-            "reason": None,
-            "model": "gemini-3.8-live",
-            "voice": "Aoede",
-        }
-        assert _FAKE_GOOGLE_KEY not in json.dumps(status)
-
-    def test_status_reflects_gemini_live_top_level_when_gemini_mode_selected(self, monkeypatch):
-        monkeypatch.setattr(
-            voice_live,
-            "_voice_section",
-            lambda: {
-                "voice_chat_mode": "gemini-live",
-                "gpt_live": {"model": "gpt-live-1", "voice": "marin"},
-                "gemini_live": {"model": "gemini-3.8-live", "voice": "Puck"},
-            },
-        )
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("sk-openai", voice_live.DEFAULT_LIVE_BASE_URL))
-        monkeypatch.setattr(
-            gemini_live,
-            "resolve_gemini_live_api_key",
-            lambda section=None: (_FAKE_GOOGLE_KEY, "GEMINI_API_KEY"),
-        )
-
-        status = voice_live.resolve_voice_live_status()
-        assert status["mode"] == "gemini-live"
-        assert status["available"] is True
-        assert status["model"] == "gemini-3.8-live"
-        assert status["voice"] == "Puck"
-        assert status["gpt_live"]["available"] is True
-        assert status["gemini_live"]["available"] is True
-
-
 class TestFastAPIRoutes:
     @pytest.fixture
     def client(self, _isolate_hermes_home):
         c = TestClient(web_server.app)
         c.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
         return c
-
-    def test_status_route_returns_both_engines(self, client, monkeypatch):
-        monkeypatch.setattr(
-            voice_live,
-            "resolve_voice_live_status",
-            lambda: {
-                "mode": "gemini-live",
-                "available": True,
-                "reason": None,
-                "model": "gemini-3.8-live",
-                "voice": "Laomedeia",
-                "gpt_live": {"available": False, "reason": "no key", "model": "gpt-live-1", "voice": "marin"},
-                "gemini_live": {"available": True, "reason": None, "model": "gemini-3.8-live", "voice": "Laomedeia"},
-            },
-        )
-        resp = client.get("/api/audio/voice-live/status")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["ok"] is True
-        assert body["mode"] == "gemini-live"
-        assert body["gpt_live"]["available"] is False
-        assert body["gemini_live"]["available"] is True
 
     def test_gemini_session_route_success_and_error_mapping(self, client, monkeypatch):
         monkeypatch.setattr(
@@ -449,8 +320,8 @@ class TestFastAPIRoutes:
             },
         )
         ok_resp = client.post(
-            "/api/audio/voice-live/gemini/session",
-            json={"model": "gemini-3.8-live", "voice": "Puck", "no_search": True},
+            "/api/audio/voice-live/session",
+            json={"engine": "gemini-live", "model": "gemini-3.8-live", "voice": "Puck", "no_search": True},
         )
         assert ok_resp.status_code == 200
         assert ok_resp.json()["ok"] is True
@@ -461,19 +332,19 @@ class TestFastAPIRoutes:
             raise gemini_live.MissingGeminiApiKeyError("Gemini Live needs a Gemini API key")
 
         monkeypatch.setattr(gemini_live, "create_gemini_session", raise_missing)
-        assert client.post("/api/audio/voice-live/gemini/session", json={}).status_code == 503
+        assert client.post("/api/audio/voice-live/session", json={"engine": "gemini-live"}).status_code == 503
 
         def raise_bad_model(*_a, **_k):
             raise ValueError("Invalid Gemini Live model id")
 
         monkeypatch.setattr(gemini_live, "create_gemini_session", raise_bad_model)
-        assert client.post("/api/audio/voice-live/gemini/session", json={"model": "bad!"}).status_code == 400
+        assert client.post("/api/audio/voice-live/session", json={"engine": "gemini-live", "model": "bad!"}).status_code == 400
 
         def raise_upstream(*_a, **_k):
             raise RuntimeError(f"upstream rejected {_FAKE_GOOGLE_KEY}")
 
         monkeypatch.setattr(gemini_live, "create_gemini_session", raise_upstream)
-        err_resp = client.post("/api/audio/voice-live/gemini/session", json={})
+        err_resp = client.post("/api/audio/voice-live/session", json={"engine": "gemini-live"})
         assert err_resp.status_code == 502
         assert _FAKE_GOOGLE_KEY not in err_resp.json()["detail"]
 

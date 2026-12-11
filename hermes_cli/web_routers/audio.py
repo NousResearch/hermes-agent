@@ -27,7 +27,6 @@ from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREA
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
-    GeminiLiveSessionRequest,
     STTLeaseRequest,
     TTSSpeakRequest,
     TTSLeaseRequest,
@@ -183,10 +182,10 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live`` | ``gemini-live``)
-    and whether each live engine can start. Non-secret: the desktop decides which conversation
-    engine to mount from this."""
-    from speech.voice.live import resolve_voice_live_status
+    """The profile's voice chat mode (``selected``; ``auto`` resolved into ``mode``) and every
+    live engine's readiness under that profile's keys. Non-secret: the desktop decides which
+    conversation engine to mount, and which engine rows to enable, from this."""
+    from speech.voice.live_engines import resolve_voice_live_status
     with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
         result = await _run_config_scoped(profile, resolve_voice_live_status)
     return {"ok": True, **result}
@@ -194,56 +193,26 @@ async def get_voice_live_status(profile: Optional[str] = None):
 
 @router.post("/api/audio/voice-live/session")
 async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
-    """Exchange the renderer's WebRTC SDP offer for a GPT-Live session answer.
+    """Open a session on one live voice engine with the profile's credentials.
 
-    The project API key stays on this host; the renderer only receives the session id and the
-    SDP answer. Client delegation is fixed at creation: every ``session.delegation.created`` the
-    renderer receives becomes a Hermes turn on the session it belongs to.
+    Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
+    answer (client delegation fixed at creation); Grok Voice and Gemini Live mint a short-lived
+    token with the persona and hand-off tools locked server-side. Every answer carries
+    ``greeting`` (``voice.greeting``).
     """
-    from speech.voice.live import create_webrtc_session
-    # Validate emptiness only: the vendor's SDP parser needs the offer byte-exact, including the
-    # trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
-    sdp = payload.sdp or ""
-    if not sdp.strip():
-        raise HTTPException(status_code=400, detail="An SDP offer is required")
+    from speech.voice.live_engines import LiveSessionRequest, create_live_session
+    from speech.voice.live_policy import MissingLiveCredential
+    # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
+    # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
+    request = LiveSessionRequest(
+        engine=payload.engine, sdp=payload.sdp or "", history=payload.history, model=payload.model,
+        voice=payload.voice, resume_handle=payload.resume_handle, no_search=payload.no_search)
     try:
-        result = await _run_config_scoped(profile, lambda: create_webrtc_session(sdp, payload.history))
-    except ValueError as exc:
-        raise HTTPException(status_code=503, detail=client_error(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=client_error(exc))
-    return {"ok": True, **result}
-
-
-@router.post("/api/audio/voice-live/gemini/session")
-async def create_gemini_live_session(
-    payload: Optional[GeminiLiveSessionRequest] = None,
-    profile: Optional[str] = None,
-):
-    """Mint a single-use Gemini Live ephemeral token with setup locked server-side.
-
-    The Gemini API key stays on this host; the renderer receives only the short-lived
-    constrained token and WebSocket URL.
-    """
-    from speech.voice.gemini_live import MissingGeminiApiKeyError, create_gemini_session
-
-    req = payload or GeminiLiveSessionRequest()
-    try:
-        result = await _run_config_scoped(
-            profile,
-            lambda: create_gemini_session(
-                req.history,
-                model=req.model,
-                voice=req.voice,
-                resume_handle=req.resume_handle,
-                no_search=req.no_search,
-            ),
-        )
-    except MissingGeminiApiKeyError as exc:
+        result = await _run_config_scoped(profile, lambda: create_live_session(request))
+    except MissingLiveCredential as exc:
         raise HTTPException(status_code=503, detail=client_error(exc))
     except ValueError as exc:
-        status = 503 if "api key" in str(exc).lower() else 400
-        raise HTTPException(status_code=status, detail=client_error(exc))
+        raise HTTPException(status_code=400, detail=client_error(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}

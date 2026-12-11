@@ -71,7 +71,7 @@ def _hud_note(committed, valid_tool_names):
 
 
 def _voice_live_note(committed, valid_tool_names):
-    from speech.voice.live import voice_live_turn_note
+    from speech.voice.live_policy import voice_live_turn_note
     return voice_live_turn_note(committed.get('voice_context') or '')
 
 

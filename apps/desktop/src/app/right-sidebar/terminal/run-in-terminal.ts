@@ -1,35 +1,44 @@
 import type { DesktopConnectionsRegistry } from '@/global'
+import { hostHas } from '@/lib/host-capabilities'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 import { $terminalInjection, setTerminalTakeover } from '../store'
 
 import { shellGatewayFor } from './terminal-gateway'
-import { $terminals, createTerminal, selectTerminal } from './terminals'
+import { $activeTerminal, $terminals, createTerminal, selectTerminal } from './terminals'
 
-/** Whether this Desktop can open a shell on `connectionId`'s own machine. */
+/** Whether this Desktop can open a shell on `connectionId`'s own machine. Native Desktop knows each
+ *  tab's machine; the Webapp's tabs follow its window onto saved gateways through its relay, so
+ *  there any terminal counts, as before. */
 export function terminalReaches(
   connectionId: string,
   profile: null | string | undefined,
   registry: DesktopConnectionsRegistry | null | undefined
 ): boolean {
+  if (!window.hermesDesktop?.terminal) {
+    return false
+  }
+
   return (
-    Boolean(window.hermesDesktop?.terminal) &&
-    shellGatewayFor(connectionId, profile, registry)?.connectionId === connectionId
+    !hostHas('remoteHostTerminals') || shellGatewayFor(connectionId, profile, registry)?.connectionId === connectionId
   )
 }
 
-/** Open the terminal pane and run a command on `connectionId`'s machine. Used to disconnect
- *  external (CLI-managed) providers, which Hermes can't clear via the API: the user sees exactly
- *  what runs instead of Hermes silently deleting their creds. A tab already on that machine runs
- *  it, else a new one opens there; never a tab on another machine. False when no shell on that
- *  machine is reachable from here. */
-export function runInTerminal(command: string, connectionId: string, profile?: null | string): boolean {
-  const trimmed = command.trim()
-  const gateway = shellGatewayFor(connectionId, profile, $connectionsRegistry.get())
+/** The tab a command for `connectionId` runs in: one already on that machine, else a new one
+ *  there (native Desktop); the Webapp keeps its tab in front, or a new one. Null when no shell
+ *  on that machine is reachable from here. */
+function terminalFor(connectionId: string, profile: null | string | undefined): null | string {
+  const registry = $connectionsRegistry.get()
 
-  if (!trimmed || gateway?.connectionId !== connectionId) {
-    return false
+  if (!terminalReaches(connectionId, profile, registry)) {
+    return null
   }
+
+  if (!hostHas('remoteHostTerminals')) {
+    return $activeTerminal.get()?.kind === 'user' ? $activeTerminal.get()!.id : createTerminal()
+  }
+
+  const gateway = shellGatewayFor(connectionId, profile, registry)!
 
   const tab = $terminals
     .get()
@@ -41,14 +50,24 @@ export function runInTerminal(command: string, connectionId: string, profile?: n
         (term.profile ?? undefined) === gateway.profile
     )
 
-  if (tab) {
-    selectTerminal(tab.id)
-  } else {
-    createTerminal(undefined, gateway)
+  return tab?.id ?? createTerminal(undefined, gateway)
+}
+
+/** Open the terminal pane and run a command on `connectionId`'s machine. Used to disconnect
+ *  external (CLI-managed) providers, which Hermes can't clear via the API: the user sees exactly
+ *  what runs instead of Hermes silently deleting their creds. Only the tab picked here runs it,
+ *  never another machine's. False when no shell on that machine is reachable from here. */
+export function runInTerminal(command: string, connectionId: string, profile?: null | string): boolean {
+  const trimmed = command.trim()
+  const terminalId = trimmed ? terminalFor(connectionId, profile) : null
+
+  if (!terminalId) {
+    return false
   }
 
+  selectTerminal(terminalId)
   setTerminalTakeover(true)
-  $terminalInjection.set({ command: trimmed, connectionId })
+  $terminalInjection.set({ command: trimmed, terminalId })
 
   return true
 }

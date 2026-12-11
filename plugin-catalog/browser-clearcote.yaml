@@ -1,0 +1,16 @@
+name: browser-clearcote
+title: Clearcote
+repo: https://github.com/clearcotelabs/hermes-browser-clearcote
+sha: eb8e55c44f0334dfed7ee9a99457675562d997ff
+description: "Run Hermes browser_exec on a local Clearcote browser: a Chromium build with engine-level fingerprint personas, free by default and Clearcote Pro with a licence key. Each Hermes browser session starts its own local browser process on a loopback CDP port, stopped when Hermes closes the session. The Clearcote SDK downloads the browser build from GitHub or clearcotelabs.com on first use and checks its SHA-256, looks up the browser's exit IP (api.ipify.org or icanhazip.com, through the proxy when one is set) and downloads an offline GeoIP database once from github.com/daijro/geoip-all-in-one; with a Pro key it checks the key at lease.clearcotelabs.com and fetches a signed persona from persona.clearcotelabs.com. Licence key and proxy are read through Hermes's secret scope. Sites receive traffic from the user's IP or the configured proxy. No telemetry from the plugin."
+maintainer: Clearcote Labs
+tier: community
+category: web
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/clearcotelabs/hermes-browser-clearcote#readme
+version: "0.1.1"
+known_issues:
+  - "The first browser session downloads the Clearcote browser (about 120 MB) and the GeoIP database (about 52 MB), so it takes longer than the ones after it."
+  - "In Docker, as root, or on a Linux host without unprivileged user namespaces, the browser runs with --no-sandbox, as Hermes's own Chromium launcher does there."
+capabilities:
+  requires_env: []

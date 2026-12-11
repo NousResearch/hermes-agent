@@ -13,7 +13,7 @@ import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
-import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
 import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
@@ -354,6 +354,7 @@ export function useStatusbarItems({
   const { focusedRowConnectionId, focusedRowCwd, focusedRowStartedAt } = useFocusedSessionRow(focusedStoredSessionId)
 
   const offerLocalReveal = shouldOfferLocalReveal(focusedRowConnectionId, connection?.mode === 'remote')
+  const focusedOnOtherGateway = rowOnOtherGateway(focusedRowConnectionId, connection?.connectionId)
 
   // Live runtime cwd is authoritative once it belongs to the focused chat
   // (agent can relocate mid-turn). Until then — cold tabs, mid-switch lag —
@@ -391,7 +392,7 @@ export function useStatusbarItems({
     busy,
     changeSessionCwd,
     currentCwd,
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     focusedWorkspaceRemote,
     offerLocalReveal,

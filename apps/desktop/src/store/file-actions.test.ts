@@ -37,6 +37,16 @@ describe('shouldOfferLocalReveal', () => {
   ])('connection %s with primaryRemote=%s -> %s', (connectionId, primaryRemote, expected) => {
     expect(shouldOfferLocalReveal(connectionId, primaryRemote)).toBe(expected)
   })
+
+  it('never offers it in a Webapp tab, whose `local` is the gateway serving the page', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      expect(shouldOfferLocalReveal('local', true)).toBe(false)
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
+  })
 })
 
 describe('downloadRemoteFile', () => {

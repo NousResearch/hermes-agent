@@ -30,7 +30,7 @@ interface HarnessProps {
   busy?: boolean
   changeSessionCwd?: (cwd: string, sessionId?: string) => Promise<void>
   currentCwd: string
-  focusedRowConnectionId?: string
+  focusedOnOtherGateway?: boolean
   focusedRuntimeId?: null | string
   portal?: boolean
   primaryFocused?: boolean
@@ -40,7 +40,7 @@ function WorkspaceBarHarness({
   busy = false,
   changeSessionCwd = async () => {},
   currentCwd,
-  focusedRowConnectionId = '',
+  focusedOnOtherGateway = false,
   focusedRuntimeId = null,
   portal = false,
   primaryFocused = true
@@ -49,7 +49,7 @@ function WorkspaceBarHarness({
     busy,
     changeSessionCwd,
     currentCwd,
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     focusedWorkspaceRemote: false,
     offerLocalReveal: true,

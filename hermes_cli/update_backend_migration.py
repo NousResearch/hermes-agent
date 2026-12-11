@@ -418,11 +418,13 @@ def move_one(home: Path, notice: str, budget: Budget, *, notice_if_nothing: bool
 
 
 def move_or_explain(home: Path, notice: Optional[str], restart, *, update_complete: Optional[bool],
-                    siblings: tuple = (), budget: Optional[Budget] = None, unconfirmed: tuple = ()) -> None:
+                    siblings: tuple = (), budget: Optional[Budget] = None, unconfirmed: tuple = (),
+                    own_confirmed: bool = True) -> None:
     """The update's old-backend step for this profile (*home*; *notice* is its old-backend paragraph, or None
     when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs).
     *unconfirmed* profiles (a met backend only labeled with them) are planned after a finished update and
-    named when their home has an old backend, never moved."""
+    named when their home has an old backend, never moved; the same for this profile when not *own_confirmed*
+    (no backend the update met is known to run in *home*)."""
     from hermes_cli.hosting import hosted_by_nous_cloud
     from hermes_constants import get_default_hermes_root
     if hosted_by_nous_cloud():
@@ -446,7 +448,7 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
         for target, text, _own in targets:
             _not_moved(target, text, f"gateway.{OPT_OUT_KEY} is false on the default profile", apply_command(target))
         return
-    targets = [(*target, True) for target in targets] + [
+    targets = [(*target, own_confirmed or not target[2]) for target in targets] + [
         (sib_home, f"Found an old Hermes backend of profile {name} (seen by this update).", False, False)
         for name, sib_home in unconfirmed]
     for target, text, own, confirmed in targets:

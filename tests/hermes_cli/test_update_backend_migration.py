@@ -489,7 +489,8 @@ def test_the_update_names_sibling_backends_it_saw(tmp_path, monkeypatch):
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
-    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None, "unconfirmed": ()}
+    assert seen == {"update_complete": True, "siblings": (("work", work),), "notice": None, "unconfirmed": (),
+                    "own_confirmed": False}
 
 
 def test_a_backend_is_attributed_to_the_home_it_runs_in_not_its_open_profile_label(tmp_path, monkeypatch):
@@ -533,7 +534,8 @@ def test_a_label_alone_never_picks_another_profile_to_move(tmp_path, monkeypatch
     seen = {}
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw))
     update_backend_notice.print_old_backend_notice(labeled, _restart(), update_complete=True)
-    assert seen == {"update_complete": True, "siblings": (), "unconfirmed": (("work", tmp_path / "work"),)}
+    assert seen == {"update_complete": True, "siblings": (), "unconfirmed": (("work", tmp_path / "work"),),
+                    "own_confirmed": False}
 
 
 def test_an_unconfirmed_profile_is_planned_and_named_but_never_moved(tmp_path, monkeypatch, capsys):
@@ -549,6 +551,69 @@ def test_an_unconfirmed_profile_is_planned_and_named_but_never_moved(tmp_path, m
     for restart, complete in ((_restart(), True), (_restart(incomplete=True), None)):
         mig.move_or_explain(tmp_path, None, restart, update_complete=complete, unconfirmed=(("work", work),))
     assert capsys.readouterr().out == ""
+
+
+_GONE = RuntimeRecord("dashboard", "default", 7, "manual-serve", detail={"port": 9300, "create_time": 100.0})
+_HERE = RuntimeRecord("dashboard", "default", 8, "manual-serve", detail={"port": 9119, "create_time": 100.0})
+
+
+@pytest.mark.parametrize("runtimes, here_is_live, units, moved", [
+    ([_GONE], False, [], False),  # met only a backend that is gone: it may have been another profile's
+    ([_HERE], True, [], True),  # the ledger places the met backend in this home
+    ([_GONE, _HERE], True, [], True),  # one confirmed backend is enough
+    ([_GONE], False, ["user/hermes-dashboard"], True),  # this profile's own unit was restarted
+])
+def test_this_homes_backend_is_moved_only_when_a_met_backend_is_known_to_run_in_it(
+        tmp_path, monkeypatch, capsys, runtimes, here_is_live, units, moved):
+    """Another profile's isolated dashboard carries no label and is read as `default`. Gone after the update
+    with no successor, its home is not known: the dashboard this home runs is named, never moved for it."""
+    from hermes_constants import get_hermes_home
+    _profiles(monkeypatch, tmp_path, "work")
+    _ledger(monkeypatch, *([("dashboard", 8, 9119, get_hermes_home(), "", 100.0)] if here_is_live else []))
+    monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
+    engine = Engine(monkeypatch, get_hermes_home())
+    plan = UpdatePlan(profiles=["default", "work"], runtimes=runtimes)
+    restart = SimpleNamespace(incomplete=False, restarted_services=units)
+    assert update_backend_notice.update_saw_old_backend(plan, restart) is True  # the detection still runs
+    update_backend_notice.print_old_backend_notice(plan, restart, update_complete=True)
+    out = capsys.readouterr().out
+    assert engine.applies == ([TOKEN] if moved else []) and NOTICE in out
+    assert ("Moving it to the gateway now" in out) is moved and ("could not confirm" in out) is not moved
+    assert moved or ("To move it yourself:" in out and "gateway migrate --backends --apply\n" in out)
+
+
+def test_an_unconfirmed_home_does_not_stop_other_profiles_and_adds_no_reason_of_its_own(tmp_path, monkeypatch,
+                                                                                         capsys):
+    from hermes_constants import get_hermes_home
+    _profiles(monkeypatch, tmp_path, "work", "other")
+    work, other, home = tmp_path / "work", tmp_path / "other", get_hermes_home()
+    _ledger(monkeypatch, ("dashboard", 9, 9400, work, "", 100.0))
+    monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
+    engine = Engine(monkeypatch, home)
+    plan = UpdatePlan(profiles=["default", "work", "other"], runtimes=[
+        _GONE, RuntimeRecord("dashboard", "default", 9, "manual-serve", detail={"port": 9400, "create_time": 100.0}),
+        RuntimeRecord("dashboard", "other", 10, "manual-serve")])
+    update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
+    out = capsys.readouterr().out
+    assert engine.homes == [home, work, other] and engine.applies == [TOKEN]  # only work's, the confirmed one
+    assert json.loads((work / "backend_migration.json").read_text(encoding="utf-8")) == {"state": "done"}
+    assert out.count("could not confirm") == 2 and out.count("Moving it to the gateway now") == 1
+    # Where nothing would be moved anyway, the reason printed is that one, as for a confirmed home.
+    update_backend_notice.print_old_backend_notice(UpdatePlan(runtimes=[_GONE]), None)
+    assert capsys.readouterr().out == f"\n{NOTICE}\n"
+    monkeypatch.setattr(mig, "opted_out", lambda _home: True)
+    for restart, complete, why in ((_restart(incomplete=True), None, "did not finish"),
+                                   (_restart(), True, f"gateway.{mig.OPT_OUT_KEY} is false")):
+        update_backend_notice.print_old_backend_notice(UpdatePlan(runtimes=[_GONE]), restart, update_complete=complete)
+        out = capsys.readouterr().out
+        assert NOTICE in out and why in out and "could not confirm" not in out
+    engine.data = _plan(nothing_to_do=True, steps=[], old_backend=None)  # no old backend left in this home
+    monkeypatch.setattr(mig, "opted_out", lambda _home: False)
+    update_backend_notice.print_old_backend_notice(UpdatePlan(runtimes=[_GONE]), _restart(), update_complete=True)
+    assert capsys.readouterr().out == f"\n{NOTICE}\n" and engine.applies == [TOKEN]
+    monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: None)  # nor found by the detection
+    update_backend_notice.print_old_backend_notice(UpdatePlan(runtimes=[_GONE]), _restart(), update_complete=True)
+    assert capsys.readouterr().out == "" and engine.applies == [TOKEN]
 
 
 def _two_isolated_dashboards(work_label):
@@ -626,7 +691,8 @@ def test_the_tail_passes_the_update_outcome(monkeypatch):
     monkeypatch.setattr(mig, "move_or_explain", lambda home, notice, restart, **kw: seen.update(kw, notice=notice))
     plan = UpdatePlan()
     update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=False)
-    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE, "unconfirmed": ()}
+    assert seen == {"update_complete": False, "siblings": (), "notice": NOTICE, "unconfirmed": (),
+                    "own_confirmed": False}
 
 
 def test_the_plan_json_is_found_after_other_output():
@@ -786,7 +852,9 @@ def test_any_other_blocker_is_not_waited_for(tmp_path, monkeypatch):
 
 def _a_dashboard_the_update_met(monkeypatch):
     """An update that met this profile's dashboard, with a clean plan: on an ordinary install it is moved."""
+    from hermes_constants import get_hermes_home
     monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
+    _ledger(monkeypatch, ("dashboard", 7, 9119, get_hermes_home()))  # it runs in this home
     return UpdatePlan(profiles=["default"], runtimes=[RuntimeRecord("dashboard", "default", 7, "systemd")])
 
 

@@ -180,18 +180,21 @@ def _runtime_homes(runtimes) -> list[str | None]:
     return homes
 
 
-def _met_profiles(plan, restart) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
-    """``(this profile, other profiles, unconfirmed other profiles)`` whose serve/dashboard backend this update
-    met: a unit by its name, a runtime by the home it runs in (:func:`_runtime_homes`). A runtime whose home
-    is not known is judged by its label, as before the ledger was read: this profile's unless the label names
-    another, and then that other profile's as *unconfirmed* (planned and named, never moved: a move is
-    carried out only in a home the update met a backend in)."""
+def _met_profiles(plan, restart) -> tuple[bool, tuple[str, ...], tuple[str, ...], bool]:
+    """``(this profile, other profiles, unconfirmed other profiles, this profile confirmed)`` whose
+    serve/dashboard backend this update met: a unit by its name, a runtime by the home it runs in
+    (:func:`_runtime_homes`). A runtime whose home is not known is judged by its label, as before the ledger
+    was read: this profile's unless the label names another, and then that other profile's as *unconfirmed*.
+    A label names no home (another profile's isolated dashboard carries this profile's), so a profile met
+    only that way, this one included, is looked at and named, never moved: a move is carried out only in a
+    home the update met a backend in. This profile is *confirmed* by a unit of its own or a runtime in its
+    home."""
     from hermes_cli.update_inventory import _serve_unit_matches_profile
     runtimes, units = _serve_runtimes_and_units(plan, restart)
     if not runtimes and not units:  # the common update: nothing else is resolved
-        return False, (), ()
+        return False, (), (), False
     siblings = _sibling_profiles(plan)
-    own = any(not any(_serve_unit_matches_profile(name, unit) for name in siblings) for unit in units)
+    own = confirmed = any(not any(_serve_unit_matches_profile(name, unit) for name in siblings) for unit in units)
     names = {name for name in siblings for unit in units if _serve_unit_matches_profile(name, unit)}
     labeled: set[str] = set()
     if runtimes:
@@ -207,17 +210,25 @@ def _met_profiles(plan, restart) -> tuple[bool, tuple[str, ...], tuple[str, ...]
             if home is None and runtime.profile in siblings:
                 labeled.add(runtime.profile)
             elif home is None or home == mine:
-                own = True
+                own, confirmed = True, confirmed or home == mine
             elif home in sibling_homes:
                 names.add(sibling_homes[home])
-    return own, tuple(sorted(names)), tuple(sorted(labeled - names))
+    return own, tuple(sorted(names)), tuple(sorted(labeled - names)), confirmed
 
 
 def update_saw_old_backend(plan, restart) -> bool:
     """Did this update already meet a serve/dashboard backend no Desktop owns that runs in this profile's
-    home? Reads what the update collected (its pre-update plan and its restart bookkeeping) and, for a
-    runtime, the spawn ledger; never starts a process or opens a connection."""
+    home, or whose home is not known and whose label does not name another profile? Reads what the update
+    collected (its pre-update plan and its restart bookkeeping) and, for a runtime, the spawn ledger; never
+    starts a process or opens a connection. It opens the read-only detection; whether a backend found there
+    may be moved is :func:`update_confirmed_old_backend`."""
     return _met_profiles(plan, restart)[0]
+
+
+def update_confirmed_old_backend(plan, restart) -> bool:
+    """Did this update meet a backend that is known to run in this profile's home (its own unit, or a runtime
+    the spawn ledger places there)? Only then may the update move this home's old backend by itself."""
+    return _met_profiles(plan, restart)[3]
 
 
 def _profile_homes(names) -> tuple[tuple[str, Path], ...]:
@@ -280,11 +291,13 @@ def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SE
         unconfirmed = _profile_homes(labeled) if labeled else ()
         if not notice and not siblings and not unconfirmed:
             return
+        # A backend whose home the ledger does not show may be another profile's: this home's is not moved.
+        own_confirmed = update_confirmed_old_backend(plan, restart)
         from hermes_constants import get_hermes_home
         try:
             from hermes_cli.update_backend_migration import move_or_explain
             move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings,
-                            unconfirmed=unconfirmed)
+                            unconfirmed=unconfirmed, own_confirmed=own_confirmed)
         except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a committed update never fails here
             logger.warning("Old backend move after update failed: %s", exc, exc_info=True)
             if notice:

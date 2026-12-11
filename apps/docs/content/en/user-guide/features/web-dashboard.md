@@ -712,7 +712,8 @@ interrupted move back (it does not finish it).
 
 The update tells which profile a backend belongs to from the home recorded for its process, not from the
 profile a dashboard was opened with. When it cannot tell (the process is gone and no single restarted process
-has taken its address and port), a profile the backend was only labeled with is planned and named, but not moved.
+has taken its address and port), the profile the backend was only labeled with, the updating profile included,
+is planned and named, but not moved.
 
 Otherwise it prints its notice, the reason, and the command to run:
 

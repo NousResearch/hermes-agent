@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -774,6 +775,51 @@ describe('useDesktopIntegrations', () => {
 
       // And no navigation should happen (the per-profile keys were empty).
       expect(navigate).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the last chat on screen, whichever agent owns it (#167578)', () => {
+    const workChat = () => session({ connection_id: 'local', id: 'work-chat', profile: 'work' })
+    const defaultChat = () => session({ connection_id: 'local', id: 'default-chat', profile: 'default' })
+    const focusedKey = () => `hermes.desktop.lastFocusedChat${activeConnectionScopeSuffix()}`
+
+    it("reopens another agent's chat through that agent's route after a relaunch", () => {
+      const sessions = [defaultChat(), workChat()]
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The window runs on default and shows a chat the work agent owns.
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/work-chat',
+        profileReady: true,
+        routedSessionId: 'work-chat',
+        sessions
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions })
+
+      expect(navigate).toHaveBeenCalledWith('/work-chat', { replace: true })
+      expect(getSessionOwnerHint('work-chat')).toMatchObject({ connectionId: 'local', profile: 'work' })
+    })
+
+    it.each([
+      ['the chat was deleted', { id: 'gone-chat', owner: { connectionId: 'local', profile: 'work' } }],
+      ['its agent no longer exists', { id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } }],
+      ['the entry names the wrong owner', { id: 'work-chat', owner: { connectionId: 'local', profile: 'default' } }],
+      ['the entry is an ownerless id', 'work-chat']
+    ])("falls back to the startup agent's own chat when %s", (_case, stored) => {
+      window.localStorage.setItem(focusedKey(), JSON.stringify(stored))
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      expect(window.localStorage.getItem(focusedKey())).toBeNull()
     })
   })
 

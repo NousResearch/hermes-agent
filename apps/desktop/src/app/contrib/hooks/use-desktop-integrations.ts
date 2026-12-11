@@ -24,6 +24,7 @@ import {
   onSecondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { type FocusedChat, focusedChatRow, getLastFocusedChat, setLastFocusedChat } from '@/store/last-focused-chat'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -43,6 +44,7 @@ import {
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
+  getSessionOwnerHint,
   lineageAliases,
   requestSessionResume,
   resolveComposerSessionKey,
@@ -81,7 +83,10 @@ import { resolveRememberedSessionId } from './remembered-session'
 // Trailing window that folds a burst of kept-route opens into one list refresh.
 const KEPT_ROUTE_REFRESH_COALESCE_MS = 400
 
-type RememberedSession = Pick<SessionInfo, '_lineage_root_id' | 'id' | 'parent_session_id' | 'profile' | 'source'>
+type RememberedSession = Pick<
+  SessionInfo,
+  '_lineage_root_id' | 'connection_id' | 'id' | 'parent_session_id' | 'profile' | 'source'
+>
 
 interface DesktopIntegrationsParams {
   activeProfile: string
@@ -249,6 +254,36 @@ function repairOwnerHintsForRestore(sessions: readonly RememberedSession[], id: 
   }
 }
 
+/**
+ * Reopen the chat on screen at quit through the owner it was remembered with,
+ * whichever agent that is. Only a listed row that still names that exact owner
+ * qualifies; a deleted chat, or one whose agent is gone, drops the entry so the
+ * startup agent's own remembered chat restores instead.
+ */
+function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, chat: FocusedChat | null): boolean {
+  if (!chat) {
+    return false
+  }
+
+  const row = focusedChatRow(sessions, chat)
+  const ownerRoute = row?.source === 'subagent' ? undefined : sessionOwnerRouteFromRow(row)
+
+  if (!ownerRoute) {
+    setLastFocusedChat(null, undefined)
+
+    return false
+  }
+
+  // The click path's owner pinning (openStoredSessionFromWiring): the resume
+  // dials this row's backend, never the active profile's.
+  setSessionOwnerHint(chat.id, ownerRoute)
+  requestSessionResume(chat.id, ownerRoute)
+  announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
+  navigate(sessionRoute(chat.id), { replace: true })
+
+  return true
+}
+
 function tryRestoreRememberedRoute(
   { activeProfile, navigate, sessions }: ColdStartRestoreContext,
   route: null | string,
@@ -337,6 +372,83 @@ function restoreRememberedSession(
     .catch(() => undefined)
 }
 
+/** The listed row on screen for a routed id; the owner hint picks between same-id twins (#92454). */
+function routedOwnerRow(sessions: readonly RememberedSession[], id: string): RememberedSession | undefined {
+  const rows = sessions.filter(row => sessionMatchesStoredId(row, id))
+  const hint = getSessionOwnerHint(id)
+
+  if (!hint) {
+    return rows.length === 1 ? rows[0] : undefined
+  }
+
+  return rows.find(row => {
+    const route = sessionOwnerRouteFromRow(row)
+
+    return route?.connectionId === hint.connectionId && route.profile === (hint.targetProfile ?? hint.profile)
+  })
+}
+
+/** Remember the routed chat for the next launch whatever agent owns it; a delegate child stands in for its parent. */
+function rememberFocusedChat(sessions: readonly RememberedSession[], routedSessionId: string): void {
+  const routed = routedOwnerRow(sessions, routedSessionId)
+  const id = routed?.source === 'subagent' ? routed.parent_session_id || null : routedSessionId
+
+  setLastFocusedChat(id, id === routedSessionId ? routed : id ? routedOwnerRow(sessions, id) : undefined)
+}
+
+interface RememberNavigationInput {
+  activeProfile: string
+  locationPathname: string
+  resumeExhaustedSessionId: null | string | undefined
+  routedSessionId: null | string
+  sessions: readonly RememberedSession[]
+}
+
+function rememberNavigation({
+  activeProfile,
+  locationPathname,
+  resumeExhaustedSessionId,
+  routedSessionId,
+  sessions
+}: RememberNavigationInput): void {
+  // Remember the open chat (session id for notifications/resume) AND the last
+  // non-overlay route (a page like /skills, or a session route) per profile.
+  // Session-shaped routes require an explicit matching owner; unresolved and
+  // wrong-profile rows must not replace known-safe navigation.
+  // The resume-exhausted session must not be written back into remembered
+  // navigation: the cleanup effect above drops it once, but this
+  // persistence effect re-runs on every session-list refresh while its
+  // deps are unchanged — without the barrier the dead id outlives every
+  // restart and the window boots into the resume-error screen each time.
+  const exhausted = routedSessionId !== null && routedSessionId === resumeExhaustedSessionId
+
+  if (routedSessionId && !exhausted) {
+    rememberFocusedChat(sessions, routedSessionId)
+  }
+
+  if (routedSessionId && !exhausted && sessionBelongsToProfile(sessions, routedSessionId, activeProfile)) {
+    // A delegate child (source='subagent') is never itself a rememberable
+    // destination: it is invisible in the sidebar, so a restart would resume
+    // an orphan chat while the sidebar highlights its parent (#56983).
+    // `/branch` children also carry parent_session_id but ARE user-facing —
+    // source, not parenthood, is the discriminator.
+    const routedRow = sessions.find(session => sessionMatchesStoredId(session, routedSessionId))
+
+    const rememberedSessionId = routedRow?.source === 'subagent' ? routedRow.parent_session_id || null : routedSessionId
+
+    if (rememberedSessionId) {
+      setRememberedSessionId(rememberedSessionId, activeProfile)
+      setRememberedRoute(
+        rememberedSessionId === routedSessionId ? locationPathname : sessionRoute(rememberedSessionId),
+        activeProfile
+      )
+    }
+  } else if (!routedSessionId && !isOverlayView(appViewForPath(locationPathname))) {
+    setRememberedRoute(locationPathname, activeProfile)
+    setLastFocusedChat(null, undefined)
+  }
+}
+
 /**
  * Attempt the one-time cold-start navigation restore when landing on `/`.
  * Returns `true` when the restore latch should close (restored, skipped, or
@@ -364,6 +476,7 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
     return true
   }
 
+  const focused = getLastFocusedChat()
   const route = getRememberedRoute(activeProfile)
   const routeSession = route ? routeSessionId(route) : null
   const last = getRememberedSessionId(activeProfile)
@@ -372,13 +485,13 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   // Boot adoption can publish renderer.ready before sessions or disk plugins finish loading.
   if (
-    (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) ||
+    (sessions.length === 0 && (focused || (!restorableNonSessionRoute && (routeSession || last)))) ||
     (routeSession && diskPluginsScanPending)
   ) {
     return false
   }
 
-  if (tryRestoreRememberedRoute(ctx, route, routeSession)) {
+  if (tryRestoreFocusedChat(ctx, focused) || tryRestoreRememberedRoute(ctx, route, routeSession)) {
     return true
   }
 
@@ -506,7 +619,10 @@ function resolveNotificationFocusAction(
 
   const botScope = $botChatScopes.get()[storedId]
 
-  if (botScope && botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey) {
+  if (
+    botScope &&
+    botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey
+  ) {
     return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
   }
 
@@ -613,38 +729,7 @@ export function useDesktopIntegrations({
       }
     }
 
-    // Remember the open chat (session id for notifications/resume) AND the last
-    // non-overlay route (a page like /skills, or a session route) per profile.
-    // Session-shaped routes require an explicit matching owner; unresolved and
-    // wrong-profile rows must not replace known-safe navigation.
-    // The resume-exhausted session must not be written back into remembered
-    // navigation: the cleanup effect above drops it once, but this
-    // persistence effect re-runs on every session-list refresh while its
-    // deps are unchanged — without the barrier the dead id outlives every
-    // restart and the window boots into the resume-error screen each time.
-    const exhausted = routedSessionId !== null && routedSessionId === resumeExhaustedSessionId
-
-    if (routedSessionId && !exhausted && sessionBelongsToProfile(sessions, routedSessionId, activeProfile)) {
-      // A delegate child (source='subagent') is never itself a rememberable
-      // destination: it is invisible in the sidebar, so a restart would resume
-      // an orphan chat while the sidebar highlights its parent (#56983).
-      // `/branch` children also carry parent_session_id but ARE user-facing —
-      // source, not parenthood, is the discriminator.
-      const routedRow = sessions.find(session => sessionMatchesStoredId(session, routedSessionId))
-
-      const rememberedSessionId =
-        routedRow?.source === 'subagent' ? routedRow.parent_session_id || null : routedSessionId
-
-      if (rememberedSessionId) {
-        setRememberedSessionId(rememberedSessionId, activeProfile)
-        setRememberedRoute(
-          rememberedSessionId === routedSessionId ? locationPathname : sessionRoute(rememberedSessionId),
-          activeProfile
-        )
-      }
-    } else if (!routedSessionId && !isOverlayView(appViewForPath(locationPathname))) {
-      setRememberedRoute(locationPathname, activeProfile)
-    }
+    rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions })
   }, [
     activeProfile,
     creatingSessionRef,
@@ -669,6 +754,10 @@ export function useDesktopIntegrations({
 
     if (routeSessionId(getRememberedRoute(activeProfile) ?? '') === resumeExhaustedSessionId) {
       setRememberedRoute(null, activeProfile)
+    }
+
+    if (getLastFocusedChat()?.id === resumeExhaustedSessionId) {
+      setLastFocusedChat(null, undefined)
     }
   }, [activeProfile, profileReady, resumeExhaustedSessionId])
 

@@ -1,0 +1,20 @@
+name: ablion-relics
+title: ABLION Relics
+repo: https://github.com/AblionAI/hermes-ablion-relics
+sha: fb19e1fd0c4fbcefbf99afbdf75dc670a03f9bcb
+description: "Browse and execute ABLION Zero-Data-Retention Relics (skills, web/RPC connectors, and self-contained artifacts) as native Hermes Agent tools. Disclosure — Invoking ablion_relic_catalog or ablion_relic_run authenticates with api.ablion.ai over HTTPS using ABLION_API_KEY; ablion_relic_run transmits the tool prompt, selected Relic slugs, model, and reasoning_effort to api.ablion.ai/v1/chat/completions and consumes free daily allowance or prepaid inference credit. Live-connector Relics fetch external URLs or RPC data server-side inside ABLION's enclave without exposing client IP; if openai/gpt-6-luna is requested, upstream OpenAI API may retain de-identified data."
+maintainer: ABLION (AblionAI)
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/AblionAI/hermes-ablion-relics#readme
+version: "1.0.0"
+readme: true
+capabilities:
+  provides_tools:
+    - ablion_relic_catalog
+    - ablion_relic_run
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ABLION_API_KEY

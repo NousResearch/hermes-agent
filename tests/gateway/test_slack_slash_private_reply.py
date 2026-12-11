@@ -1326,6 +1326,44 @@ class TestSlashInBandTurnRecovery:
         assert (adapter._pending_messages.get(entry.session_key) is follow_up) is not runs
 
     @pytest.mark.asyncio
+    async def test_shutdown_during_a_nested_hand_off_takes_its_private_verdict(self, adapter, monkeypatch, tmp_path):
+        """Normal opener A runs normal follow-up B in-band, whose turn drains channel slash
+        follow-up C. A shutdown that starts while C's hand-off clears A's marker reads B as the
+        running turn: it takes C's verdict (no resume mark), so C never runs under a resume mark."""
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        follow_up_c = await _slash_turn_event(wire, adapter)
+        opener, follow_up_b = wire.message("U1", "ordinary opener"), wire.message("U1", "public follow-up")
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        runner._restart_requested = True
+        runner._session_state(entry.session_key).turn.agent = object()
+        clear, observed = runner.async_session_store.clear_turn_active, []
+
+        async def shutdown_during_the_clear(*args):
+            runner._draining = True
+            observed.append(await runner._mark_running_sessions_resume_pending("restart"))
+            return await clear(*args)
+
+        async def turn(**_kwargs):
+            if runner._session_state(entry.session_key).turn.running_event() is follow_up_b:  # B drains C in-band
+                return await runner_type._run_agent_queued_followup(
+                    runner, ctx, adapter, follow_up_c.text, follow_up_c, "", {"interrupted": True, "messages": []}, None)
+            observed.append("C ran")
+            return {"final_response": "done", "messages": []}
+
+        monkeypatch.setattr(runner.async_session_store, "clear_turn_active", shutdown_during_the_clear)
+        runner._run_agent = turn
+        try:
+            assert await runner._mark_durable_active_turn(opener, entry.session_key)
+            await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, follow_up_b.text, follow_up_b, "", {"interrupted": True, "messages": []}, None)
+        finally:
+            _close_store_handles(store)
+        assert observed == [[], "C ran"], observed
+
+    @pytest.mark.asyncio
     async def test_private_follow_up_held_back_by_a_marker_it_cannot_clear_does_not_start_fresh(
             self, adapter, monkeypatch, tmp_path):
         """A channel slash follow-up held back because the normal opener's marker could not be

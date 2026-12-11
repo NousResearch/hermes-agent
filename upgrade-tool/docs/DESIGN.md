@@ -1,0 +1,301 @@
+# hermes-upgrade: engine contract
+
+This is the contract every migration and every engine module is written against. Changing it
+needs the coordinator's approval; migrations must not work around it.
+
+## 1. Purpose and rules
+
+`hermes-upgrade` upgrades the data of a Hermes installation (config, env, auth, every store) from
+any release in 0.22.0 .. 1.0.1 to any later release up to 1.0.2.
+
+1. **Independent.** Nothing under `upgrade-tool/` imports from the surrounding repository. Allowed
+   imports: the standard library, dependencies declared in `upgrade-tool/pyproject.toml`, and
+   `hermes_upgrade` itself. Code needed from Hermes is copied in (rule 3).
+2. **Python 3.14+.** No compatibility code for older interpreters. No deprecated APIs: the tests run
+   with `-W error::DeprecationWarning`.
+3. **Copying.** Copy the smallest unit that does the job (a function, a DDL string), never a file.
+   Modernise it to 3.14 and strip everything unrelated (logging, plugin hooks, config lookups).
+   Every copied unit carries a comment:
+   `# Copied from hermes-agent <tag> <path>:<first>-<last>; changes: <what was cut or rewritten>`.
+4. **Data only.** No services, launchers, virtualenvs, network, model calls or plugin code.
+5. **One migration per consecutive release pair**, 17 in total, each one atomic. A migration that
+   changes nothing still exists.
+6. **A migration reproduces the real target release.** Migration N → N+1 leaves the installation
+   in the *settled state* of N+1: what is on disk after real Hermes N+1 has finished its update tail
+   on an N installation and every surface (gateway, cron ticker, CLI/TUI session, dashboard backend)
+   has run until no background migration or backfill has work left. This holds for every pair,
+   including 0.22.1 → 0.22.2, where the code went backwards: no data is downgraded.
+7. **Platforms:** Linux, macOS, Windows, Termux (Android). See section 9.
+
+## 2. Terms
+
+- **Root home**: the installation's main Hermes home (`~/.hermes` by default). `--home` names it.
+- **Profile home**: `<root>/profiles/<name>/`, same layout as the root home.
+- **Home**: the root home or a profile home. Home ids: `root`, `profile:<name>`.
+- **Path**: a `(home id, POSIX relative path)` pair. Steps never build absolute paths themselves.
+- **Store**: one SQLite database file, addressed by its main file's path.
+- **Release chain**: 0.22.0, 0.22.1, 0.22.2, 0.22.3, 0.22.4, 0.22.5, 0.22.6, 0.22.7, 0.23.0, 0.23.1,
+  0.23.2, 0.23.3, 0.23.4, 0.23.5, 0.23.6, 1.0.0, 1.0.1, 1.0.2.
+
+## 3. Layout and ownership
+
+```
+upgrade-tool/
+  pyproject.toml  uv.lock                 # coordinator only
+  docs/DESIGN.md                          # coordinator only
+  docs/research/inventory.md              # every home path, per release
+  docs/research/<from>__<to>.md           # one spec per migration
+  src/hermes_upgrade/
+    __main__.py  cli.py
+    engine/      # journal, txn, recovery, staging, lock, preflight, progress, home, versions, detect
+    lib/         # generic helpers: yamlio, sqlitex, jsonio, envfile, fsx
+    migrations/
+      __init__.py                         # the ordered table of 17 migrations
+      m_0_22_0__0_22_1/ ... m_1_0_1__1_0_2/
+  tests/
+    engine/  lib/  migrations/<pair>/  chain/  fixtures/
+  tools/                                  # dev-only scripts (golden-home builder)
+```
+
+- A migration package owns its steps and its copied code. Migrations never import each other and
+  never import from `engine/` beyond the public API in section 5.
+- `lib/` holds only generic helpers with no release-specific knowledge. A migration that needs
+  release-specific behaviour keeps it in its own package, even when that duplicates code.
+- A new third-party dependency is requested from the coordinator, who edits `pyproject.toml`.
+  Prefer pure-Python packages, or ones with wheels for linux x64/arm64, macOS x64/arm64,
+  Windows x64/arm64 and Android arm64.
+
+## 4. Transactions
+
+### 4.1 Working directory
+
+`<root>/.upgrade/`:
+
+```
+lock                      # OS advisory lock, held for the whole invocation
+journal.jsonl             # the write-ahead journal
+state.json                # derived summary; rebuilt from the journal when missing or stale
+txn-<id>/stage/<home id>/<relpath>
+txn-<id>/backup/<home id>/<relpath>
+```
+
+When a path's real location (after resolving symlinks) is on another filesystem than `<root>`,
+its stage and backup live in `.hermes-upgrade-<id>/` next to the real file, so every rename stays
+on one filesystem. The journal records the real locations.
+
+### 4.2 Overlay
+
+One migration is one transaction covering the root home and every profile home. Steps see the
+installation through an overlay:
+
+- Reading a path returns the staged version when one exists, else the original.
+- The first write access to a path copies the original into the stage (journaled) and returns the
+  staged file. A step never receives a writable handle to an original.
+- Creating, deleting and moving are recorded in the overlay and happen at commit.
+
+Originals are never opened for writing and never opened with SQLite. A store is staged by copying
+its main file and its `-wal` / `-shm` sidecars byte for byte (everything is stopped, so the copy is
+consistent); SQLite then opens the staged copy. Before verification a staged store is checkpointed
+(`wal_checkpoint(TRUNCATE)`) and closed, so it is a single file in the journal mode the target
+release leaves it in.
+
+### 4.3 Journal
+
+Append-only JSON lines. Each record: `{"seq", "ts", "txn", "type", "data", "crc"}`; `crc` is the
+CRC-32 of the canonical JSON of the other fields. A record is flushed and fsynced before the action
+it announces. A torn or checksum-failing last line is discarded; a bad record anywhere else is a
+fatal error the tool reports without touching the data. The journal holds paths, sizes and hashes,
+never file content.
+
+| Record | Meaning |
+|---|---|
+| `TXN_BEGIN` | source, target, tool version, homes |
+| `STAGED` | a path entered the stage (kind: copy, create, store) |
+| `STEP_DONE` | a step unit finished |
+| `VERIFIED` | staged result passed verification |
+| `COMMIT_INTENT` | the complete, ordered list of commit operations with SHA-256 of every staged file. **The commit point.** |
+| `OP_DONE` | one commit operation applied |
+| `TXN_COMMITTED` | all operations applied |
+| `TXN_ROLLED_BACK` | transaction abandoned, stage removed |
+| `UNDO_INTENT` / `UNDO_DONE` | a committed transaction is being reverted from its backup |
+| `FINALIZED` | backups dropped |
+
+### 4.4 Commit operations
+
+| Operation | Apply | Undo |
+|---|---|---|
+| `REPLACE path` | original → backup, staged → original | new → stage, backup → original |
+| `CREATE path` | staged → original (path did not exist) | new → stage |
+| `DELETE path` | original → backup | backup → original |
+| `MOVE a → b` | rename original a to b (b did not exist) | rename back |
+
+Every operation is a sequence of same-filesystem renames and is idempotent: replaying it inspects
+which of original, backup and staged exist (and their hashes) and performs only what is missing.
+A store's `REPLACE` also issues `DELETE` for its original sidecars.
+
+### 4.5 Recovery
+
+Run at the start of every command that changes anything, before preflight:
+
+- A transaction without `COMMIT_INTENT`: originals are untouched. Delete the stage, write
+  `TXN_ROLLED_BACK`.
+- `COMMIT_INTENT` without `TXN_COMMITTED`: replay the remaining operations, write `TXN_COMMITTED`.
+  `recover --rollback` undoes the applied operations instead.
+- `UNDO_INTENT` without `UNDO_DONE`: replay the undo.
+
+After recovery the installation is exactly the pre-state or the post-state of that migration.
+
+### 4.6 Retained backups, rollback, finalize
+
+Backups of committed transactions stay until `finalize`. `rollback` reverts all committed
+transactions since the last finalize, newest first, each as a journaled undo. `TXN_COMMITTED`
+records size and SHA-256 of every path the tool wrote; `rollback` refuses, unless forced, when one of
+them has changed since (Hermes ran on the upgraded data).
+
+### 4.7 Failure
+
+A step that raises aborts its transaction: the stage is removed, `TXN_ROLLED_BACK` is written, the
+run stops with a non-zero exit. Earlier migrations of the run stay committed. Re-running continues.
+
+## 5. Migration API
+
+```python
+# hermes_upgrade/engine/api.py: the only engine surface a migration imports
+@dataclass(frozen=True, slots=True)
+class Step:
+    id: str                                  # stable, unique within the migration
+    title: str                               # shown in progress output
+    scope: Literal["root", "each-home"]
+    needed: Callable[[StepContext], bool]    # read-only
+    apply: Callable[[StepContext], None]
+    verify: Callable[[StepContext], None] | None = None   # raises VerificationError
+
+@dataclass(frozen=True, slots=True)
+class Migration:
+    source: str                              # "0.22.0"
+    target: str                              # "0.22.1"
+    steps: tuple[Step, ...]                  # () for a NOP
+    markers: tuple[Marker, ...] = ()         # evidence that data was written by target or later
+```
+
+`StepContext` (one per step unit; `home` is the root home for `scope="root"`):
+
+| Member | Purpose |
+|---|---|
+| `home`, `root`, `homes` | `HomeView` objects |
+| `home.exists(rel)`, `home.read_bytes(rel)`, `home.read_text(rel)`, `home.iterdir(rel)`, `home.glob(pattern)` | overlay reads |
+| `home.writable(rel) -> Path` | staged copy of a file (copied on first call), for in-place edits |
+| `home.create(rel) -> Path` | staged path for a file that does not exist yet |
+| `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
+| `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
+| `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
+| `home.store_exists(rel)` | without staging it |
+| `ctx.progress(done, total)` | sub-step progress |
+| `ctx.owe(kind, message)` | work left to Hermes itself (needs release files or network); listed in the final report |
+| `ctx.evidence` | detection results (section 6), for steps that must tell a later release's data apart |
+
+Rules for steps:
+
+1. **Convergent.** `needed` is true only for data in the shape the step changes. On data already in
+   the target shape, or in the shape of any later release up to 1.0.2, `needed` is false and `apply`
+   changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51".
+2. **Tolerant of unsettled input.** The source may be any state real release `source` can leave
+   behind, including one where its own lazy migrations have not run. A file or store that does not
+   exist is normal.
+3. **Deterministic.** No clock, random ids, hostname or environment in the output unless the real
+   release writes one; such a field is listed in the migration's research spec.
+4. **Scoped.** Touch only paths named in the migration's research spec.
+5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay.
+
+`engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
+skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`
+hooks, then the engine's own verification (`integrity_check` and `foreign_key_check` on every staged
+store, parse check on every staged YAML/JSON file), then commits.
+
+## 6. Detection
+
+No file in a Hermes home names the release that wrote it, so detection reads the data.
+
+- Each migration lists **markers**: read-only predicates that are true only for data written by its
+  target release or a later one. The highest release with a present marker is the *proven floor*.
+- **Too new**: evidence of a release after 1.0.2 (for example a config stamp above 57 or a state
+  schema above 35) makes the tool refuse.
+- **Start point**: the tool evaluates `needed` for every step of every migration. The run starts at
+  the source of the earliest migration with a needed step and ends at `--to` (default 1.0.2). With
+  convergent steps this is safe even when the true release is later than that source.
+- `--from V` overrides the start point. The tool reports when the evidence contradicts it.
+- Installation hints (a code checkout's tag, install stamps, the tool's own `state.json`) are
+  reported as context and never decide anything.
+- `plan` prints the proven floor, the start point, the evidence for both, and every needed step.
+
+## 7. Preflight
+
+Refuse to run (exit 3) when:
+
+- a Hermes process is alive for this installation (pid records with start-time check, lock files,
+  OS lock probes on Hermes's own lock files); `--assume-stopped` skips this one check;
+- a path under `--home` is a profile home rather than a root home;
+- free space is below the estimated stage size plus a margin;
+- this Python's SQLite lacks FTS5 or the trigram tokenizer and a migration in the run needs them;
+- the data is newer than 1.0.2, or shows no evidence of any supported release;
+- the installation is not writable, or `.upgrade/lock` is held.
+
+## 8. Command line and progress
+
+```
+hermes-upgrade plan     [--home PATH] [--from V] [--to V] [--json]
+hermes-upgrade run      [--home PATH] [--from V] [--to V] [--json] [--assume-stopped]
+hermes-upgrade status   [--home PATH] [--json]
+hermes-upgrade recover  [--home PATH] [--rollback]
+hermes-upgrade rollback [--home PATH] [--force]
+hermes-upgrade finalize [--home PATH]
+```
+
+`--home` defaults to `$HERMES_HOME`, else the platform default. Exit codes: 0 done or nothing to do,
+1 a migration failed and was rolled back, 2 usage, 3 preflight refusal, 4 unrecoverable journal.
+
+Progress goes through one `Reporter` interface with three renderers (TTY, plain lines, JSON lines):
+
+```
+[migration 3/17] 0.22.2 → 0.22.3  (2 done, 14 left after this one)
+  [step 2/5] state.db schema 31 → 32 (profile: work)  63%
+  committing 4 paths
+[migration 3/17] done
+```
+
+Events: `run_started(total)`, `migration_started(index, total, source, target, step_units)`,
+`step_started(index, total, title, home)`, `step_progress(done, total)`, `step_finished(skipped)`,
+`migration_committed`, `migration_failed`, `run_finished(owed)`. Counts always cover the whole run:
+"migrations" is the number between the start point and `--to`; "steps" is the number of step units
+of the current migration.
+
+## 9. Platform rules
+
+- File locking: `fcntl.flock` on POSIX, `msvcrt.locking` on Windows; both imported lazily.
+- Renames: `os.replace` only, always within one filesystem. No hard links (Android forbids them).
+- Directory fsync on POSIX; skipped on Windows, where it is not available.
+- Never rely on `/tmp`; all temporary data lives under `.upgrade/`.
+- File modes are preserved on POSIX; on Windows the tool does not touch ACLs.
+- Paths are handled as `pathlib.Path`; relative paths in the journal are POSIX strings.
+- Text files are read and written as UTF-8 with the original newline style and BOM preserved.
+- Crash tests use a test-only hook: the environment variable `HERMES_UPGRADE_CRASH_AFTER=<seq>`
+  makes the journal call `os._exit(70)` right after fsyncing record `<seq>`; `..._CRASH_IN_OP=<n>`
+  exits between the two renames of commit operation `<n>`. This works on every platform.
+
+## 10. Testing
+
+- `tests/engine`: journal, recovery and the crash matrix on toy migrations.
+- `tests/migrations/<pair>`: each step on hand-built inputs, plus the differential test against the
+  golden fixture pair when one exists.
+- `tests/chain`: every start release to 1.0.2; a second run changes nothing; from-insensitivity
+  (starting earlier than the true release gives the same result); crash matrix over the chain.
+- `tests/test_independence.py`: the AST import check of rule 1.
+- Tests never touch a real Hermes home; they build one under `tmp_path`.
+
+Run them with:
+
+```
+cd upgrade-tool
+UV_CACHE_DIR="$HOME/hermes-scratch/uv-cache" UV_PYTHON_DOWNLOADS=never \
+  uv run --python /usr/sbin/python3.14 pytest -q
+```

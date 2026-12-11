@@ -1,0 +1,40 @@
+[project]
+name = "hermes-upgrade"
+version = "0.1.0"
+description = "Standalone upgrade tool for Hermes Agent data (0.22.0 through 1.0.2)"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+  # Comment-preserving YAML round trip. 0.18.17+ requires ruamel.yaml.clib on 3.14, which has no
+  # Windows ARM64 wheel; 0.18.16 runs pure-Python everywhere.
+  "ruamel.yaml==0.18.16",
+]
+
+[project.scripts]
+hermes-upgrade = "hermes_upgrade.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=9.1,<10",
+  "ruff>=0.14,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hermes_upgrade"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+filterwarnings = ["error::DeprecationWarning", "error::PendingDeprecationWarning"]
+
+[tool.ruff]
+target-version = "py314"
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "PTH", "RUF"]

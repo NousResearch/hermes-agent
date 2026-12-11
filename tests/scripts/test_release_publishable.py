@@ -15,7 +15,7 @@ from scripts.releases.sequencer import classify_runs, discover, plan
 from tests.scripts.test_release_sequencer import _claim_message, _discover_run
 
 LEG = "Windows signed-package acceptance / windows-arm64 / acceptance"
-FAILED_LEG = "Full CI pipeline / Python tests / e2e"
+FAILED_LEG = "Full CI pipeline / Python tests / Run tests (1/6)"
 BUILD = "Build signed release candidates (win32-x64) / bundled win32-x64 (win32-x64, windows)"
 COMMIT = "c" * 40
 CLAIM = "rc.1-v0.22.1"

@@ -20,6 +20,7 @@ import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $projectTree } from '@/store/projects'
 import {
   $connection,
   $currentCwd,
@@ -286,6 +287,63 @@ describe('statusbar workspace menu — change working directory', () => {
     await vi.waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/srv/bot', 'tile-rt'))
 
     $sessions.set([{ connection_id: 'conn-remote', cwd: '/opt/data', id: 'tile' }] as never)
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+  })
+})
+
+// A Webapp tab names the gateway serving it `local` and tags every listed row
+// with it, so an existing chat's row is the front gateway's own.
+describe('statusbar workspace menu — rows on the gateway in front', () => {
+  const projectIds = () => workspaceMenuIds().filter(id => id.startsWith('workspace-project:'))
+
+  beforeEach(() => {
+    $projectTree.set([{ id: 'proj-1', label: 'Atlas', path: '/srv/atlas', repos: [], sessionCount: 1 }])
+    $selectedStoredSessionId.set('existing')
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  })
+
+  it('offers projects and Change working directory for a row tagged with the gateway in front', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ connectionId: 'local', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A saved gateway's chat, relayed through the tab, still runs elsewhere.
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
+    expect(workspaceMenuIds()).not.toContain('change-workspace-path')
+
+    // Electron: This device foregrounded beside a remote primary tags its rows `local`.
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+
+    // A remote primary's REST rows carry its own registry id.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'gw-mini', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toContain('change-workspace-path')
+  })
+
+  it('keeps Electron unchanged for untagged local rows and for another gateway\'s rows', () => {
+    $connection.set({ mode: 'local' } as never)
+    $sessions.set([{ cwd: '/srv/atlas', id: 'existing' }] as never)
+
+    expect(projectIds()).toEqual(['workspace-project:proj-1'])
+    expect(workspaceMenuIds()).toEqual(expect.arrayContaining(['change-workspace-path', 'reveal-workspace-finder']))
+
+    // This device's row while a remote gateway is in front is browsed on the wrong machine.
+    $connection.set({ connectionId: 'gw-mini', mode: 'remote' } as never)
+    $sessions.set([{ connection_id: 'local', cwd: '/srv/atlas', id: 'existing' }] as never)
+    expect(projectIds()).toEqual([])
     expect(workspaceMenuIds()).not.toContain('change-workspace-path')
   })
 })

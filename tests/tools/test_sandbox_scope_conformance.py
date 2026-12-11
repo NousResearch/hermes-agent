@@ -27,7 +27,8 @@ OTHER_TENANT_A = Scope("globex", "agent-a", Principal("u1"), owner=Principal("u1
 @pytest.fixture
 def provider(monkeypatch):
     import tools.schemas  # registers the tools the checks dispatch through the registry
-    from tools import file_tools, terminal_tool
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
     from terminal_backends import process_registry
 
     reg._reset_for_tests()

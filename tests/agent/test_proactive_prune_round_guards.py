@@ -70,7 +70,7 @@ def test_parallel_results_of_one_step_are_pruned_all_or_none(home):
 
 def test_a_single_line_txt_archive_reads_back_completely(home):
     """A 300,000-char one-line result: read_file must page all of it, not stop at the per-line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     from tools.results import write_pruned_original
 
     body = "".join(f"<{i:06d}>" for i in range(37_500))

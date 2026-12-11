@@ -18,6 +18,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import re
 import shlex
 import stat
@@ -26,7 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from hermes_cli import gateway_migrate_backends_timeouts as _timeouts
 from hermes_cli.profile_env import load_env_file
@@ -337,11 +338,63 @@ def _staged_copy(path: Path, expect: Optional[str], *, private: bool = False):
             staged.with_name(f"{staged.name}.lock").unlink(missing_ok=True)  # the .env writer's lock file
 
 
-def _publish(staged: Path, path: Path) -> bytes:
-    """Rename *staged* over *path*; returns the bytes published (read from the private copy before)."""
+#: Windows refuses a rename over a file another process has open without delete sharing (a backend that
+#: `hermes update` just restarted reads config.yaml while it starts): Access is denied for a moment.
+_WINDOWS_REPLACE_TRIES = 10
+
+
+def _fingerprint(path: Path) -> Optional[str]:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _replace(staged: Path, path: Path, *, checked: Optional[str], windows: Optional[bool] = None) -> None:
+    """``os.replace``; on Windows (*windows*, default: this host) a refused rename is tried again for up to
+    ~11 s (still one atomic rename). *checked* is the digest the staged copy was checked against
+    (``_staged_copy``); a retry renames only after the file was read and still holds those bytes, or a save
+    made while the rename was refused would be overwritten: the user's file is kept instead. A file that
+    cannot be read is never renamed over again (the refusal is raised)."""
+    windows = sys.platform == "win32" if windows is None else windows
+    before = None
+    if windows:
+        try:
+            before = _fingerprint(path)
+        except PermissionError:
+            windows = False  # nothing to check a retry against: one rename, as off Windows
+        windows = windows and before == checked  # saved since the check: one rename, as off Windows
+    attempt = 1
+    while True:
+        try:
+            os.replace(staged, path)
+            return
+        except PermissionError as exc:
+            if not windows or attempt >= _WINDOWS_REPLACE_TRIES:
+                raise
+            refused = exc
+        while True:  # wait until the file reads back as checked, then rename again
+            time.sleep(0.2 * attempt)
+            attempt += 1
+            try:
+                now = _fingerprint(path)
+            except PermissionError:
+                if attempt >= _WINDOWS_REPLACE_TRIES:
+                    raise refused from None
+                continue
+            if now != before:
+                raise FileChangedSinceBackup(
+                    f"{path} changed while the migration was running (after its backup was taken), so the "
+                    f"migration did not write it and your edit was kept") from refused
+            break
+
+
+def _publish(staged: Path, path: Path, checked: Optional[str]) -> bytes:
+    """Rename *staged* over *path* (checked against *checked*); returns the bytes published (read from the
+    private copy before)."""
     from utils.files import fsync_directory
     data = staged.read_bytes()
-    os.replace(staged, path)
+    _replace(staged, path, checked=checked)
     fsync_directory(path.parent)
     fsync_directory(staged.parent)
     return data
@@ -634,9 +687,9 @@ class SystemHost:
                 _set_nested(cfg, key, value)
             _write_user_config(staged, cfg)  # the writer keeps the copy's mode: the file's own (below)
             drop_other_access(staged)
-            return _publish(staged, path)
+            return _publish(staged, path, expect)
 
-    def set_env(self, values: dict[str, str], *, expect: object = False) -> Optional[bytes]:
+    def set_env(self, values: dict[str, str], *, expect: Optional[str] | Literal[False] = False) -> Optional[bytes]:
         """Write sign-in keys into ``.env``, which is private (0600) before the first secret byte lands;
         returns the exact bytes published. With *expect* it works on a private copy checked against the
         backup first, as :meth:`set_config` does."""
@@ -655,7 +708,7 @@ class SystemHost:
             for key, value in values.items():
                 save_env_value(key, value, env_path=staged)  # it keeps the copy's 0600
             os.chmod(staged, 0o600)  # a .env that did not exist: the writer's new file
-            return _publish(staged, env)
+            return _publish(staged, env, expect)
 
     def webapp_settings(self):
         """The gateway's own ``webapp_settings`` judged on :meth:`effective_config`."""
@@ -742,6 +795,8 @@ class SystemHost:
 
     def gateway_kind(self) -> Optional[str]:
         from hermes_cli import gateway as gw
+        if self.os_family() == "win32":
+            return "windows"  # a Scheduled Task or Startup-folder login item (gateway_migrate_backends_windows)
         if gw._running_under_s6():
             return None
         if gw.supports_systemd_services():
@@ -763,12 +818,17 @@ class SystemHost:
         if kind == "launchd":
             path = gw.get_launchd_plist_path()
             return (plist_environment(str(path)), None) if path.exists() else _future_gateway_environment("launchd")
+        if kind == "windows":
+            return {}, "the gateway starts at sign-in with the signed-in user's environment, which is not read here"
         return {}, "the gateway does not run as a service of this machine's service manager"
 
     def gateway_state(self) -> dict:
         from gateway.status import live_gateway_pid_for_home
         from hermes_cli import gateway as gw
         kind = self.gateway_kind()
+        if kind == "windows":
+            from hermes_cli.gateway_migrate_backends_windows import gateway_state
+            return gateway_state(self.home)
         state = {"kind": kind, "installed": False, "enabled": False, "active": False, "running_pid": None,
                  "unit": None}
         with contextlib.suppress(Exception):
@@ -976,6 +1036,10 @@ class SystemHost:
     def install_gateway(self) -> None:
         """``hermes gateway install`` for the user (unit + enable + lingering), non-interactive."""
         from hermes_cli import gateway as gw
+        if self.gateway_kind() == "windows":
+            from hermes_cli.gateway_migrate_backends_windows import install_gateway
+            run_quietly(install_gateway)
+            return
         if self.gateway_kind() == "launchd":
             # Written, not loaded: the agent is RunAtLoad, so loading it here would start the gateway
             # beside the old backend. The start step loads it once the old backend is out.
@@ -993,6 +1057,10 @@ class SystemHost:
     def gateway_verb(self, verb: str) -> None:
         """``start`` / ``restart`` / ``stop`` / ``enable`` / ``disable`` on the gateway's user service."""
         from hermes_cli import gateway as gw
+        if self.gateway_kind() == "windows":
+            from hermes_cli.gateway_migrate_backends_windows import gateway_verb
+            run_quietly(lambda: gateway_verb(verb))
+            return
         self._refuse_foreign_gateway(verb)
         if self.gateway_kind() == "launchd":
             # launchd has no separate enablement (an installed agent loads at login), so only the
@@ -1006,6 +1074,15 @@ class SystemHost:
 
     def uninstall_gateway(self) -> None:
         from hermes_cli import gateway as gw
+        if self.gateway_kind() == "windows":
+            from hermes_cli.gateway_migrate_backends_apply import read_manifest
+            from hermes_cli.gateway_migrate_backends_windows import uninstall_gateway
+            before = ((read_manifest(self.home) or {}).get("gateway") or {}).get("launcher_files")
+            if not isinstance(before, list):
+                raise RuntimeError("the migration record does not list the gateway's login item files from before "
+                                   "it, so none was removed; remove them with hermes gateway uninstall")
+            uninstall_gateway(before)
+            return
         self._refuse_foreign_gateway("uninstall")
         if self.gateway_kind() == "launchd":
             run_quietly(gw.launchd_uninstall)
@@ -1064,8 +1141,47 @@ class SystemHost:
 
     # ------------------------------------------------------------------ old backend supervisor
 
+    #: The old-backend kinds of a Windows host (gateway_migrate_backends_windows.drive_kind).
+    WINDOWS_KINDS = frozenset({"scheduled-task", "startup-folder"})
+
+    def windows_caller(self) -> dict:
+        from hermes_cli.gateway_migrate_backends_windows import caller_facts
+        return caller_facts()
+
+    def windows_process(self, pid: int) -> dict:
+        from hermes_cli.gateway_migrate_backends_windows import process_facts
+        return process_facts(pid)
+
+    def windows_hidden_backend(self) -> Optional[str]:
+        """Why a listener this user cannot identify keeps the plan from saying "nothing to migrate", else
+        None: a process inside the Hermes install whose command line is unreadable (elevated or another
+        session). Only where the no-wmic scan runs; with wmic the report stays main's."""
+        from hermes_cli import gateway_migrate_backends_windows as w
+        if not w.wmic_missing():
+            return None
+        import sys
+        from hermes_constants import get_default_hermes_root
+        own = [str(get_default_hermes_root())]  # under it: Hermes; only the shared Python's folder: unidentified
+        return w.hidden_listener_blocker(w.hidden_listeners([*own, str(Path(sys.executable).resolve().parent)], own))
+
+    def windows_store_autostart(self) -> Optional[str]:
+        from hermes_cli.gateway_migrate_backends_windows import store_autostart_blocker
+        return store_autostart_blocker(Path(self.home))
+
+    def windows_task_writable(self, name: str) -> Optional[bool]:
+        from hermes_cli.gateway_migrate_backends_windows import task_writable
+        return task_writable(name)
+
+    def windows_task_state(self, name: str) -> Optional[str]:
+        from hermes_cli.gateway_migrate_backends_windows import task_state
+        return task_state(name)
+
     def old_stop(self, rec: dict) -> None:
         sup = rec["supervisor"]
+        if sup in self.WINDOWS_KINDS or (sup == "manual" and self.os_family() == "win32"):
+            from hermes_cli.gateway_migrate_backends_windows import stop_backend
+            stop_backend(self, rec)
+            return
         if sup == "systemd":
             self._require(_systemctl(rec["scope"], ["stop", rec["unit"]], timeout=90), f"stop {rec['unit']}")
         elif sup == "launchd":
@@ -1136,7 +1252,10 @@ class SystemHost:
         return {"enabled": [], "enabled-runtime": ["--runtime"]}.get(state or "")
 
     def old_disable(self, rec: dict) -> None:
-        if rec["supervisor"] == "systemd":
+        if rec["supervisor"] in self.WINDOWS_KINDS:
+            from hermes_cli.gateway_migrate_backends_windows import disable_backend
+            disable_backend(self, rec)
+        elif rec["supervisor"] == "systemd":
             extra = self._enable_args(rec.get("unit_file_state"))
             if extra is not None:  # static / disabled: nothing enables it, nothing to undo
                 self._require(_systemctl(rec["scope"], ["disable", *extra, rec["unit"]]), f"disable {rec['unit']}")
@@ -1147,7 +1266,10 @@ class SystemHost:
                 path.rename(path.with_name(path.name + ".disabled"))
 
     def old_enable(self, rec: dict) -> None:
-        if rec["supervisor"] == "systemd":
+        if rec["supervisor"] in self.WINDOWS_KINDS:
+            from hermes_cli.gateway_migrate_backends_windows import enable_backend
+            enable_backend(self, rec)
+        elif rec["supervisor"] == "systemd":
             want = rec.get("unit_file_state")
             extra = self._enable_args(want)
             if extra is not None:
@@ -1167,6 +1289,9 @@ class SystemHost:
         """Start the old backend again; returns the respawned pid for a manual process, which is started
         from its recorded raw command line *argv* (``rec["argv"]`` is the redacted one, for display)."""
         sup = rec["supervisor"]
+        if sup in self.WINDOWS_KINDS:
+            from hermes_cli.gateway_migrate_backends_windows import start_backend
+            return start_backend(self, rec, launcher_env, argv)
         if sup == "systemd":
             self._require(_systemctl(rec["scope"], ["start", rec["unit"]], timeout=90), f"start {rec['unit']}")
             return None
@@ -1193,11 +1318,13 @@ class SystemHost:
         env = dict(launcher_env)
         log = self.home / "logs" / "backend-migration-respawn.log"
         log.parent.mkdir(parents=True, exist_ok=True)
+        from hermes_cli._subprocess_compat import popen_detached
         with open(log, "ab") as fh:
-            proc = subprocess.Popen(command, cwd=rec.get("cwd") or None, env=env, stdin=subprocess.DEVNULL,
-                                    stdout=fh, stderr=subprocess.STDOUT,
-                                    # detached-spawn: ok — restores a hand-started backend the migration stopped
-                                    start_new_session=True, close_fds=True)
+            # Restores a hand-started backend the migration stopped: a new session on POSIX, and on Windows
+            # out of this run's console and job (a scheduled or Desktop parent would take it down with it).
+            # detached-spawn: ok — restores a hand-started backend the migration stopped
+            proc = popen_detached(command, cwd=rec.get("cwd") or None, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=fh, stderr=subprocess.STDOUT, close_fds=True)
         return proc.pid
 
     # The old unit stays installed (disabled) after a migration. Started again by hand, the old command
@@ -1268,10 +1395,13 @@ class SystemHost:
             # gateway's on restore) would end the run half-way. Refuse instead of starting it there.
             raise RuntimeError(f"cannot start the run outside {inside} (systemd-run is unavailable or failed); "
                                "run the command from a terminal instead")
+        from hermes_cli._subprocess_compat import popen_detached
         with open(log, "ab") as fh:
-            proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
-                                    # detached-spawn: ok — the migration must outlive the caller it may stop
-                                    start_new_session=True, close_fds=True)
+            # The migration must outlive the caller it may stop: a new session on POSIX; on Windows out of
+            # the caller's console and job (the old dashboard's Move button is the process it stops).
+            # detached-spawn: ok — the migration must outlive the caller it may stop
+            proc = popen_detached(argv, env=env, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                  close_fds=True)
         return {"pid": proc.pid}
 
     def own_unit(self) -> Optional[str]:

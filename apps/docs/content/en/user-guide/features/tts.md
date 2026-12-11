@@ -454,10 +454,13 @@ class MyTTSProvider(TTSProvider):
         return "My Custom TTS"
 
     def is_available(self) -> bool:
-        # Return False when credentials/deps are missing — picker skips
-        # this row but the dispatcher still routes here on explicit config.
-        import os
-        return bool(os.environ.get("MY_TTS_API_KEY"))
+        # Return False when credentials/deps are missing. Read secrets with
+        # agent.secret_scope.get_secret, never os.environ: one Hermes process
+        # serves several profiles, and the picker and dispatcher call this
+        # inside the target profile's scope, where os.environ still holds
+        # the launch profile's values.
+        from agent.secret_scope import get_secret
+        return bool(get_secret("MY_TTS_API_KEY"))
 
     def synthesize(self, text, output_path, *, voice=None, model=None,
                    speed=None, format="mp3", **extra) -> str:
@@ -742,10 +745,13 @@ class MySTTProvider(TranscriptionProvider):
         return "My Custom STT"
 
     def is_available(self) -> bool:
-        # Return False when credentials/deps are missing — picker skips
-        # this row but the dispatcher still routes here on explicit config.
-        import os
-        return bool(os.environ.get("MY_STT_API_KEY"))
+        # Return False when credentials/deps are missing. Read secrets with
+        # agent.secret_scope.get_secret, never os.environ: one Hermes process
+        # serves several profiles, and the picker and dispatcher call this
+        # inside the target profile's scope, where os.environ still holds
+        # the launch profile's values.
+        from agent.secret_scope import get_secret
+        return bool(get_secret("MY_STT_API_KEY"))
 
     def transcribe(self, file_path, *, model=None, language=None, **extra):
         # Return the standard transcribe envelope:
@@ -782,6 +788,6 @@ Override these on your provider class for richer integration:
 
 - `list_models()` → list of `{id, display, languages, max_audio_seconds}` dicts.
 - `default_model()` → string returned when the user doesn't override the model.
-- `get_setup_schema()` → return `{name, badge, tag, env_vars: [{key, prompt, url}]}` to power picker rows in `hermes tools` / `hermes setup` (the picker category for STT is not yet shipped — this metadata is available to plugins for forward compatibility).
+- `get_setup_schema()` → return `{name, badge, tag, env_vars: [{key, prompt, url}]}` to power the plugin's row in the Speech-to-Text picker (`hermes tools`, and the agent's Voice settings in the desktop app). The row's readiness is your `is_available()` (after any declared `env_vars` are set), so keep it cheap and offline.
 
 See `agent/transcription_provider.py` for the full ABC including docstrings.

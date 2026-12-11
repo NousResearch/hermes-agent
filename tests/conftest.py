@@ -1329,6 +1329,27 @@ def _stop_in_process_servers_fast():
     socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 
 
+def _configure_hypothesis(config) -> None:
+    """Keep Hypothesis hermetic: redirect storage out of the repo root and disable wall-clock deadlines."""
+    try:
+        from hypothesis import settings
+        from hypothesis.configuration import set_hypothesis_home_dir
+    except ImportError:
+        return
+    if not os.environ.get("HYPOTHESIS_STORAGE_DIRECTORY"):
+        storage = config._tmp_path_factory.getbasetemp() / "hypothesis"
+        set_hypothesis_home_dir(str(storage))
+    # Registered after the plugin applied --hypothesis-profile, so it inherits that profile.
+    settings.register_profile(
+        "hermes",
+        database=None,
+        deadline=None,
+        derandomize=True,
+        print_blob=True,
+    )
+    settings.load_profile("hermes")
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
@@ -1343,6 +1364,7 @@ def pytest_configure(config):
             ),
             stacklevel=1,
         )
+    _configure_hypothesis(config)
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "

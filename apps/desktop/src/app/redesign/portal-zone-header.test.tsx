@@ -1042,3 +1042,53 @@ it.each([
     dispose()
   }
 })
+
+it('Simple mode: a page or plugin workspace tab keeps the right-sidebar toggle in its zone; a tool zone does not', () => {
+  const pagePane = 'route-tile:/capabilities'
+  const pluginPane = 'plugin-workspace:probe:board'
+  const dispose = panes()
+
+  const disposeExtra = [pagePane, pluginPane].map(id =>
+    registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
+  )
+
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  const toggle = () => screen.queryByRole('button', { name: en.titlebar.showRightSidebar })
+
+  try {
+    // A page tabbed into the chat's own zone and selected: the chat's floating toggle goes with the
+    // chat, so the zone's strip carries it.
+    renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    // A plugin workspace in a zone whose tabs are hidden: the floating band carries it.
+    renderZone(group([pluginPane, pagePane], { active: pluginPane, id: 'plugin', tabStrip: 'never' }))
+    expect(globalThis.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    renderZone(group(['test-tool', 'workspace'], { active: 'test-tool', id: 'tools' }))
+    expect(toggle()).toBeNull()
+    cleanup()
+
+    // A narrow touch window trades the chat zone's strip for the compact tab picker.
+    const origMatchMedia = window.matchMedia
+
+    window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $narrowViewport.set(true)
+
+    try {
+      const { container } = renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+      expect(container.querySelector('[data-slot="compact-tab-picker"]')).not.toBeNull()
+      expect(toggle()).not.toBeNull()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  } finally {
+    act(() => disposeExtra.forEach(dispose => dispose()))
+    dispose()
+  }
+})

@@ -1,0 +1,14 @@
+name: 1lev1
+title: 1lev1
+repo: https://github.com/Avi-ADAM/1lev1-agent
+sha: bd23d3f9f269d28a08644b54d0aa07bafaa50e69
+subdir: plugins/1lev1
+description: "Run 1lev1.com partnerships from your agent - a briefing of what waits for you, mission timers, tasks and the rikma's shop, every act on another member left to their consent. Disclosure — skill-only package; the 1lev1 MCP server you add to config.yaml is hosted by 1lev1.com (run by the plugin's author), acts on your 1lev1 account, and its tool set is served at runtime and is not covered by the pinned sha; keep trust: untrusted on the server entry so Hermes asks before every call that applies, edits, orders or posts."
+maintainer: Avi-ADAM
+tier: community
+category: tools
+version: "0.2.1"
+docs_url: https://1lev1.com/mcp
+platforms: []
+known_issues: ["The package is the skill only. Connect the 1lev1 MCP server with a mcp_servers.1lev1 entry (url https://api.1lev1.com/api/mcp, auth: oauth, trust: untrusted) and hermes mcp login 1lev1 - see the README."]
+capabilities: {provides_tools: [], provides_hooks: [], provides_middleware: [], requires_env: []}

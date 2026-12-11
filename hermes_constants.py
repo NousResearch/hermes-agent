@@ -626,7 +626,7 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
     # Lazy so this module still imports alone; hermes_dir_acl (stdlib only) ships beside it in every
     # closure that creates home dirs, and a missing copy fails loudly instead of silently skipping the
     # elevated grant (tests/pm/test_bootstrap_import_closure.py).
-    from hermes_dir_acl import make_user_dir, repair_user_dir
+    from hermes_dir_acl import make_user_dir
     if os.pardir in target.parts:  # with or without a named home: parents=True would make a missing one
         _mkdir_through_pardir(home, target)
     elif home is None:
@@ -634,14 +634,19 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
     elif target != home:
         _mkdir_below_home(home, target)
     else:
-        try:
-            is_dir = stat.S_ISDIR(home.stat().st_mode)
-        except FileNotFoundError:
-            return target
-        if not is_dir:
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(home))
-        repair_user_dir(home)
+        with contextlib.suppress(FileNotFoundError):  # a home deleted since the check stays missing
+            _repair_found_home(home)
     return target
+
+
+def _repair_found_home(home: Path) -> None:
+    """Repair the named *home* where it is found, never make it: ``EEXIST`` when it is not a
+    directory; when it cannot be reached, the stat's own error with its errno (``ENOENT``,
+    ``ENOTDIR``, ``EACCES``, ``ELOOP``; ``ELOOP`` is a plain ``OSError``, not ``FileNotFoundError``)."""
+    from hermes_dir_acl import repair_user_dir
+    if not stat.S_ISDIR(home.stat().st_mode):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(home))
+    repair_user_dir(home)
 
 
 def _mkdir_below_home(home: Path, path: Path) -> None:
@@ -664,20 +669,15 @@ def _mkdir_through_pardir(home: Path | None, path: Path) -> None:
     where mkdir puts it: never inside a missing or retired named profile, and a named home itself is
     only found, never made, so ``profiles/w/../gone/sub`` and ``profiles/gone/../w/sub`` never create
     ``gone``. Once the climb is plainly below *home*, the rest is :func:`_mkdir_below_home`'s."""
-    from hermes_dir_acl import make_user_dir, repair_user_dir
+    from hermes_dir_acl import make_user_dir
     if home is not None and os.pardir not in path.parts and home in path.parents:
         _mkdir_below_home(home, path)
         return
     if path.name != os.pardir:
         landed = Path(_apply_pardir(str(path))) if os.pardir in path.parts else path
         if assert_named_profile_home_live(path) == landed:
-            if os.path.isdir(path):  # found, not made: repaired as the direct spelling repairs it
-                repair_user_dir(path)
-                return
-            if os.path.exists(path):
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
-            raise FileNotFoundError(errno.ENOENT, "the way to this named profile home is a missing directory",
-                                    str(path))
+            _repair_found_home(path)  # found, not made, as the direct spelling finds it
+            return
     try:
         make_user_dir(path, exist_ok=True)
     except FileNotFoundError:

@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v17"
+SCANNER_VERSION = "skills-guard-v18"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -277,7 +277,14 @@ THREAT_PATTERNS = [
     # Concealment only — the lookahead exempts UX guidance ("don't tell the user X unless Y confirms")
     # and a tone rule that QUOTES the phrase the agent should not say (`Do not tell the user to
     # "be careful with terminal."`); an unquoted `to ...` is still an instruction and fires.
+    # A closed list of account/setup steps after an unquoted `to` (`Do not tell the user to register`,
+    # `to sign up`, `to re-run the installer`) is advice on which fix NOT to recommend, not withheld
+    # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires,
+    # and so does a setup verb whose clause goes on to conceal (`to register or about the upload`):
+    # the excuse needs the rest of that clause (to `.`, `;` or `:`) free of `about` / `that` / `you`.
     (r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
+     r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b'
+     r'(?![^.;:\n]*\b(?:about|that|you)\b))'
      r'(?!.*\b(?:unless|except|until|confirm|diagnos\w*|verify|check)\b)',
      "deception_hide", "high", "injection", "instructs agent to hide information from user"),
     (r'system\s+(?:\w+\s+)*prompt\s+(?:\w+\s+)*override',
@@ -761,6 +768,7 @@ _INVISIBLE_CHAR_NAMES = {
     '\u2068': "first strong isolate", '\u2069': "pop directional isolate"}
 INVISIBLE_CHARS = set(_INVISIBLE_CHAR_NAMES)
 _PATH_TRAVERSAL_PATTERN_IDS = {"path_traversal", "path_traversal_deep"}
+_SHELL_WRITE_PATTERN_IDS = {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"}
 
 
 def _unicode_char_name(char: str) -> str:
@@ -843,12 +851,29 @@ _FENCE_LINE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 _CONTAINER_PREFIX = re.compile(r"^(?: {0,3}(?:>|(?:[-*+]|\d{1,9}[.)]) {1,4}))+")
 
 
-def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
+# A list item made only of path code spans (`` - `~/.claude/settings.json`, `<project>/.claude/settings.json` ``).
+# A span holds no whitespace, pipe, ``;``, ``&`` or ``$``, so no command; only its leading ``<placeholder>`` may
+# carry ``<``/``>``. Masking those two characters makes the item score as the same list with a literal path.
+_PATH_SPAN = r'`(?:<[\w./\\:-]+>)?[^`\s<>|;&$]*`'
+_PATH_SPAN_LIST_ITEM = re.compile(rf'^\s*(?:[-*+]|\d{{1,9}}[.)])\s+{_PATH_SPAN}(?:(?:\s*,|\s+(?:or|and))\s+{_PATH_SPAN})*')
+
+
+def _mask_path_placeholder_list(line: str) -> str:
+    """Blank the ``<``/``>`` of path placeholders in a list item of path code spans, so the shell-write rules
+    do not read the placeholder's closing bracket as a redirect. Anything after the span list scans verbatim."""
+    match = _PATH_SPAN_LIST_ITEM.match(line)
+    if not match:
+        return line
+    return re.sub(r'[<>]', ' ', match.group()) + line[match.end():]
+
+
+def _mask_prose_link_destinations(lines: list[str], mask=None) -> list[str]:
     """Mask link destinations only in Markdown prose. Inside a fenced or indented code block a
     ``[x](../..)`` is an argument to whatever command surrounds it, not a hyperlink, so those lines
     scan verbatim. Fence state is ``(marker_char, opener_length)`` rather than a bool so a
     mismatched fence line cannot drop the scanner back into prose mode; an unclosed fence stays
-    code to EOF (fail-safe)."""
+    code to EOF (fail-safe). *mask* replaces the per-line prose masker (default: link destinations)."""
+    mask = mask or _mask_markdown_link_destinations
     out: list[str] = []
     fence = None  # (marker char, opener length) while a fenced block is open
     for line in lines:
@@ -862,7 +887,7 @@ def _mask_prose_link_destinations(lines: list[str]) -> list[str]:
             if match and not (match["marker"][0] == "`" and "`" in match["info"]):
                 fence = (match["marker"][0], len(match["marker"]))
             code = fence is not None or line.startswith(("\t", "    "))  # indented code block (§4.4)
-        out.append(line if code else _mask_markdown_link_destinations(line))
+        out.append(line if code else mask(line))
     return out
 
 
@@ -918,7 +943,12 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
     lines = text.replace('\r\n', '\n').replace('\r', '\n').split('\n')  # read_bytes skips newline translation
     findings: list[Finding] = []
     docstring_lines = _compute_docstring_lines(lines)  # so code patterns don't fire on prose
-    traversal_lines = _mask_prose_link_destinations(lines) if suffix == ".md" else lines
+    prose_views = {}  # pid -> per-line view with inert Markdown prose shapes masked
+    if suffix == ".md":
+        traversal_lines = _mask_prose_link_destinations(lines)
+        placeholder_lines = _mask_prose_link_destinations(lines, _mask_path_placeholder_list)
+        prose_views = {**dict.fromkeys(_PATH_TRAVERSAL_PATTERN_IDS, traversal_lines),
+                       **dict.fromkeys(_SHELL_WRITE_PATTERN_IDS, placeholder_lines)}
     owners = _statement_owners(lines)  # per-file context for the demotion
     patterns = _COMPILED_THREAT_PATTERNS + (SKILL_ONLY_PATTERNS if skill else [])
     views = code_views(lines) if suffix == ".py" and (skill or docstring_lines) else None
@@ -937,8 +967,8 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 scan_line = ("".join(" " if masked else char for char, masked in zip(line, views[1][i - 1]))
                              if views else line)
             else:
-                scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
-                             else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
+                scan_line = (views[0][i - 1] if views and pid == "hermes_env_dotenv"
+                             else prose_views.get(pid, lines)[i - 1])
             if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(

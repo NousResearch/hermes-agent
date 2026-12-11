@@ -48,7 +48,7 @@ def _exiting(proc) -> bool:
 
 def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_path, monkeypatch):
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     master, slave = os.openpty()
@@ -69,8 +69,8 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
                 assert time.monotonic() < deadline, "child never entered the exiting state"
                 time.sleep(0.001)
 
-    import terminal_backends.local as local_mod
-    real_kill = local_mod._kill_process_group_posix
+    from tools.builtin.files import search as search_mod
+    real_kill = search_mod._kill_process_group_posix
     teardown_done = threading.Event()
 
     def kill_then_release(proc):
@@ -92,10 +92,10 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
     releaser = threading.Thread(target=release, daemon=True)
     argv = [shlex.quote(sys.executable), shlex.quote(str(script)), shlex.quote(slave_name)]
     monkeypatch.setattr(subprocess, "Popen", ReturnsOnceExiting)
-    monkeypatch.setattr(local_mod, "_kill_process_group_posix", kill_then_release)
+    monkeypatch.setattr(search_mod, "_kill_process_group_posix", kill_then_release)  # bound there at import
     releaser.start()
     try:
-        result = ops._run_rg_native(argv, 3, timeout=30)
+        result = ops.searcher._run_rg_native(argv, 3, timeout=30)
     finally:
         monkeypatch.setattr(subprocess, "Popen", real_popen)
         teardown_done.set()
@@ -112,7 +112,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_a_zombie_at_the_kill(
     (#116855, #104696); neither may replace the drained lines with a tool error."""
     psutil = pytest.importorskip("psutil")
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
 
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     real_popen = subprocess.Popen
@@ -135,7 +135,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_a_zombie_at_the_kill(
 
     monkeypatch.setattr(subprocess, "Popen", ZombieOnFirstPoll)
     try:
-        result = ops._run_rg_native(["printf", shlex.quote("m1\\nm2\\nm3\\n")], 50, timeout=20)
+        result = ops.searcher._run_rg_native(["printf", shlex.quote("m1\\nm2\\nm3\\n")], 50, timeout=20)
     finally:
         monkeypatch.setattr(subprocess, "Popen", real_popen)
     assert spawned, "the lane never reached its kill check; the race was not exercised"

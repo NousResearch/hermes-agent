@@ -15,7 +15,7 @@ import pytest
 
 from tools import terminal_tool
 from terminal_backends.local import LocalEnvironment
-from tools.file_tools import clear_file_ops_cache
+from tools.builtin.files.tool import clear_file_ops_cache
 from tools.registry import registry
 
 # The host fast path is POSIX-only (``_native_read_enabled``); Windows always takes the shell path.

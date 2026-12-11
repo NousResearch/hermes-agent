@@ -386,6 +386,7 @@ export const zhHantChrome = {
     },
     statusbar: {
       unknown: '未知',
+      moreProjects: '更多專案',
       restart: '重新啟動',
       update: '更新',
       updateInProgress: '更新中',

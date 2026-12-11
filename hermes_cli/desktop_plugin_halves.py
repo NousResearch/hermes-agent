@@ -10,7 +10,8 @@ whenever the loader asks for the root, and on demand after an install.
 
 Both writers share the folder on a host that runs native Desktop too, so this keeps Electron's
 on-disk contract exactly: the marker's fields, the order (a copy follows its package, else first home wins), adoption of a byte-equal
-marker-less copy, a byte compare for linked dev checkouts, staged publication, and a prune that
+marker-less copy, a copy that is current only while it holds the whole half at the source's version
+(file set and sizes, then bytes; no clock), staged publication, and a prune that
 only fires when the source is really gone.
 """
 
@@ -25,6 +26,7 @@ import stat
 import tempfile
 import threading
 from pathlib import Path
+from typing import Literal, NamedTuple
 
 from pm.filesystem import is_junction
 from hermes_cli.plugins_manifest import package_manifest_version
@@ -224,6 +226,149 @@ def _desktop_entry(package_dir: Path, name: str) -> tuple[Path, os.stat_result] 
     return None
 
 
+_COMPARE_CHUNK = 1024 * 1024
+
+
+class TreeEntry(NamedTuple):
+    """One published entry of a desktop half (Electron's ``TreeEntry``)."""
+
+    kind: Literal["file", "link"]
+    size: int
+
+
+def _tree_listing(folder: Path, skip: tuple[str, ...]) -> dict[str, TreeEntry] | None:
+    """``{posix relative path: TreeEntry}`` of the files a publication of *folder* holds: the
+    names in *skip* (:data:`ROOT_LAYOUT_SKIP` for a root-layout half, as its copy leaves them out) at any depth
+    and the top-level :data:`PACKAGE_MARKER` are not part of the half. A link is listed as a link and not
+    followed. ``None`` when the tree cannot be read or passes :data:`TREE_MAX_BYTES`."""
+    listing: dict[str, TreeEntry] = {}
+    total = 0
+    pending = [(folder, "")]
+    try:
+        while pending:
+            directory, prefix = pending.pop()
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    rel = prefix + entry.name
+                    if entry.name in skip or rel == PACKAGE_MARKER:
+                        continue
+                    if _is_link(Path(entry.path)):
+                        listing[rel] = TreeEntry("link", 0)
+                    elif entry.is_dir(follow_symlinks=False):
+                        pending.append((Path(entry.path), rel + "/"))
+                    else:
+                        size = entry.stat(follow_symlinks=False).st_size
+                        total += size
+                        if total > TREE_MAX_BYTES:
+                            return None
+                        listing[rel] = TreeEntry("file", size)
+    except OSError:
+        return None
+    return listing
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    """Same bytes, read in chunks so a large file is never held twice in memory. Unreadable is no match."""
+    try:
+        with a.open("rb") as left, b.open("rb") as right:
+            while True:
+                chunk = left.read(_COMPARE_CHUNK)
+                if chunk != right.read(_COMPARE_CHUNK):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
+def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...], *, plain: bool) -> bool:
+    """True when the copy at *target* holds the whole half at *source_dir*: the same files and sizes, then the
+    same bytes. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
+    a timestamp-preserving rewrite can each make a timestamp lie. A *plain* source (an installed package or a
+    root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
+    every pass while the old copy stays; the link rules apply to a linked dev checkout only."""
+    listing = _tree_listing(source_dir, skip)
+    if listing is None or listing != _tree_listing(target, skip):
+        return False
+    if plain and any(entry.kind == "link" for entry in listing.values()):
+        return False
+    return all(_same_entry(entry.kind, source_dir, target, rel) for rel, entry in listing.items())
+
+
+def _same_entry(kind: str, source_dir: Path, target: Path, rel: str) -> bool:
+    """A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve
+    to the same place, when both keep the same relative text into the half (its target is then compared as
+    part of the tree), or when both resolve to files with the same bytes: the copy may keep a link verbatim or
+    resolved, and a checkout that repoints ``plugin.js`` at another build must still be re-copied. A link that
+    resolves on neither side (dangling or looping) holds by its text alone (:func:`_same_unresolved_link`)."""
+    source, copy = source_dir / rel, target / rel
+    if kind == "link" and not _resolves(source) and not _resolves(copy):
+        return _same_unresolved_link(source, copy)
+    if kind == "link" and (
+        os.path.realpath(source) == os.path.realpath(copy) or _same_link_into_half(source_dir, source, copy)
+    ):
+        return True
+    return (kind == "file" or (source.is_file() and copy.is_file())) and _same_bytes(source, copy)
+
+
+def _resolves(link: Path) -> bool:
+    try:
+        os.path.realpath(link, strict=True)
+    except OSError:
+        return False
+    return True
+
+
+def _same_unresolved_link(source: Path, copy: Path) -> bool:
+    """Two links that resolve nowhere hold when they carry the same text (a verbatim copy) or name the same
+    place once read against their own real folders (a copy that wrote the link resolved, as Electron's does), as
+    Electron's ``sameUnresolvedLink`` decides; anything else would re-copy the half on every pass."""
+    try:
+        source_text, copy_text = os.readlink(source), os.readlink(copy)
+    except OSError:
+        return False
+    # Read against each link's real folder: the source is usually reached through the package link.
+    return source_text == copy_text or os.path.normpath(
+        os.path.join(os.path.realpath(source.parent), source_text)
+    ) == os.path.normpath(os.path.join(os.path.realpath(copy.parent), copy_text))
+
+
+def _same_link_into_half(source_dir: Path, source: Path, copy: Path) -> bool:
+    try:
+        text = os.readlink(source)
+        if os.path.isabs(text) or os.readlink(copy) != text:
+            return False
+    except OSError:
+        return False
+    half = os.path.realpath(source_dir)
+    try:
+        return os.path.commonpath([half, os.path.realpath(source)]) == half
+    except ValueError:  # another drive
+        return False
+
+
+def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...], *, plain: bool) -> bool:
+    """Whether the copy at *target* stays: the same source, link mode and version as *marker*, holding the
+    whole half. A timestamp alone misses a ``cp -p``, an archive extracted with its own mtimes or a same-tick
+    rewrite, and an update that changes only a stylesheet or chunk; a new version is always a new copy, so the
+    marker never names a version its files are not. A corrupt ``sourceMtimeMs`` (older writers still read it)
+    is repaired best-effort, so the next pass retries it instead of failing a healthy half (Electron's
+    ``keepCurrentCopy``)."""
+    if (
+        existing["source"] != marker["source"]
+        or bool(existing.get("linked")) != bool(marker.get("linked"))
+        or existing.get("version") != marker.get("version")
+        or not _copy_holds(Path(marker["source"]), target, skip, plain=plain)
+    ):
+        return False
+    if existing["sourceMtimeMs"] == -1:
+        try:
+            _write_marker(target, marker)
+        except OSError as exc:
+            logger.warning("desktop-plugins: cannot repair marker of %s: %s", marker["package"], exc)
+    return True
+
+
 def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Path | None:
     """Copy *package_dir*'s desktop half to ``<app_root>/<name>/``: its ``desktop/`` folder, or the
     package root (minus :data:`ROOT_LAYOUT_SKIP`) when ``plugin.js`` sits at the root, as the
@@ -245,6 +390,8 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
     target_is_link = _is_link(target)
     if target_is_link and existing is None:
         return None
+    ignore = root_layout_ignore(source_dir, package_dir)
+    skip = ROOT_LAYOUT_SKIP if ignore is not None else ()
     marker = {
         "package": name,
         "source": str(source_dir),
@@ -265,28 +412,16 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
         if (
             existing is not None
             and not target_is_link
-            and existing["source"] == str(source_dir)
-            and bool(existing.get("linked")) == linked
-            and (
-                _same_file(target / "plugin.js", entry)
-                if linked
-                else existing.get("sourceMtimeMs", 0) >= marker["sourceMtimeMs"]
-            )
+            and _keep_current_copy(target, existing, marker, skip, plain=ignore is not None or not linked)
         ):
-            # A copy made before markers named the version learns it in place.
-            if existing.get("version") == marker.get("version"):
-                return None
-            _write_marker(target, {**existing, "version": marker.get("version")})
-            return target
+            return None
 
-    ignore = root_layout_ignore(source_dir, package_dir)
     if ignore is not None or not linked:
         # An installed package's ``desktop/`` folder and any root-layout half (the whole package root,
         # agent payload included) are held to the installer's plain-tree rule rather than copy a link to
         # anywhere on the host into the served folder. Only a dev checkout linked into ``plugins/``
         # publishes its ``desktop/`` folder as it stands, as Electron's reconcile does.
-        refused = check_desktop_tree(source_dir, package_dir, linked_root=linked,
-                                     skip=ROOT_LAYOUT_SKIP if ignore is not None else ())
+        refused = check_desktop_tree(source_dir, package_dir, linked_root=linked, skip=skip)
         if refused:
             raise OSError(refused)
     publish_desktop_tree(source_dir, target, marker, ignore=ignore)

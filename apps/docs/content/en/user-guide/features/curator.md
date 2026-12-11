@@ -283,7 +283,9 @@ Adoption lets the curator edit and archive an existing local skill during consol
 Pinned skills are excluded. The per-turn reviewer captures evidence for later curation.
 Curator writes are recorded in the skill ledger. To review those writes before they land, turn on
 `skills.write_approval` (see [Gating agent skill writes](./skills.md#gating-agent-skill-writes-skillswrite_approval)).
-Approval rechecks local ownership and pins for newly queued consolidation edits.
+Approval rechecks local ownership and pins for queued consolidation edits. Edits are tied
+to the skill body and files they touch at queue time. Reject and requeue an edit if those files
+have changed or if it was queued before file snapshots were recorded.
 A curator consolidation approved later still archives its source. Approval rechecks the
 skill's ownership and umbrella target. A pending archive stays pending while a cron job
 references the source, since the scheduled consolidation's cron rewrite runs separately.

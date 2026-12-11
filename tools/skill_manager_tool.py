@@ -40,7 +40,8 @@ from tools.skill_manager_guards import (
     _containing_skills_root, _curator_consolidation_delete_guard, _curator_write_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
-    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
+    PendingBaseError, _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING,
+    _op_shape_error, _skill_manage_batch, edit_base_hash, edit_targets)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
@@ -813,7 +814,15 @@ def _run_write_gate(build_staging):
     payload, gist = build_staging(wa)
     origin = wa.current_origin()
     if origin == BACKGROUND_REVIEW and is_curator_consolidation():
-        payload[_CURATOR_CONSOLIDATION_KEY] = True
+        if payload.get("action") == "delete":
+            payload[_CURATOR_CONSOLIDATION_KEY] = True
+        else:
+            try:
+                targets = edit_targets(payload)
+                with _skill_mutation_locks({target.name for target in targets}):
+                    payload[_CURATOR_CONSOLIDATION_KEY] = edit_base_hash(targets)
+            except PendingBaseError as exc:
+                return tool_error(str(exc), success=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=origin)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -846,6 +855,25 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
+def _apply_curator_pending(payload: dict[str, Any], *, archive: bool) -> str:
+    with capture_curator_archives():
+        if archive:
+            return _skill_manage_from(payload)
+        expected = payload[_CURATOR_CONSOLIDATION_KEY]
+        if not isinstance(expected, str):
+            return tool_error("This consolidation edit was queued without a file snapshot. Reject it and rerun the curator.",
+                              success=False)
+        try:
+            targets = edit_targets(payload)
+            with _skill_mutation_locks({target.name for target in targets}):
+                if edit_base_hash(targets) != expected:
+                    return tool_error("The queued consolidation edit's base files have changed. Reject it and rerun the curator.",
+                                      success=False)
+                return _skill_manage_from(payload)
+        except PendingBaseError as exc:
+            return tool_error(str(exc), success=False)
+
+
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Apply an operator-approved edit or replay a curator retirement as a recoverable archive."""
     background = origin == BACKGROUND_REVIEW
@@ -859,11 +887,8 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
             from agent.curator_revision import apply_approved_revision  # health: allow PLC0415 -- only curator receipts load the curator workflow, which uses this manager to commit
 
             return apply_approved_revision(payload)
-        if background and payload.get(_CURATOR_CONSOLIDATION_KEY) is True:
-            # Approval authorizes this request. Pin and ownership checks use the
-            # current library, including any changes since the write was queued.
-            with capture_curator_archives():
-                return _skill_manage_from(payload)
+        if background and _CURATOR_CONSOLIDATION_KEY in payload:
+            return _apply_curator_pending(payload, archive=archive)
         return _skill_manage_from(payload)
     finally:
         if origin_token is not None:

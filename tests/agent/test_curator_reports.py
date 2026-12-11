@@ -324,16 +324,59 @@ def test_approving_consolidation_rechecks_current_skill_scope(curator_env, monke
     assert (skill / "references" / "guide.md").read_text(encoding="utf-8") == reference["file_content"]
 
 
+@pytest.mark.parametrize("supporting_file", [False, True])
+def test_approving_consolidation_refuses_changed_base_files(curator_env, monkeypatch, supporting_file):
+    from approval import write_approval as approval
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    name = "report-procedure"
+    skill = _write_managed_skill(curator_env, name)
+    body = skill / "SKILL.md"
+    reference = skill / "references" / "guide.md"
+    reference.parent.mkdir()
+    target = reference if supporting_file else body
+    prefix = "" if supporting_file else body.read_text(encoding="utf-8")
+    original = prefix + "\nUse the source report.\nRetain the record.\n"
+    target.write_text(original, encoding="utf-8")
+    patch = {"action": "patch", "name": name, "old_string": "Use the source report.",
+             "new_string": "Verify the source report."}
+    sibling = skill / "references" / "other.md"
+    if supporting_file:
+        patch["file_path"] = "references/guide.md"
+        request = {"operations": [
+            {"action": "write_file", "name": name, "file_path": "references/other.md", "file_content": "Check the date."},
+            patch,
+        ]}
+    else:
+        request = patch
+    pending = _stage_consolidation_write(curator_env, monkeypatch, request)
+
+    newer_text = original.replace("Retain the record.", "Keep the report and its attachments.")
+    target.write_text(newer_text, encoding="utf-8")
+    refused = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
+    assert "base files have changed" in refused, refused
+    assert approval.get_pending(approval.SKILLS, pending) is not None
+    assert target.read_text(encoding="utf-8") == newer_text
+    assert not sibling.exists()
+
+    target.write_text(original, encoding="utf-8")
+    approved = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
+    assert "Approved 1" in approved, approved
+    assert approval.get_pending(approval.SKILLS, pending) is None
+    assert "Verify the source report." in target.read_text(encoding="utf-8")
+    assert sibling.exists() is supporting_file
+
+
 def test_approved_consolidation_creates_managed_umbrella(curator_env, monkeypatch):
     from approval import write_approval as approval
     from hermes_cli.write_approval_commands import handle_pending_subcommand
 
     _write_managed_skill(curator_env, "existing-procedure")
     name = "new-umbrella"
-    pending = _stage_consolidation_write(curator_env, monkeypatch, {"operations": [
-        {"action": "create", "name": name,
+    pending = _stage_consolidation_write(curator_env, monkeypatch, {"name": name, "operations": [
+        {"action": "create",
          "content": "---\nname: new-umbrella\ndescription: Example.\n---\n\nKeep the source report.\n"},
-        {"action": "write_file", "name": name, "file_path": "references/guide.md",
+        {"action": "write_file", "file_path": "references/guide.md",
          "file_content": "Keep the original report."},
     ]})
     approved = handle_pending_subcommand(approval.SKILLS, ["approve", pending])

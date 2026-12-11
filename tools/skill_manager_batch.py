@@ -1,13 +1,16 @@
-"""Atomic multi-op batch path for ``skill_manage``. Origin state
+"""Atomic batches and queued edit snapshots for ``skill_manage``. Origin state
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
 from contextlib import suppress
+from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -137,6 +140,103 @@ def _validate_batch_ops(operations, default_name, tool_error):
         touched_files.add(key)
     return names, None
 
+
+# --- Queued curator edits ---
+
+class PendingBaseError(ValueError):
+    """A queued edit has an invalid or unverifiable base."""
+
+
+@dataclass(frozen=True)
+class EditTarget:
+    name: str
+    creates_skill: bool
+    category: str | None
+    file_path: str | None
+
+
+def edit_targets(payload: dict) -> tuple[EditTarget, ...]:
+    """Extract the names and files written by a flat edit or ordered batch."""
+    from tools import skill_manager_tool as manager  # health: allow PLC0415 -- the manager owns both path validation and pending-write dispatch
+
+    operations = payload.get("operations")
+    if operations is None:
+        operations = [payload]
+    if not isinstance(operations, list) or not 1 <= len(operations) <= _BATCH_MAX_OPS:
+        raise PendingBaseError("Invalid consolidation edit operations.")
+    targets = []
+    for op in operations:
+        if not isinstance(op, dict):
+            raise PendingBaseError("Invalid consolidation edit operation.")
+        action, name = op.get("action"), op.get("name")
+        if action not in ("create", "edit", "patch", "write_file", "remove_file"):
+            raise PendingBaseError("Invalid consolidation edit action.")
+        creates_skill = action == "create"
+        if not isinstance(name, str) or manager._validate_name(name if creates_skill else Path(name).name):
+            raise PendingBaseError("Invalid consolidation edit skill name.")
+        category = op.get("category") if creates_skill else None
+        body_edit = action in ("create", "edit") or (action == "patch" and bool(op.get("content")))
+        file_path = None if body_edit else op.get("file_path")
+        if category is not None and (not isinstance(category, str) or manager._validate_category(category)):
+            raise PendingBaseError("Invalid consolidation edit category.")
+        if file_path is not None and not isinstance(file_path, str):
+            raise PendingBaseError("Invalid consolidation edit file path.")
+        targets.append(EditTarget(name, creates_skill, category, file_path))
+    return tuple(targets)
+
+
+def _file_hash(path: Path, limit: int) -> str | None:
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise PendingBaseError("Consolidation edit targets must be regular files.")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise PendingBaseError("A consolidation edit target exceeds the skill tool's file size limit.")
+    return hashlib.sha256(data).hexdigest()
+
+
+def edit_base_hash(targets: tuple[EditTarget, ...]) -> str:
+    """Bind existing skill bodies, touched files, and intended creation paths."""
+    from tools import skill_manager_tool as manager  # health: allow PLC0415 -- reuse the same path resolution that will apply the edit
+
+    roots: dict[str, Path] = {}
+    files: dict[str, tuple[str, str | None]] = {}
+    try:
+        for target in targets:
+            if target.name not in roots:
+                existing = manager._find_skill(target.name)
+                if target.creates_skill:
+                    if existing is not None:
+                        raise PendingBaseError("The skill to create already exists.")
+                    roots[target.name] = manager._resolve_skill_dir(target.name, target.category)
+                elif existing is not None:
+                    roots[target.name] = existing["path"]
+                    if refusal := manager._curator_write_guard(target.name, existing["path"]):
+                        raise PendingBaseError(refusal["error"])
+                else:
+                    raise PendingBaseError("A consolidation edit skill could not be resolved.")
+            root = roots[target.name]
+            paths = {root / "SKILL.md"}
+            if target.file_path:
+                path, error = manager._resolve_supporting_file(root, target.file_path)
+                if error is not None:
+                    raise PendingBaseError(error["error"])
+                paths.add(path)
+            for path in paths:
+                key = str(path)
+                if key not in files:
+                    resolved = path.resolve()
+                    if not resolved.is_relative_to(root.resolve()):
+                        raise PendingBaseError("A consolidation edit file resolves outside its skill.")
+                    files[key] = (str(resolved), _file_hash(resolved, manager.MAX_SKILL_FILE_BYTES))
+    except (OSError, RuntimeError) as exc:
+        raise PendingBaseError("Could not read the consolidation edit base files.") from exc
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
 
 def _snapshot_skills(names, snap_root, find_skill, create_targets):
     """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text).
@@ -289,7 +389,9 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         def _staging(wa):
             acts = ", ".join(op["action"] for op in operations)
             gist = f"batch({len(operations)} ops: {acts}) on {', '.join(sorted(set(names)))}"
-            return {"action": "batch", "operations": operations}, gist
+            return {"action": "batch", "operations": [
+                {**op, "name": name} for op, name in zip(operations, names)
+            ]}, gist
         staged = _smt._run_write_gate(_staging)
         if staged is not None:
             return staged

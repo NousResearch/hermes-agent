@@ -20,7 +20,17 @@ export interface ConfigSettingsDraft {
   /** Explicit removals not yet saved. Only these become `unset`: a key a snapshot merely lacks
    *  (an import that leaves a block out) stays on disk, as the merge keeps it. */
   removals: DraftRemoval[]
+  /** Keys the backend wrote itself (the STT provider pick), each with the draft version current
+   *  when it landed. A save whose snapshot is that old carries the written value, never the one
+   *  the snapshot still held. */
+  backendWrites: BackendWrite[]
   queue: Promise<void>
+}
+
+export interface BackendWrite {
+  path: readonly string[]
+  value: unknown
+  version: number
 }
 
 /** The owner route retains one editor draft when its presentation changes. */
@@ -69,13 +79,19 @@ export async function saveDraftSnapshot(
   const asked = pending.removals.filter(removal => removal.version <= v)
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
 
+  // A snapshot taken before a backend write landed still holds the superseded value; diffing it
+  // against the post-write baseline would send that value back.
+  const committed = pending.backendWrites
+    .filter(write => write.version >= v)
+    .reduce((next, write) => withEntry(next, write.path, write.value), snapshot)
+
   const patch = unset.reduce(
     (next, path) => {
-      const recreated = entryAt(snapshot, path)
+      const recreated = entryAt(committed, path)
 
       return recreated ? withEntry(next, path, recreated.value) : next
     },
-    diffConfig(pending.baseline, snapshot)
+    diffConfig(pending.baseline, committed)
   )
 
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
@@ -87,8 +103,9 @@ export async function saveDraftSnapshot(
   // The saved snapshot becomes the new baseline, so the next autosave diffs against what's
   // actually on disk instead of the page-load (or last-baseline) copy — otherwise reverting a
   // field to its pre-save value diffs to nothing and the revert never reaches disk.
-  pending.baseline = snapshot
+  pending.baseline = committed
   pending.savedVersion = v
+  pending.backendWrites = pending.backendWrites.filter(write => write.version > v)
   pending.removals = pending.removals.filter(removal => removal.version > v)
 
   return patch

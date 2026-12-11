@@ -171,6 +171,57 @@ describe('ConfigSettings voice providers', () => {
     expect(await screen.findByRole('option', { name: 'Local' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'Openai' })).toBeTruthy()
   })
+  it('an edit made while the provider pick is in flight never writes the old provider back', async () => {
+    const row = (name: string, sttProvider: string) => ({
+      name,
+      stt_provider: sttProvider,
+      status: 'ready',
+      env_vars: [],
+      post_setup: null,
+      is_active: false,
+      tag: ''
+    })
+
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'local', language: '' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [row('Local Whisper', 'local'), row('Groq', 'groq')]
+    })
+    let release: (value: unknown) => void = () => {}
+    selectToolsetProvider.mockImplementation(() => new Promise(resolve => (release = resolve)))
+
+    renderVoiceSettings()
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toContain('Local Whisper'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('option', { name: /Groq/ }))
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalled())
+
+    // While the backend write is in flight, edit Spoken Language and let its autosave fire.
+    const language = await waitFor(() => {
+      const input = screen
+        .queryAllByRole('textbox')
+        .find(el => el.closest('[id="setting-field-stt.language"]')) as HTMLInputElement | undefined
+
+      if (!input) {
+        throw new Error('no language field yet')
+      }
+
+      return input
+    })
+
+    fireEvent.change(language, { target: { value: 'en' } })
+    await new Promise(resolve => setTimeout(resolve, 800))
+    release({ ok: true })
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const saved = saveHermesConfig.mock.calls.map(call => call[0] as { stt?: Record<string, unknown> })
+    expect(saved.some(patch => patch.stt?.language === 'en')).toBe(true)
+    expect(saved.some(patch => patch.stt && 'provider' in patch.stt)).toBe(false)
+    await waitFor(() => expect(picker.textContent).toContain('Groq'))
+  }, 20_000)
 })
 
 async function fieldCombobox(key: string): Promise<HTMLElement> {

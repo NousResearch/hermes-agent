@@ -733,24 +733,12 @@ class TestWireInvariant:
 
 
 # ---------------------------------------------------------------------------
-# Review fixes: re-anchoring, MoA, in-place compaction backfill, override
+# Review fixes: re-anchoring, in-place compaction backfill, override
 # guard, sanitize-divergence capture, max-iterations replay, replay cleanup
 # ---------------------------------------------------------------------------
 
 
-class TestPrologueMoaAndInPlaceBackfill:
-    def test_no_stamp_for_moa_turns(self):
-        """MoA appends per-call aggregated context to the API copy AFTER the
-        composition — a stamped sidecar would persist bytes that never match
-        the wire."""
-        agent = _FakeAgent()
-        with patch(
-            "hermes_cli.plugins.invoke_hook",
-            return_value=[{"context": "PLUGIN-CTX"}],
-        ):
-            ctx = _build(agent, moa_active=True)
-        assert "api_content" not in ctx.messages[ctx.current_turn_user_idx]
-
+class TestPrologueInPlaceBackfill:
     def test_inplace_compaction_backfills_sidecar_into_db(self):
         """In-place preflight compaction inserts the current-turn user row
         BEFORE the stamp (archive_and_compact), and the crash persist

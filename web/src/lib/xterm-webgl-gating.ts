@@ -116,6 +116,11 @@ const COMPLEX_SCRIPT_RANGES: ReadonlyArray<readonly [number, number]> = [
  * through the DOM renderer (#58685).
  */
 export function textNeedsDomShaping(text: string): boolean {
+  // Fast path: every range below starts at U+0900, so a payload with no
+  // non-ASCII code unit at all (the overwhelmingly common PTY case:
+  // ANSI escapes, box drawing, plain text) cannot need DOM shaping.
+  // The native regex scan beats the per-character range loop below.
+  if (!/[\u0080-\uffff]/.test(text)) return false;
   for (let i = 0; i < text.length; i += 1) {
     const codePoint = text.codePointAt(i) ?? 0;
     if (codePoint > 0xffff) i += 1; // surrogate pair — skip the low half

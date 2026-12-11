@@ -8,7 +8,6 @@ import { isMain } from './frontend-common.mjs'
 const receiptName = 'hermes-build.json'
 // What `hermes update` leaves in a product it could not rebuild (STALE_MARKER in hermes_cli/webapp.py).
 const staleMarker = '.hermes-stale'
-const workspaces = { tui: 'ui-tui', web: 'web', desktop: 'apps/desktop' }
 // Another product's output under a workspace is never this product's input.
 const generated = new Set(['node_modules', 'dist', 'dist-webapp', 'build', 'release', '.cache', '.git', 'coverage', 'test-results', 'playwright-report'])
 
@@ -34,52 +33,128 @@ const tuiInputs = [
   'ui-tui/scripts/gateway_bootstrap.py', 'ui-tui/scripts/clipboard_image.py',
 ]
 
+// Shared Vite build plugins imported by web/ and apps/desktop/ vite configs.
+const sharedViteBuildHelpers = [
+  'scripts/build/react-compiler-cache.mjs',
+  'scripts/build/react-compiler-worker.mjs',
+  'scripts/build/direct-icon-imports.mjs',
+]
+
+// The dashboard compiles web/ and apps/shared with prepared icons passed separately.
+// Release metadata (pyproject.toml, uv.lock, raw assets/) and other products' recipes
+// are not its inputs.
+const webInputs = [
+  'web', 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
+  'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
+]
+
+const sharedNonBuildFiles = new Set([
+  'apps/shared/oxlint.config.ts', 'apps/shared/vitest.config.ts',
+])
+
+const webNonBuildFiles = new Set([
+  'web/README.md', 'web/AGENTS.md', 'web/oxlint.config.ts', 'web/vitest.config.ts',
+  ...sharedNonBuildFiles,
+])
+
 // The browser renderer compiles Desktop and its shared package in a prepared
-// workspace. Release metadata (pyproject.toml, uv.lock, icons) is not its input.
+// workspace (plus official catalog artwork globbed by catalog-curation.ts).
+// Release metadata (pyproject.toml, uv.lock, icons) is not its input.
 const webappInputs = [
-  'apps/desktop', 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
+  'apps/desktop', 'apps/shared', 'apps/docs/public/img/catalog',
+  'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
   'scripts/build/webapp.mjs', 'scripts/build/node-deps.mjs', 'scripts/build/node-deps-lock.mjs',
   'scripts/build/node-deps-heartbeat.mjs', 'scripts/build/node-deps-watcher.mjs', 'scripts/build/node-deps-relay.mjs',
   'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
 ]
 
+// Native Desktop compiles apps/desktop, apps/shared, and official catalog artwork
+// with prepared icons, stamp, and native deps passed separately. Release Python
+// metadata (pyproject.toml, uv.lock), raw assets/, and other product recipes
+// (tui, web, webapp) are not its inputs.
+const desktopInputs = [
+  'apps/desktop', 'apps/shared', 'apps/docs/public/img/catalog',
+  'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
+  'scripts/build/desktop.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+  ...sharedViteBuildHelpers,
+  'scripts/msix-shared.mjs', 'scripts/release-content-types.json',
+]
+
+// Top-level directories inside apps/desktop/ that are never compiled into the renderer.
+// Desktop keeps `packaging/` (consumed by electron-builder); Webapp skips it too.
+const desktopSkippedDirs = new Set(['e2e', 'docs', 'pr-assets'])
+const webappSkippedDesktopDirs = new Set([...desktopSkippedDirs, 'packaging'])
+
+const productInputTable = {
+  tui: tuiInputs,
+  web: webInputs,
+  webapp: webappInputs,
+  desktop: desktopInputs,
+}
+
+const productSkipTable = {
+  tui: () => false,
+  web: name => webNonBuildFiles.has(name) || name === 'apps/shared/src/node' || name.startsWith('apps/shared/src/node/'),
+  webapp: (name, parts) => sharedNonBuildFiles.has(name)
+    || (parts[0] === 'apps' && parts[1] === 'desktop' && webappSkippedDesktopDirs.has(parts[2])),
+  desktop: (name, parts) => sharedNonBuildFiles.has(name)
+    || (parts[0] === 'apps' && parts[1] === 'desktop' && desktopSkippedDirs.has(parts[2])),
+}
+
 function productInputs(product) {
-  if (product === 'tui') return tuiInputs
-  if (product === 'webapp') return webappInputs
-  const workspace = workspaces[product]
-  if (!workspace) throw new Error(`Unknown frontend product: ${product}`)
-  return [
-    workspace, 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
-    'scripts/build',
-    'scripts/generate-icons.mjs', 'scripts/generate_icons.py',
-    // The root install-stamp.json is runtime identity rewritten after every install; desktop's
-    // baked stamp is a prepared input.
-    'assets', 'pyproject.toml', 'uv.lock',
-  ]
+  const inputs = productInputTable[product]
+  if (!inputs) throw new Error(`Unknown frontend product: ${product}`)
+  return inputs
+}
+
+function skipGenerated(name) {
+  // Build scripts are inputs; workspace build directories are outputs.
+  const parts = name.split('/')
+  return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
+    || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
+    || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
 }
 
 function skipInput(product) {
+  const productSkip = productSkipTable[product] ?? (() => false)
   return name => {
-    // Build scripts are inputs; workspace build directories are outputs.
+    if (skipGenerated(name)) return true
     const parts = name.split('/')
-    return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
-      || (product === 'tui' && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
-      || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
-      || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
+    return parts.includes('__tests__')
+      || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)
+      || productSkip(name, parts)
   }
 }
 
 // Pre-order walk: a directory is reported before its sorted children.
+// Uses Dirent types from readdirSync to avoid redundant existsSync/statSync
+// syscalls on regular files and subdirectories, falling back to statSync for
+// top-level inputs and symlinks.
 function walkTree(root, inputs, skip, onEntry) {
-  function visit(name) {
-    if (osMetadata(name) || skip(name)) return
-    const file = join(root, name)
+  function visitDir(name, dirPath) {
+    onEntry(name, 'directory')
+    const children = readdirSync(dirPath, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const child of children) {
+      const childName = `${name}/${child.name}`
+      if (osMetadata(childName) || skip(childName)) continue
+      const childPath = join(dirPath, child.name)
+      if (child.isDirectory()) visitDir(childName, childPath)
+      else if (child.isFile()) onEntry(childName, 'file')
+      else visitStat(childName, childPath)
+    }
+  }
+  function visitStat(name, file) {
     if (!existsSync(file)) return onEntry(name, 'missing')
     if (!statSync(file).isDirectory()) return onEntry(name, 'file')
-    onEntry(name, 'directory')
-    for (const child of readdirSync(file).sort()) visit(`${name}/${child}`)
+    visitDir(name, file)
   }
-  for (const input of inputs) visit(input)
+  for (const input of inputs) {
+    if (osMetadata(input) || skip(input)) continue
+    visitStat(input, join(root, input))
+  }
 }
 
 function treeHash(root, inputs, skip, contents = () => true) {
@@ -96,10 +171,13 @@ export function sourceHash(source, product) {
   return treeHash(source, productInputs(product), skipInput(product))
 }
 
-/** The present entries a product's source hash covers, for mirroring a prepared workspace. */
-export function sourceEntries(source, product) {
+/** The present entries a product's source hash covers, for mirroring a prepared workspace.
+ *  Pass ``includeExcluded: true`` when walking an existing mirror so previously mirrored
+ *  non-input files (tests, docs, e2e) are still discovered and pruned while generated trees
+ *  such as ``node_modules`` remain untouched. */
+export function sourceEntries(source, product, { includeExcluded = false } = {}) {
   const entries = []
-  walkTree(source, productInputs(product), skipInput(product), (name, kind) => {
+  walkTree(source, productInputs(product), includeExcluded ? skipGenerated : skipInput(product), (name, kind) => {
     if (kind !== 'missing') entries.push({ name, kind })
   })
   return entries

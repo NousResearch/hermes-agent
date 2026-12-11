@@ -90,35 +90,41 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
     define,
     logLevel: 'info',
   }
-  await build({
-    ...common,
-    // entry.ts picks the Linux ozone platform (native Wayland/WSLg) and
-    // relaunches before main.ts loads; Electron reads it only from argv.
-    // Code-splitting keeps entry.ts tiny and defers non-boot subsystems until invoked.
-    // Chunks stay at dist/ depth (same as electron-main.mjs) so import.meta.url-relative
-    // lookups (../product-identity.cjs, ../dist/native/*) resolve identically.
-    entryPoints: { 'electron-main': join(source, 'apps/desktop/electron/entry.ts') },
-    format: 'esm',
-    splitting: true,
-    outdir: out,
-    chunkNames: `${ELECTRON_CHUNK_PREFIX}[name]-[hash]`,
-    outExtension: { '.js': '.mjs' },
-    banner: { js: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);" + envBanner },
-  })
-  await build({
-    ...common,
-    entryPoints: [join(source, 'apps/desktop/electron/preload.ts')],
-    format: 'cjs',
-    outfile: join(out, electronOutputs.preload),
-  })
-  // Preview-pane <webview> guest preload; main.ts hands this path to the
-  // preview webview via will-attach-webview.
-  await build({
-    ...common,
-    entryPoints: [join(source, 'apps/desktop/electron/preview-guest-preload-entry.ts')],
-    format: 'cjs',
-    outfile: join(out, electronOutputs.previewGuestPreload),
-  })
+  // Wait for all three builds to settle before propagating any failure so a sibling
+  // esbuild job never recreates files inside a scratch directory already being cleaned up.
+  const settled = await Promise.allSettled([
+    build({
+      ...common,
+      // entry.ts picks the Linux ozone platform (native Wayland/WSLg) and
+      // relaunches before main.ts loads; Electron reads it only from argv.
+      // Code-splitting keeps entry.ts tiny and defers non-boot subsystems until invoked.
+      // Chunks stay at dist/ depth (same as electron-main.mjs) so import.meta.url-relative
+      // lookups (../product-identity.cjs, ../dist/native/*) resolve identically.
+      entryPoints: { 'electron-main': join(source, 'apps/desktop/electron/entry.ts') },
+      format: 'esm',
+      splitting: true,
+      outdir: out,
+      chunkNames: `${ELECTRON_CHUNK_PREFIX}[name]-[hash]`,
+      outExtension: { '.js': '.mjs' },
+      banner: { js: "import { createRequire } from 'module'; const require = createRequire(import.meta.url);" + envBanner },
+    }),
+    build({
+      ...common,
+      entryPoints: [join(source, 'apps/desktop/electron/preload.ts')],
+      format: 'cjs',
+      outfile: join(out, electronOutputs.preload),
+    }),
+    // Preview-pane <webview> guest preload; main.ts hands this path to the
+    // preview webview via will-attach-webview.
+    build({
+      ...common,
+      entryPoints: [join(source, 'apps/desktop/electron/preview-guest-preload-entry.ts')],
+      format: 'cjs',
+      outfile: join(out, electronOutputs.previewGuestPreload),
+    }),
+  ])
+  const failed = settled.find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
   return { stampClock: bakedStamp }
 }
 

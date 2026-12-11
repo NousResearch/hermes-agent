@@ -4,8 +4,9 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isInside, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
 import { buildInputs, outputIntact, recordProduct, sourceHash } from './freshness.mjs'
+import { COMPILER_CACHE_ROOT_PLUGIN } from './react-compiler-cache.mjs'
 
 // Vite's build manifest (apps/desktop/vite.config.ts names it too): the files a generation emitted.
 const manifestName = 'renderer-manifest.json'
@@ -48,7 +49,7 @@ export function keepPreviousGeneration(previous, next) {
       continue
     }
     try {
-      copyFileSync(from, to, constants.COPYFILE_EXCL)
+      copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
       kept.push(name)
     } catch (error) {
       if (error?.code === 'EEXIST') continue // a new file stood there after all
@@ -71,25 +72,35 @@ export async function buildWebapp({ source, workspace, out }) {
   ;({ source, out } = productOutput(source, out, [
     // The output lives inside the Desktop workspace: protect its siblings, not the directory.
     ...readdirSync(join(resolve(source), app)).filter(name => !['dist', 'dist-webapp', 'build'].includes(name)).map(name => `${app}/${name}`),
-    'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts/build', 'node_modules',
+    'apps/shared', 'apps/docs/public/img/catalog', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'scripts/build', 'node_modules',
     // Compiling in place (a desktop bundle build's checkout) leaves no separate workspace to protect.
     ...[relative(resolve(source), workspace)].filter(Boolean),
   ]))
   const inputs = buildInputs(source, 'webapp')
   // The workspace is what compiles; a stale mirror must not publish under a current receipt.
-  if (sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
-    throw new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
+  if (workspace !== source && sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
+    const err = new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
+    err.code = 'EWEBAPPMIRROR'
+    throw err
   }
   const { build } = await import(pathToFileURL(workspaceTool(workspace, app, 'vite')).href)
   // Webapp-only, so not in vite.config.ts (Electron's build); from the workspace, like the rest of what compiles.
   const { preloadMainBundle } = await import(pathToFileURL(join(workspace, app, 'scripts/preload-main-bundle.mjs')).href)
+  // Only persist the compiler cache inside `source` when publishing into `source`;
+  // out-of-tree builds (Nix, release staging, isolated tests) treat `source` as read-only.
+  const compilerCacheRoot = isInside(source, out)
+    ? join(source, '.cache/hermes-react-compiler')
+    : null
   await withProduct(out, async (product, scratch) => {
     await build({
       root: join(workspace, app),
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
-      plugins: [preloadMainBundle()],
-      build: { outDir: product, emptyOutDir: true, manifest: manifestName },
+      plugins: [
+        preloadMainBundle(),
+        { name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: compilerCacheRoot } },
+      ],
+      build: { outDir: product, emptyOutDir: true, manifest: manifestName, reportCompressedSize: false },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')
     // Before the receipt, whose output hash covers the kept files too.

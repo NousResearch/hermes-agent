@@ -242,6 +242,43 @@ test('TUI failure does not publish or disturb a previous product, and missing pr
   expect(existsSync(path.join(source, 'ui-tui/src/entry.tsx'))).toBe(true)
 })
 
+test('web --no-typecheck skips TypeScript checking while tsrs checks without writing source', async () => {
+  const base = fixture()
+  const source = path.join(base, 'source')
+  const icons = path.join(base, 'icons')
+  const out = path.join(base, 'web')
+  webSource(source)
+  dependency(source, '', 'vite')
+  put(icons, 'web/public/favicon.ico', 'prepared icon')
+  put(source, 'web/src/value.ts', 'export const answer: string = 42;')
+  // Without typescript installed, --no-typecheck still compiles via Vite/Oxc.
+  execFileSync(process.execPath, [
+    path.join(repo, 'scripts/build/web.mjs'),
+    '--source', source, '--icons', icons, '--out', out, '--no-typecheck',
+  ], { cwd: base })
+  expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  // Direct API opt-out matches the CLI flag.
+  const outApi = path.join(base, 'web-api')
+  await buildWeb({ source, icons, out: outApi, typecheck: false })
+  expect(existsSync(path.join(outApi, 'index.html'))).toBe(true)
+  // With tsrs installed in source, default typecheck rejects the type error without writing buildinfo.
+  dependency(source, '', 'tsrs')
+  await expect(buildWeb({ source, icons, out })).rejects.toThrow(/TypeScript/)
+  expect(existsSync(path.join(source, 'web/node_modules/.tmp'))).toBe(false)
+  // If tsrs cannot execute (e.g. Nix sandbox missing dynamic loader), typecheck falls back to JS tsc.
+  dependency(source, '', 'typescript')
+  const prevTsrs = process.env.TSRS_BINARY
+  process.env.TSRS_BINARY = path.join(base, 'nonexistent-tsrs-binary')
+  try {
+    put(source, 'web/src/value.ts', 'export const answer: string = "valid";')
+    await buildWeb({ source, icons, out })
+    expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  } finally {
+    if (prevTsrs === undefined) delete process.env.TSRS_BINARY
+    else process.env.TSRS_BINARY = prevTsrs
+  }
+}, 30_000)
+
 test('built web freshness follows shared sources and build inputs, not mtimes or generated trees', async () => {
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
   const base = fixture()
@@ -254,27 +291,40 @@ test('built web freshness follows shared sources and build inputs, not mtimes or
   put(icons, 'web/public/favicon.ico', 'icon')
   put(source, 'apps/shared/src/client.ts', 'export const version = 1')
   put(source, 'scripts/build/web.mjs', '// build input')
-  put(source, 'assets/logo.svg', '<svg></svg>')
   await buildWeb({ source, icons, out })
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   put(source, 'web/node_modules/.tmp/tsbuildinfo', 'generated')
+  put(source, '.cache/hermes-react-compiler-web/entry.js', 'cached')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   // macOS Finder metadata written into hashed input dirs must not invalidate the build (#122632).
   put(source, 'web/public/.DS_Store', 'finder metadata')
   put(source, 'apps/shared/src/._client.ts', 'apple double sidecar')
-  put(source, 'assets/.localized', '')
+  put(source, 'web/.localized', '')
   // Windows file-manager metadata is the same class of noise (#122803).
   put(source, 'web/public/Thumbs.db', 'thumb cache')
-  put(source, 'assets/Desktop.ini', 'folder view settings')
+  put(source, 'web/Desktop.ini', 'folder view settings')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   // Install completion rewrites the runtime identity after building products.
   put(source, 'install-stamp.json', '{"builtAt": "later"}')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
+  // Unrelated Python, release metadata, raw icon assets, docs, tests, Node-only shared code,
+  // and other products' build recipes must not force a web UI rebuild.
+  for (const nonInput of [
+    'assets/icon.svg', 'pyproject.toml', 'uv.lock',
+    'scripts/build/tui.mjs', 'scripts/build/desktop.mjs', 'scripts/build/webapp.mjs', 'scripts/build/node-deps.mjs',
+    'scripts/generate-icons.mjs', 'scripts/generate_icons.py',
+    'web/README.md', 'web/AGENTS.md', 'web/oxlint.config.ts', 'web/vitest.config.ts',
+    'web/src/value.test.ts', 'web/src/__tests__/helper.ts',
+    'apps/shared/src/client.test.ts', 'apps/shared/src/node/client.ts',
+  ]) {
+    put(source, nonInput, 'export const unrelated = true\n')
+    expect(productCurrent({ source, product: 'web', out }), nonInput).toBe(true)
+  }
   put(icons, 'web/public/favicon.ico', 'changed prepared icon')
   expect(productCurrent({ source, product: 'web', out })).toBe(false)
   await buildWeb({ source, icons, out })
   expect(readFileSync(path.join(out, 'favicon.ico'), 'utf8')).toBe('changed prepared icon')
-  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'assets/icon.svg', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/react-compiler-cache.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     put(source, input, 'changed input')
     expect(productCurrent({ source, product: 'web', out }), input).toBe(false)
     await buildWeb({ source, icons, out })
@@ -370,17 +420,27 @@ test('TUI freshness invalidates source, configuration and compiler inputs and da
   expect(current()).toBe(false)
 })
 
-test('a browser renderer publish never invalidates the native Desktop inputs', async () => {
+test('a browser renderer publish, unrelated Python/product files, and desktop tests/docs never invalidate native Desktop inputs', async () => {
   const { sourceHash } = await import('../scripts/build/freshness.mjs')
   const source = fixture()
   put(source, 'apps/desktop/package.json', '{}')
   put(source, 'apps/desktop/src/main.ts', 'export {}')
   const before = sourceHash(source, 'desktop')
-  put(source, 'apps/desktop/dist-webapp/index.html', 'browser renderer')
-  put(source, 'apps/desktop/.dist-webapp-build-1/product/index.html', 'staged renderer')
-  expect(sourceHash(source, 'desktop')).toBe(before)
-  put(source, 'apps/desktop/src/main.ts', 'export const changed = true')
-  expect(sourceHash(source, 'desktop')).not.toBe(before)
+  for (const nonInput of [
+    'apps/desktop/dist-webapp/index.html',
+    'apps/desktop/.dist-webapp-build-1/product/index.html',
+    'pyproject.toml', 'uv.lock', 'assets/icon.svg',
+    'scripts/build/tui.mjs', 'scripts/build/web.mjs', 'scripts/build/webapp.mjs',
+    'apps/desktop/src/main.test.ts', 'apps/desktop/src/__tests__/helper.ts',
+    'apps/desktop/e2e/smoke.spec.ts', 'apps/desktop/docs/guide.md', 'apps/desktop/pr-assets/shot.png',
+  ]) {
+    put(source, nonInput, 'not a native desktop build input')
+    expect(sourceHash(source, 'desktop'), nonInput).toBe(before)
+  }
+  for (const realInput of ['apps/desktop/src/main.ts', 'apps/desktop/packaging/linux.desktop', 'apps/docs/public/img/catalog/official-art.jpg', 'scripts/msix-shared.mjs', 'scripts/build/desktop.mjs']) {
+    put(source, realInput, `changed ${realInput}`)
+    expect(sourceHash(source, 'desktop'), realInput).not.toBe(before)
+  }
 })
 
 function webappSource(source) {
@@ -419,28 +479,76 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
   await build()
   expect(current()).toBe(true)
   expect(readFileSync(path.join(out, 'index.html'), 'utf8')).toContain('<script')
-  // Other products' sources, native outputs and release metadata never rebuild the renderer.
-  for (const name of ['web/src/unrelated.ts', 'pyproject.toml', 'assets/icon.svg', 'apps/desktop/dist/index.html', 'scripts/build/tui.mjs']) {
+  // Other products' sources, native outputs, desktop tests/docs and release metadata never rebuild the renderer.
+  for (const name of [
+    'web/src/unrelated.ts', 'pyproject.toml', 'assets/icon.svg', 'apps/desktop/dist/index.html', 'scripts/build/tui.mjs',
+    'apps/desktop/src/unrelated.test.ts', 'apps/desktop/src/__tests__/helper.ts',
+    'apps/desktop/e2e/helpers.ts', 'apps/desktop/docs/guide.md', 'apps/desktop/pr-assets/shot.png', 'apps/desktop/packaging/linux.desktop',
+  ]) {
     put(source, name, 'not a Webapp input')
     expect(current(), name).toBe(true)
   }
   for (const [input, content] of [
     ['apps/shared/src/value.ts', 'export const answer: string = "edited shared";'],
     ['apps/desktop/src/main.ts', 'document.body.textContent = "edited desktop";'],
+    ['apps/docs/public/img/catalog/official-art.jpg', 'updated catalog artwork'],
     ['pnpm-lock.yaml', `${readFileSync(path.join(source, 'pnpm-lock.yaml'), 'utf8')}\nsettings:\n  autoInstallPeers: true\n`],
     ['pnpm-workspace.yaml', "packages:\n  - apps/*\n  - web\nengineStrict: false\n"],
     ['.npmrc', 'registry=https://mirror.invalid/\n'],
     ['pm/lock.json', '{}'],
     ['scripts/build/webapp.mjs', '// compiler changed'],
+    ['scripts/build/react-compiler-cache.mjs', '// shared cache changed'],
   ]) {
     put(source, input, content)
     expect(current(), input).toBe(false)
     await build()
     expect(current(), `rebuilt after ${input}`).toBe(true)
   }
+  // Upgrading from an older workspace mirror prunes stale test/e2e/docs/packaging files
+  // while leaving node_modules intact (so Tailwind Oxide never scans stale tests).
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e/legacy.ts', 'apps/desktop/docs/legacy.md', 'apps/desktop/packaging/legacy.desktop',
+  ]) put(workspace, stale, 'stale from older mirror')
+  mirrorWebappInputs(source, workspace)
+  for (const stale of [
+    'apps/desktop/src/legacy.test.ts', 'apps/desktop/src/__tests__/legacy.ts',
+    'apps/desktop/e2e', 'apps/desktop/docs', 'apps/desktop/packaging',
+  ]) expect(existsSync(path.join(workspace, stale)), stale).toBe(false)
+  expect(existsSync(path.join(workspace, 'node_modules/vite/package.json'))).toBe(true)
   // A workspace that no longer mirrors the checkout must not publish under a current receipt.
   put(workspace, 'apps/desktop/src/main.ts', 'document.body.textContent = "stale mirror";')
   await expect(buildWebapp({ source, workspace, out })).rejects.toThrow(/does not match/)
+  expect(current()).toBe(true)
+  // A fresh file mirrored in the same timestamp tick as a same-size edit must still recopy
+  // once wall time moves >2s ahead (simulated by shifting both mtimes back equally).
+  const { statSync, utimesSync } = await import('node:fs')
+  const mainSrc = path.join(source, 'apps/desktop/src/main.ts')
+  const mainDst = path.join(workspace, 'apps/desktop/src/main.ts')
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-A";')
+  mirrorWebappInputs(source, workspace)
+  const srcMtime = statSync(mainSrc).mtimeMs
+  const dstMtime = statSync(mainDst).mtimeMs
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-B";')
+  utimesSync(mainSrc, (srcMtime - 10_000) / 1000, (srcMtime - 10_000) / 1000)
+  utimesSync(mainDst, (dstMtime - 10_000) / 1000, (dstMtime - 10_000) / 1000)
+  mirrorWebappInputs(source, workspace)
+  expect(readFileSync(mainDst, 'utf8')).toBe('document.body.textContent = "tick-B";')
+  await build()
+  expect(current()).toBe(true)
+  // Even if an edit preserves BOTH size and mtime (e.g. `cp -p` / `touch -r`),
+  // buildSourceWebapp recovers by retrying mirrorWebappInputs with trustMtime: false.
+  const { buildSourceWebapp } = await import('../apps/desktop/scripts/build-webapp.mjs')
+  const oldSec = (Date.now() - 60_000) / 1000
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "same-1";')
+  utimesSync(mainSrc, oldSec, oldSec)
+  mirrorWebappInputs(source, workspace)
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "same-2";')
+  utimesSync(mainSrc, oldSec, oldSec)
+  let prepareCalls = 0
+  await buildSourceWebapp({ source, workspace, prepare: () => { prepareCalls++ } })
+  expect(prepareCalls).toBe(2)
+  expect(readFileSync(mainDst, 'utf8')).toBe('document.body.textContent = "same-2";')
   expect(current()).toBe(true)
   writeFileSync(path.join(out, 'index.html'), 'damaged output')
   expect(current()).toBe(false)

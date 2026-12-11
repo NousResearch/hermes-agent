@@ -121,6 +121,8 @@ def test_a_heavy_file_runs_in_parallel_chunks_without_losing_or_resharing_a_test
     seen = _ran(receipts)
     # Every test ran, including the one no parser could name.
     assert _EVERY_TEST <= set(seen), seen
+    # ...each exactly once: -k matches substrings, so test_alpha's chunk must also own test_alpha_beta.
+    assert all(len(seen[name]) == 1 for name in _EVERY_TEST), seen
     # The file really ran as several processes.
     assert len(set().union(*seen.values())) >= 2, seen
     # Tests sharing a module fixture stayed together: one setup, in the process that ran both.

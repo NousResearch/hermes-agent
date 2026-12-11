@@ -104,6 +104,20 @@ def _groups(units: list[tuple[str, frozenset[str]]]) -> list[list[str]]:
     return [names for _f, names in groups]
 
 
+def _merge_overlapping(groups: list[list[str]]) -> list[list[str]]:
+    """Keep names one ``-k`` term would also select in one group.
+
+    ``-k`` matches substrings, so ``-k test_alpha`` also runs ``test_alpha_beta``; two such
+    names in different chunks would run that test twice."""
+    merged: list[list[str]] = []
+    for group in groups:
+        hits = [other for other in merged
+                if any(a in b or b in a for a in group for b in other)]
+        joined = [name for other in hits for name in other] + list(group)
+        merged = [other for other in merged if other not in hits] + [joined]
+    return merged
+
+
 def plan_chunks(source: str, weight: float, split_over: float) -> list[Chunk]:
     """The chunks to run a file of committed *weight* seconds in; [] runs it whole."""
     if split_over <= 0 or weight <= split_over:
@@ -114,7 +128,7 @@ def plan_chunks(source: str, weight: float, split_over: float) -> list[Chunk]:
         return []
     if not units:
         return []
-    groups = _groups(units)
+    groups = _merge_overlapping(_groups(units))
     count = min(math.ceil(weight / split_over), len(groups))
     if count < 2:
         return []

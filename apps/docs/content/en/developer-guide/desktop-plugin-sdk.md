@@ -239,6 +239,8 @@ interface PluginContext {
   socket: (path: string, onMessage: (data: unknown) => void) => () => void
   /** Gateway event stream by type (`'*'` = all). Tracked: removed on unload/reload/disable. */
   onEvent: (type: string, listener: (event: GatewayEvent) => void) => () => void
+  /** Answer your own Python half's `ctx.request_client(...)` (see "Answering your Python half"). */
+  onRequest: (name: string, handler: (request: PluginRequest) => unknown) => () => void
   /** Any other cleanup to run on unload/reload/disable (store subscriptions, injected DOM). */
   onDispose: (fn: () => void) => void
   /** Scoped timers and DOM listeners — cleared with the plugin. Each returns a disposer. */
@@ -1142,6 +1144,19 @@ next navigation.
 *Teardown:* it is a plain React element — unmounting your pane/page removes the
 frame and its realm; nothing is registered app-side for it (the Webapp routes
 guest shells through one shared listener that holds frames only weakly).
+
+*Web apps that need their own origin — `siteOrigin`.* Some hosted web apps
+(editors, whiteboards) read their own `localStorage`/IndexedDB on boot and crash
+in an opaque origin. `<SandboxedFrame src="https://app.example.com" siteOrigin />`
+lets an **`https:` page on another origin than the app's** keep that origin:
+the frame gets `allow-same-origin` added to its tokens. That pair is only an
+escape when the frame is same-origin with its parent; a cross-origin site still
+reaches nothing of the app's (the isolation every ordinary cross-origin iframe
+has), while popups, top navigation and modals stay shut. The site gets its own
+cookies and storage, partitioned under the app by the browser. `siteOrigin` is
+ignored for `data:`, `http:` and an `src` on the app's own origin. Older hosts
+ignore the prop; check `typeof sdk.frameSandboxFor === 'function'` when your
+embed cannot run without it.
 
 Migration for **rss-reader** (#115972): replace the stubbed `/preview` → 501 →
 `host.openWorkspace('rss-browser')` → empty `RssBrowserFrame` → `ctx.os.openExternal`
@@ -2433,6 +2448,43 @@ imported only when the plugin is in the `plugins.enabled` allow-list in
 never auto-import Python. This is a security boundary, not an oversight
 (GHSA-mcfc-hp25-cjv7).
 :::
+
+#### Answering your Python half — `ctx.onRequest` [#plugin-requests]
+
+A plugin TOOL sometimes needs its desktop half to act and report back (drive an
+embedded editor, read a pane the plugin draws). The Python half calls
+`ctx.request_client(session_id, name, payload, timeout=60)` (see
+[Build a Hermes Plugin](./plugins/index.md#asking-your-desktop-half)); every
+window viewing that chat receives a `plugin.request` for **your** plugin, and
+the window routes it to the handler you registered:
+
+```javascript
+register(ctx) {
+  if (typeof ctx.onRequest !== 'function') return // older host
+  ctx.onRequest('canvas.run', async request => {
+    // request: { payload, sessionId, windowShowsSession, decline }
+    if (!request.windowShowsSession) return request.decline()
+    return await runOnMyCanvas(request.payload) // JSON → the Python call's return value
+  })
+}
+```
+
+- Only your own Python half reaches your handlers: the backend stamps the
+  sender's plugin id and the app looks handlers up under the id it loaded you
+  with.
+- The returned (or resolved) value must be JSON-encodable; it is what
+  `request_client` returns. A throw answers the call with
+  `PluginClientRequestError(reason="failed")` carrying the message.
+- Every attached window receives the request. Return `request.decline()` from a
+  window that is not the place to act, so another can answer; a window with no
+  handler registered for the name (the desktop half is off there) declines too.
+  Once every attached viewer declined (a terminal running `hermes chat` always
+  does), the Python side gets `reason="unanswered"` at once instead of waiting
+  out its deadline.
+- No answer at all (no window attached, every one declined, the turn stopped,
+  the deadline passed) is `reason="unanswered"` on the Python side. The request
+  is never replayed to a window that reconnects, so a handler never runs twice
+  for one call.
 
 #### Pushing events to your desktop half
 

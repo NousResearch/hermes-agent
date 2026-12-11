@@ -17,16 +17,22 @@ import threading
 import uuid
 
 from approval.clarify_batch import settle_batch
+from tui_gateway.server_requests import NOT_SHOWN_CODE
 
 logger = logging.getLogger(__name__)
+
+# Error codes a viewer answers when it is not the one to act: "no window here shows this session"
+# (``NOT_SHOWN_CODE``) or JSON-RPC method-not-found (a client with no handler, the CLI's terminal for
+# a window request). Declines, not answers: see :func:`resolve`.
+_DECLINE_CODES = frozenset({NOT_SHOWN_CODE, -32601})
 
 REQUEST_TIMEOUT_S = 120  # main: ``_ask("sudo", ..., timeout=120)``
 _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("error", "event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id",
-                 "target", "value")
+    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "replay", "result",
+                 "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -48,6 +54,8 @@ class _Pending:
         # that transport receives it and only that transport may settle it.
         self.target = target
         self.error = None
+        # Viewers that declined (``_DECLINE_CODES``): it settles only once every attached one has.
+        self.declined = set()
 
 
 _lock = threading.Lock()
@@ -77,6 +85,11 @@ def may_settle(authority, actor, session_id, events) -> bool:
     return live is not None and actor in live.subscribers.values()
 
 
+def _is_decline(frame) -> bool:
+    error = frame.get("error")
+    return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+
+
 def is_response_frame(frame) -> bool:
     """A viewer's answer to one of the owner's requests: a string ``srq-`` id, a result/error, no method."""
     return (isinstance(frame, dict) and "method" not in frame and isinstance(frame.get("id"), str)
@@ -91,7 +104,11 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     runs, before the waiter wakes, when the frame is a result (not an error, so no decline; a skip or
     cancel result counts) to a    request a reconnecting viewer is handed again (not an automatic window
     request: reads, a preview click, the tour, a theme apply). A failure in it is logged and changes
-    nothing about the settlement. A targeted request settles only from its own *transport*."""
+    nothing about the settlement. A targeted request settles only from its own *transport*.
+
+    A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer
+    attached to the stream has declined: a bystander window or a terminal must not beat the window
+    that acts (#113348), and with none to act the agent hears so at once (#119333)."""
     with _lock:
         pending = _open.get(frame["id"])
         if pending is None:
@@ -101,6 +118,13 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
                 return False
         elif not session_ok(pending.session_id, pending.events):
             return False
+        if pending.target is None and _is_decline(frame):
+            if transport is None:
+                return True  # a decline no connection can be counted for: the wait goes on
+            pending.declined.add(transport)
+            attached = pending.events.fanout.transports() if pending.events is not None else ()
+            if not set(attached) <= pending.declined:
+                return True
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None
@@ -130,12 +154,14 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
 
 
 def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
-                      qids=None):
+                      qids=None, replay=True):
     """The same round trip for a structured answer (``clarify``: ``ClarifyResult``): the viewer's
     ``result`` dict, or None on interrupt, timeout, an error response or no attached viewer.
     ``qids`` makes it a batch, which always ends with ``{answers: <locked so far>, outcome}`` once
-    asked: ``lock_answer`` (the ``clarify.lock`` verb) answers it per question."""
-    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids)
+    asked: ``lock_answer`` (the ``clarify.lock`` verb) answers it per question. ``replay`` as for
+    :func:`ask_viewer`."""
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids,
+                   replay=replay)
     return pending.result if pending is not None else None
 
 

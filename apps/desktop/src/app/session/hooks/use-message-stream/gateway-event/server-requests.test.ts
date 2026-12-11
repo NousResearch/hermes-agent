@@ -5,6 +5,7 @@ import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { createPluginContext } from '@/contrib/plugin'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
 import { $previewTabs, closeRightRail, openPreview, setPreviewTabPinned } from '@/store/preview'
@@ -936,5 +937,66 @@ describe('blocking-input guard for interrupted sessions', () => {
 
     expect(hasOpenServerRequest('srq-live')).toBe(true)
     expect(request.fail).not.toHaveBeenCalled()
+  })
+})
+
+describe('plugin.request routing', () => {
+  const ask = (plugin: string, name: string, payload: unknown = { n: 1 }) =>
+    deliver('plugin.request', { name, payload, plugin, session_id: 'session-a' }, 'session-a')
+
+  const settled = async (respond: ReturnType<typeof vi.fn>, decline: ReturnType<typeof vi.fn>) => {
+    await vi.waitFor(() => expect(respond.mock.calls.length + decline.mock.calls.length).toBe(1))
+  }
+
+  it("reaches only the sending plugin's own handler, and its answer is the call's value", async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    const other = createPluginContext('other', dispose => void disposers.push(dispose))
+    const seen: unknown[] = []
+
+    pen.onRequest('canvas.run', async request => {
+      seen.push(request)
+
+      return { ran: request.payload }
+    })
+    other.onRequest('canvas.run', () => 'never')
+
+    const answered = ask('pen-canvas', 'canvas.run')
+    await settled(answered.respond, answered.decline)
+    expect(answered.respond).toHaveBeenCalledWith({ ok: true, value: { ran: { n: 1 } } })
+    expect(seen).toMatchObject([{ payload: { n: 1 }, sessionId: 'session-a', windowShowsSession: true }])
+
+    // No handler under that plugin's id here (the desktop half is off in this window): a decline,
+    // so another window that has it still answers (and with none, the backend refuses at once).
+    const missing = ask('pen-canvas', 'canvas.other')
+    await settled(missing.respond, missing.decline)
+    expect(missing.decline).toHaveBeenCalledTimes(1)
+
+    // Unloading the plugin removes the handler with it.
+    disposers.forEach(dispose => dispose())
+    const gone = ask('pen-canvas', 'canvas.run')
+    await settled(gone.respond, gone.decline)
+    expect(gone.decline).toHaveBeenCalledTimes(1)
+    expect(gone.respond).not.toHaveBeenCalled()
+  })
+
+  it('leaves the request to another window on decline and reports a throw as the failure', async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+
+    pen.onRequest('canvas.run', request => request.decline())
+    pen.onRequest('canvas.boom', () => {
+      throw new Error('editor not ready')
+    })
+
+    const declined = ask('pen-canvas', 'canvas.run')
+    await settled(declined.respond, declined.decline)
+    expect(declined.decline).toHaveBeenCalledTimes(1)
+    expect(declined.respond).not.toHaveBeenCalled()
+
+    const thrown = ask('pen-canvas', 'canvas.boom')
+    await settled(thrown.respond, thrown.decline)
+    expect(thrown.respond).toHaveBeenCalledWith({ error: 'editor not ready', ok: false })
+    disposers.forEach(dispose => dispose())
   })
 })

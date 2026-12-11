@@ -467,7 +467,10 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             if drift_err:
                 return content, 0, None, drift_err
 
-        effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
+        effective_new = (
+            new_string if strategy_name == "exact"
+            else _maybe_unescape_new_string(new_string, content, matches, old_string)
+        )
         new_content = _apply_replacements(
             content, matches, effective_new,
             old_string=old_string if strategy_name != "exact" else None,

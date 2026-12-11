@@ -2,7 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect } from 'react'
 
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { type ApprovalModeRequester, type ApprovalOwner, syncApprovalModeForOwner } from '@/store/approval-mode'
+import {
+  type ApprovalModeRequester,
+  type ApprovalOwner,
+  forgetApprovalModeForOwner,
+  syncApprovalModeForOwner
+} from '@/store/approval-mode'
 import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
   $activeGatewayRoute,
@@ -108,6 +113,14 @@ export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, rou
       void syncApprovalModeForOwner(requestGateway, { connectionId, profile, targetProfile }).catch(() => undefined),
     [connectionId, profile, requestGateway, targetProfile]
   )
+
+  // A gateway that went away no longer has a known mode: drop the cached one, so the chip and
+  // composer never show it again before the next read on that gateway lands.
+  useEffect(() => {
+    if (!ownerOpen) {
+      forgetApprovalModeForOwner({ connectionId, profile, targetProfile })
+    }
+  }, [connectionId, ownerOpen, profile, targetProfile])
 
   // An owner with no open socket: this read dials it. If its gateway is down the read fails and
   // the effect below reads once that socket opens.

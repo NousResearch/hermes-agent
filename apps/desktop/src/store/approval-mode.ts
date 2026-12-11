@@ -104,6 +104,20 @@ export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unkno
   return mode
 }
 
+/** Drop `owner`'s cached mode: its gateway went away, so the last read no longer describes it. A
+ *  read or write still in flight for it is superseded. */
+export function forgetApprovalModeForOwner(owner: ApprovalOwner): void {
+  const key = approvalModeKey(owner)
+
+  if (!(key in $approvalModes.get()) && !confirmedModes.has(key)) {
+    return
+  }
+
+  nextRevision(key)
+  confirmedModes.delete(key)
+  rollBackApprovalMode(key)
+}
+
 /** `requestGateway` must reach `owner`'s gateway; the params name only its profile. */
 export async function syncApprovalModeForOwner(
   requestGateway: ApprovalModeRequester,

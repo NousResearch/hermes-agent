@@ -25,6 +25,10 @@ function answer(connectionId: null | string, profile: string, method: string, pa
     return Promise.reject(new Error('Hermes gateway unavailable'))
   }
 
+  if (connectionId === 'box' && boxReads.held) {
+    return new Promise(resolve => boxReads.pending.push(() => resolve({ value: configured[`box::${profile}`] })))
+  }
+
   const key = `${connectionId || 'local'}::${profile}`
 
   if (method === 'config.set') {
@@ -33,6 +37,9 @@ function answer(connectionId: null | string, profile: string, method: string, pa
 
   return Promise.resolve({ value: configured[key] })
 }
+
+// Box reads that a test holds in flight, to see what the chip shows before they land.
+const boxReads = { held: false, pending: [] as (() => void)[] }
 
 // Box's own socket. Its state reports reach route-state readers the way the real registry's do
 // (reportGatewayState), and gatewayRouteState hands out a socket only while it is open.
@@ -98,6 +105,8 @@ beforeEach(() => {
   configured['local::default'] = 'off'
   calls.length = 0
   boxSocket.connectionState = 'open'
+  boxReads.held = false
+  boxReads.pending.length = 0
   $approvalModes.set({})
   $activeGatewayProfile.set('default')
   $connection.set({ connectionId: 'local', mode: 'local' } as never)
@@ -160,8 +169,14 @@ describe("approval chip follows the selected chat's own gateway (#166589)", () =
     act(() => boxSocket.emit('closed'))
     expect(screen.getByRole('button', { name: /^unknown$/i })).toBeTruthy()
 
+    // Back up, but the re-read is still in flight: the Smart it read before the drop is gone.
     configured['box::default'] = 'off'
+    boxReads.held = true
     act(() => boxSocket.emit('open'))
+    await waitFor(() => expect(boxReads.pending.length).toBeGreaterThan(0))
+    expect(screen.getByRole('button', { name: /^unknown$/i })).toBeTruthy()
+
+    act(() => boxReads.pending.splice(0).forEach(land => land()))
     await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
   })
 

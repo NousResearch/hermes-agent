@@ -314,6 +314,14 @@ def _action_provider(stt_config: dict) -> str:
     return provider
 
 
+def auto_stt_provider(stt_config: dict) -> Optional[str]:
+    """What an UNSET ``stt.provider`` runs right now (the action resolver's own answer, ``"none"`` when
+    nothing can), or None when the user picked a provider. Passive: never installs."""
+    if _explicit_stt_selection(stt_config) is not None:
+        return None
+    return _action_provider(stt_config)
+
+
 # ---- Provider: local (faster-whisper) -----------------------------------
 def _unload_local_model() -> None:
     """Release the cached local whisper model. Thread-safe via the model lock."""

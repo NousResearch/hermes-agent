@@ -18,6 +18,12 @@ export interface EditorCopy {
   voiceGroups: Record<'conversation' | 'listening' | 'speaking', string>
   voiceAdvancedDescription: string
   sttNotReady: (provider: string) => string
+  sttAutomatic: (provider: string) => string
+  sttAutomaticNone: string
+  sttNothingReady: string
+  sttOrApiKey: string
+  sttNotEntitled: string
+  sttViewPlans: string
   descriptions: Record<Exclude<AgentSettingsSection, 'tools-advanced'>, string>
 }
 
@@ -36,6 +42,12 @@ const copy = {
     voiceGroups: { conversation: 'Conversation', listening: 'Listening', speaking: 'Speaking' },
     voiceAdvancedDescription: 'Recording, transcription, and provider options',
     sttNotReady: provider => `${provider} isn’t ready for this agent yet. Voice input fails until you finish the setup below.`,
+    sttAutomatic: provider => `Automatic: ${provider}`,
+    sttAutomaticNone: 'Automatic: nothing ready',
+    sttNothingReady: 'No speech-to-text provider can run for this agent yet. Voice input fails until one is set up: Local Whisper below, or pick another provider.',
+    sttOrApiKey: 'Or use an API key instead:',
+    sttNotEntitled: 'Your Nous plan doesn’t include speech-to-text. Change your plan, or pick another provider.',
+    sttViewPlans: 'View plans',
     voiceModeDescription:
       'Chained: speech-to-text, the agent, then text-to-speech. GPT-Live: one live voice model that hands real tasks to the agent. GPT-Live needs an OpenAI API key; the voice layer bills $0.05 per minute.',
     descriptions: {
@@ -71,6 +83,12 @@ const copy = {
     voiceGroups: { conversation: 'Conversation', listening: 'Écoute', speaking: 'Parole' },
     voiceAdvancedDescription: 'Enregistrement, transcription et options des fournisseurs',
     sttNotReady: provider => `${provider} n’est pas encore prêt pour cet agent. La saisie vocale échoue tant que la configuration ci-dessous n’est pas terminée.`,
+    sttAutomatic: provider => `Automatique : ${provider}`,
+    sttAutomaticNone: 'Automatique : rien de prêt',
+    sttNothingReady: 'Aucun fournisseur de reconnaissance vocale ne peut fonctionner pour cet agent. La saisie vocale échoue tant qu’aucun n’est configuré : Local Whisper ci-dessous, ou choisissez un autre fournisseur.',
+    sttOrApiKey: 'Ou utilisez plutôt une clé API :',
+    sttNotEntitled: 'Votre forfait Nous n’inclut pas la reconnaissance vocale. Changez de forfait ou choisissez un autre fournisseur.',
+    sttViewPlans: 'Voir les forfaits',
     voiceModeDescription:
       'Chained : transcription, agent, puis synthèse vocale. GPT-Live : un modèle vocal en direct qui confie les tâches à l’agent. GPT-Live nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
     descriptions: {
@@ -107,6 +125,12 @@ const copy = {
     voiceGroups: { conversation: 'Gespräch', listening: 'Zuhören', speaking: 'Sprechen' },
     voiceAdvancedDescription: 'Aufnahme, Transkription und Anbieteroptionen',
     sttNotReady: provider => `${provider} ist für diesen Agenten noch nicht bereit. Spracheingabe schlägt fehl, bis Sie die Einrichtung unten abschließen.`,
+    sttAutomatic: provider => `Automatisch: ${provider}`,
+    sttAutomaticNone: 'Automatisch: nichts bereit',
+    sttNothingReady: 'Für diesen Agenten kann noch kein Speech-to-Text-Anbieter laufen. Spracheingabe schlägt fehl, bis einer eingerichtet ist: Local Whisper unten oder ein anderer Anbieter.',
+    sttOrApiKey: 'Oder stattdessen einen API-Schlüssel verwenden:',
+    sttNotEntitled: 'Ihr Nous-Tarif enthält kein Speech-to-Text. Wechseln Sie den Tarif oder wählen Sie einen anderen Anbieter.',
+    sttViewPlans: 'Tarife ansehen',
     voiceModeDescription:
       'Chained: Spracherkennung, Agent, dann Sprachausgabe. GPT-Live: ein Live-Sprachmodell, das Aufgaben an den Agenten übergibt. GPT-Live erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
     descriptions: {
@@ -142,6 +166,12 @@ const copy = {
     voiceGroups: { conversation: 'Conversación', listening: 'Escucha', speaking: 'Habla' },
     voiceAdvancedDescription: 'Grabación, transcripción y opciones del proveedor',
     sttNotReady: provider => `${provider} aún no está listo para este agente. La entrada de voz falla hasta que completes la configuración de abajo.`,
+    sttAutomatic: provider => `Automático: ${provider}`,
+    sttAutomaticNone: 'Automático: nada listo',
+    sttNothingReady: 'Ningún proveedor de voz a texto puede funcionar para este agente todavía. La entrada de voz falla hasta que configures uno: Local Whisper abajo, o elige otro proveedor.',
+    sttOrApiKey: 'O usa una clave de API en su lugar:',
+    sttNotEntitled: 'Tu plan de Nous no incluye voz a texto. Cambia de plan o elige otro proveedor.',
+    sttViewPlans: 'Ver planes',
     voiceModeDescription:
       'Chained: transcripción, agente y síntesis de voz. GPT-Live: un modelo de voz en directo que delega las tareas en el agente. GPT-Live requiere una clave API de OpenAI; la capa de voz cuesta 0,05 US$ por minuto.',
     descriptions: {
@@ -178,6 +208,12 @@ const copy = {
     voiceGroups: { conversation: '会話', listening: '聞き取り', speaking: '読み上げ' },
     voiceAdvancedDescription: '録音、文字起こし、プロバイダーの設定',
     sttNotReady: provider => `${provider} はこのエージェントでまだ使えません。下の設定を完了するまで音声入力は失敗します。`,
+    sttAutomatic: provider => `自動: ${provider}`,
+    sttAutomaticNone: '自動: 利用可能なものなし',
+    sttNothingReady: 'このエージェントで動作する音声認識プロバイダーがまだありません。設定するまで音声入力は失敗します。下の Local Whisper を設定するか、別のプロバイダーを選んでください。',
+    sttOrApiKey: 'または API キーを使う:',
+    sttNotEntitled: 'ご利用の Nous プランには音声認識が含まれていません。プランを変更するか、別のプロバイダーを選んでください。',
+    sttViewPlans: 'プランを見る',
     voiceModeDescription:
       'Chained：音声をテキストに変換し、エージェントが処理して読み上げます。GPT-Live：リアルタイム音声モデルが実際のタスクをエージェントに渡します。GPT-Live には OpenAI API キーが必要で、音声レイヤーは 1 分あたり $0.05 かかります。',
     descriptions: {
@@ -213,6 +249,12 @@ const copy = {
     voiceGroups: { conversation: '对话', listening: '聆听', speaking: '朗读' },
     voiceAdvancedDescription: '录音、转录和提供商选项',
     sttNotReady: provider => `${provider} 尚未为此智能体就绪。完成下方设置前，语音输入会失败。`,
+    sttAutomatic: provider => `自动：${provider}`,
+    sttAutomaticNone: '自动：没有可用的',
+    sttNothingReady: '此智能体还没有可运行的语音转文字提供商。设置好之前语音输入会失败：设置下方的 Local Whisper，或选择其他提供商。',
+    sttOrApiKey: '或改用 API 密钥：',
+    sttNotEntitled: '你的 Nous 套餐不包含语音转文字。请更换套餐，或选择其他提供商。',
+    sttViewPlans: '查看套餐',
     voiceModeDescription: 'Chained：语音转文字、智能体处理、文字转语音。GPT-Live：实时语音模型将实际任务交给智能体。GPT-Live 需要 OpenAI API 密钥；语音层按每分钟 $0.05 计费。',
     descriptions: {
       general: '此智能体的名称、颜色和运行位置。',
@@ -247,6 +289,12 @@ const copy = {
     voiceGroups: { conversation: '對話', listening: '聆聽', speaking: '朗讀' },
     voiceAdvancedDescription: '錄音、轉錄和供應商選項',
     sttNotReady: provider => `${provider} 尚未為此智慧體就緒。完成下方設定前，語音輸入會失敗。`,
+    sttAutomatic: provider => `自動：${provider}`,
+    sttAutomaticNone: '自動：沒有可用的',
+    sttNothingReady: '此智慧體還沒有可執行的語音轉文字供應商。設定好之前語音輸入會失敗：設定下方的 Local Whisper，或選擇其他供應商。',
+    sttOrApiKey: '或改用 API 金鑰：',
+    sttNotEntitled: '你的 Nous 方案不包含語音轉文字。請更換方案，或選擇其他供應商。',
+    sttViewPlans: '查看方案',
     voiceModeDescription: 'Chained：語音轉文字、智慧體處理、文字轉語音。GPT-Live：即時語音模型將實際工作交給智慧體。GPT-Live 需要 OpenAI API 金鑰；語音層每分鐘收費 $0.05。',
     descriptions: {
       general: '此智慧體的名稱、顏色與執行位置。',
@@ -281,6 +329,12 @@ const copy = {
     voiceGroups: { conversation: 'Разговор', listening: 'Распознавание', speaking: 'Озвучивание' },
     voiceAdvancedDescription: 'Запись, распознавание речи и настройки провайдера',
     sttNotReady: provider => `${provider} ещё не готов для этого агента. Голосовой ввод не работает, пока вы не завершите настройку ниже.`,
+    sttAutomatic: provider => `Автоматически: ${provider}`,
+    sttAutomaticNone: 'Автоматически: ничего не готово',
+    sttNothingReady: 'Для этого агента пока не может работать ни один провайдер распознавания речи. Голосовой ввод не работает, пока вы его не настроите: Local Whisper ниже или другой провайдер.',
+    sttOrApiKey: 'Или используйте API-ключ:',
+    sttNotEntitled: 'Ваш тариф Nous не включает распознавание речи. Смените тариф или выберите другого провайдера.',
+    sttViewPlans: 'Посмотреть тарифы',
     voiceModeDescription:
       'Chained: распознавание речи, агент, затем озвучивание. GPT-Live: голосовая модель в реальном времени передаёт задачи агенту. Для GPT-Live нужен ключ API OpenAI; голосовой слой стоит $0,05 в минуту.',
     descriptions: {
@@ -316,6 +370,12 @@ const copy = {
     voiceGroups: { conversation: 'المحادثة', listening: 'الاستماع', speaking: 'التحدث' },
     voiceAdvancedDescription: 'خيارات التسجيل والتفريغ ومزود الخدمة',
     sttNotReady: provider => `${provider} ليس جاهزًا لهذا الوكيل بعد. سيفشل الإدخال الصوتي حتى تُكمل الإعداد أدناه.`,
+    sttAutomatic: provider => `تلقائي: ${provider}`,
+    sttAutomaticNone: 'تلقائي: لا شيء جاهز',
+    sttNothingReady: 'لا يوجد بعد مزود لتحويل الكلام إلى نص يمكنه العمل لهذا الوكيل. سيفشل الإدخال الصوتي حتى تُعدّ واحدًا: Local Whisper أدناه، أو اختر مزودًا آخر.',
+    sttOrApiKey: 'أو استخدم مفتاح API بدلاً من ذلك:',
+    sttNotEntitled: 'خطة Nous الخاصة بك لا تتضمن تحويل الكلام إلى نص. غيّر خطتك أو اختر مزودًا آخر.',
+    sttViewPlans: 'عرض الخطط',
     voiceModeDescription:
       'Chained: تحويل الكلام إلى نص، ثم الوكيل، ثم تحويل النص إلى كلام. GPT-Live: نموذج صوتي مباشر يسلّم المهام الفعلية إلى الوكيل. يتطلب GPT-Live مفتاح API من OpenAI، وتبلغ تكلفة طبقة الصوت 0.05 دولار في الدقيقة.',
     descriptions: {

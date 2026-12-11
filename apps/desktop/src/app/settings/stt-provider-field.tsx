@@ -7,16 +7,25 @@ import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 import { asText } from '@/lib/text'
 import { notifyError } from '@/store/notifications'
-import type { ConfigFieldSchema, HermesConfigRecord, ToolProvider, ToolProviderStatus } from '@/types/hermes'
+import { requestRoute } from '@/store/recovery-requests'
+import type {
+  ConfigFieldSchema,
+  HermesConfigRecord,
+  ToolEnvVar,
+  ToolProvider,
+  ToolProviderStatus
+} from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 
 import { ConfigField } from './config-field'
 import { commandProviderNames, enumOptionsFor, getNested } from './helpers'
 import { EnvVarField, PostSetupRunner } from './toolset-config-panel'
-import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
+import { type OAuthPendingState, ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 
 const STT_KEY = 'stt.provider'
+// Plans live in Settings > Billing; a plan without speech-to-text is fixed there, not by signing in.
+const PLANS_ROUTE = '/settings?tab=billing'
 
 /** The `stt.provider` value a picker row writes: the managed row stores `nous`. */
 export function sttSelectionValue(row: ToolProvider): string {
@@ -28,6 +37,14 @@ export function selectedSttRow(rows: readonly ToolProvider[], value: string): To
   const current = value.trim().toLowerCase() || 'local'
 
   return rows.find(row => sttSelectionValue(row).toLowerCase() === current)
+}
+
+/** The row autodetect runs for an unset stt.provider: a ready match first (OpenAI and the managed
+ *  Nous row share the `openai` backend). */
+export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolProvider | undefined {
+  const matches = rows.filter(row => row.stt_provider === auto)
+
+  return matches.find(row => (row.status ?? 'ready') === 'ready') ?? matches[0]
 }
 
 export const sttToolsetQueryKey = (profile: ProfileScope) => ['toolset-config', 'stt', profileScopeKey(profile)]
@@ -122,16 +139,40 @@ export function SttProviderField({
 
   const rowValues = rows.map(sttSelectionValue)
   const commands = commandProviderNames(config, 'stt').filter(name => !rowValues.includes(name))
-  const selected = selectedSttRow(rows, value)
-  const shown = selected ? sttSelectionValue(selected) : value
+  // Unset is autodetect: the backend names what it runs now (older backends say nothing).
+  const auto = value.trim() ? undefined : (data?.stt_auto_provider ?? undefined)
+  const automatic = auto !== undefined
+  const selected = automatic ? undefined : selectedSttRow(rows, value)
+  const shown = automatic ? '' : selected ? sttSelectionValue(selected) : value
+
+  if (automatic) {
+    labels[''] =
+      auto === 'none' ? agentCopy.sttAutomaticNone : agentCopy.sttAutomatic(autoSttRow(rows, auto)?.name ?? auto)
+  }
+
   const options = [
+    ...(automatic ? [''] : []),
     ...rowValues,
     ...commands,
     ...(shown && !rowValues.includes(shown) && !commands.includes(shown) ? [shown] : [])
   ]
 
+  // What still needs doing: the pick's own setup, or (nothing can run on autodetect) Local
+  // Whisper's, the first choice autodetect tries.
+  const setup = automatic
+    ? auto === 'none' && selectedSttRow(rows, 'local')
+      ? { notice: agentCopy.sttNothingReady, row: selectedSttRow(rows, 'local')! }
+      : undefined
+    : selected && rowStatus(selected) !== 'ready'
+      ? { notice: agentCopy.sttNotReady(selected.name), row: selected }
+      : undefined
+
   const choose = async (next: string) => {
     const row = rows.find(r => sttSelectionValue(r) === next)
+
+    if (next === '' && automatic) {
+      return
+    }
 
     if (!row) {
       onCommandProvider(next)
@@ -151,8 +192,6 @@ export function SttProviderField({
     }
   }
 
-  const status = selected ? rowStatus(selected) : 'ready'
-
   return (
     <>
       <ConfigField
@@ -167,54 +206,94 @@ export function SttProviderField({
         schemaKey={STT_KEY}
         value={shown}
       />
-      {selected && status !== 'ready' && (
-        <div className="grid gap-2 rounded-lg bg-muted/20 p-3" data-slot="stt-provider-setup">
-          <p className="text-[0.72rem] text-muted-foreground">{agentCopy.sttNotReady(selected.name)}</p>
-          {selected.env_vars.map(envVar => (
-            <EnvVarField
-              defaultEditing={!envVar.is_set}
-              envVar={envVar}
-              isSet={envVar.is_set}
-              key={envVar.key}
-              onCleared={() => void refresh()}
-              onSaved={() => void refresh()}
-              profile={profile}
-            />
-          ))}
-          {selected.post_setup && (
-            <ToolsetPostSetupAction
-              fallback={
-                <PostSetupRunner
-                  installed={false}
-                  onComplete={() => void refresh()}
-                  postSetupKey={selected.post_setup}
-                  profile={profile}
-                  toolset="stt"
-                />
-              }
-              oauthPending={oauthPending}
-              onSignIn={(oauthProvider, label) => void signInWithOAuth(oauthProvider, label)}
-              postSetupKey={selected.post_setup}
-              providerName={selected.name}
-              providerStatus={status}
-              signInLabel={copy.nousAuthSignIn}
-            />
-          )}
-          {selected.managed_nous_feature && status === 'needs_auth' && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[0.72rem] text-muted-foreground">{copy.nousIncluded}</p>
-              <Button
-                disabled={oauthPending !== null}
-                onClick={() => void signInWithOAuth('nous', selected.name)}
-                size="sm"
-              >
-                {oauthPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                {copy.nousAuthSignIn}
-              </Button>
-            </div>
-          )}
-        </div>
+      {setup && (
+        <SttProviderSetup
+          notice={setup.notice}
+          oauthPending={oauthPending}
+          onChanged={() => void refresh()}
+          onSignIn={signInWithOAuth}
+          profile={profile}
+          row={setup.row}
+        />
       )}
     </>
+  )
+}
+
+interface SttProviderSetupProps {
+  row: ToolProvider
+  notice: string
+  profile: ProfileScope
+  oauthPending: OAuthPendingState | null
+  onSignIn: (provider: string, label: string) => Promise<void> | void
+  onChanged: () => void
+}
+
+/** What a not-ready provider still needs, right below the picker: its key, install or sign-in. */
+function SttProviderSetup({ row, notice, profile, oauthPending, onSignIn, onChanged }: SttProviderSetupProps) {
+  const { t } = useI18n()
+  const copy = t.settings.toolsets
+  const agentCopy = useAgentSettingsEditorCopy()
+  const status = row.status ?? 'ready'
+
+  const keyField = (envVar: ToolEnvVar) => (
+    <EnvVarField
+      defaultEditing={!envVar.is_set}
+      envVar={envVar}
+      isSet={envVar.is_set}
+      key={envVar.key}
+      onCleared={onChanged}
+      onSaved={onChanged}
+      profile={profile}
+    />
+  )
+
+  return (
+    <div className="grid gap-2 rounded-lg bg-muted/20 p-3" data-slot="stt-provider-setup">
+      <p className="text-[0.72rem] text-muted-foreground">{notice}</p>
+      {row.env_vars.map(keyField)}
+      {row.post_setup && (
+        <ToolsetPostSetupAction
+          fallback={
+            <PostSetupRunner
+              installed={false}
+              onComplete={onChanged}
+              postSetupKey={row.post_setup}
+              profile={profile}
+              toolset="stt"
+            />
+          }
+          oauthPending={oauthPending}
+          onSignIn={(oauthProvider, label) => void onSignIn(oauthProvider, label)}
+          postSetupKey={row.post_setup}
+          providerName={row.name}
+          providerStatus={status}
+          signInLabel={copy.nousAuthSignIn}
+        />
+      )}
+      {status !== 'ready' && row.alt_env_vars?.length ? (
+        <>
+          <p className="text-[0.72rem] text-muted-foreground">{agentCopy.sttOrApiKey}</p>
+          {row.alt_env_vars.map(keyField)}
+        </>
+      ) : null}
+      {row.managed_nous_feature && status === 'needs_auth' && row.auth_detail === 'not_entitled' && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[0.72rem] text-muted-foreground">{agentCopy.sttNotEntitled}</p>
+          <Button onClick={() => requestRoute(PLANS_ROUTE)} size="sm" variant="outline">
+            {agentCopy.sttViewPlans}
+          </Button>
+        </div>
+      )}
+      {row.managed_nous_feature && status === 'needs_auth' && row.auth_detail !== 'not_entitled' && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[0.72rem] text-muted-foreground">{copy.nousIncluded}</p>
+          <Button disabled={oauthPending !== null} onClick={() => void onSignIn('nous', row.name)} size="sm">
+            {oauthPending ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {copy.nousAuthSignIn}
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }

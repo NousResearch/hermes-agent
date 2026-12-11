@@ -93,3 +93,40 @@ def test_every_toolset_route_resolves_the_name_in_the_target_profile(client, met
 
     resp = client.request(method.upper(), path, **kwargs)
     assert resp.status_code == 400 and "Unknown toolset" in resp.text
+
+
+def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(client, homes, monkeypatch):
+    """Unset stt.provider is autodetect: the picker must name what a transcription would actually run
+    for THIS profile (a cloud key there wins over a missing local engine), not assume Local Whisper."""
+    root, work = homes
+    (work / ".env").write_text("GROQ_API_KEY=gsk-work\n", encoding="utf-8")
+    for key in ("GROQ_API_KEY", "OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
+                "ELEVENLABS_API_KEY", "DEEPINFRA_API_KEY", "HERMES_LOCAL_STT_COMMAND"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    from speech.transcription import transcriber
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", False)
+    monkeypatch.setattr(transcriber, "_has_local_command", lambda: False)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+
+    assert client.get("/api/tools/toolsets/stt/config?profile=work").json()["stt_auto_provider"] == "groq"
+    assert client.get("/api/tools/toolsets/stt/config").json()["stt_auto_provider"] == "none"
+
+
+def test_stt_rows_tell_an_unentitled_nous_plan_from_signed_out_and_offer_xai_its_key(client, homes, monkeypatch):
+    """Signing in cannot fix a plan without the feature, so the managed row says which; the xAI row
+    carries XAI_API_KEY, the credential the runtime accepts beside its OAuth sign-in."""
+    from types import SimpleNamespace
+
+    import hermes_cli.nous_subscription as subscription
+
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    signed_in_unentitled = SimpleNamespace(nous_auth_present=True, account_info=None)
+    monkeypatch.setattr(subscription, "get_nous_subscription_features", lambda *a, **k: signed_in_unentitled)
+
+    rows = {row["name"]: row for row in client.get("/api/tools/toolsets/stt/config").json()["providers"]}
+    assert rows["Nous Subscription"]["status"] == "needs_auth"
+    assert rows["Nous Subscription"]["auth_detail"] == "not_entitled"
+    assert [env["key"] for env in rows["xAI"]["alt_env_vars"]] == ["XAI_API_KEY"]
+    assert rows["xAI"]["env_vars"] == []
+

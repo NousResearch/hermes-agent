@@ -1,5 +1,9 @@
 """Config migrations that retire or rewrite obsolete keys (v43 / v44 / v51, stamp-independent steps)."""
 
+import copy
+
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import hermes_yaml as yaml
 
 
@@ -7,7 +11,7 @@ class TestRetiredMultiplexAllowlist:
     def test_v43_drops_multiplex_profile_allowlist_from_user_config(self, tmp_path, monkeypatch):
         """The multiplexer serves every profile; a stale allowlist must not linger in config.yaml."""
         from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         config_path = tmp_path / "config.yaml"
         config_path.write_text(yaml.safe_dump({
@@ -26,7 +30,7 @@ class TestCuratorFasterPrune:
     def test_v44_rewrites_old_curator_defaults_but_keeps_user_values(self, tmp_path, monkeypatch):
         """Old 30/90 defaults move to 14/30; an explicitly customized window is untouched."""
         from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         config_path = tmp_path / "config.yaml"
         config_path.write_text(yaml.safe_dump({
@@ -51,20 +55,20 @@ class TestCuratorFasterPrune:
             "_config_version": 43, "curator": {"stale_after_days": 30, "archive_after_days": 90},
         }), encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        real = config_migrations._persist_migration
+        real = config_migrations.MIGRATIONS
+        step = dict(real)[44]
 
-        def full_disk_on_archive(config):
-            if (config.get("curator") or {}).get("archive_after_days") == 30:
-                raise OSError("No space left on device")
-            real(config)
+        def raising_after_v44(config, results, quiet):
+            step(config, results, quiet)
+            raise OSError("No space left on device")
 
-        monkeypatch.setattr(config_migrations, "_persist_migration", full_disk_on_archive)
+        monkeypatch.setattr(config_migrations, "MIGRATIONS", tuple((v, raising_after_v44 if v == 44 else fn) for v, fn in real))
         assert migrate_config(interactive=False, quiet=True)["failed_step"] == 44
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
         assert raw["_config_version"] == 43
         assert raw["curator"] == {"stale_after_days": 30, "archive_after_days": 90}, "no half of v44 landed"
 
-        monkeypatch.setattr(config_migrations, "_persist_migration", real)
+        monkeypatch.setattr(config_migrations, "MIGRATIONS", real)
         raw["curator"]["stale_after_days"] = 21  # the user's own choice before the retry
         config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
         assert "failed_step" not in migrate_config(interactive=False, quiet=True)
@@ -110,35 +114,32 @@ _TRIGGER_EVERYTHING = {
 }
 
 
-def test_every_step_writes_config_yaml_at_most_once(tmp_path, monkeypatch):
-    """A failing step is retried whole. A step that writes config.yaml twice can land its first
-    write, raise on the second, and on the retry write the first part again over a value the
-    user set back in between. So every step builds one document and saves it once."""
-    import copy
+def test_every_step_transforms_without_writing_config_yaml(tmp_path, monkeypatch):
+    """Every step operates on a private document and does not write config.yaml."""
     from hermes_cli import config_migrations
 
-    real = config_migrations._persist_migration
-    writes = {}
+    changed = set()
     for version, step in config_migrations.MIGRATIONS:
         home = tmp_path / f"v{version}"
         home.mkdir()
         monkeypatch.setenv("HERMES_HOME", str(home))
         doc = {**copy.deepcopy(_TRIGGER_EVERYTHING), "_config_version": version - 1}
-        (home / "config.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
-        (home / ".env").write_text("LLM_MODEL=x\nOPENAI_MODEL=y\nTERMINAL_VERCEL_RUNTIME=node24\n", encoding="utf-8")
-        count = [0]
-
-        def counting(config, _count=count):
-            _count[0] += 1
-            real(config)
-
-        monkeypatch.setattr(config_migrations, "_persist_migration", counting)
-        step({"env_added": [], "config_added": [], "warnings": []}, True)
-        monkeypatch.setattr(config_migrations, "_persist_migration", real)
-        writes[version] = count[0]
-    assert {v: n for v, n in writes.items() if n > 1} == {}
-    assert {v for v, n in writes.items() if n == 0} == set(_NOT_TRIGGERED_HERE), \
-        "a new step must be triggered by _TRIGGER_EVERYTHING (or listed with its reason)"
+        config_path = home / "config.yaml"
+        config_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+        before = config_path.read_bytes()
+        effects, kept = [], []
+        token = config_migrations._EFFECTS.set(effects)
+        kept_token = config_migrations._KEPT.set(kept)
+        try:
+            step(doc, {"env_added": [], "config_added": [], "warnings": []}, True)
+        finally:
+            config_migrations._KEPT.reset(kept_token)
+            config_migrations._EFFECTS.reset(token)
+        assert config_path.read_bytes() == before
+        if doc != yaml.safe_load(before):
+            assert kept, f"v{version} changed the document without keeping it: the ladder drops the change"
+            changed.add(version)
+    assert {v for v, _ in config_migrations.MIGRATIONS} - changed == set(_NOT_TRIGGERED_HERE)
 
 
 #: Steps the shared document does not make write config.yaml, and why.
@@ -149,6 +150,7 @@ _NOT_TRIGGERED_HERE = {
     31: "matches verify_on_stop None/auto; v32's trigger is the literal true",
     40: "matches ttl_hours 1; v25's trigger is 24",
     54: "drops only the template's commented cache_ttl line; a dumped bare 5m is a user pin",
+    57: "matches delegation.max_iterations 250; v36's trigger is 50",
 }
 
 
@@ -163,20 +165,20 @@ def test_v48_lands_whole_so_the_retry_keeps_a_pin_the_user_restored(tmp_path, mo
         "_config_version": 47, "terminal": {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE},
     }), encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    real = config_migrations._persist_migration
+    real = config_migrations.MIGRATIONS
+    step = dict(real)[48]
 
-    def full_disk_without_modal(config):
-        if "modal_image" not in (config.get("terminal") or {}):
-            raise OSError("No space left on device")
-        real(config)
+    def raising_after_v48(config, results, quiet):
+        step(config, results, quiet)
+        raise OSError("No space left on device")
 
-    monkeypatch.setattr(config_migrations, "_persist_migration", full_disk_without_modal)
+    monkeypatch.setattr(config_migrations, "MIGRATIONS", tuple((v, raising_after_v48 if v == 48 else fn) for v, fn in real))
     assert migrate_config(interactive=False, quiet=True)["failed_step"] == 48
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     assert raw["_config_version"] == 47
     assert raw["terminal"] == {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE}, "no half of v48 landed"
 
-    monkeypatch.setattr(config_migrations, "_persist_migration", real)
+    monkeypatch.setattr(config_migrations, "MIGRATIONS", real)
     raw["terminal"]["docker_image"] = "mine:1"  # the user's own pin before the retry
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
     assert "failed_step" not in migrate_config(interactive=False, quiet=True)
@@ -190,7 +192,7 @@ class TestRetiredBotChatDeliveryTimeout:
         """The removed cron knob is dropped from existing configs with a one-time note;
         sibling cron settings and the rest of the file survive untouched."""
         from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         config_path = tmp_path / "config.yaml"
         config_path.write_text(yaml.safe_dump({
@@ -270,14 +272,15 @@ class TestStampIndependentStepsAreIdempotent:
         for version, step in ((v, fn) for v, fn in MIGRATIONS if v in STAMP_INDEPENDENT_STEPS):
             config_path.write_text(yaml.safe_dump(
                 {"_config_version": version - 1, **_STAMP_INDEPENDENT_TRIGGERS[version]}), encoding="utf-8")
-            before = config_path.read_bytes()
+            doc = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            before = copy.deepcopy(doc)
             first = {"env_added": [], "config_added": [], "warnings": []}
-            step(first, True)
-            settled = config_path.read_bytes()
+            step(doc, first, True)
+            settled = copy.deepcopy(doc)
             assert settled != before and first["config_added"], f"v{version}'s trigger did not trigger it"
             second = {"env_added": [], "config_added": [], "warnings": []}
-            step(second, True)
-            assert config_path.read_bytes() == settled, f"v{version} changed its own output"
+            step(doc, second, True)
+            assert doc == settled, f"v{version} changed its own output"
             assert second["config_added"] == [] and second["warnings"] == []
 
 
@@ -312,9 +315,9 @@ class TestNewerStamp:
         """v46 does not run on a newer file, so its `disabled: true` stays on disk; the runtime
         must still read it as off, or this build spawns a server the user turned off."""
         from hermes_cli.config import load_config, migrate_config
-        import tools.mcp.client as core
-        from tools.mcp import discovery
-        from tools.mcp.common import mcp_server_enabled
+        import tools.mcp.connection as core
+        from tools.mcp import manager as discovery
+        from tools.mcp.models import mcp_server_enabled
 
         config_path = self._newer(tmp_path, monkeypatch)
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -330,7 +333,7 @@ class TestNewerStamp:
         monkeypatch.setattr(discovery, "_run_discovery_pass", lambda servers: spawned.extend(sorted(servers)))
         monkeypatch.setattr(discovery, "_acquire_discovery_lock_with_retry", lambda: None)
         monkeypatch.setattr(discovery, "_register_lazy_from_cache", lambda s: (s, 0, 0))
-        monkeypatch.setattr(core, "_servers", {})
+        monkeypatch.setattr(_mcp_store, "servers", {})
         discovery.discover_mcp_tools()
         assert spawned == ["t"]
 

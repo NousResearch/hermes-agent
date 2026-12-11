@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -22,8 +23,7 @@ interface Props {
 
 function renderPlaceholder(initialProps: Props = { scope: fresh, sessionId: null }) {
   return renderHook(
-    ({ scope, sessionId }: Props) =>
-      useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
+    ({ scope, sessionId }: Props) => useComposerPlaceholder({ disabled: false, reconnecting: false, scope, sessionId }),
     {
       initialProps
     }

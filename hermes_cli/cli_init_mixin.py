@@ -160,6 +160,12 @@ class CLIInitMixin:
         from hermes_cli.cli_modern_layout import busy_input_mode_from_config, layout_from_config, set_active
         self._modern_layout = layout_from_config(display)  # display.cli_layout: modern | classic
         set_active(self._modern_layout)
+        # display.answer_wrap: "word" wraps prose rows to the terminal width (reads better in a
+        # terminal that cuts at the last cell) at the cost of hard newlines in copied text. Never
+        # for piped output: a redirected transcript keeps its original rows.
+        import sys as _sys
+        from hermes_cli.cli_modern_layout import answer_wrap_from_config
+        self._answer_wrap_word = answer_wrap_from_config(display) and _sys.stdout.isatty()
         # busy_input_mode: "interrupt" (redirect the run) | "queue" (next turn) | "steer" (inject mid-run).
         _bim = busy_input_mode_from_config(display)
         self.busy_input_mode = _bim if _bim in ("queue", "steer") else "interrupt"
@@ -488,8 +494,9 @@ class CLIInitMixin:
             self._gateway_session_open = True
             from hermes_cli import gateway_plugin_commands
             from tools import toolsets
-            toolsets._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
-            toolsets._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
+            toolsets_mod: Any = toolsets
+            toolsets_mod._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            toolsets_mod._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
             _adopt_gateway_toolsets(self, store)
             from hermes_cli.gateway_tools import bind_session
             bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy

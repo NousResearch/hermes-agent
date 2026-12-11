@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.azure_identity_adapter import is_token_provider
+from agent.custom_entry_pool import bare_custom_withheld
 from agent.secret_scope import get_secret_str
 from hermes_constants import OPENROUTER_BASE_URL
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -178,7 +179,13 @@ def _resolve_openrouter_runtime(
             openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
         else:
             openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
-        candidates = [explicit_api_key]
+        # A bare ``custom`` block on a trusted openrouter.ai ``model.base_url`` whose same-URL entries are
+        # other accounts gets no pool from them: it sends the key declared beside it (an unexpanded
+        # ``${VAR}`` is none). Otherwise the env keys keep their documented precedence.
+        own_block = requested_norm == "custom" and use_config_base_url and base_url == cfg_base_url.strip().rstrip("/") \
+            and bare_custom_withheld(base_url, rp._FROZEN_RUNTIME_CONFIG.get())
+        candidates = [explicit_api_key, *((cfg_api_key if "${" not in cfg_api_key else "",
+                                          _model_cfg_key_env_for(model_cfg, base_url)) if own_block else ())]
         if not declared:  # an owning entry's declared credential replaces the implicit env keys
             candidates += [get_env_value_prefer_dotenv("OPENROUTER_API_KEY"), openai_key if openai_key_ok else ""]
     else:

@@ -4,7 +4,7 @@ Building the scope reads each profile's .env and config; done on the event loop 
 served profile every second, that starved the gateway loop and the liveness watchdog killed it.
 """
 import asyncio
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import gateway.session_hosted_service as shs
@@ -18,13 +18,7 @@ def _run(authority, monkeypatch):
         entered.append(a)
         yield
 
-    @contextmanager
-    def _sync_scope(a, **_kwargs):
-        entered.append(a)
-        yield
-
-    monkeypatch.setattr(shs, 'async_owner_scope', _scope, raising=False)
-    monkeypatch.setattr(shs, 'owner_scope', _sync_scope, raising=False)
+    monkeypatch.setattr(shs, 'async_owner_scope', _scope)
     runner = SimpleNamespace(session_control_server=None)
     asyncio.run(shs._ensure_hosted_service(runner, authority))
     return entered

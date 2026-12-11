@@ -34,6 +34,7 @@ PROJECT_ROOT = Path(_startup_fast.project_root_str())
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
 from gateway.status import terminate_pid
 from agent.deadline import poll_until
+from utils.env import env_var_enabled
 from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
     EXTERNAL_GATEWAY_SUPERVISOR_ENV,
@@ -71,7 +72,7 @@ from hermes_cli.colors import Colors, color
 from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gateway_pid
 # Module level on purpose: the update's restart watcher runs after the checkout moved, when a lazy
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
-from hermes_cli.gateway_restart_env import restart_watcher_env
+from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
@@ -296,15 +297,15 @@ def _wait_for_pid_exit(pid: int, timeout: float, *, on_progress=None) -> bool:
         return True
     # ``os.kill(pid, 0)`` hard-kills on Windows (TerminateProcess); use _pid_exists instead.
     from gateway.status import _pid_exists
-    deadline = time.monotonic() + max(timeout, 0.0)
-    while True:
-        if not _pid_exists(pid):
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        if on_progress is not None:
+    polled = False
+    def _exited() -> bool:
+        nonlocal polled
+        if polled and on_progress is not None:
             on_progress()
-        time.sleep(0.5)
+        polled = True
+        return not _pid_exists(pid)
+
+    return poll_until(_exited, timeout, 0.5)
 
 
 # --- Wedged-gateway detection + bounded escalation ---------------------------
@@ -929,13 +930,31 @@ def find_windows_gateway_services(
     return [found[name] for name in sorted(found)]
 
 
-def _gateway_run_args_for_profile(profile: str) -> list[str]:
+def _gateway_run_args_for_profile(profile: str, *, idle_exit: bool = False, sessions_only: bool = False,
+                                  listen: str | None = None) -> list[str]:
+    """Restart command outside a service; *idle_exit*: it replaces an on-demand gateway, so it is one too."""
     from hermes_cli._launchers import runtime_command
-    args = []
-    if profile != "default":
-        args.extend(["--profile", profile])
-    args.extend(["gateway", "run", "--replace"])
-    return runtime_command(PROJECT_ROOT, args)
+    from hermes_cli.gateway_runtime_start import on_demand_run_flags
+    selector = ["--profile", profile] if profile != "default" else []
+    extra = [*(on_demand_run_flags(sessions_only) if idle_exit else ()), *(("--listen", listen) if listen else ())]
+    return runtime_command(PROJECT_ROOT, [*selector, "gateway", "run", "--replace", *extra])
+
+
+def _extract_listen_arg(argv) -> str | None:
+    """Validated ``--listen`` value from a captured gateway argv, or None when absent/invalid."""
+    raw, it = None, iter(argv)
+    for token in it:
+        if token == "--":
+            break
+        raw = next(it, None) if token == "--listen" else token[9:] if token.startswith("--listen=") else raw
+    if not raw:
+        return None
+    from gateway.webapp_listener import ListenAddressError, parse_listen_address
+    try:
+        host, port = parse_listen_address(raw)
+        return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    except ListenAddressError:
+        return None
 
 
 def _capture_gateway_argv(pid: int) -> list[str] | None:
@@ -945,11 +964,8 @@ def _capture_gateway_argv(pid: int) -> list[str] | None:
         return None
     try:
         import psutil  # type: ignore
-    except ImportError:
-        return None
-    try:
         argv = list(psutil.Process(pid).cmdline() or [])
-    except Exception:  # NoSuchProcess / AccessDenied / ZombieProcess included
+    except Exception:  # ImportError / NoSuchProcess / AccessDenied / ZombieProcess
         return None
     if not argv:
         return None
@@ -964,17 +980,9 @@ def _capture_gateway_argv(pid: int) -> list[str] | None:
 
 
 def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | None:
-    """Choose who relaunches a profile gateway after ``hermes update``: ``--external-supervisor`` gateways
-    exit back to their manager (a detached watcher would race its replacement); otherwise arm the
-    profile-derived detached watcher, falling back to replaying the captured command line.
-
-    When the profile-derived relaunch cannot be armed -- typically because ``_gateway_run_args_for_profile``
-    cannot rebuild a run argv for this profile -- fall back to replaying the process's own captured command
-    line, which is what ``launch_detached_gateway_restart_by_cmdline`` exists for and what the Windows
-    post-update path already does for its unmapped gateways. Without this the caller has no way to relaunch
-    the process and (before #88654) silently left it running pre-update modules against post-update code on
-    disk. ``argv`` is already captured above, so the fallback costs nothing extra.
-    """
+    """Choose who relaunches a profile gateway after ``hermes update``: ``--external-supervisor`` exits
+    back to its manager; otherwise arm the profile-derived detached watcher, falling back to replaying
+    the captured command line if that cannot be armed (#88654)."""
     argv = _capture_gateway_argv(pid)
     if argv and "--external-supervisor" in argv:
         return "external-supervisor"
@@ -985,18 +993,17 @@ def _prepare_profile_gateway_update_restart(profile: str, pid: int) -> str | Non
     return None
 
 
-def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str], home: str | None = None) -> bool:
+def launch_detached_gateway_restart_by_cmdline(old_pid: int, run_argv: list[str], home: str | None = None, host: bool | None = None) -> bool:
     """Relaunch a gateway with no profile→PID-file mapping by replaying its captured argv (on Windows under ``home``, the one it ran on) after exit."""
-    return old_pid > 0 and bool(run_argv) and _spawn_gateway_restart_watcher(old_pid, list(run_argv), home=home)
+    return old_pid > 0 and bool(run_argv) and _spawn_gateway_restart_watcher(old_pid, list(run_argv), host=host, home=home)
 
 
 def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits."""
-    return old_pid > 0 and _spawn_gateway_restart_watcher(
-        old_pid,
-        _gateway_run_args_for_profile(profile),
-        host=profile == "default",
-    )
+    """Relaunch a manually-run profile gateway after its current PID exits (preserving on-demand and ``--listen`` flags)."""
+    argv = (_capture_gateway_argv(old_pid) or ()) if old_pid > 0 else ()
+    return old_pid > 0 and _spawn_gateway_restart_watcher(old_pid, _gateway_run_args_for_profile(
+        profile, idle_exit="--idle-exit" in argv, sessions_only="--sessions-only" in argv,
+        listen=_extract_listen_arg(argv)), host=profile == "default")
 
 
 GATEWAY_RESTART_WATCHER_TIMEOUT_S = 120
@@ -1008,59 +1015,13 @@ before the relaunch it is verifying has even started (#107002).
 """
 
 
-def _restart_argv_is_host_gateway(argv: list[str]) -> bool:
-    """True when *argv* relaunches the host multiplexer, not a named profile's own gateway.
-
-    ``--profile <name>`` (other than default) is that profile. A selector-less argv is
-    decided by ALREADY-SETTLED identity, never ambient coordinates alone (#93943):
-
-    1. this process's own settled multiplex verdict (``is_multiplex_active`` — set by
-       boot after ``resolve_multiplex_mode``; the gateway replaying its own restart);
-    2. the live host gateway's published rendezvous record (proof the RUNNING owner
-       settled multiplex — the update/fleet process replaying a foreign gateway's
-       captured argv has no settled flag of its own);
-    3. only then the compatibility default-root comparison.
-    """
-    if not argv or "gateway" not in argv:
-        return False
-    for flag in ("--profile", "-p"):
-        if flag in argv:
-            idx = argv.index(flag)
-            name = argv[idx + 1] if idx + 1 < len(argv) else ""
-            return name == "default"
-    if any(part == "--profile=default" for part in argv):
-        return True
-    if any(part.startswith("--profile=") and not part.endswith("=default") for part in argv):
-        return False
-    try:
-        from agent.secret_scope import is_multiplex_active
-        if is_multiplex_active():
-            return True
-    except Exception:
-        pass
-    # The publishing gateway's SETTLED served set, not this process's ambient home:
-    # a host launched from a named profile must be replayed as the host even though
-    # the replaying process (the updater) sits on the named profile's home.
-    try:
-        from gateway import host_rendezvous as hr
-        record = hr.read_record(hr.ROLE_GATEWAY)
-        if record is not None and hr.record_names_live_owner(record) and len(record.profiles) > 1:
-            return True
-    except Exception:
-        pass
-    try:
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-        return get_hermes_home().resolve() == get_default_hermes_root().resolve()
-    except Exception:
-        return False
-
-
 def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: bool | None = None, home: str | None = None) -> bool:
     """Spawn the detached watcher that respawns ``run_argv`` once ``old_pid`` exits. Watcher and respawn
     both need platform-appropriate detach: POSIX setsid; on Windows ``start_new_session`` does NOT detach
     (the watcher would die with the CLI console), so ``windows_detach_popen_kwargs()`` supplies flags."""
     if old_pid <= 0 or not run_argv:
         return False
+    run_argv, host = settle_host_respawn(run_argv, host, pid=old_pid, home=home)
     from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
 
     # Windows: ``run_argv`` leads with the venv's console ``python.exe`` — the interpreter we want:
@@ -1087,8 +1048,7 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
     devnull = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     # The watcher copies os.environ into the gateway child, so the child's env is the watcher's: a
     # host respawn gets the default root's secrets, a sibling profile's its own (never the launcher's).
-    popen_env = {"env": restart_watcher_env(
-        run_argv, host=_restart_argv_is_host_gateway(run_argv) if host is None else host, home=home)}
+    popen_env = {"env": restart_watcher_env(run_argv, host=host, home=home)}
     # Same detach for the watcher itself, so closing the terminal doesn't kill it.
     try:
         subprocess.Popen(watcher_argv, **devnull, **popen_env, **windows_detach_popen_kwargs())  # detached-spawn: ok — restart watcher, must outlive the process that asked for the restart
@@ -1178,7 +1138,8 @@ def _sync_hermes_home_from_systemd_unit(system: bool) -> None:
     if not unit_home:
         env_line = _systemctl_show(("Environment",), system=True).get("Environment", "")
         unit_home = _parse_kv_pairs(env_line.split()).get("HERMES_HOME", "").strip()
-    if unit_home and os.environ.get("HERMES_HOME", "").strip() != unit_home:
+    if unit_home:
+        gateway_service_owner.note_adopted_system_home(unit_home)  # reads the home it replaces
         os.environ["HERMES_HOME"] = unit_home
 
 
@@ -1535,7 +1496,7 @@ def _print_gateway_process_mismatch(snapshot: GatewayRuntimeSnapshot) -> None:
 def _print_multiplex_standalone_reason() -> None:
     """The boot guard kept an unset-default gateway standalone: say so in status, with the remedy."""
     from hermes_cli.gateway_multiplex_mode import recorded_standalone_warning_lines
-    for line in recorded_standalone_warning_lines():
+    for line in (() if gateway_service_owner.adopted_foreign_service_account() else recorded_standalone_warning_lines()):
         print(line)
 
 
@@ -1891,21 +1852,20 @@ def _force_kill_survivors(survivors, *, kill=None) -> None:
 from hermes_cli.gateway_profile_lifecycle import mark_planned_stop as _mark_planned_stop
 
 
-def stop_profile_gateway() -> bool:
-    """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a
-    supervisor the pidfile can be stale while a live orphan holds the webhook port, so fall back to
-    the orphan-aware scan rather than stacking a duplicate.
-
-    Even when the pid file is valid and points to the current gateway, older orphans may linger from prior
-    restarts that overwrote the pid file before the old process exited. After killing the recorded PID, also
-    sweep for any remaining orphans so each restart produces at most one live gateway (#75936).
-    """
+def stop_profile_gateway(expected_pid: int | None = None) -> bool:
+    """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a supervisor
+    the pidfile can be stale while a live orphan holds the webhook port, so fall back to the orphan-aware scan.
+    After the kill, sweep orphans whose pidfile entry a prior restart overwrote: one live gateway (#75936).
+    *expected_pid*: stop that checked process only; a PID file naming another (a replacement) or none stops
+    nothing (False), and no orphan sweep runs either way."""
     try:
         from gateway.status import get_running_pid, remove_pid_file
     except ImportError:
         return False
 
     pid = _owned_gateway_pid()
+    if expected_pid is not None and pid != expected_pid:
+        return False
     if pid is None:
         return False if get_running_pid() is not None else _reap_unsupervised_gateway_orphans()
 
@@ -1944,8 +1904,9 @@ def stop_profile_gateway() -> bool:
 
     if get_running_pid() is None:
         remove_pid_file()
+    if expected_pid is not None:  # the checked process only: no sweep
+        return True
 
-    # Reap orphans from prior restarts whose pidfile entry was overwritten; skip the PID just killed.
     try:
         # Exclude the PID we just killed so the sweep doesn't double-kill a process that's still tearing
         # down — _reap_unsupervised_gateway_orphans already excludes our own PID. See #75936.
@@ -2065,7 +2026,7 @@ def _windows_scheduled_task_supervises(task_name: str) -> bool:
 
 
 def _gateway_detached_env() -> bool:
-    return _truthy_env(os.getenv("HERMES_GATEWAY_DETACHED"))
+    return env_var_enabled("HERMES_GATEWAY_DETACHED")
 
 
 def _stdin_is_tty() -> bool | None:
@@ -2909,8 +2870,6 @@ def _remap_path_for_user(path: str, target_home_dir: str) -> str:
         return str(p)
 
 
-
-
 def _installed_unit_ld_library_path(system: bool) -> str:
     """``LD_LIBRARY_PATH`` baked into the installed unit; ``""`` when absent."""
     return _unit_environment_value(get_systemd_unit_path(system=system), "LD_LIBRARY_PATH") or ""
@@ -2980,22 +2939,13 @@ def _stable_service_working_dir() -> str:
     return str(PROJECT_ROOT)
 
 
-def _systemd_watchdog_seconds(hermes_home: str | Path | None = None) -> int:
-    """Resolve the managed-overlay-aware watchdog setting for a service home."""
-    override_token = reset_home_override = None
-    if hermes_home is not None:
-        from hermes_constants import (reset_hermes_home_override, set_hermes_home_override)
-        override_token = set_hermes_home_override(hermes_home)
-        reset_home_override = reset_hermes_home_override
+def _systemd_watchdog_seconds(hermes_home: str | Path, uid: int | None = None) -> int:
+    """Resolve the managed-overlay-aware watchdog setting for a service home run by *uid* (``watchdog_setting``)."""
     try:
-        config = load_gateway_config()
-        return coerce_systemd_watchdog_seconds(getattr(config, "systemd_watchdog_seconds", 0))
+        return coerce_systemd_watchdog_seconds(gateway_service_owner.watchdog_setting(hermes_home, uid, load_gateway_config))
     except Exception:
         logger.debug("Could not resolve effective systemd watchdog configuration", exc_info=True)
         return 0
-    finally:
-        if override_token is not None and reset_home_override is not None:
-            reset_home_override(override_token)
 
 
 def _pm_managed_node_dirs(home: Path) -> list[str]:
@@ -3136,7 +3086,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
         env_lines = _ld_library_path_line(system=False)
         wanted_by = "default.target"
 
-    watchdog_seconds = _systemd_watchdog_seconds(hermes_home)
+    watchdog_seconds = _systemd_watchdog_seconds(hermes_home, uid if system else None)
     systemd_type, systemd_watchdog_directives = "simple", ""
     if watchdog_seconds > 0:
         systemd_type, systemd_watchdog_directives = "notify", f"NotifyAccess=main\nWatchdogSec={watchdog_seconds}s\n"
@@ -3213,9 +3163,8 @@ def _normalize_launchd_plist_for_comparison(text: str) -> str:
 
 
 def systemd_unit_is_current(system: bool = False) -> bool:
-    # HERMES_HOME sync chokepoint for every compare/regenerate path: under `sudo … --system` it is often
-    # stripped to /root/.hermes, so refresh would rewrite a correct unit and status warn forever.
-    # Idempotent; the os.environ mutation persists for later runtime reads (restart's PID/drain).
+    # HERMES_HOME sync chokepoint (`sudo` strips it to /root/.hermes: refresh would rewrite a correct unit, status
+    # warn forever). The adoption lasts until the caller's service operation ends (each systemd verb opens one).
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
@@ -3244,16 +3193,15 @@ def _retire_hermes_replace_dropin(system: bool = False) -> bool:
     return True
 
 
+@gateway_service_owner.service_operation()
 def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     """Rewrite the installed systemd unit when the generated definition has changed."""
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
         return False
 
-    # Every boot/start/restart lands here: never rewrite a unit pinning another home (checked before
-    # systemd_unit_is_current adopts the unit's home into os.environ).
-    from hermes_cli.gateway_service_owner import unit_belongs_to_caller
-    if not unit_belongs_to_caller(unit_path, system, "rewrite"):
+    # Every boot/start/restart lands here: never rewrite a unit pinning another home (checked before the adoption).
+    if not gateway_service_owner.unit_belongs_to_caller(unit_path, system, "rewrite"):
         return False
     # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
     current = systemd_unit_is_current(system=system)
@@ -3401,7 +3349,7 @@ def _get_restart_drain_timeout() -> float:
     """Return the configured gateway restart drain timeout in seconds."""
     raw = os.getenv("HERMES_RESTART_DRAIN_TIMEOUT", "").strip()
     if not raw:
-        cfg = read_raw_config()
+        cfg = gateway_service_owner.timeout_config(read_raw_config)
         agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
         raw = str(agent_cfg.get("restart_drain_timeout", DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT))
     return parse_restart_drain_timeout(raw)
@@ -3412,7 +3360,7 @@ def _agent_timeout_setting(env_var: str, key: str, parse) -> float:
     env_raw = os.getenv(env_var)
     if env_raw is not None and str(env_raw).strip() != "":
         return parse(env_raw)
-    cfg = read_raw_config()
+    cfg = gateway_service_owner.timeout_config(read_raw_config)
     agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
     if isinstance(agent_cfg, dict) and key in agent_cfg:
         return parse(agent_cfg.get(key))
@@ -3438,6 +3386,7 @@ def _get_restart_exit_wait_budget() -> float:
     )
 
 
+@gateway_service_owner.service_operation()
 def systemd_install(
     force: bool = False,
     system: bool = False,
@@ -3473,8 +3422,7 @@ def systemd_install(
     scope_label = _service_scope_label(system)
     sudo, scope_flag, user_flag = _systemd_cli_bits(system)
 
-    # Existing system units already pin HERMES_HOME; adopt it before any regenerate. A repoint keeps the
-    # caller's home (adopting the old one would regenerate the unit unchanged).
+    # Existing system units pin HERMES_HOME: adopt it before regenerating (a repoint keeps the caller's home).
     if unit_path.exists() and not force_unit_path:
         _sync_hermes_home_from_systemd_unit(system=system)
 
@@ -3555,6 +3503,7 @@ def _systemd_scope_preamble(
     return system
 
 
+@gateway_service_owner.service_operation()
 def _systemd_unit_belongs_to_current_home(system: bool = False) -> bool:
     """False (with a warning) when the installed unit pins a HERMES_HOME other than this process's: the
     service name then resolved to ANOTHER install's gateway, and stop/disable/unlink would take it down."""
@@ -3576,6 +3525,7 @@ def _systemd_unit_belongs_to_current_home(system: bool = False) -> bool:
     return False
 
 
+@gateway_service_owner.service_operation()
 def systemd_uninstall(system: bool = False):
     system = _systemd_scope_preamble("uninstall", system, require_installed=False)
     if not _systemd_unit_belongs_to_current_home(system):
@@ -3604,6 +3554,7 @@ def _require_service_installed(action: str, system: bool = False) -> None:
         sys.exit(1)
 
 
+@gateway_service_owner.service_operation()
 def systemd_start(system: bool = False):
     system = _systemd_scope_preamble("start", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("start", system)
@@ -3613,6 +3564,7 @@ def systemd_start(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service started")
 
 
+@gateway_service_owner.service_operation()
 def systemd_stop(system: bool = False):
     system = _systemd_scope_preamble("stop", system)
     gateway_service_owner.refuse_foreign_systemd_unit("stop", system)
@@ -3629,11 +3581,11 @@ def systemd_stop(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service stopped")
 
 
+@gateway_service_owner.service_operation()
 def systemd_restart(system: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
-    # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; its os.environ mutation
-    # persists for the get_running_pid / drain-timeout reads below.
+    # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; it lasts for the PID/drain reads below.
     refresh_systemd_unit_if_needed(system=system)
     from gateway.status import get_running_pid
     pid = get_running_pid() or _systemd_main_pid(system=system)
@@ -3739,6 +3691,7 @@ def _systemd_reset_and_run(action: str, *, system: bool, previous_pid) -> None:
     _wait_for_systemd_service_restart(system=system, previous_pid=previous_pid)
 
 
+@gateway_service_owner.service_operation()
 def systemd_status(deep: bool = False, system: bool = False, full: bool = False):
     system = _select_systemd_scope(system)
     unit_path = get_systemd_unit_path(system=system)
@@ -3885,7 +3838,7 @@ def _wait_for_gateway_exit(timeout: float = 10.0, force_after: float | None = 5.
         if pid is None:
             return True  # Process exited cleanly.
 
-        if force_after is not None and not force_sent and time.monotonic() >= force_deadline:
+        if force_deadline is not None and not force_sent and time.monotonic() >= force_deadline:
             # Grace period expired — force-kill the specific PID.
             try:
                 terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))
@@ -3930,11 +3883,10 @@ def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:
 
     Only when api_server is enabled: with the platform off, a foreign listener on the default
     port is nobody's race and must not delay the restart."""
-    from gateway.config import Platform
-    from gateway.platforms.api_server import listen_address
-    pconfig = load_gateway_config().platforms.get(Platform.API_SERVER)
+    pconfig = gateway_service_owner.api_server_config(load_gateway_config)
     if pconfig is None or not pconfig.enabled:
         return True
+    from gateway.platforms.api_server import listen_address
     host, port = listen_address(pconfig.extra or {})
     freed = _wait_for_tcp_port_free(host, port, timeout=timeout)
     if not freed:
@@ -3949,10 +3901,6 @@ def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:
 # =============================================================================
 # Gateway Runner
 # =============================================================================
-
-
-def _truthy_env(value: str | None) -> bool:
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _is_official_docker_checkout() -> bool:
@@ -4313,7 +4261,7 @@ def _guard_existing_gateway_process_conflict(replace: bool = False) -> None:
 
 def _guard_official_docker_root_gateway() -> None:
     """Refuse gateway startup when the official Docker privilege drop was bypassed."""
-    if not hasattr(os, "geteuid") or os.geteuid() != 0 or _truthy_env(os.getenv("HERMES_ALLOW_ROOT_GATEWAY")):
+    if not hasattr(os, "geteuid") or os.geteuid() != 0 or env_var_enabled("HERMES_ALLOW_ROOT_GATEWAY"):
         return
     if not _is_official_docker_checkout():
         return
@@ -4451,11 +4399,21 @@ def _respawn_storm_backoff() -> None:
 
 
 def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, force: bool = False,
-                idle_exit: bool = False):
+                idle_exit: bool = False, sessions_only: bool = False, listen: str | None = None):
     """Run the gateway in foreground. verbose 1=INFO/2+=DEBUG on stderr; quiet: no stderr logs; replace:
     kill an existing instance first (avoids systemd restart loops); force: skip the supervised guard;
     idle_exit: a client auto-started this unsupervised gateway, so it exits once idle
-    (``gateway.unmanaged_idle_exit_seconds``)."""
+    (``gateway.unmanaged_idle_exit_seconds``); sessions_only: no bots, no cron ticker (gateway.run_sessions_only)."""
+    from gateway.webapp_listener import ListenAddressError, resolve_listen_override, scoped_listen_override
+    try:
+        resolve_listen_override(listen)
+    except ListenAddressError as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        sys.exit(2)
+    from hermes_cli.gateway_windows_unelevated import exit_if_handed_to_shell  # elevated logon task/UAC start
+    exit_if_handed_to_shell(_make_exit_diag())
+    from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one
+    replace = replace or (not sessions_only and sessions_only_owner_replaceable())
     _guard_official_docker_root_gateway()
     _attach_to_host_gateway_or_guard(force=force, replace=replace)
     _guard_supervised_gateway_conflict(force=force)
@@ -4491,6 +4449,7 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
         from hermes_logging import redact_detached_stdio
         redact_detached_stdio()
     from gateway.run import start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown  # exit bounded past teardown (#165416)
     print("┌─────────────────────────────────────────────────────────┐")
     print("│           ☤ Hermes Gateway Starting...                 │")
     print("├─────────────────────────────────────────────────────────┤")
@@ -4515,15 +4474,15 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
     _respawn_storm_backoff()
 
     def _hard_exit_after_gateway_teardown(code: int) -> None:
-        # Mirror gateway.run.main()'s wedge-proof exit: bypass Python finalization so non-daemon
-        # threads (in-flight cron jobs) can't delay a /restart by minutes.
+        # gateway.run.main()'s wedge-proof exit: finalization would join non-daemon threads (cron jobs).
         from gateway.run import _exit_after_graceful_shutdown
         _exit_after_graceful_shutdown(code)
 
     success = False
     try:
-        success = asyncio.run(start_gateway(replace=replace, force=force, verbosity=verbosity,
-                                            idle_exit=idle_exit))
+        with scoped_listen_override(listen):
+            success = asyncio.run(exit_after_teardown(start_gateway, replace=replace, force=force, verbosity=verbosity,
+                                                      idle_exit=idle_exit, sessions_only=sessions_only))
         _exit_diag("asyncio.run.returned", success=success)
     except KeyboardInterrupt:
         # Detached Windows runs absorb SIGINT above; keep the handler for console runs.
@@ -4787,6 +4746,7 @@ def _dispatch_all_via_service_manager_if_s6(action: str) -> bool:
     return True
 
 
+@gateway_service_owner.service_operation()
 def gateway_command(args):
     """Handle gateway subcommands."""
     try:
@@ -4818,65 +4778,43 @@ def _maybe_redirect_run_to_s6_supervision(args) -> bool:
     HERMES_GATEWAY_NO_SUPERVISE=1 opts out (CI smoke, debugging)."""
     no_supervise = getattr(args, "no_supervise", False) or \
         os.environ.get("HERMES_GATEWAY_NO_SUPERVISE", "").lower() in ("1", "true", "yes")
-    # HERMES_S6_SUPERVISED_CHILD: we ARE the supervised child; fall through so the gateway starts.
     if no_supervise or os.environ.get("HERMES_S6_SUPERVISED_CHILD"):
+        return False
+    if getattr(args, "listen", None) is not None:
+        from hermes_cli.service_manager import detect_service_manager
+        if detect_service_manager() == "s6":
+            print(
+                "Error: --listen cannot be used with s6 supervision redirect (s6 runs the fixed supervised slot).\n"
+                "Pass --no-supervise (or HERMES_GATEWAY_NO_SUPERVISE=1) to run in the foreground with --listen,\n"
+                "or set webapp.host and webapp.port in config.yaml for the supervised gateway.",
+                file=sys.stderr, flush=True,
+            )
+            sys.exit(2)
         return False
     if not _dispatch_via_service_manager_if_s6("start"):
         return False
-    # This process never reaches a GatewayRunner, so the watchdog armed by hermes_cli.main's argv
-    # fast-path has no other disarm site: the in-process heartbeat below parks with zero CPU and no
-    # progress lease, which the watchdog reads as a startup deadlock and os._exit(75)s the CMD process.
-    from hermes_startup_watchdog import disarm_startup_watchdog
-
+    from hermes_startup_watchdog import disarm_startup_watchdog  # CMD parks without GatewayRunner (#102000)
     disarm_startup_watchdog()
-    # Breadcrumb on stderr (keep stdout clean for scripts); gateway logs follow via s6-log.
-    print(
-        "→ gateway is now running under s6 supervision (auto-restart on crash,\n"
-        "  dashboard supervised alongside if HERMES_DASHBOARD is set).\n"
-        "  This is the recommended setup for the s6 container image — the\n"
-        "  gateway will keep running even if it crashes.\n"
-        "  Use `--no-supervise` (or HERMES_GATEWAY_NO_SUPERVISE=1) to opt out\n"
-        "  and get the pre-s6 foreground behavior instead.",
-        file=sys.stderr,
-        flush=True,
-    )
-    # Keep the CMD process alive as a heartbeat so the container survives gateway flaps (`docker stop`
-    # SIGTERMs it). Prefer `sleep infinity` (frees the interpreter); execvp only returns by raising
-    # (ENOENT with a clobbered PATH / no `sleep`), which used to crash containers.
+    print("→ gateway is now running under s6 supervision (auto-restart on crash,\n"
+          "  dashboard supervised alongside if HERMES_DASHBOARD is set).\n"
+          "  This is the recommended setup for the s6 container image — the\n"
+          "  gateway will keep running even if it crashes.\n"
+          "  Use `--no-supervise` (or HERMES_GATEWAY_NO_SUPERVISE=1) to opt out\n"
+          "  and get the pre-s6 foreground behavior instead.", file=sys.stderr, flush=True)
+    # Keep the CMD process alive so the container survives gateway flaps (`docker stop` SIGTERMs it);
+    # prefer `sleep infinity` (frees the interpreter), falling back in-process when `sleep` is absent (#36208).
     try:
-        # The supervised gateway's lifetime is independent of this process — s6-supervise restarts it on
-        # crash, and we don't want the container to exit when the gateway flaps. The CMD process keeps /init
-        # alive until `docker stop` sends SIGTERM, at which point /init runs stage 3 shutdown (which tears
-        # down the supervised gateway cleanly). Prefer `sleep infinity` (matches the static main-hermes
-        # service's pattern in docker/s6-rc.d/main-hermes/run, and frees the Python interpreter — the
-        # heartbeat is a tiny `sleep` process, not a resident interpreter). But `os.execvp` does a PATH
-        # lookup for the `sleep` binary and historically crashed the whole container with FileNotFoundError
-        # when PATH was empty/truncated/clobbered at this point — e.g. after user customizations rewrote
-        # PATH, or on minimal images without `sleep` on PATH (issue #36208). Fall back to an in-process
-        # block (no external binary, can't fail on PATH) so the container keeps running instead of dying
-        # during boot.
         os.execvp("sleep", ["sleep", "infinity"])
     except OSError:
-        print(
-            "→ `sleep` is unavailable; keeping the s6 CMD process alive "
-            "in-process until the container is stopped.",
-            file=sys.stderr,
-            flush=True,
-        )
+        print("→ `sleep` is unavailable; keeping the s6 CMD process alive in-process until the container is stopped.",
+              file=sys.stderr, flush=True)
         _block_until_terminated()
     return True  # unreachable on the execvp success path
 
 
 def _block_until_terminated() -> None:
-    """Heartbeat when ``execvp("sleep")`` fails. SIGTERM exits 128+signum so ``docker stop`` is clean;
-    ``Event().wait()`` covers platforms without ``signal.pause()``.
-
-    Fallback heartbeat for when ``os.execvp("sleep", ...)`` can't run (``sleep`` missing from PATH — issue
-    #36208). Installs a SIGTERM handler that exits with the conventional 128+signum code so ``docker stop``
-    produces a clean, expected exit, then blocks on ``signal.pause()``. Windows) — although this path only
-    runs inside the s6 Linux container image, the fallback keeps the helper safe to import and unit-test
-    anywhere.
-    """
+    """Fallback heartbeat when ``os.execvp("sleep", ...)`` fails (#36208): SIGTERM exits 128+signum
+    so ``docker stop`` is clean; ``Event().wait()`` covers platforms without ``signal.pause()``."""
     signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     pause = getattr(signal, "pause", None)
     if pause is not None:
@@ -4904,14 +4842,14 @@ def _installed_service_kind() -> str | None:
 
 def _stop_installed_service(system: bool) -> bool:
     """Stop the installed systemd/launchd/Windows service. Returns True if one was stopped."""
-    kind = _installed_service_kind()
-    if kind is None:
+    if (kind := _installed_service_kind()) is None:
         return False
     # SystemScopeRequiresRootError is a RuntimeError and must propagate from systemd_stop.
+    stop_errors = (subprocess.CalledProcessError, RuntimeError) if kind == "windows" else (subprocess.CalledProcessError,)
     try:
         _service_call(kind, "stop", system)
         return True
-    except (subprocess.CalledProcessError, *((RuntimeError,) if kind == "windows" else ())):
+    except stop_errors:
         return False
 
 
@@ -4942,15 +4880,22 @@ def _print_runtime_health() -> None:
 
 
 def _cmd_run(args):
+    listen = getattr(args, "listen", None)
+    if listen is not None:
+        from gateway.webapp_listener import ListenAddressError, parse_listen_address
+        try:
+            parse_listen_address(listen)
+        except ListenAddressError as exc:
+            print(f"Error: {exc}", file=sys.stderr, flush=True)
+            sys.exit(2)
     if _maybe_redirect_run_to_s6_supervision(args):
         return  # unreachable; execvp doesn't return
     if getattr(args, "external_supervisor", False):
         os.environ[EXTERNAL_GATEWAY_SUPERVISOR_ENV] = "1"
-    run_gateway(
-        getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
-        replace=getattr(args, "replace", False), force=getattr(args, "force", False),
-        idle_exit=getattr(args, "idle_exit", False),
-    )
+    run_gateway(getattr(args, "verbose", 0), quiet=getattr(args, "quiet", False),
+                replace=getattr(args, "replace", False), force=getattr(args, "force", False),
+                idle_exit=getattr(args, "idle_exit", False), sessions_only=getattr(args, "sessions_only", False),
+                **({"listen": listen} if listen is not None else {}))
 
 
 def _cmd_setup(args):
@@ -5112,19 +5057,16 @@ def _cmd_install(args):
         _install_systemd_from_cli(args, force=force, system=system, run_as_user=run_as_user)
     elif backend == "launchd":
         launchd_install(force, start_now=getattr(args, "start_now", None) is not False,
-                        force_unit_path=getattr(args, "force_unit_path", False))
+                        force_unit_path=getattr(args, "force_unit_path", False),
+                        enable_on_startup=getattr(args, "start_on_login", None) is True)
     elif backend == "windows":
-        _gw_windows().install(
-            force=force,
-            start_now=getattr(args, 'start_now', None),
-            start_on_login=getattr(args, 'start_on_login', None),
-            elevated_handoff=getattr(args, 'elevated_handoff', False),
-        )
+        _gw_windows().install(force=force, start_now=getattr(args, 'start_now', None),
+                              start_on_login=getattr(args, 'start_on_login', None),
+                              elevated_handoff=getattr(args, 'elevated_handoff', False))
     else:
         _handle_no_backend("install", wsl=True, s6=True)
-    if backend is not None and _is_service_installed():
-        from hermes_cli.gateway_setup_service import record_service_choice
-        record_service_choice("install")
+    from hermes_cli.gateway_setup_service import record_installed_choice
+    record_installed_choice(backend, args)
 
 
 def _cmd_uninstall(args):
@@ -5137,7 +5079,8 @@ def _cmd_uninstall(args):
         _no_backend_exit("uninstall", "termux")
     backend = _service_backend()
     if backend is not None:
-        _service_call(backend, "uninstall", system)
+        if _service_call(backend, "uninstall", system) is False:
+            sys.exit(1)  # Windows kept its Scheduled Task: login start is still on
     else:
         _handle_no_backend("uninstall", wsl=False, s6=True)
 
@@ -5179,7 +5122,8 @@ def _print_unfolded_gateway_note(owner) -> None:
 
 
 def _cmd_start(args):
-    from hermes_cli.gateway_profile_lifecycle import host_scope_for_all_verb, profile_lifecycle
+    from hermes_cli.gateway_profile_lifecycle import (
+        clear_host_for_all_start, host_needs_start, host_scope_for_all_verb, profile_lifecycle)
     if profile_lifecycle("start", args):
         return
     system = getattr(args, "system", False)
@@ -5187,7 +5131,7 @@ def _cmd_start(args):
     force = getattr(args, "force", False)
     if start_all:
         owner = None if force else _host_multiplexer_for_all_verb()
-        if owner is not None:
+        if owner is not None and not host_needs_start(owner):
             # Already up: `--all` has nothing to start, and the old sweep here SIGTERMed this very
             # process before starting a single-profile replacement.
             print(f"✓ The host gateway is already running — {owner.describe()}")
@@ -5205,12 +5149,8 @@ def _cmd_start(args):
         start_scope = contextlib.nullcontext()
 
     with start_scope:
-        if start_all:
-            killed = kill_gateway_processes(all_profiles=True)
-            if killed:
-                print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
-                _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
-                _wait_for_api_server_port_free()
+        if start_all and not clear_host_for_all_start(owner):
+            return
         if _service_mgmt_blocked():
             _no_backend_exit("start", "termux")
         backend = _service_backend()
@@ -5535,9 +5475,13 @@ def _cmd_status(args):
             print("  hermes gateway run      # Run in foreground")
             _print_lines(*_STATUS_STOPPED_HINTS[_status_host_kind()])
 
-    _print_duplicate_credential_warnings()
-    _print_other_profiles_gateway_status()
-    print_standalone_by_config()
+    # These load every profile's config through this account's config backend: not in another account's home.
+    if user := gateway_service_owner.adopted_foreign_service_account():
+        print(f"\nProfile config checks skipped: run `hermes gateway status` as {user} for them.")
+    else:
+        _print_duplicate_credential_warnings()
+        _print_other_profiles_gateway_status()
+        print_standalone_by_config()
 
 
 def _cmd_list(args):

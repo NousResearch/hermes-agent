@@ -123,6 +123,29 @@ describe('capAgentChats', () => {
       })
     ).toEqual([1, 2, 3, 4, 5])
   })
+
+  it('does not spend limit slots on uncounted rows such as open provisional drafts', () => {
+    const rows = [
+      { id: 'draft-1', provisional: true },
+      { id: 'chat-0', provisional: false },
+      { id: 'chat-1', provisional: false },
+      { id: 'chat-2', provisional: false },
+      { id: 'chat-3', provisional: false }
+    ]
+
+    expect(
+      capAgentChats(rows, 3, row => row.provisional, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['draft-1', 'chat-0', 'chat-1', 'chat-2'])
+
+    // An uncounted row that is not kept is omitted without advancing the stored-chat count.
+    expect(
+      capAgentChats(rows, 3, () => false, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['chat-0', 'chat-1', 'chat-2'])
+  })
 })
 
 describe('computeAgentChatLimits', () => {
@@ -241,6 +264,63 @@ describe("an agent card's chats", () => {
   it('keeps the open chat in the card even when it is older than the cap', () => {
     render(<AgentChats activeSessionId="chat-5" />)
     expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+  })
+
+  it('keeps chats opened from past the fold after the user moves on, newest two, until Show less', () => {
+    const { rerender } = render(<AgentChats activeSessionId="chat-3" />)
+
+    rerender(<AgentChats activeSessionId="chat-4" />)
+    rerender(<AgentChats activeSessionId="chat-5" />)
+    rerender(<AgentChats activeSessionId="chat-0" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4', 'Chat 5'])
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+  })
+
+  it('forgets the chat open at Show less once the user moves on', () => {
+    const { rerender } = render(<AgentChats activeSessionId="chat-5" />)
+
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showMoreChats }))
+    fireEvent.click(screen.getByRole('button', { name: en.simplifiedAgents.showFewerChats }))
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+
+    rerender(<AgentChats activeSessionId="chat-0" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
+
+    // Opened again later, it is remembered again.
+    rerender(<AgentChats activeSessionId="chat-5" />)
+    rerender(<AgentChats activeSessionId="chat-1" />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+  })
+
+  it('keeps an opened unread chat in place once it is read and the user moves on', () => {
+    const unread = chats.map((row, index) => (index === 4 ? { ...row, unread: true } : row))
+    const { rerender } = render(<AgentChats sessions={unread} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4'])
+
+    rerender(<AgentChats activeSessionId="chat-4" sessions={chats} />)
+    rerender(<AgentChats activeSessionId="chat-1" sessions={chats} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 4'])
+  })
+
+  it('lifts only recent unread chats above newer read ones', () => {
+    const hour = 60 * 60 * 1000
+    // Newest first, one chat every `step`, the oldest one unread.
+    const spaced = (step: number) =>
+      chats.map((row, index) => ({
+        ...row,
+        last_active: Math.floor((Date.now() - index * step) / 1000),
+        unread: index === 5
+      }))
+
+    render(<AgentChats sessions={spaced(3 * hour)} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2', 'Chat 5'])
+
+    cleanup()
+    render(<AgentChats sessions={spaced(72 * hour)} />)
+    expect(titles()).toEqual(['Chat 0', 'Chat 1', 'Chat 2'])
   })
 
   it('keeps unread chats in the card', () => {

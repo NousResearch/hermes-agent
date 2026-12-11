@@ -11,6 +11,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
+import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
 import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
@@ -91,10 +92,12 @@ function turnFailure(payload: GatewayEventPayload | undefined, finalText: string
     return undefined
   }
 
+  const error = coerceGatewayText(payload.error).trim() || finalText || 'Hermes reported an error'
+
   return {
-    error: coerceGatewayText(payload.error).trim() || finalText || 'Hermes reported an error',
+    error,
     partial: Boolean(payload.partial),
-    surface: parseErrorSurface(payload.error_surface)
+    surface: parseErrorSurface(payload.error_surface, error)
   }
 }
 
@@ -524,6 +527,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // Refresh only the structured-control sessions already proven capable.
     // Initial hydration owns the unknown capability probe.
     void refreshSupportedSessionControlAfterTurn(sessionId)
+    void refreshBackgroundProcesses(sessionId)
 
     return true
   }

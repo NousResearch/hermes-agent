@@ -75,3 +75,108 @@ def close_cached_stores(adapter) -> None:
         if handle is not None:
             with contextlib.suppress(Exception):
                 handle.close()
+
+
+def _parse_api_before_cursor(raw_cursor, *, order, offset, view, error_response):
+    from persistence.conversation.messages import TranscriptCursor
+
+    if raw_cursor is None:
+        return None, None
+    if order == "oldest":
+        return None, error_response("before_cursor is incompatible with order=oldest", 400, code="invalid_pagination")
+    if offset > 0:
+        return None, error_response("before_cursor is incompatible with offset", 400, code="invalid_pagination")
+    try:
+        parsed = TranscriptCursor.decode(raw_cursor)
+    except ValueError as exc:
+        return None, error_response(str(exc), 400, code="invalid_pagination")
+    if parsed.view is not view:
+        return None, error_response("before_cursor view does not match include_compacted", 400, code="invalid_pagination")
+    return parsed, None
+
+
+async def read_session_messages_response(adapter, request, *, coerce_bool, error_response, json_response):
+    """Handle ``GET /api/sessions/{session_id}/messages`` including opt-in ``tool_preview_chars`` and ``before_cursor``."""
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    session_id = request.match_info["session_id"]
+    _, err = await adapter._get_existing_session_or_404(session_id)
+    if err:
+        return err
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    raw_limit, raw_offset = request.query.get("limit"), request.query.get("offset", "0")
+    order = request.query.get("order")
+    if order not in (None, "oldest", "latest"):
+        return error_response("order must be one of: oldest, latest", 400, code="invalid_pagination")
+    try:
+        offset = int(raw_offset)
+        requested_limit = None if raw_limit is None else int(raw_limit)
+    except (TypeError, ValueError):
+        offset = requested_limit = -1
+    if offset < 0 or (requested_limit is not None and requested_limit < 0):
+        return error_response("limit and offset must be non-negative integers", 400, code="invalid_pagination")
+    raw_preview = request.query.get("tool_preview_chars")
+    tool_preview_chars = None
+    if raw_preview is not None and raw_preview != "":
+        try:
+            tool_preview_chars = int(raw_preview)
+        except (TypeError, ValueError):
+            tool_preview_chars = -1
+        if tool_preview_chars < 1 or tool_preview_chars > 65536:
+            return error_response("tool_preview_chars must be an integer between 1 and 65536", 400, code="invalid_pagination")
+    include_compacted = coerce_bool(request.query.get("include_compacted"), default=False)
+    view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
+    parsed_cursor, cursor_err = _parse_api_before_cursor(
+        request.query.get("before_cursor"), order=order, offset=offset, view=view, error_response=error_response,
+    )
+    if cursor_err is not None:
+        return cursor_err
+    default_page = requested_limit is None and parsed_cursor is None
+    latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+    limit = 500 if requested_limit is None else min(requested_limit, 500)
+    try:
+        page = await store.aio.messages.read_transcript_page(resolved_id, TranscriptRead(
+            view=view, limit=limit, offset=offset, latest=latest_page,
+            before_cursor=parsed_cursor, include_lineage=True,
+            tool_preview_chars=tool_preview_chars))
+    except ValueError as exc:
+        return error_response(str(exc), 400, code="invalid_pagination")
+    pagination = {
+        "limit": limit, "offset": offset,
+        "order": order or ("latest" if latest_page else "oldest"),
+        "returned": len(page.rows),
+    }
+    if latest_page:
+        pagination["has_more"] = page.has_more
+        pagination["next_cursor"] = page.next_cursor.encode() if page.next_cursor is not None else None
+    return json_response({
+        "object": "list", "session_id": resolved_id,
+        "data": [adapter._message_response(m.as_wire_row()) for m in page.rows],
+        "pagination": pagination,
+    })
+
+
+async def read_session_single_message_response(adapter, request, *, error_response, json_response):
+    """Handle ``GET /api/sessions/{session_id}/messages/{message_id}`` for preview expansion."""
+    session_id = request.match_info["session_id"]
+    try:
+        message_id = int(request.match_info["message_id"])
+    except (TypeError, ValueError):
+        return error_response("Message not found", 404, code="message_not_found")
+    if message_id < 1:
+        return error_response("Message not found", 404, code="message_not_found")
+    _, err = await adapter._get_existing_session_or_404(session_id)
+    if err:
+        return err
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    row = await store.aio.messages.read_display_message(resolved_id, message_id, include_lineage=True)
+    if row is None:
+        return error_response("Message not found", 404, code="message_not_found")
+    return json_response({
+        "object": "hermes.message",
+        "session_id": resolved_id,
+        "data": adapter._message_response(row.as_wire_row()),
+    })
+

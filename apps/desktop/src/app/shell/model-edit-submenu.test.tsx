@@ -27,6 +27,8 @@ function renderSubmenu(opts: {
   daybreak?: DaybreakControl
   defaultEffort?: string
   effort?: string
+  effortLevels?: readonly string[]
+  effortWire?: string
   fastControl: FastControl
   isActive?: boolean
   onSelectModel?: (model: string) => void
@@ -44,6 +46,8 @@ function renderSubmenu(opts: {
             daybreak={opts.daybreak}
             defaultEffort={opts.defaultEffort ?? 'medium'}
             effort={opts.effort ?? 'medium'}
+            effortLevels={opts.effortLevels}
+            effortWire={opts.effortWire}
             fastControl={opts.fastControl}
             isActive={opts.isActive ?? true}
             model="m1"
@@ -183,5 +187,39 @@ describe('inherited ultrafast tier on models without ultrafast support', () => {
 
     expect(screen.getByRole('switch', { name: 'Fast' }).getAttribute('aria-checked')).toBe('false')
     expect(screen.queryByRole('switch', { name: 'Ultrafast' })).toBeNull()
+  })
+})
+
+// #164122: a model whose chat template accepts only some levels declares them
+// (`capabilities.reasoning_efforts`); the effort radio offers exactly those, and
+// an undeclared model keeps the whole ladder.
+describe('the effort radio', () => {
+  const offered = () => screen.getAllByRole('menuitemradio').map(row => row.textContent)
+
+  it("offers only the model's declared levels, and every level when none are declared", () => {
+    renderSubmenu({
+      effortLevels: ['none', 'low', 'high', 'xhigh'],
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+    expect(offered()).toEqual(['Low', 'High', 'Extra High'])
+    cleanup()
+
+    renderSubmenu({ fastControl: { kind: 'none' }, onSetOptions: vi.fn(), reasoning: true })
+    expect(offered()).toHaveLength(7)
+  })
+
+  it('marks the level the route sends when the effort is one the model does not offer', () => {
+    renderSubmenu({
+      effort: '',
+      effortLevels: ['none', 'low', 'high'],
+      effortWire: 'low',
+      fastControl: { kind: 'none' },
+      onSetOptions: vi.fn(),
+      reasoning: true
+    })
+    const checked = screen.getAllByRole('menuitemradio').filter(row => row.getAttribute('aria-checked') === 'true')
+    expect(checked.map(row => row.textContent)).toEqual(['Low'])
   })
 })

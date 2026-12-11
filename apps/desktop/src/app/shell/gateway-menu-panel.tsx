@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { StatusDot } from '@/components/status-dot'
@@ -10,8 +11,10 @@ import { LayoutDashboard, Power, RefreshCw } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
+import { useMachineState } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import { runGatewayRestart } from '@/store/system-actions'
 import type { StatusResponse } from '@/types/hermes'
@@ -113,11 +116,11 @@ export function GatewayMenuPanel({
     onOpenSystem()
   }
 
-  // Shared restart helper: never rejects and surfaces progress in the statusbar
-  // gateway indicator, so just fire and close.
+  // A restart drops every running turn on the machine, so the shared helper asks first (naming the
+  // machine); it never rejects and surfaces progress in the statusbar gateway indicator.
   const restart = () => {
     onClose()
-    void runGatewayRestart()
+    void runGatewayRestart(undefined, { confirm: true })
   }
 
   const reconnect = () => {
@@ -133,14 +136,17 @@ export function GatewayMenuPanel({
   }
 
   const gatewayOpen = gatewayState === 'open'
-  const gatewayConnecting = gatewayState === 'connecting'
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true
 
-  const connectionLabel = gatewayOpen
-    ? copy.connected
-    : gatewayConnecting
-      ? copy.connecting
-      : prettyState(gatewayState || copy.offline)
+  // The connection row reads the machine status every surface shows (a Cloud machine parked on its
+  // Sign in again prompt is Connected); inference reads the socket.
+  const machineStatus = useMachineState(useStore($activeConnectionId))
+  const connectionLabel =
+    machineStatus === 'open'
+      ? copy.connected
+      : machineStatus === 'connecting'
+        ? copy.connecting
+        : prettyState(gatewayState || copy.offline)
 
   const inferenceLabel = gatewayOpen
     ? inferenceStatus?.ready
@@ -169,7 +175,7 @@ export function GatewayMenuPanel({
       <div className="flex items-center justify-between gap-3 px-3 py-2">
         <div className="flex min-w-0 flex-col gap-1 text-[0.7rem] leading-none">
           <span className="flex items-center gap-1.5 font-medium">
-            <StatusDot tone={gatewayOpen ? 'good' : gatewayConnecting ? 'warn' : 'bad'} />
+            <StatusDot tone={machineStatus === 'open' ? 'good' : machineStatus === 'connecting' ? 'warn' : 'bad'} />
             {connectionLabel}
           </span>
           <span className="flex items-center gap-1.5 text-muted-foreground">

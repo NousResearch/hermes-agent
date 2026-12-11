@@ -389,6 +389,45 @@ class TestCodexAppServerAnchor:
 
         assert agent._usage_anchor is prior
 
+    def test_the_app_server_reported_window_is_saved_for_an_idle_read(self, tmp_path, monkeypatch):
+        """The app-server reports the turn's window itself (no resolver lookup): that window is saved beside the
+        route for an idle read, while a catalog guess or a window merely assigned to the compressor is not."""
+        from agent import model_metadata
+        from agent.codex_runtime import _record_codex_app_server_usage
+        from agent.context_compressor import ContextCompressor
+        from agent.usage_anchor import persist_usage_anchor
+        from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+        from gateway.session_tui_reads import _idle_lookup
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        url, model = "https://gateway.example/v1", "gpt-6-sol"
+        monkeypatch.setattr(model_metadata, "fetch_endpoint_model_metadata", lambda *a, **k: {model: {"id": model}})
+        monkeypatch.setattr(model_metadata, "_query_ollama_api_show", lambda *a, **k: None, raising=False)
+        monkeypatch.setattr("agent.agent_init_session.agent_interface", lambda agent: None)
+        monkeypatch.setattr("agent.codex_runtime._queue_token_counts", lambda *a, **k: None)
+        compressor = ContextCompressor(model=model, base_url=url, provider="custom", quiet_mode=True)
+        assert compressor.context_length == 1_050_000  # the catalog's name match: a guess for this endpoint
+        patches = []
+        agent = self._agent()
+        agent.model, agent.provider, agent.base_url, agent.session_id = model, "custom", url, "s1"
+        agent.context_compressor = compressor
+        agent._session_db = SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p))
+        anchor = capture_usage_anchor(100, 10, _plain_history())
+
+        def saved():
+            persist_usage_anchor(agent, anchor)
+            return patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY].get("context_length")
+
+        assert saved() is None
+        compressor.context_length = 777_000  # assigned, not reported by any source
+        assert saved() is None
+        turn = SimpleNamespace(token_usage_last=self._usage(), model_context_window=500_000)
+        _record_codex_app_server_usage(agent, turn, messages=_plain_history())
+        assert compressor.context_length == 500_000 and saved() == 500_000
+        config = {"model": {"default": model, "provider": "custom", "base_url": url}}
+        row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]})
+        assert _idle_lookup(config, model, row) == 500_000
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

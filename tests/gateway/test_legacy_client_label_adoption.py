@@ -92,3 +92,72 @@ async def test_a_plugin_platform_sharing_the_label_keeps_its_messaging_route(tmp
                                       'params': {'session_id': entry.session_id}})
     assert [m['content'] for m in resumed.get('result', {}).get('messages', [])] == ['from the plugin app'], resumed
     assert session_row(store.persistence, entry.session_id)['source'] == 'mobile'
+
+
+@pytest.mark.asyncio
+async def test_client_app_nous_stamped_history_accepts_sidebar_patch_and_rejects_routed(tmp_path, monkeypatch):
+    """Regression for #159269: unrouted ios/mobile rows stamped with ``nous:...`` accept
+    sidebar PATCH (archive/pin/rename) without 403 permission_denied, while routed rows stay rejected."""
+    import httpx
+    from fastapi import FastAPI
+    from gateway.owner_identity import host_owner_subject
+    from hermes_cli.web_routers.sessions import manage_router
+
+    store, desktop = await _owner(tmp_path, monkeypatch, {'gui': []})
+    db = store.persistence
+    nous_stamp = 'nous:nas_user:12345678-1234-5678-1234-567812345678'
+    seed_session(db, 'ios-nous', 'ios', model='m', cwd=str(tmp_path), user_id=nous_stamp)
+    seed_session(db, 'mobile-nous', 'mobile', model='m', cwd=str(tmp_path), user_id=nous_stamp)
+    seed_session(db, 'ios-foreign', 'ios', model='m', cwd=str(tmp_path), user_id='telegram:42')
+    seed_session(db, 'ios-routed-key', 'ios', model='m', cwd=str(tmp_path), user_id=nous_stamp,
+                 session_key='agent:main:ios:dm:1')
+    seed_session(db, 'mobile-routed-chat', 'mobile', model='m', cwd=str(tmp_path), user_id=nous_stamp,
+                 chat_id='device-1')
+
+    app = FastAPI()
+    app.state.auth_required = False
+    app.state.session_authority = desktop.authority
+
+    @app.middleware('http')
+    async def _attach_native(request, call_next):
+        request.state.native_http_principal = {
+            'subject': host_owner_subject(),
+            'profile_id': desktop.authority.profile_id,
+            'instance_id': 'first',
+        }
+        return await call_next(request)
+
+    app.include_router(manage_router)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
+        archived = await client.patch('/api/sessions/ios-nous', json={
+            'request_id': 'req-ios-archive', 'expected_revision': 0, 'archived': True})
+        assert archived.status_code == 200, archived.text
+        assert session_row(db, 'ios-nous')['archived'] == 1
+        assert db.bindings.history_binding('ios-nous') is not None
+
+        pinned_renamed = await client.patch('/api/sessions/mobile-nous', json={
+            'request_id': 'req-mobile-pin', 'expected_revision': 0, 'pinned': True, 'title': 'Renamed Mobile'})
+        assert pinned_renamed.status_code == 200, pinned_renamed.text
+        assert session_row(db, 'mobile-nous')['pinned'] == 1
+        assert session_row(db, 'mobile-nous')['title'] == 'Renamed Mobile'
+        assert db.bindings.history_binding('mobile-nous') is not None
+
+        foreign = await client.patch('/api/sessions/ios-foreign', json={
+            'request_id': 'req-ios-foreign', 'expected_revision': 0, 'archived': True})
+        assert foreign.status_code == 403 and foreign.json()['detail'] == 'permission_denied', foreign.text
+        assert not session_row(db, 'ios-foreign')['archived']
+
+    from gateway.session_persistence import owner_rule
+    owner_subject = host_owner_subject()
+    for i, (routed_sid, expected_source) in enumerate((('ios-routed-key', 'ios'), ('mobile-routed-chat', 'mobile'))):
+        assert db.bindings.authorize_history(
+            session_id=routed_sid, profile_id=desktop.authority.profile_id, subject=owner_subject,
+            may_create=True, native_transport=True, owner=owner_rule(),
+        ) is False
+        assert db.bindings.history_binding(routed_sid) is None
+        await desktop.dispatch({'id': 70 + i, 'method': 'session.resume', 'params': {'session_id': routed_sid}})
+        sent = await desktop.dispatch({'id': 80 + i, 'method': 'prompt.submit',
+                                       'params': {'session_id': routed_sid, 'text': 'go on', 'submission_id': 's-' + routed_sid}})
+        assert (sent.get('error', {}).get('data') or {}).get('reason') == 'session_read_only', (routed_sid, sent)
+        assert session_row(db, routed_sid)['source'] == expected_source

@@ -291,7 +291,9 @@ def test_a_rollback_that_cannot_bring_the_old_backend_back_exits_5_with_numbered
     # From the recorded state: it was enabled and running, so exactly that comes back.
     assert status["manual_steps"][-3:-1] == ["systemctl --user enable hermes-dashboard.service",
                                              "systemctl --user start hermes-dashboard.service"]
-    assert "gateway migrate --backends --restore" in status["manual_steps"][-1]
+    # The steps start the old backend again, so the record is closed by hand: a --restore would refuse.
+    assert status["manual_steps"][-1].endswith("aside to close the failed migration record")
+    assert "--restore" not in status["manual_steps"][-1]
     numbered = [f"  {n}. {s}" for n, s in enumerate(status["manual_steps"], 1)]
     assert "\n".join(numbered) in out  # the printed steps are exactly the ones --status reports
     assert host.gw == {"installed": False, "enabled": False, "active": False}  # the rest was undone

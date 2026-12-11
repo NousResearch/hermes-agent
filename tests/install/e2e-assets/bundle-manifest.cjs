@@ -15,7 +15,6 @@ const FORMATS = { windows: '.msixbundle', macos: '.zip' }
 
 function artifactUrl(value) {
   // SAFETY: this is the URL input boundary; reject JSON values before URL coercion.
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
   if (typeof value !== 'string' || !value) throw new Error('artifact.url must be a non-empty string')
   const url = new URL(value)
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
@@ -27,7 +26,6 @@ function artifactUrl(value) {
 
 function windowsVersion(version) {
   // SAFETY: version is untrusted manifest data, not an already typed domain value.
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+\.\d+$/.test(version)) {
     throw new Error('Windows package version must have four numeric components')
   }
@@ -38,25 +36,21 @@ function windowsVersion(version) {
 
 function validateSide(item, slot, platform) {
   // SAFETY: validate JSON fields before regexes can coerce objects or numbers.
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
   if (!item || ['tag', 'version', 'commit', 'identity'].some(key => typeof item[key] !== 'string' || !item[key]) ||
       !TAG.test(item.tag) || !COMMIT.test(item.commit)) {
     throw new Error(`${slot}: exact release tag, full commit and package identity are required`)
   }
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode the SHA-256 JSON string before regex coercion.
   if (!item.artifact || typeof item.artifact.sha256 !== 'string' || !SHA256.test(item.artifact.sha256)) throw new Error(`${slot}: SHA-256 is required`)
   const url = artifactUrl(item.artifact.url)
   if (!url.pathname.endsWith(FORMATS[platform])) throw new Error(`${slot}: expected ${FORMATS[platform]} artifact`)
   if (platform === 'windows') {
     windowsVersion(item.version)
     // SAFETY: publisher and applicationId are required string fields at admission.
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
     if (['publisher', 'applicationId'].some(key => typeof item[key] !== 'string' || !item[key])) throw new Error(`${slot}: publisher and applicationId are required`)
   } else {
     if (!/^[A-Za-z][A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(item.identity)) throw new Error(`${slot}: identity must be a CFBundleIdentifier`)
     if (!semver.valid(item.version) || item.version !== releaseVersion(item.tag)) throw new Error(`${slot}: macOS version must match its release tag`)
     // SAFETY: teamId must be a JSON string, not an array coerced by RegExp.test.
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
     if (typeof item.teamId !== 'string' || !/^[A-Z0-9]{10}$/.test(item.teamId)) throw new Error(`${slot}: macOS signing teamId is required`)
   }
 }
@@ -95,7 +89,6 @@ function validateDownloadedBundle(value, platform, arch) {
   for (const slot of ['old', 'new']) {
     const filename = value[slot].artifact.path
     // SAFETY: normalized JSON is re-read between phases; validate before filesystem access.
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- Decode untrusted manifest JSON at its input boundary.
     if (typeof filename !== 'string' || !filename || !fs.statSync(filename, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(`${slot}.artifact.path must name a downloaded file`)
     }

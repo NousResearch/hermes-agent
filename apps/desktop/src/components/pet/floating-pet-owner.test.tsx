@@ -47,7 +47,7 @@ vi.mock('@/components/pet/pet-sprite', () => ({
   roamWalkRow: () => ({ mirror: false, row: undefined })
 }))
 
-describe('FloatingPet follows the open chat past a window-agent pet.changed (HADESK-675)', () => {
+describe('FloatingPet treats pet.changed as a refresh hint for the shown agent (HADESK-675)', () => {
   afterEach(() => {
     cleanup()
     requests.calls = []
@@ -81,5 +81,43 @@ describe('FloatingPet follows the open chat past a window-agent pet.changed (HAD
 
     await waitFor(() => expect($petInfo.get().slug).toBe('bravo-pet'))
     expect(requests.calls.some(call => call.method === 'pet.info' && call.profile === 'bravo')).toBe(true)
+  })
+
+  it('a saved enabled=false broadcast does not hide the next window agent after a rail switch', async () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    setChangeEventsAvailable(true)
+    $gatewayState.set('open')
+    notifyPetChanged({ enabled: false })
+
+    render(
+      <MemoryRouter>
+        <FloatingPet />
+      </MemoryRouter>
+    )
+
+    act(() => {
+      $activeGatewayProfile.set('bravo')
+    })
+
+    await waitFor(() => expect($petInfo.get().slug).toBe('bravo-pet'))
+  })
+
+  it("still clears the shown pet when the window agent's own pet is turned off", async () => {
+    setConnection({ mode: 'local' } as never)
+    $activeGatewayProfile.set('default')
+    setChangeEventsAvailable(true)
+    $gatewayState.set('open')
+    setPetInfo({ ...BRAVO, slug: 'dot', displayName: 'Dot' })
+
+    render(
+      <MemoryRouter>
+        <FloatingPet />
+      </MemoryRouter>
+    )
+
+    act(() => notifyPetChanged({ enabled: false }))
+
+    await waitFor(() => expect($petInfo.get().enabled).toBe(false))
   })
 })

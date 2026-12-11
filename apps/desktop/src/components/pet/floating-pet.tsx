@@ -24,7 +24,6 @@ import {
 } from '@/store/pet'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
 import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
@@ -71,7 +70,6 @@ const petInfoByProfile = new Map<string, PetInfo>()
 export function FloatingPet() {
   const { requestGateway } = useGatewayRequest()
   const petKey = useStore($petProfile)
-  const windowAgent = normalizeProfileKey(useStore($activeGatewayProfile))
   const { resolvedMode } = useTheme()
   const gatewayState = useStore($gatewayState)
   const info = useStore($petInfo)
@@ -122,18 +120,11 @@ export function FloatingPet() {
 
     let cancelled = false
 
-    // pet.changed already carries the meta payload — an enabled=false
-    // broadcast clears the mascot with zero round-trips, and an unchanged
-    // revision (scale-only move still changes the sig) short-circuits below
-    // via hasPetSpriteForMeta + mergePetInfoMeta. The broadcast names no
-    // profile (it describes the backend's own agent), so it may only hide the
-    // window agent's pet; for another agent's chat it is just a refresh hint.
-    if (changeEventsAvailable && petChange.tick > 0 && petChange.meta?.enabled === false && petKey === windowAgent) {
-      setPetInfo({ enabled: false })
-
-      return
-    }
-
+    // pet.changed is a refresh hint, never a verdict: its payload names no
+    // profile (it describes the backend's own agent), while the pet follows the
+    // open chat's agent, and a saved event outlives window-agent switches. The
+    // pull below asks the shown agent; an unchanged revision still
+    // short-circuits there via hasPetSpriteForMeta + mergePetInfoMeta.
     const pull = async () => {
       try {
         if (active) {
@@ -246,7 +237,7 @@ export function FloatingPet() {
 
       window.clearInterval(timer)
     }
-  }, [gatewayState, active, changeEventsAvailable, petChange, petKey, requestGateway, windowAgent])
+  }, [gatewayState, active, changeEventsAvailable, petChange, petKey, requestGateway])
 
   // Pets are per-profile and follow the focused chat's profile. On a change,
   // park the previous profile's mascot, show the new one's cached sprite (or

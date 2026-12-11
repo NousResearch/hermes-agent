@@ -1071,6 +1071,22 @@ it('Simple mode: a page or plugin workspace tab keeps the right-sidebar toggle i
 
     renderZone(group(['test-tool', 'workspace'], { active: 'test-tool', id: 'tools' }))
     expect(toggle()).toBeNull()
+    cleanup()
+
+    // A narrow touch window trades the chat zone's strip for the compact tab picker.
+    const origMatchMedia = window.matchMedia
+
+    window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $narrowViewport.set(true)
+
+    try {
+      const { container } = renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+      expect(container.querySelector('[data-slot="compact-tab-picker"]')).not.toBeNull()
+      expect(toggle()).not.toBeNull()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
   } finally {
     act(() => disposeExtra.forEach(dispose => dispose()))
     dispose()

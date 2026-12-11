@@ -273,8 +273,18 @@ function simplePageTabChrome(zone: {
     return null
   }
 
+  // The chat bar's slot, not the strip's trailing end: a narrow touch window swaps the strip for
+  // the compact tab picker, which draws no trailing chrome.
   return zone.strip
-    ? { conversationBar: false, conversationHeader: null, stripTrailing: <PortalSidePanelToggle />, stripVisible: true }
+    ? {
+        conversationBar: true,
+        conversationHeader: (
+          <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
+            <PortalSidePanelToggle />
+          </div>
+        ),
+        stripVisible: true
+      }
     : {
         conversationBar: false,
         conversationHeader: (

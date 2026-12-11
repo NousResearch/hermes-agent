@@ -28,7 +28,6 @@ _FIELD_SHAPES = {
     "hermes_bin": re.compile(r"/[^\x00-\x1f]*"),
 }
 
-from hermes_cli.env_loader import environ_before_dotenv_all
 
 def _unusable_field(container_info: dict) -> str | None:
     """The first ``.container-mode`` field the host will not act on, or None when all are usable."""

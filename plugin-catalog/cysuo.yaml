@@ -19,3 +19,4 @@ capabilities:
   provides_middleware: []
   requires_env:
     - CYSUO_API_KEY
+requires_hermes: ">=0.23.0"

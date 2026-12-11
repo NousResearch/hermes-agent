@@ -66,7 +66,8 @@ def test_session_over_cost_limit_stops_before_any_model_call(monkeypatch):
     agent._current_turn_id = "turn-1"
     ctx: dict[str, Any] = {name.lstrip("_"): None for name in loop._CTX_FIELDS}
     ctx.update(user_message="task", original_user_message="task", messages=[{"role": "user", "content": "task"}],
-               conversation_history=[], current_turn_user_idx=0, turn_id="turn-1", should_review_memory=False)
+               conversation_history=[], current_turn_user_idx=0, turn_id="turn-1", should_review_memory=False,
+               plugin_block_message="")
     monkeypatch.setattr(loop, "build_turn_context", lambda *a, **kw: SimpleNamespace(**ctx))
     monkeypatch.setattr(loop, "begin_fast_mode_turn", lambda *a: None)
     monkeypatch.setattr(loop, "current_usage_limits", lambda: UsageLimitsConfig(session_cost_usd=5.0))

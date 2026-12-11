@@ -522,3 +522,23 @@ def test_shorter_replay_cannot_renew_or_refund_the_original_prefix(priced, caplo
     spent = run.tool_spent_usd if tool else run.budget.spent_usd
     assert spent == pytest.approx(agent.session_estimated_cost_usd) and spent > 0
     assert f"spent=${spent:.4f}" in caplog.text
+
+
+def test_warming_opt_out_keeps_normal_cache_markers(priced, tmp_path, monkeypatch):
+    from agent.conversation_loop import _redecorate_prompt_cache_for_provider
+    from agent.prompt_cache_clock import attempt_facts
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  cache_ttl: 1h\n  warming_enabled: false\n")
+    agent = _openrouter_agent()
+    try:
+        history = [{"role": "system", "content": "Stable prompt " * 1500}, {"role": "user", "content": "Hello"}]
+        messages, _, _ = _redecorate_prompt_cache_for_provider(agent, history)
+        request = dict(model=agent.model, messages=messages)
+        assert attempt_facts(request)["marker_ttl"] == "1h"
+        warmer = pcw.get_prompt_cache_warmer(agent)
+        assert warmer.start_in_flight(request) == "keep-alives disabled by configuration"
+        assert _arm(agent, request) == "keep-alives disabled by configuration"
+        assert warmer._run is None
+    finally:
+        agent.close()

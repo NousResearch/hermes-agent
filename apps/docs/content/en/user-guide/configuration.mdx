@@ -1603,11 +1603,12 @@ The Qwen Cloud (Alibaba DashScope) upstream caps cache TTL at 5 minutes, so Herm
 
 Leave it on: it saves money even on single-turn conversations because the system prompt alone is a meaningful fraction of the input token count. `cache_ttl: "off"` (or `false`, `none`, `disabled`, `no`) turns it off entirely, for OAuth plans that bill cache writes as extra usage or proxies that inject their own `cache_control`.
 
-The one explicit knob is the cache TTL tier Hermes requests on Anthropic-style breakpoints:
+You can configure the cache lifetime and automatic keep-alives independently.
 
 ```yaml
 prompt_caching:
   cache_ttl: "auto"   # default; or pin "5m" / "1h"; "off" disables caching; any other value means "5m"
+  warming_enabled: true   # set to false to skip automatic keep-alives
   route_ttl_ceilings: {}   # per-provider cap, e.g. {nous: "5m"}; {<provider>: "1h"} lifts a shipped cap
 ```
 
@@ -1633,7 +1634,11 @@ The status bars answer the one question you usually have before sending: is the 
 
 ### Keeping the prompt cache warm
 
-A cache entry expires a while after its last use; the next request after that re-sends the whole conversation at full price. One controller per chat watches the cache clock above and, shortly before the entry would expire, makes one decision. There is nothing to configure.
+A cache entry expires a while after its last use; the next request after that re-sends the whole conversation at full price. One controller per chat watches the cache clock above and, shortly before the entry would expire, makes one decision.
+
+Set `prompt_caching.warming_enabled: false` to skip paid keep-alives while idle, waiting for tools, or generating a reply. This applies to new agents, including cron jobs. Ordinary requests still use the configured cache tier and can read a warm prefix. With no warming budget to exhaust, Hermes skips cache-edge compaction. Threshold-based compression and cold-history offloading still apply.
+
+For Claude through OpenRouter, changing streaming mode can cause earlier thinking blocks to drop out of the effective prompt. Hermes keeps the original streaming mode on refresh. If a refresh reports fewer total prompt tokens than the original cached prefix, Hermes counts its cost and stops that run without extending the cache clock.
 
 The cache rules follow the API spec. **Anthropic spec** (the request carries cache markers: Claude anywhere, including Nous Portal, OpenRouter and other gateways, and Anthropic-compatible endpoints) keeps the 5-minute or 1-hour lifetime the request asks for, capped by the route ceiling. **OpenAI spec** (no markers: OpenAI, DeepSeek, Qwen, GLM and other OpenAI-compatible endpoints, and non-Claude models on Nous Portal) caches automatically; Hermes assumes 30 minutes, renewed by each cache hit, and stops warming a session once that assumption fails (two real misses in a row). Both get the same loop. Keep-alives go out only on the Anthropic Messages and Chat Completions wires; Responses API sessions (`openai-codex`, OpenAI Responses, xAI) are never warmed, so they are not compacted at the cache edge (a cold one is still offloaded).
 

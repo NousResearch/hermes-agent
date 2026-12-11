@@ -250,8 +250,9 @@ def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
     """``wake_phrase_key(phrase) -> profile``: what the listener spots (sherpa) and which agent each
     phrase wakes. The listener answers to its own agent's phrase. With profile routing on, every
     wake-enabled agent also answers to its own phrase wherever the listener was armed (Desktop arms
-    one listener under whichever agent is on screen), and the default agent — Hermes — always answers
-    to its phrase, even when only another agent ever turned the wake word on. Precedence on a clash:
+    one listener under whichever agent is on screen), and the default agent — Hermes — answers to its
+    phrase unless its own config file sets ``enabled: false``: leaving it unset (the wake word was only
+    ever turned on with another agent on screen) still reaches Hermes. Precedence on a clash:
     an enrolled agent, then Hermes, then the listener's own agent."""
     own = _active_profile_name()
     own_phrase = _own_wake_phrase(own, cfg)
@@ -260,7 +261,9 @@ def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
     routes: dict[str, str] = {}
     for prof, phrase in enrolled_profile_phrases().items():
         routes.setdefault(wake_phrase_key(phrase), prof)
-    routes.setdefault(wake_phrase_key(_profile_wake_phrase("default", _raw_wake_config("default"))), "default")
+    hermes = _raw_wake_config("default")
+    if hermes.get("enabled", True) is not False:  # only an explicit opt-out in its own file drops Hermes
+        routes.setdefault(wake_phrase_key(_profile_wake_phrase("default", hermes)), "default")
     routes.setdefault(wake_phrase_key(own_phrase), own)
     routes.pop("", None)
     return routes

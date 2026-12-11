@@ -54,7 +54,6 @@ import {
   loadPluginAutoUpdate,
   setPluginAutoUpdate
 } from '@/store/plugin-update-all'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -466,7 +465,6 @@ function PackageRow({
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
-  const activeProfile = useStore($activeGatewayProfile)
 
   return (
     <>
@@ -614,7 +612,7 @@ function PackageRow({
           agent={agent}
           agentLabel={scopeLabel}
           desktop={desktop}
-          profile={normalizeProfileKey(scope ?? activeProfile)}
+          profile={scope}
         />
 
         {restartNotice}

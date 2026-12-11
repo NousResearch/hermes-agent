@@ -405,6 +405,14 @@ CRT texture dodged into the fill. The open agent is the brand slab (white .10 / 
 others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
 one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
 open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
+A folder and a chat never open with the same shape: a folder leads with its glyph in a 20px tile
+(`--portal-sidebar-project-tile`, tinted with the project's own colour when it picked one) where a
+chat leads with its 5px status dot, and the agent card names both of its lists with their own
+caption — Projects over the folders, Chats over the chats that no folder holds — a caption step under
+the Agents caption on the card's 16px inset, with a bare count instead of the brand pill. An open
+folder takes 3% ink behind its own row and its chats hang 20px in behind one 1px, 20% neutral guide
+under the tile's centre that fades at both ends; a folded folder draws no guide, and a search labels
+the list instead of these captions.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the

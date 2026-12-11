@@ -834,6 +834,19 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       sessionsByProject={sessionsByProject}
                     />
                   )}
+                  {/* An agent's folder-less chats are the only chats with no folder above them, so
+                   *  they carry their own caption: without it the list runs on from the last
+                   *  folder's nested rows as if they belonged to it. */}
+                  {!searching &&
+                    !showArchived &&
+                    looseSessions.length > 0 &&
+                    activePortalProjects(agentProjects.projects).length > 0 && (
+                      <PortalSectionHeader
+                        className="portal-agent-subcaption portal-agent-chats-caption"
+                        count={looseClusterCount}
+                        label={t.simplifiedAgents.chats}
+                      />
+                    )}
                   <SimplifiedSessionList
                     {...shared}
                     cap={{

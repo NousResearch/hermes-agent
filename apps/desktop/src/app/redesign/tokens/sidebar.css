@@ -166,6 +166,19 @@
   --portal-sidebar-popover-radius: 10px;
   --portal-sidebar-count-fill: var(--portal-raw-brand-25);
   --portal-sidebar-count-radius: 10px;
+  /* A folder's row leads with its glyph in a 20px tile, where a chat row leads with its status
+     dot, so a folder and a chat never open with the same shape; the folder takes light/3 behind its
+     own row while it is open, and its chats hang 20px in behind one 1px, 20% neutral guide under
+     the tile's centre. */
+  --portal-sidebar-project-tile: 1.25rem;
+  --portal-sidebar-project-tile-radius: var(--portal-radius-card);
+  --portal-sidebar-project-icon-ink: var(--ui-text-secondary);
+  --portal-sidebar-project-open-fill: var(--portal-raw-ink-3);
+  --portal-sidebar-project-indent: 1.25rem;
+  --portal-sidebar-project-guide: var(--portal-raw-ink-20);
+  --portal-sidebar-project-guide-offset: calc(
+    var(--portal-sidebar-chat-start) + var(--portal-sidebar-project-tile) / 2
+  );
   /* The usage-stats offer (1370:34567): the agent card's light/5, radius and drop on the sidebar's
      opaque fill, so rows never show through; 16px pads, the text on the list's 32px inset past the
      lattice art, which lightens in at Figma's .8 (light multiplies it in, inverted, so the streak

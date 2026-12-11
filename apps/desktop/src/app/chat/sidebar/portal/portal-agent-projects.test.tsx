@@ -1104,3 +1104,32 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     expect(onResume).toHaveBeenCalledWith('feature-chat', expect.objectContaining({ id: 'feature-chat' }))
   })
 })
+
+describe('PortalAgentProjects captions (a folder reads as a folder)', () => {
+  const localOwner = { connectionId: null, profile: 'default' }
+  const localAgent = { ...remoteAgent, connectionId: null }
+
+  it('caps the folders with one Projects caption carrying their count', () => {
+    createPortalProject(localOwner, 'Alpha')
+    createPortalProject(localOwner, 'Beta')
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    const caption = document.querySelector(
+      '[data-slot="portal-agent-projects"] > [data-slot="sidebar-section-label"]'
+    )!
+
+    expect(caption.querySelector('.portal-section-label')?.textContent).toBe('Projects')
+    expect(caption.querySelector('.portal-section-count')?.textContent).toBe('2')
+  })
+
+  it('leads a folder with its glyph in a tile, where a chat row leads with its status dot', () => {
+    createPortalProject(localOwner, 'Alpha')
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    const row = document.querySelector('[data-slot="portal-project-row"]')!
+    const tile = row.firstElementChild as HTMLElement
+
+    expect(tile.dataset.slot).toBe('portal-project-tile')
+    expect(tile.querySelector('.portal-project-icon')).toBeTruthy()
+  })
+})

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type DragEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { $contextMenu } from '@/app/context-menu/store'
@@ -73,6 +73,7 @@ import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-col
 import { useCollapsedLiveSummary } from './portal-live-mark'
 import { buildProjectWorktreeTags, type PortalWorktreeTags } from './portal-project-worktree-tags'
 import { usePortalProjectsCopy } from './portal-projects-copy'
+import { PortalSectionHeader } from './portal-section-header'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
 const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
@@ -296,6 +297,14 @@ function ProjectRowHeader({
   const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
   const iconName = project.icon || 'folder'
   const iconStyle = project.color ? { color: project.color } : undefined
+  // A folder leads with its own glyph in a tile: a chat row leads with a status dot, so the two
+  // never open with the same shape. A project that picked a colour tints its tile to match.
+  const tileStyle = project.color ? ({ '--portal-project-tint': project.color } as CSSProperties) : undefined
+  const folderTile = (
+    <span aria-hidden className="portal-project-tile" data-slot="portal-project-tile" style={tileStyle}>
+      <Codicon className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
+    </span>
+  )
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const labelSpan = (
     <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
@@ -314,7 +323,7 @@ function ProjectRowHeader({
   if (renaming) {
     return (
       <div className="portal-project-row is-renaming">
-        <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
+        {folderTile}
         <input
           aria-label={renameLabel}
           autoFocus
@@ -387,7 +396,7 @@ function ProjectRowHeader({
       onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
       type="button"
     >
-      <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
+      {folderTile}
       {truncated || project.path ? (
         <Tip label={rowTooltip} placement="row">
           {labelSpan}
@@ -809,6 +818,7 @@ export function PortalAgentProjects({
     snapshot => snapshot.node
   )
   const copy = usePortalProjectsCopy()
+  const { t } = useI18n()
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
@@ -917,6 +927,16 @@ export function PortalAgentProjects({
 
   return (
     <div className="portal-agent-projects" data-slot="portal-agent-projects">
+      {/* A folder and a chat share one row skeleton (a glyph, then a title), so the list names
+       *  what follows: the caption puts every folder under one heading and every folder-less
+       *  chat under the Chats heading below it. Absent while a search already labels the list. */}
+      {!searching && (
+        <PortalSectionHeader
+          className="portal-agent-subcaption"
+          count={ordered.length}
+          label={t.sidebar.projects.sectionLabel}
+        />
+      )}
       {showImportBanner && (
         <div className="portal-project-import-banner" data-slot="portal-project-import-banner" role="region">
           <span className="portal-project-import-text">{copy.importPrompt(legacyCandidates.length)}</span>

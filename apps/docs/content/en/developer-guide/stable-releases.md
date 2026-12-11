@@ -403,6 +403,84 @@ independent proof of who authorized the waiver. And anyone with tag push access
 can push a `waived-rc.*` tag: do not rely on waivers for release approval until
 the tag ruleset below covers `refs/tags/waived-rc.*`.
 
+### Retry from a stage at current CI code
+
+A run attempt (`gh run rerun`, the sequencer's automatic retries) reruns whole
+jobs with the workflow code the run was dispatched at. To get a CI fix into a
+release without cutting a new attempt, merge the fix to `main` and retry:
+
+```bash
+# Rerun only what failed (and whatever consumes a rebuilt artifact)
+python scripts/release.py retry --version 1.0.2 --from failed --remote origin
+
+# Reuse the builds and bundle, run the smokes and everything after them again
+python scripts/release.py retry --version 1.0.2 --from smoke --remote origin
+
+# A flaky test fixed on main: rerun install-e2e even though it passed
+python scripts/release.py retry --version 1.0.2 --from failed --rerun install-e2e
+
+# Fixed test code against the same release commit (see below)
+python scripts/release.py retry --version 1.0.2 --from failed --test-ref main \
+  --test-path tests/tools/test_flaky.py
+```
+
+`retry` (alias `resume`; `--tag canary.<stamp>-vX.Y.Z` for a canary) dispatches
+a new `stable-release.yml` run on `main` for the same claim tag. It refuses
+while a run of the claim is still in progress. Stages, in order: `build` (the
+per-platform candidate calls and `archive-inputs`), `bundle` (Windows universal
+bundle), `smoke`, `acceptance` (every test caller and the signed-package arms),
+`gates`. `--from <stage>` reuses every earlier stage, which must have passed;
+`--from failed` reuses every job that passed. `--reuse-run <id>` picks which
+earlier run is the newest one read (default: the newest completed run). The
+command prints the plan before dispatching. `scripts/releases/resume.py` holds
+it.
+
+Admission works the same way as on a first run. It resolves the claim tag to its
+commit, checks the claim object, and requires the draft. Then it reads the
+claim's earlier runs (newest first: a job a retry reused takes its result from
+the run that really ran it, so you can chain retries) and builds the plan:
+
+- A reused build has to have its staged handoffs
+  (`releases/tag/<claim>/handoff-<name>.json`), and each one must name the claim
+  and the admitted commit. Its group receipt (`darwin-arm64-receipt.json`,
+  `win32-bundle-receipt.json`) is validated by `stable.validate_receipt` and
+  pinned by digest for the transitions job. A build whose handoff is already
+  staged can't run again: staging is immutable, so rebuilt bytes would be
+  refused. Cut a new attempt to rebuild it. The handoff receipt is written
+  last, so it alone marks a complete staging. A build that died partway through
+  staging has no receipt and is planned to run again; its earlier part-uploads
+  still collide until staging no longer leaves immutable partial files.
+- A rerun build also reruns everything that consumes it (bundle, smoke,
+  signed-package arm), so no smoke vouches for bytes it did not install.
+- Transitions, `candidate-manifest`, Docker, the gates and publication always
+  run. They are cheap and idempotent against the immutable archive.
+
+Admission turns reused jobs off in its `jobs` output and lists them in
+`reused`. The acceptance and final gates, and `candidate-manifest`, read a
+reused job that skipped as passed. The new run has the same run-name
+(`Stable release <claim>`) and archive, and the sequencer judges a claim by its
+newest run, so publication waits for the retry. That one rule covers every
+decision: the claim's state, its one infrastructure rerun, its auto-waived test
+legs and the failure report `publish` prints all come from the newest run's
+latest attempt (`sequencer.newest_run`), never from an older run. Manual waivers
+name their run, so a retry starts with none. A reused job skipped in the retry,
+so it is never red there and never auto-waived; the report lists it as reused.
+A job auto-waived in an earlier run is not "passed", so `--from failed` runs it
+again.
+
+**Fixed test code, same release commit.** `--test-ref REF` builds an overlay
+commit: the release commit's tree with `tests/` (or each `--test-path` under
+it) taken from REF. Its only parent is the release commit, and it is pushed as
+`retest-<claim>-<k>`. Admission accepts it only when it has that one parent and
+changes nothing outside `tests/`. The source test callers (`ci`, `nix`,
+`pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay. Builds,
+smokes, the signed-package arms and install-e2e keep the release commit: they
+bind package identity to it (`HERMES_TESTED_COMMIT`). The workflow YAML of
+every caller always comes from `main`. The controller must be `main`
+(`stable.check_controller`), because the release-signing secrets trust only the
+default-branch workflow, so a CI fix has to merge before it can retry a
+release.
+
 A newly pushed claim with no observed workflow run remains unresolved for one
 hour. This grace window covers the non-atomic draft and dispatch steps. After the
 hour, a still-unstarted claim is derived as burned. No claim is burned during the

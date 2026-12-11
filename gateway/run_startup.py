@@ -19,7 +19,9 @@ from contextvars import copy_context
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
+from gateway.delivery import (
+    looks_like_telegram_private_chat_id, prime_revived_egress, resolve_named_dm_topic_for_replay,
+)
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
@@ -506,10 +508,18 @@ class GatewayStartupMixin:
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
+            send_error = None
             try:
+                if metadata is not None:
+                    # The row records the thread id the target had when the live send failed: for
+                    # ``telegram:<positive chat id>:<topic name>`` that is the name, and the adapter
+                    # casts it with int(), so an unresolved name fails every attempt (#80483).
+                    metadata["thread_id"] = await resolve_named_dm_topic_for_replay(
+                        adapter, Platform(row["platform"]), row["chat_id"], row["thread_id"])
                 result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
+                send_error = str(send_err)
                 result = None
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 if result is not None and getattr(result, "success", False):
@@ -521,7 +531,8 @@ class GatewayStartupMixin:
                     )
                 else:
                     await asyncio.to_thread(
-                        mark_failed, row["obligation_id"], str(getattr(result, "error", "") or "send failed")
+                        mark_failed, row["obligation_id"],
+                        send_error or str(getattr(result, "error", "") or "send failed")
                     )
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.

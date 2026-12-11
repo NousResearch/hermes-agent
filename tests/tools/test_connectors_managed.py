@@ -192,7 +192,7 @@ def test_respond_from_the_card_skips_a_target_and_wakes_the_loop():
         threading.Timer(0.02, answer).start()
 
     out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=cb, tick=0.01)
-    assert done.is_set()
+    assert done.wait(timeout=2)  # settlement can wake the watcher before the callback returns
     by = {t["name"]: t for t in out["targets"]}
     assert by["gmail"]["state"] == "connected" and by["notion"]["state"] == "skipped"
     assert out["settled_by"] == "all_resolved"

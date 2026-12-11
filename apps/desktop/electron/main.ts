@@ -232,7 +232,7 @@ import {
   resolveDesktopConnectionRequest,
   resolveDesktopWindowLaunch
 } from './desktop-profile'
-import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, v1SshTerminalPoolKey } from './desktop-remote-route'
+import { registryPrimaryBootRoute, resolveDesktopRemoteRoute, savedConnectionForUrl, v1SshTerminalPoolKey } from './desktop-remote-route'
 import { type DesktopSharedMetrics, registerDesktopSharedMetrics } from './desktop-shared-metrics'
 import { type DesktopSshBudgets, readDesktopSshBudgets } from './desktop-ssh-budgets'
 import {
@@ -15017,9 +15017,9 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
       return remoteSessionList(requested, searchParams)
     }
 
-    return fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-      aggregate: globalRemoteSessions.fetchOptions()
-    })
+    const rows = await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, { aggregate: globalRemoteSessions.fetchOptions() })
+    await tagPrimaryAggregateRows(rows, globalRemoteSessions.aggregateBackend, pinnedConnectionId ?? '', savedConnectionForUrl(readDesktopConnectionsRegistry))
+    return rows
   }
 
   return mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySources, pinnedConnectionId)
@@ -15043,7 +15043,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
 
   // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
   // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
-  const primaryOwner = await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned ?? '', readDesktopConnectionsRegistry)
+  const primaryOwner = await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned ?? '', savedConnectionForUrl(readDesktopConnectionsRegistry))
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.

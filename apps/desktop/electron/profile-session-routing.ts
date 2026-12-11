@@ -1,6 +1,3 @@
-import type { ConnectionRegistry } from './connection-registry'
-import { connectionIdForBackendUrl } from './connection-route-identity'
-
 interface SessionListResponse {
   sessions: unknown[]
   total: number
@@ -1881,14 +1878,19 @@ export async function fetchAllProfilesAggregatePerProfile(
   return mergeProfilePullRequests(reads)
 }
 
+/** The saved connection a backend URL belongs to, or undefined (see `connectionIdForBackendUrl`). */
+export type SavedConnectionForUrl = (url: unknown, kind: 'cloud' | 'remote') => string | undefined
+
 /** Which registry connection the primary session aggregate reads: the registry id stamped on a
  *  remote primary's descriptor, or this device when the descriptor is a local backend. A remote
  *  primary with no registry id (`HERMES_DESKTOP_REMOTE_URL`) or an unreadable descriptor is
  *  `null`: its rows stay untagged rather than being sent to a local backend that lacks them.
- *  `resolve` must be passive, so a sidebar refresh never spawns or dials for it. */
+ *  `resolve` must be passive, so a sidebar refresh never spawns or dials for it. An app-global
+ *  remote carries no registry id by design; `savedConnectionFor` names the one saved connection on
+ *  its URL. It is injected because this module also ships in the renderer bundle. */
 export async function primaryAggregateConnectionId(
   resolve: () => Promise<unknown>,
-  readRegistry?: () => ConnectionRegistry
+  savedConnectionFor?: SavedConnectionForUrl
 ): Promise<null | string> {
   try {
     const descriptor = (await resolve()) as { baseUrl?: unknown; connectionId?: unknown; mode?: unknown } | null
@@ -1906,10 +1908,7 @@ export async function primaryAggregateConnectionId(
       return 'local'
     }
 
-    // An app-global remote is anonymous by design, but its rows are that host's.
-    const saved = readRegistry?.()
-
-    return saved ? (connectionIdForBackendUrl(saved, descriptor.baseUrl, descriptor.mode === 'cloud' ? 'cloud' : 'remote') ?? null) : null
+    return savedConnectionFor?.(descriptor.baseUrl, descriptor.mode === 'cloud' ? 'cloud' : 'remote') ?? null
   } catch {
     return null
   }
@@ -1921,9 +1920,9 @@ export async function tagPrimaryAggregateRows(
   data: unknown,
   resolve: () => Promise<unknown>,
   pinnedConnectionId: string,
-  readRegistry?: () => ConnectionRegistry
+  savedConnectionFor?: SavedConnectionForUrl
 ): Promise<null | string> {
-  const owner = await primaryAggregateConnectionId(resolve, readRegistry)
+  const owner = await primaryAggregateConnectionId(resolve, savedConnectionFor)
 
   if (owner) {
     tagPrimarySessionRows(data, owner, pinnedConnectionId)

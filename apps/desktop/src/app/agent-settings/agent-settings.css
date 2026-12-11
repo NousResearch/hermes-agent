@@ -932,6 +932,10 @@
 }
 
 .agent-sheet-card {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   overflow: clip;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);

@@ -167,26 +167,18 @@ interface ChoiceSheetProps {
 }
 
 interface ChoiceOptionRowProps {
-  disabled: boolean
   name: string
   onChoose: (value: string) => void
   option: ChoiceOption
   selected: boolean
 }
 
-const ChoiceOptionRow = memo(function ChoiceOptionRow({
-  disabled,
-  name,
-  onChoose,
-  option,
-  selected
-}: ChoiceOptionRowProps) {
+const ChoiceOptionRow = memo(function ChoiceOptionRow({ name, onChoose, option, selected }: ChoiceOptionRowProps) {
   return (
     <label className="agent-choice-option" data-selected={selected ? '' : undefined}>
       <input
         checked={selected}
         className="sr-only"
-        disabled={disabled}
         name={name}
         onChange={() => onChoose(option.value)}
         type="radio"
@@ -220,7 +212,7 @@ export function ChoiceSheet({
   const copy = useAgentOverviewCopy()
   const name = useId()
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLFieldSetElement>(null)
   const [query, setQuery] = useState('')
   const deferredQuery = useDeferredValue(query)
   const [selected, setSelected] = useState(value)
@@ -345,11 +337,10 @@ export function ChoiceSheet({
           retryLabel={copy.tryAgain}
         />
       )}
-      <div className="agent-sheet-card" ref={listRef} role="radiogroup">
+      <fieldset className="agent-sheet-card" disabled={saving} ref={listRef} role="radiogroup">
         {visibleOptions.length > 0 ? (
           visibleOptions.map(option => (
             <ChoiceOptionRow
-              disabled={saving}
               key={option.value}
               name={name}
               onChoose={handleChoose}
@@ -362,7 +353,7 @@ export function ChoiceSheet({
             {emptySearchLabel ?? copy.noItems}
           </p>
         )}
-      </div>
+      </fieldset>
       {extraLinks?.map(link => (
         <SheetMoreLink href={link.href} key={link.href} label={link.label} />
       ))}

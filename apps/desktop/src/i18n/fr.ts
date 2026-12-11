@@ -8,6 +8,7 @@ import { frClarify } from './fr_clarify'
 import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
+import { frContextPanelActions } from './fr_context_panel_actions'
 import { frCronControl } from './fr_cron_control'
 import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
@@ -4907,15 +4908,7 @@ export const frOverrides = {
           system_prompt: 'Invite système',
           tool_definitions: "Définitions d'outils"
         },
-        compact: {
-          action: 'Compacter la conversation',
-          busyHint: "Terminez ou arrêtez d'abord la réponse en cours",
-          confirm: 'Compacter',
-          hint: 'Résumez le contexte ancien pour libérer de la place. Continuez dans cette même conversation.',
-          question: 'Compacter cette conversation en un résumé ?',
-          questionNamed: title => `Compacter « ${title} » en un résumé ?`,
-          working: 'Compaction…'
-        },
+        ...frContextPanelActions,
         empty: 'Aucune donnée de contexte pour le moment',
         loading: 'Chargement du détail…',
         percentFull: percent => `${percent}% plein`,

@@ -466,6 +466,21 @@ export const zhHantChrome = {
           questionNamed: title => `將「${title}」壓縮為摘要？`,
           working: '正在壓縮…'
         },
+        inspect: {
+          action: '檢視系統提示詞和工具',
+          description: '在本次對話之前傳送的系統提示詞和工具定義，與模型收到的完全一致。',
+          failed: '無法載入系統提示詞和工具',
+          filterTools: '篩選工具',
+          noTools: '沒有符合的工具',
+          preamble: '開頭',
+          sourceLive: '來自正在執行的對話。',
+          sourceNone: '尚無系統提示詞，傳送第一則訊息時產生。',
+          sourceStored: '已隨此對話儲存，下一則訊息會傳送相同內容。',
+          systemPrompt: '系統提示詞',
+          title: '模型收到的內容',
+          tokens: tokens => `約 ${tokens} tokens`,
+          tools: count => `工具定義（${count}）`
+        },
         empty: '尚無上下文資料',
         loading: '正在載入明細…',
         percentFull: percent => `已用 ${percent}%`,

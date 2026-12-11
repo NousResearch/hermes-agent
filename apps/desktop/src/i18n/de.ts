@@ -7,6 +7,7 @@ import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
 import { deConnectorCard } from './de_connector_card'
+import { deContextPanelActions } from './de_context_panel_actions'
 import { deCronControl } from './de_cron_control'
 import { deErrorCard } from './de_error_card'
 import { deErrorCodes } from './de_error_codes'
@@ -4898,15 +4899,7 @@ export const deOverrides = {
           system_prompt: 'System-Prompt',
           tool_definitions: 'Tool-Definitionen'
         },
-        compact: {
-          action: 'Unterhaltung verdichten',
-          busyHint: 'Beende oder stoppe zuerst die laufende Antwort',
-          confirm: 'Verdichten',
-          hint: 'Älteren Kontext zusammenfassen, um Platz zu schaffen. Dieses Gespräch wird fortgesetzt.',
-          question: 'Diese Unterhaltung zu einer Zusammenfassung verdichten?',
-          questionNamed: title => `„${title}“ zu einer Zusammenfassung verdichten?`,
-          working: 'Verdichte …'
-        },
+        ...deContextPanelActions,
         empty: 'Noch keine Kontext-Daten',
         loading: 'Aufschlüsselung wird geladen…',
         percentFull: percent => `${percent}% voll`,

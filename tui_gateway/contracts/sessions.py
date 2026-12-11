@@ -582,6 +582,29 @@ method("session.context_breakdown", params=SessionContextBreakdownParams, result
        doc="Cursor-style split of the context window by category.")
 
 
+class ContextPreludeTool(Result):
+    """One tool definition as the model receives it, with its chars/4 estimate."""
+
+    name: str
+    description: str
+    parameters: JsonValue = None
+    tokens: int
+
+
+class SessionContextInspectResult(Result):
+    """``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition.
+    ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``."""
+
+    source: str
+    system_prompt: str
+    system_prompt_tokens: int
+    tools: list[ContextPreludeTool]
+
+
+method("session.context_inspect", params=SessionContextBreakdownParams, result=SessionContextInspectResult,
+       doc="The system prompt and tool definitions the session's model receives.")
+
+
 # ── compression ───────────────────────────────────────────────────────────────────────────────
 
 

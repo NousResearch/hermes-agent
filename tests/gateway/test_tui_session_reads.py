@@ -300,3 +300,28 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     assert db.messages.set_user_message_content(stored, row_id, expanded) is True
     after = await owner.call('session.context_breakdown', session_id=sid)
     assert after['estimated_total'] == len(expanded) > before['estimated_total']
+
+@pytest.mark.asyncio
+async def test_context_inspect_serves_the_prompt_and_tools_the_model_receives(owner):
+    """Desktop's context inspector (``session.context_inspect``): the resident agent's cached prompt and
+    tools[] verbatim; with no agent, the session row's frozen prompt and tools pin; before any build, empty."""
+    sid = (await owner.call('session.create', request_id='i', source='cli', cwd=str(owner.workdir)))['session_id']
+    assert await owner.call('session.context_inspect', session_id=sid) == {
+        'source': 'none', 'system_prompt': '', 'system_prompt_tokens': 0, 'tools': []}
+    from gateway.session_tui_reads import _stored_id
+    from agent.tool_snapshot import tool_pin_version
+    tool = {'type': 'function', 'function': {'name': 'read_file', 'description': 'Read a file.',
+                                             'parameters': {'type': 'object', 'properties': {'path': {'type': 'string'}}}}}
+    stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))
+    owner.authority.persistence.sessions.update_system_prompt(stored, '# Frozen\nstored prompt')
+    owner.authority.persistence.sessions.update_tool_pin(stored, {'version': tool_pin_version(), 'tools': [tool]})
+    frozen = await owner.call('session.context_inspect', session_id=sid)
+    assert frozen['source'] == 'stored' and frozen['system_prompt'] == '# Frozen\nstored prompt', frozen
+    assert [t['name'] for t in frozen['tools']] == ['read_file'] and frozen['tools'][0]['tokens'] > 0
+    agent = SimpleNamespace(model='fake-model', provider='custom', _cached_system_prompt='# Live\nas sent',
+                            tools=[tool, {'type': 'function', 'function': {'name': 'terminal', 'description': 'Run.'}}])
+    owner.authority.runner._cached_agent_for = lambda route: agent
+    live = await owner.call('session.context_inspect', session_id=sid)
+    assert live['source'] == 'live' and live['system_prompt'] == '# Live\nas sent', live
+    assert [t['name'] for t in live['tools']] == ['read_file', 'terminal']
+    assert live['tools'][0]['parameters'] == tool['function']['parameters'] and live['tools'][1]['parameters'] is None

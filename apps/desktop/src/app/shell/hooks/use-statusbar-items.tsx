@@ -9,6 +9,7 @@ import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
+import { useOpenContextInspect } from '@/app/shell/context-inspect-dialog'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
@@ -424,6 +425,7 @@ export function useStatusbarItems({
   })
 
   const compactConversation = useCompactConversation({ busy, sessionId: activeSessionId })
+  const inspectContext = useOpenContextInspect(activeSessionId, requestGateway)
 
   // The breakdown wins whenever we have one, for two reasons: it reports the
   // MEASURED occupancy once the backend has it (falling back to the estimate
@@ -794,6 +796,7 @@ export function useStatusbarItems({
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            onInspect={inspectContext}
             usage={gaugeUsage}
           />
         ),
@@ -885,6 +888,7 @@ export function useStatusbarItems({
       copy,
       currentUsage.compressions,
       gaugeUsage,
+      inspectContext,
       sessionStartedAt,
       gatewayState,
       planGauge,

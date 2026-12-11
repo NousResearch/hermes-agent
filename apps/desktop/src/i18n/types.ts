@@ -20,6 +20,7 @@ import type { CatalogInstallTranslations } from './types_catalog_install'
 import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
+import type { ContextPanelActionsCopy } from './types_context_panel_actions'
 import type { CronControlCopy } from './types_cron_control'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
@@ -3870,7 +3871,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         unifiedNote: string
         toggle: string
       }
-      contextUsagePanel: {
+      contextUsagePanel: ContextPanelActionsCopy & {
         categories: {
           conversation: string
           mcp: string
@@ -3880,15 +3881,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           subagent_definitions: string
           system_prompt: string
           tool_definitions: string
-        }
-        compact: {
-          action: string
-          busyHint: string
-          confirm: string
-          hint: string
-          question: string
-          questionNamed: (title: string) => string
-          working: string
         }
         empty: string
         loading: string

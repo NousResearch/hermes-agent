@@ -8,6 +8,7 @@ import { esClarify } from './es_clarify'
 import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
 import { esConnectorCard } from './es_connector_card'
+import { esContextPanelActions } from './es_context_panel_actions'
 import { esCronControl } from './es_cron_control'
 import { esErrorCard } from './es_error_card'
 import { esErrorCodes } from './es_error_codes'
@@ -4882,15 +4883,7 @@ export const esOverrides = {
           system_prompt: 'Prompt del sistema',
           tool_definitions: 'Definiciones de herramientas'
         },
-        compact: {
-          action: 'Compactar conversación',
-          busyHint: 'Termina o detén primero la respuesta en curso',
-          confirm: 'Compactar',
-          hint: 'Resume el contexto anterior para hacer espacio. Continúa en esta misma conversación.',
-          question: '¿Compactar esta conversación en un resumen?',
-          questionNamed: title => `¿Compactar «${title}» en un resumen?`,
-          working: 'Compactando…'
-        },
+        ...esContextPanelActions,
         empty: 'Aún no hay datos de contexto',
         loading: 'Cargando desglose…',
         percentFull: percent => `${percent}% lleno`,

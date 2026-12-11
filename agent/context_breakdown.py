@@ -172,6 +172,22 @@ def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages
     return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages)
 
 
+def context_prelude(system_prompt: Optional[str], tools: Sequence[dict], *, source: str) -> dict[str, Any]:
+    """What the model receives ahead of the conversation (``session.context_inspect``): the system
+    prompt text as sent and one row per tool definition, each with its chars/4 estimate. *source* is
+    ``live`` (the resident agent's cached prompt), ``stored`` (the session row's frozen prompt and
+    tools pin) or ``none`` (no prompt built yet)."""
+    rows = []
+    for tool in tools or ():
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            rows.append({"name": str(fn["name"]), "description": str(fn.get("description") or ""),
+                         "parameters": fn.get("parameters"), "tokens": _json_tokens(tool)})
+    text = system_prompt or ""
+    return {"source": source, "system_prompt": text, "system_prompt_tokens": _chars_to_tokens(text) if text else 0,
+            "tools": rows}
+
+
 def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]] = None) -> dict[str, Any]:
     """Return a Cursor-style context usage breakdown for one live agent."""
     from agent.prompt_cache_clock import cache_window_payload

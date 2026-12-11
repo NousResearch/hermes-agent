@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import uuid
 
-from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, GatewayRPCError, connect_gateway
 from hermes_cli.gateway_connection import RESUME_REFUSALS
 
 logger = logging.getLogger(__name__)
@@ -370,8 +370,9 @@ def launch_from_args(args) -> int:
         from hermes_cli.stream_json import StreamJsonEmitter
         emitter = StreamJsonEmitter(model=getattr(args, "model", None) or "")
 
-    def failed(message, code):
-        print("Error: " + message, file=sys.stderr)
+    def failed(message, code, *, human_message=None):
+        # Human stderr may carry extra diagnostics; the stream-json error field stays `message`.
+        print("Error: " + (human_message if human_message is not None else message), file=sys.stderr)
         if emitter is not None:
             return emitter.emit_result({"failed": True, "error": message}, exit_code=code)
         return code
@@ -417,7 +418,15 @@ def launch_from_args(args) -> int:
     except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
         # WebSocket errors can embed credential URLs/remote bodies.
         message = str(exc) if isinstance(exc, GatewayClientError) else "Gateway connection/read failed; no local fallback"
-        return failed(message, 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1)
+        # `storage_unavailable` alone collapses distinct owner failures (5001 store failure vs
+        # 4001 authority refusal, issue #167880): name the numeric RPC code on human stderr only.
+        human_message = (
+            f"{message} (RPC {exc.code})"
+            if isinstance(exc, GatewayRPCError) and message == "storage_unavailable" and isinstance(exc.code, int)
+            else None
+        )
+        return failed(message, 2 if isinstance(exc, GatewayClientError) and ("Unsupported" in message or "unsupported" in message) else 1,
+                      human_message=human_message)
     except KeyboardInterrupt:
         print("Detached; accepted work continues at the gateway.", file=sys.stderr)
         if emitter is not None:

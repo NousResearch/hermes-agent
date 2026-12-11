@@ -351,3 +351,25 @@ async def test_oneshot_z_writes_no_session_lines_to_stderr_like_main(monkeypatch
     assert await gateway_chat.run_gateway_chat(argparse.Namespace(query="q", quiet=True)) == 0
     err = capsys.readouterr().err
     assert "Session: stored-z" in err and "session_id: stored-z" in err
+
+
+@pytest.mark.parametrize("rpc_code", [4001, 5001])
+def test_storage_unavailable_stderr_includes_rpc_code(monkeypatch, capsys, rpc_code):
+    """Issue #167880: bare ``storage_unavailable`` collapses distinct owner failures
+    (4001 authority refusal vs 5001 store failure). Human stderr names the numeric
+    RPC code; ``str(exc)``, the exit code, and the stream-json ``error`` field are
+    unchanged."""
+    from hermes_cli import gateway_chat, gateway_chat_startup
+    from hermes_cli.gateway_client import GatewayRPCError
+
+    async def refused(*args, **kwargs):
+        raise GatewayRPCError("storage_unavailable", rpc_code, {"reason": "storage_unavailable"})
+
+    monkeypatch.setattr(gateway_chat, "run_gateway_chat", refused)
+    monkeypatch.setattr(gateway_chat_startup, "ensure_launch_provider", lambda args: True)
+    assert gateway_chat.launch_from_args(argparse.Namespace(query="x")) == 1
+    assert capsys.readouterr().err == f"Error: storage_unavailable (RPC {rpc_code})\n"
+    assert gateway_chat.launch_from_args(argparse.Namespace(query="x", output_format="stream-json")) == 1
+    out, err = capsys.readouterr()
+    assert err.startswith(f"Error: storage_unavailable (RPC {rpc_code})\n")
+    assert '"error": "storage_unavailable"' in out and f"(RPC {rpc_code})" not in out

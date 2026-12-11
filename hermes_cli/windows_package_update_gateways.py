@@ -67,12 +67,14 @@ def pause(owner_pid: int, record: Path) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter."""
     from gateway.control_socket import pause_gateway_for_update
     from hermes_cli.gateway import find_profile_gateway_processes
+    from utils import atomic_json_write
 
     record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
         return {"package": None, "gateways": []}
     entries = []
+    result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
     for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
         ack = pause_gateway_for_update(gateway.home)
         accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
@@ -81,9 +83,9 @@ def pause(owner_pid: int, record: Path) -> dict:
             # Units are named by count only: their goals and commands are user content.
             "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
         })
-    result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
-    if any(entry["paused"] for entry in entries):
-        record.write_text(json.dumps(result), encoding="utf-8")
+        # Desktop can time out the helper during the next profile's socket call.
+        if accepted:
+            atomic_json_write(record, result, ensure_ascii=True)
     return result
 
 

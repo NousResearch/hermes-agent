@@ -653,6 +653,8 @@ _NONRETRYABLE_LABELS = {
     FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
     # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
     FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
+    # Only reached once retiring older images could not help: the newest message alone is over the ceiling.
+    FailoverReason.too_many_images: "The provider accepts fewer images per request than this message carries",
 }
 _REASON_EXTRA_LINES = {FailoverReason.region_blocked: (  # Extra guidance without branching the ladder below.
     "   💡 The provider doesn't serve this region for this model — the key itself was accepted.",

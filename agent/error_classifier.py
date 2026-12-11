@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.retry_utils import reset_delay_from_message
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # 413 — compress payload
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
+    too_many_images = "too_many_images"   # Provider rejects more than N images in one prompt — strip oldest and retry
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
@@ -252,19 +254,16 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
     return content_length and bool(_REQUEST_WORDS & set(re.split(r"[^a-z0-9_]+", msg)))
 
 
-# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media
-# exceeds size limit" #76039) — a specific 400 before the request hits 413. A
-# non-image media hit is harmless: the shrink pass finds no image parts.
-# "patches after processing": OpenAI Codex Responses rejects an image whose
-# tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling
-# with wording that names no image-size vocabulary — without this pattern it
-# fell to format_error (non-retryable), bypassing the shrink recovery (#106337).
-# Byte caps enforced with a 400 instead of a 413 (#112473): NVIDIA NIM caps the whole
-# payload ("Please make sure your payload is below 26214400 bytes in size"); Alibaba
-# DashScope caps the base64 image string via Jackson ("String value length (N) exceeds the
-# maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)"). Only an inline
-# image reaches those sizes, so shrinking is the recovery; the method-scoped Jackson token
-# is used because the bare class name also appears when Jackson caps a *token* length.
+# Per-image size/dimension 400s (Anthropic 5 MB / 8000 px; MiniMax "media exceeds size limit" #76039) — a specific 400
+# before the request hits 413. A non-image media hit is harmless: the shrink pass finds no image parts. "patches after
+# processing": OpenAI Codex Responses rejects an image whose tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its
+# 30000-patch ceiling with wording that names no image-size vocabulary — without this pattern it fell to format_error
+# (non-retryable), bypassing the shrink recovery (#106337). Byte caps enforced with a 400 instead of a 413 (#112473):
+# NVIDIA NIM caps the whole payload ("Please make sure your payload is below 26214400 bytes in size"); Alibaba
+# DashScope caps the base64 image string via Jackson ("String value length (N) exceeds the maximum allowed (M, from
+# `StreamReadConstraints.getMaxStringLength()`)"). Only an inline image reaches those sizes, so shrinking is the
+# recovery; the method-scoped Jackson token is used because the bare class name also appears when Jackson caps a
+# *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
@@ -603,10 +602,9 @@ _REGION_BLOCKED_PATTERNS = (
 
 
 # ── Verdicts and rule tables ────────────────────────────────────────────
-# A verdict is the ClassifiedError kwargs a stage decided on: ``reason`` plus
-# hint overrides (unlisted hints keep dataclass defaults). Rule tables are
-# ordered ``(patterns, verdict)`` pairs matched first-hit; ``verdict`` may be
-# a callable of the error message.
+# A verdict is the ClassifiedError kwargs a stage decided on: ``reason`` plus hint overrides (unlisted hints keep
+# dataclass defaults). Rule tables are ordered ``(patterns, verdict)`` pairs matched first-hit; ``verdict`` may be a
+# callable of the error message, and ``patterns`` a substring list or one compiled regex.
 
 Verdict = dict[str, Any]
 
@@ -639,6 +637,7 @@ _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
 _V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
+_V_TOO_MANY_IMAGES = _v(_R.too_many_images, **_ABORT_FALLBACK)  # terminal once the one-shot strip ran
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -781,10 +780,10 @@ def _billing_hints(error_msg: str) -> Verdict:
     return {**_V_BILLING, "error_context": ctx}
 
 
-def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[str], Any]]) -> Optional[Verdict]:
+def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[str] | re.Pattern[str], Any]]) -> Optional[Verdict]:
     """Verdict of the first rule whose pattern list hits ``error_msg``."""
     for patterns, verdict in rules:
-        if any(p in error_msg for p in patterns):
+        if patterns.search(error_msg) if isinstance(patterns, re.Pattern) else any(p in error_msg for p in patterns):
             return verdict(error_msg) if callable(verdict) else verdict
     return None
 
@@ -793,6 +792,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[str], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
+    (IMAGE_COUNT_LIMIT_RE, _V_TOO_MANY_IMAGES),  # a count: compression cannot lower it
     (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 

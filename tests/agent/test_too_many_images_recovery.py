@@ -1,0 +1,143 @@
+"""Per-request image COUNT ceilings: a count 400 is learned per route and never re-hit.
+
+Port of MiniMax-AI/minimax-code#431; salvage of #104914.
+"""
+
+from types import SimpleNamespace
+
+from agent.error_classifier import FailoverReason, classify_api_error
+from agent.image_count_limit import apply_learned_image_count_limit, image_count_limit_from_error, learn_image_count_limit
+
+
+class _ApiError(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.status_code = 400
+        self.body = {"error": {"message": message}}
+        self.response = None
+
+
+def _img(tag):
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{tag}"}}
+
+
+def _conversation(n_old_tool_images):
+    """Older tool screenshots, then the user's upload, then a tool round AFTER it (the user row is not last)."""
+    rows = [{"role": "system", "content": "sys"}]
+    for i in range(n_old_tool_images):
+        rows += [
+            {"role": "assistant", "content": None, "tool_calls": [{"id": f"c{i}", "type": "function",
+             "function": {"name": "browser_vision", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": f"c{i}", "content": [{"type": "text", "text": "shot"}, _img(f"t{i}")]},
+        ]
+    rows.append({"role": "user", "content": [{"type": "text", "text": "what is in this?"}, _img("upload")]})
+    rows += [
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "cz", "type": "function",
+         "function": {"name": "browser_vision", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "cz", "content": [{"type": "text", "text": "shot"}, _img("newest")]},
+    ]
+    return rows
+
+
+def _image_urls(rows):
+    out = []
+    for m in rows:
+        if isinstance(m.get("content"), list):
+            out += [p["image_url"]["url"].rsplit(",", 1)[1] for p in m["content"] if p.get("type") == "image_url"]
+    return out
+
+
+def test_count_rejection_is_learned_and_keeps_the_latest_upload():
+    agent = SimpleNamespace(provider="deepinfra", model="vlm", _image_count_limits={})
+    history = _conversation(10)  # 12 images; the route accepts 8
+    err = _ApiError("Too many images in request: 12 > 8")
+
+    attempt = list(history)
+    removed, limit = learn_image_count_limit(agent, err, attempt)
+    assert (removed, limit) == (len(_image_urls(history)) - len(_image_urls(attempt)), 8)
+    kept = _image_urls(attempt)
+    assert len(kept) <= 8 and "upload" in kept and "newest" in kept and "t0" not in kept
+    assert len(_image_urls(history)) == 12  # history keeps every pixel
+
+    # Next turn on the same route: capped before sending, without another 400.
+    next_turn = _conversation(14)
+    apply_learned_image_count_limit(agent, next_turn)
+    assert len(_image_urls(next_turn)) <= 8 and "upload" in _image_urls(next_turn)
+    # Another model on the same provider is untouched.
+    other = SimpleNamespace(provider="deepinfra", model="other", _image_count_limits=agent._image_count_limits)
+    untouched = _conversation(14)
+    assert apply_learned_image_count_limit(other, untouched) == 0
+
+    # The retirement boundary never moves back: image turn → text turn → image turn must not
+    # bring an older image back into the request (that would rewrite the cached prefix).
+    route = SimpleNamespace(provider="gw", model="vlm", _image_count_limits={("gw", "vlm"): 8})
+    uploads = [row for i in range(11) for row in (
+        {"role": "user", "content": [{"type": "text", "text": f"u{i}"}, _img(f"u{i}")]},
+        {"role": "assistant", "content": "ok"})]
+    sent_sets = []
+    for extra in ([], [{"role": "user", "content": "text only"}, {"role": "assistant", "content": "ok"}],
+                  [{"role": "user", "content": [{"type": "text", "text": "u11"}, _img("u11")]}]):
+        uploads = uploads + extra
+        attempt = list(uploads)
+        apply_learned_image_count_limit(route, attempt)
+        sent_sets.append(set(_image_urls(attempt)))
+        assert len(sent_sets[-1]) <= 8
+    assert sent_sets[2] - {"u11"} <= sent_sets[1], "an older image came back"
+
+    # No stated ceiling: the guess never goes below the newest message, so the old image is retired
+    # instead of the turn failing (route accepts 3, newest upload carries 3, one older image).
+    unstated = SimpleNamespace(provider="gw2", model="vlm", _image_count_limits={})
+    rows = [{"role": "user", "content": [_img("old")]}, {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": [_img("n1"), _img("n2"), _img("n3")]}]
+    assert learn_image_count_limit(unstated, _ApiError("too much media"), rows) == (1, 3)
+    assert _image_urls(rows) == ["n1", "n2", "n3"]
+
+
+# (body, ceiling the body states) from local engines and hosted gateways. None = no ceiling stated
+# (recovery halves the rejected count).
+_COUNT_REJECTIONS = (
+    ("Too many images in request: 31 > 30", 30),
+    ("Too many images were provided, we currently limit the number of images per conversation to 60", 60),
+    ("Exceeded limit on max data-uri per request: 250", 250),
+    ("At most 2 image(s) may be provided in one prompt.", 2),
+    ("Image count 5 exceeds limit 2 per request.", 2),
+    ("this model only supports one image while more than one image requested", 1),
+    ("Invalid data for image - reason too many images in request (max 32)", 32),
+    ("Upstream request failed: [invalid_request_error] request contains 52 images, exceeding the maximum of 50 "
+     "allowed per request", 50),
+    ("Total number of images exceeds the maximum allowed of 20.", 20),
+    ("Upstream request failed: [invalid_parameter] Image count exceeds limit: 101 (max: 100)", 100),
+    ("Exceeded maximum number of images (50) allowed in the request.", 50),
+    ("Upstream request failed: [invalid_request_error] .messages[24]: Too many images: max 600 images per request, "
+     "got 601", 600),
+    ("The request failed because the number of the input image (54) exceeds the limit (50).", 50),
+    ("Upstream request failed: [bad_request] This turn adds 111 images; this model takes at most 4 new images per "
+     "turn.", 4),
+    ("Too much media: 0 document pages + 102 images > 100", 100),
+    ("too many images and documents: 104 + 1 > 100", 100),
+    ("too much media", None),
+)
+# Per-image size, page, token, pixel and generation limits are not a count of images in the request.
+_NOT_COUNT_REJECTIONS = (
+    "PDF has 501 pages, which exceeds the 100-page limit.",
+    "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
+    "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
+    "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
+    "Image exceeds the maximum image size of 5MB",
+    "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
+    "The number of image tokens (9000) exceeds the maximum allowed",
+    "too many PDF pages: max 100",
+    "You've reached your image generation limit.",
+    "You have reached your daily limit of 10 images.",
+    "Model supports at most 8192 output tokens",
+)
+
+
+def test_count_rejection_corpus_classifies_terminal_and_states_its_ceiling():
+    for text, ceiling in _COUNT_REJECTIONS:
+        verdict = classify_api_error(_ApiError(text), provider="custom")
+        assert verdict.reason == FailoverReason.too_many_images, text
+        assert verdict.retryable is False, text  # the strip recovery runs first; an unchanged resend can't pass
+        assert image_count_limit_from_error(_ApiError(text)) == ceiling, text
+    for text in _NOT_COUNT_REJECTIONS:
+        assert classify_api_error(_ApiError(text), provider="custom").reason != FailoverReason.too_many_images, text

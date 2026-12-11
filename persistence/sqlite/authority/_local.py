@@ -20,7 +20,7 @@ from session_rules.legacy_local import not_client_labels
 from session_rules.local_create import same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
-from ._runtime import _epoch, _json
+from ._runtime import _epoch, _json, _stored_object
 
 
 def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
@@ -252,8 +252,8 @@ def local_physical_target(conn, session_id):
                          (POLICY_PREFIX + session_id,)).fetchone()
     if saved is None:
         return session_id
-    receipt = json.loads(saved[0])
-    if receipt['session_id'] != session_id:
+    receipt = _stored_object(saved[0])
+    if receipt.get('session_id') != session_id:
         raise AuthorityRefusal('storage_unavailable')
     return validate_local_lineage(conn, receipt)
 
@@ -336,11 +336,11 @@ def adopt_untracked_compression(holder, *, epoch, session_id, expected):
     def write(conn):
         _epoch(conn, epoch)
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
-        receipt = json.loads(saved[0])
         try:
+            receipt = _stored_object(saved[0])
             if binding_record(receipt) != expected:
                 return
-        except AuthorityRefusal:  # a receipt missing an identity field is not the expected one
+        except AuthorityRefusal:  # an unreadable receipt, or one missing an identity field, is not the expected one
             return
         adoptable = adoptable_compression(conn, receipt)
         if adoptable is None:
@@ -366,7 +366,7 @@ def reset_local_target(holder, *, epoch, parent_session_id, entry):
                              (POLICY_PREFIX + parent['chat_id'],)).fetchone()
         if saved is None:
             raise AuthorityRefusal('storage_unavailable')
-        receipt = json.loads(saved[0])
+        receipt = _stored_object(saved[0])
         logical_id = receipt['session_id']
         if validate_local_lineage(conn, receipt) != parent_session_id:
             raise AuthorityRefusal('admission_conflict')

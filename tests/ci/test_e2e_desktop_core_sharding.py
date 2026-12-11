@@ -211,7 +211,6 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
     specs_json = json.dumps([
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
         "apps/desktop/e2e/core/no-idle-reap.spec.ts",
-        "apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts",
     ])
     ctx = {
         "inputs": {"commit": "", "deflake_specs": specs_json},
@@ -238,8 +237,19 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
         "e2e/core/boot-lifecycle.spec.ts",
         "e2e/core/no-idle-reap.spec.ts",
     }
-    assert "Skipping missing deflake spec apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts" in output
     assert "e2e/core/boot-lifecycle.spec.ts" in summary.read_text(encoding="utf-8")
+
+    # A selected spec the merge checkout lacks (the base renamed it) fails rather than going untested.
+    missing = "apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts"
+    rc, missing_calls, output = _replay_run_step(
+        rendered,
+        tmp_path / "missing",
+        extra_env={"DEFLAKE_SPECS": json.dumps(["apps/desktop/e2e/core/boot-lifecycle.spec.ts", missing])},
+        expect_success=False,
+    )
+    assert rc != 0
+    assert missing_calls == []
+    assert f"::error::Selected deflake spec {missing} is not in this checkout" in output
 
     # Malformed or unsafe paths fail loudly without invoking Playwright.
     for bad in ('["apps/desktop/e2e/core/tab\\tname.spec.ts"]', '["apps/desktop/e2e/update/app-update.spec.ts"]', "[]"):

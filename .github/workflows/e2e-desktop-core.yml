@@ -208,6 +208,7 @@ jobs:
               raise SystemExit("DEFLAKE_SPECS must be a non-empty JSON list")
           prefix = "apps/desktop/"
           out = []
+          missing = []
           for item in raw:
               if not isinstance(item, str) or not item.startswith("apps/desktop/e2e/core/") or not item.endswith(".spec.ts"):
                   raise SystemExit(f"invalid deflake spec path: {item!r}")
@@ -215,18 +216,19 @@ jobs:
               if not stem or stem == ".spec.ts" or "/" in stem or "\\" in stem or any(ord(ch) < 32 for ch in stem):
                   raise SystemExit(f"invalid deflake spec path: {item!r}")
               rel = item[len(prefix):]
-              if not pathlib.Path(rel).is_file():
-                  print(f"::warning::Skipping missing deflake spec {item}", file=sys.stderr)
-                  continue
-              out.append(rel)
+              (out if pathlib.Path(rel).is_file() else missing).append(rel)
+          # Detection read the PR head, but this job tests the PR merged into its base. A selected
+          # spec missing here (the base renamed it, say) would go untested, so fail instead.
+          for rel in missing:
+              print(f"::error::Selected deflake spec apps/desktop/{rel} is not in this checkout of the "
+                    "PR merged into its base; merge the base branch so the PR touches its current path.",
+                    file=sys.stderr)
+          if missing:
+              raise SystemExit(1)
           for rel in out:
               print(f"{rel}\t/(?:^|/){re.escape(rel)}$/")
           PY
           )"
-          if [ -z "$resolved" ]; then
-            echo "::notice::No existing touched core E2E spec files on disk; skipping deflake pass."
-            exit 0
-          fi
           specs=()
           filters=()
           while IFS=$'\t' read -r spec filter; do

@@ -270,6 +270,24 @@ summary. Any other failure fails at once, its log saying why it was not retried:
 a retry of a deterministic red only doubles the time to it. A known failure
 (`tests/install/KNOWN_FAILURES.md`) is never retried.
 
+To rerun install/update legs against the same candidate after fixing only a test,
+outside a release retry, make the same test overlay `release.py retry --test-ref`
+uses and pass it as `tested-commit`:
+
+```bash
+python scripts/release.py test-overlay --commit <candidate sha> --test-ref <branch with the fix> --remote origin
+gh workflow run install-e2e.yml --ref main -f commit=<candidate sha> \
+  -f tested-commit=<overlay sha it printed> -f route=<leg name fragment>
+```
+
+The overlay is the candidate's tree with `tests/` (or each `--test-path`) taken
+from the fix, pushed as the tag `retest-<sha12>-<k>`. `Pick release tags` refuses a
+`tested-commit` whose only parent is not `commit` or that changes anything outside
+`tests/`. The legs check out the overlay's test code; the product and
+`HERMES_TESTED_COMMIT` stay the candidate's. A fix outside `tests/` (the matrix
+generator in `scripts/sandbox/`, say) changes the product commit and needs a new
+candidate.
+
 ### Auto-waived tests and the failure report
 
 A red test leg never blocks or slows a stable release. The acceptance and final

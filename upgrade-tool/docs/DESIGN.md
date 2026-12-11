@@ -31,6 +31,10 @@ ends at 1.0.2.
    dashboard and desktop backend), every background backfill run to completion. Nothing of that is
    left for Hermes to finish later. This holds for every pair of the chain, including
    0.22.2 → 0.22.1, an update nobody performed in that direction.
+   **Rule of thumb: behave like Hermes would.** Where this document is silent, the tool does to
+   the data what the target release would do to it. A store or file that the target release
+   creates when its surfaces start is created, empty, the way that release creates it; a file the
+   release rewrites is written the way that release writes it (step rule 8).
    - A **conversion** is any routine that rewrites persisted data from an older representation
      into the current one, whatever triggers it (update tail, first open, first start, a timer)
      and however often Hermes re-checks whether it has work.
@@ -320,12 +324,13 @@ Rules for steps:
    them with `ctx.owe`. The same holds for input the target release itself cannot finish (malformed
    data it retries on every start): the step leaves the progress state the release would leave and
    reports it. A step raises only when continuing would lose or corrupt data.
-8. **Content, not layout.** For text formats the target is the parsed content the release would
-   leave: the same keys, values and, where the release defines it, key order. The byte layout of
-   the user's file (comments, quoting, indentation, line ends, byte-order mark) is kept wherever
-   the format helpers can keep it, also where the release's own writer would have dropped it. A
-   step reads a file with the release's semantics (for YAML: version 1.1 scalars, and the
-   release's policy on duplicate keys).
+8. **Match the release's bytes.** A step reads a file with the release's semantics (for YAML:
+   version 1.1 scalars and the release's policy on duplicate keys) and writes it the way the
+   release's own writer does: the same serializer behaviour, key order, quoting, indentation, line
+   ends and file mode, with comments kept or dropped exactly as that writer keeps or drops them.
+   A file the release reads but does not rewrite is not touched, not even to normalise it.
+   `docs/catalogue/WRITERS.md` records the writer of every file for every span of releases; the
+   golden data (section 10) holds the bytes to compare with.
 9. **Permissions travel with the staged file.** A step sets the mode of a file by `chmod` on the
    staged path (`home.writable`, `home.create`); commit installs that inode. The retained
    original keeps its own mode until `finalize`.
@@ -434,7 +439,9 @@ of the current migration.
   release FROM leaves it, and the same home after the real release TO has fully processed it,
   compared as canonical snapshots. The builder that produces the pairs runs historical releases
   inside a sandbox (the real home not mounted, no network). It is a research-time tool and is not
-  part of the final tree (rule 1); its output, the snapshots, stays as static data.
+  part of the final tree (rule 1); its output stays as static data: every stage of every lineage
+  is committed under `tests/golden/data/`, compressed.
+- Platforms: the suite runs in CI on Linux, macOS, Windows (x64 and ARM64) and Termux.
 - `tests/chain`: every start release to 1.0.2; a second run changes nothing; from-insensitivity
   (starting earlier than the true release gives the same result); crash matrix over the chain.
 - `tests/test_independence.py`: the AST import check of rule 1, over every Python file in the tree.

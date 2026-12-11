@@ -92,8 +92,9 @@ def step(target: str) -> Step: ...
 ```
 
 - `needed(ctx)` opens the datum read-only (`home.store_reader`, `home.read_text`) and is true when
-  any slot of the target's sequence is pending on the original data. A datum that does not exist is
-  not created unless the catalogue entry of a slot says the release creates it from other data.
+  any slot of the target's sequence is pending on the original data. A datum that does not exist
+  is created when the target release creates it on start (`catalogue/FRESH.md` lists which, under
+  which condition, and with what content), and left absent otherwise.
 - `apply(ctx)` opens the datum once for writing, runs the slots in the target's order on that one
   working object, and writes once. `PassState` holds what the release keeps in memory between
   routines (the stamp read at entry, the columns added on this connection, the working document).
@@ -107,10 +108,10 @@ def step(target: str) -> Step: ...
 
 | Kind | Opened with | Notes |
 |---|---|---|
-| YAML document | `lib.yamlio.load` | targets up to 0.21.5: `reader="pyyaml-1.1", duplicates="last-wins"`; from 0.21.6: `reader="ruamel-1.1", duplicates="reject"`. Check `Document.kind` before treating it as a mapping. |
+| YAML document | `lib.yamlio.load` | targets up to 0.21.5: `reader="pyyaml-1.1", duplicates="last-wins"`; from 0.21.6: `reader="ruamel-1.1", duplicates="reject"`. Check `Document.kind` before treating it as a mapping. Written with the writer `catalogue/WRITERS.md` gives for the target. |
 | SQLite store | `home.store(rel)` | one connection; schema change and stamp in one transaction; table rebuilds through `lib.sqlitex.rebuild_table` |
-| JSON document | `lib.jsonio` | keep key order and formatting of untouched parts |
-| dotenv | `lib.envfile` | physical lines; comments and blank lines are data |
+| JSON document | `lib.jsonio` | written as the target's writer writes it (`WRITERS.md`) |
+| dotenv | `lib.envfile` | physical lines; rewritten only where and how the release rewrites them |
 | file tree | `home.copy`, `home.copy_text`, `home.move`, `home.mkdir`, `home.info` | never a path outside the home |
 
 - File modes: `chmod` the staged path returned by `home.writable` or `home.create`.
@@ -132,8 +133,9 @@ Every variant and every pass ships with tests. A change without them is not revi
    - a second run of the pass changes nothing;
    - **golden comparison**: for every stored stage pair of the pass's targets, apply the pass to the
      stage of release FROM and compare the pass's datum with the stage of release TO, using the
-     canonical dump and the masks of `tests/golden/masks.py`. A difference is a failure until it
-     is explained in the catalogue and masked there with the reason.
+     canonical dump and the masks of `tests/golden/masks.py`. Text files are compared byte for
+     byte. A difference is a failure until it is explained in the catalogue and masked there with
+     the reason.
 3. Tests build every home under `tmp_path`. They never start Hermes and never import it.
 4. Run before reporting, from `upgrade-tool/`:
 

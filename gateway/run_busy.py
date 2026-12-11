@@ -422,6 +422,7 @@ class GatewayBusySessionMixin:
         From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
         the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
         event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
+        A refused hand-off leaves their verdicts as they were: the public turn still runs.
 
         False when the follow-up must not run in-band now: it is private and the opener's marker
         may still stand (``_private_turn_may_start``), or a shutdown already under way may have
@@ -431,13 +432,15 @@ class GatewayBusySessionMixin:
         opener = state.turn.event if state is not None else None
         running = state.turn.running_event() if state is not None else None  # what shutdown reads: a drained follow-up's event
         running_skipped = running is not None and self._turn_resume_skipped(running)
-        for event in (opener, running, follow_up):
-            if event is not None:
-                event._no_restart_resume = private or running_skipped
-        if opener is None or not private:
-            return True
-        if not (self._draining and not running_skipped) and await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return True
+        held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
+        if not (opener is not None and private and self._draining and not running_skipped):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            for event in (opener, running, follow_up):
+                if event is not None:
+                    event._no_restart_resume = private or running_skipped
+            if opener is None or not private or await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return True
+            for event, verdict in held:
+                event._no_restart_resume = verdict
         logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
         self._requeue_at_depth_cap(session_key, source, follow_up, pending)
         return False

@@ -1364,6 +1364,87 @@ class TestSlashInBandTurnRecovery:
         assert observed == [[], "C ran"], observed
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("point", ["draining-before-hand-off", "already-marked", "during-clear", "after-clear"])
+    async def test_shutdown_around_a_nested_hand_off_keeps_the_public_resume_candidate(
+            self, adapter, monkeypatch, tmp_path, point):
+        """Opener A runs public follow-up B in-band; B's turn drains a queued channel /queue C. A
+        stop that starts before C's hand-off refuses C and leaves B (still running) a resume
+        candidate; one that starts during or after the marker clear finds C running, no candidate.
+        An unrelated public session keeps its mark in every row (SQLite resume candidates)."""
+        from gateway.config import Platform
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        command, third = await _slash_turn_event(wire, adapter, "/queue third turn"), None
+        opener, second = wire.message("U1", "public one"), wire.message("U1", "public two")
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        key, runner._restart_requested = entry.session_key, True
+        runner._session_state(key).turn.agent = object()
+        clear, prepare = runner.async_session_store.clear_turn_active, runner._prepare_profile_scoped_inbound_message_text
+        ctx.run_generation = runner._begin_session_run_generation(key)
+        other = replace(opener, source=replace(opener.source, chat_id="C2"))
+        other_key = store.get_or_create_session(other.source).session_key
+        runner._session_state(other_key).turn.event = other
+        runner._session_state(other_key).turn.agent = object()
+        marks, candidates, ran = [], [], []
+
+        async def pre_mark():
+            runner._draining = True
+            marks.append(set(await runner._mark_running_sessions_resume_pending("restart")))
+            candidates.append({row.session_key for row in runner._resume_pending_candidates(Platform.SLACK) or []})
+
+        async def clear_marker(*args):
+            if point == "during-clear":
+                await pre_mark()
+            return await clear(*args)
+
+        async def rebaseline(*_args):
+            if point == "after-clear" and runner._session_state(key).turn.running_event() is second:
+                await pre_mark()
+
+        async def prepare_third(**kwargs):
+            if kwargs["event"] is third and point == "draining-before-hand-off":
+                runner._draining = True  # the stop entered teardown, its pre-mark pass not reached yet
+            elif kwargs["event"] is third and point == "already-marked":
+                await pre_mark()
+            return await prepare(**kwargs)
+
+        async def drain(result):
+            event, text = await runner._run_agent_drain_pending(
+                result, adapter, ctx.source, key, run_generation=ctx.run_generation)
+            return await runner_type._run_agent_queued_followup(runner, ctx, adapter, text, event, "", result, None)
+
+        async def turn(**_kwargs):
+            nonlocal third
+            event = runner._session_state(key).turn.running_event()
+            ran.append(event)
+            if event is not second:
+                return {"final_response": "done", "messages": []}
+            await runner._busy_queue_command(command, key, command.source)
+            third = adapter._pending_messages[key]
+            result = await drain({"interrupted": True, "messages": []})
+            if point == "draining-before-hand-off":
+                await pre_mark()
+            return result
+
+        monkeypatch.setattr(runner.async_session_store, "clear_turn_active", clear_marker)
+        runner._prepare_profile_scoped_inbound_message_text = prepare_third
+        runner._refresh_agent_cache_message_count = rebaseline
+        runner._run_agent = turn
+        try:
+            assert await runner._mark_durable_active_turn(opener, key)
+            adapter._pending_messages[key] = second
+            await drain({"interrupted": True, "messages": []})
+            stored, queued = store.lookup_by_session_key(key).active_turn_token, adapter._pending_messages.get(key)
+        finally:
+            _close_store_handles(store)
+        refused = point in {"draining-before-hand-off", "already-marked"}
+        assert (ran, queued is third, bool(stored)) == (([second], True, True) if refused else ([second, third], False, False))
+        expected = {other_key, key} if refused else {other_key}
+        assert (marks, candidates) == ([expected], [expected])
+
+    @pytest.mark.asyncio
     async def test_private_follow_up_held_back_by_a_marker_it_cannot_clear_does_not_start_fresh(
             self, adapter, monkeypatch, tmp_path):
         """A channel slash follow-up held back because the normal opener's marker could not be
@@ -1699,9 +1780,10 @@ class TestSlashInBandTurnRecovery:
                 runner, ctx, adapter, follow_up.text, follow_up, "first", {"interrupted": True, "messages": []}, None)
         finally:
             _close_store_handles(store)
-        if clear == "store-error":
+        if clear == "store-error":  # the public opener still runs: shutdown still marks it for resume
             assert (ran, opener._gateway_active_turn_token) == ([], token)
             assert adapter._pending_messages.get(entry.session_key) is follow_up
+            assert not runner._restart_resume_skipped(entry.session_key)
         else:
             assert ran == [True]
 

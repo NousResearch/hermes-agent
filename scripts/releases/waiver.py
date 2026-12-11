@@ -86,9 +86,12 @@ WAIVABLE = {
     "windows-packaged": Caller("Windows signed-package acceptance"),
     "macos-packaged-arm64": Caller("macOS arm64 signed-package acceptance"),
 }
+# The stable gate that passes once every job whose output ships passed (builds, signing,
+# staging, smokes, Docker, the versioned bundle publish) while the test callers still run.
+PUBLISHABLE = "Stable release is publishable"
 # Summary gates that only repeat an upstream red; a waiver never needs to name them.
 GATES = frozenset({"All release acceptance checks pass", "All artifact publication succeeded",
-                   "Stable release is green"})
+                   "Stable release is green", PUBLISHABLE})
 # The final gate job: its success says every required job passed or was waived.
 COMPLETE = "Stable release is green"
 # A release run lists ~300-700 jobs. GitHub answered 100-job pages of one such run with
@@ -211,6 +214,26 @@ def auto_waived(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -
     decided = set().union(*named(waivers, run_id).values())
     excused, _blocking = auto_waive(jobs)
     return sorted(leg for auto in excused.values() for leg in auto.legs if leg not in decided)
+
+
+def failed_tests(jobs: dict[str, str | None]) -> list[str]:
+    """The red jobs under a test caller in a listing still in progress, gates excluded.
+
+    While a caller still runs nothing can show its red is only test legs (``excuse`` needs
+    every conclusion), so each red job under one is listed for the human to accept."""
+    return sorted(name for name, result in jobs.items()
+                  if result in FAILED and name not in GATES and caller_of(name) is not None)
+
+
+def pending_tests(jobs: dict[str, str | None]) -> list[str]:
+    """The unfinished jobs under a test caller in a listing still in progress, gates excluded.
+
+    GitHub lists a reusable workflow's jobs once it starts, so a caller still waiting on its
+    needs has none listed yet (by the time the publishable gate passes, every caller whose
+    needs are builds and smokes has started)."""
+    return sorted(name for name, result in jobs.items()
+                  if result is None and name not in GATES and caller_of(name) is not None)
+
 
 
 def plan(jobs: list[dict], names: list[str]) -> dict[str, list[str]]:
@@ -390,11 +413,16 @@ def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) 
                     for caller in callers))
 
 
-def release_note(waivers: list[dict], auto: tuple[str, ...] | list[str] = (), run_url: str = "") -> str:
+def release_note(waivers: list[dict], auto: tuple[str, ...] | list[str] = (), run_url: str = "",
+                 pending: tuple[str, ...] | list[str] = ()) -> str:
     """The block the published notes END with (owner rule: never at the top); empty when
-    nothing was waived. ``auto`` are the auto-waived legs accepted at publish."""
+    nothing was waived. ``auto`` are the auto-waived legs accepted at publish; ``pending``
+    the test jobs still running when ``--accept-pending`` published."""
     where = f" in [the release run]({run_url})" if run_url else ""
     lines = [f"> Published with waived test: `{name}` ({waiver['reason']}, waived by @{waiver['waivedBy']})"
              for waiver in waivers for names in waiver["jobs"].values() for name in names]
     lines += [f"> Published with auto-waived test: `{name}` (failed{where}; accepted at publish)" for name in auto]
+    if pending:
+        lines.append(f"> Published before {len(pending)} test job{'s' if len(pending) != 1 else ''} finished"
+                     f"{where}: " + ", ".join(f"`{name}`" for name in pending))
     return "\n".join(["> [!NOTE]", *lines]) if lines else ""

@@ -1177,7 +1177,7 @@ def ensure_final_tag(tag: str, commit: str, claim: dict, *, candidate_manifest_s
 
 def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, *,
                        waivers: Iterable[dict] = (), auto_waived: Iterable[str] = (), run_url: str = "",
-                       run=output) -> None:
+                       pending: Iterable[str] = (), run=output) -> None:
     """Retarget the draft onto the receipt tag and strip the warning blocks.
 
     Immutable releases take no edits after publication, so every edit happens
@@ -1197,7 +1197,7 @@ def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, 
     if current.get("draft") is not True:
         raise ValueError("Stable release is no longer a draft and cannot be repaired")
     body = strip_draft_warning(current.get("body") or "")
-    note = waiver.release_note(list(waivers), list(auto_waived), run_url)
+    note = waiver.release_note(list(waivers), list(auto_waived), run_url, list(pending))
     if note and note not in body:
         body = f"{body.rstrip()}\n\n{note}" if body.strip() else note
     run([
@@ -1259,7 +1259,7 @@ def publish_attempt(record: dict, *, repository: str, run=output, read_archive) 
                      release_id=record["release_id"], run=run)
     edit_draft_release(repository, record["release_id"], record["tag"], record["commit"],
                        waivers=record.get("waivers", ()), auto_waived=record.get("auto_waived", ()),
-                       run_url=record.get("run_url") or "", run=run)
+                       run_url=record.get("run_url") or "", pending=record.get("pending", ()), run=run)
     publish_release_draft(repository, record["release_id"], record["tag"], run=run)
     return {"candidate_manifest_sha256": manifest_sha256, "docker_manifest_digest": docker_digest}
 

@@ -307,6 +307,37 @@ publish)`. The report is computed from the run's latest attempt, so rerunning a
 fixed test inside the same run (`gh run rerun --job <job id>`, or a
 tests-only retry) updates both the report and what `--accept-waived` covers.
 
+### Publish before the tests finish
+
+The slowest test legs (Windows arm64 signed-package acceptance ran 38.6 minutes
+after everything shipped was ready in run 48022218121) no longer hold a stable
+release. `Stable release is publishable` (`publishable`, stable only) passes once
+every job whose output ships passed: the builds, signing and staging, the native
+smokes (`candidate-manifest`), Docker with its tests (`publish-docker`) and the
+versioned bundle publish. `publish-bundles` now waits for `candidate-manifest`
+instead of `acceptance`; it stages versioned files and an uncommitted Store draft,
+and nothing a customer reads moves until the ordered publication pass flips the
+draft. The test callers keep running and reporting, and `complete` still waits
+for all of them, so autopublish only ever ships a green (or accepted auto-waived)
+run. Canary and commit publication still wait for `acceptance`, so their
+`--require-green` is unchanged.
+
+While the run is still testing, `python scripts/release.py publish --version
+X.Y.Z --remote origin` prints the report with every still-running test job and
+every test job already red, and refuses; `--accept-pending` ships it (it also
+covers `--accept-waived`). The sequencer reads a run in progress whose
+publishable gate passed as green with pending tests and holds it for that
+request alone. The published notes end with `Published before N test jobs
+finished in the release run: ...` and any failed job's auto-waive line.
+
+The `--accept-pending` pass cannot wait in the `stable-release` concurrency
+group, because the run it publishes still holds it. It takes a group of its own,
+and its reconcile job shares `stable-heads` with every other publication pass and
+with the run's `complete` job, so two passes never move heads at once. GitHub
+cancels an older pending job in a group when a newer one queues, so dispatching
+two `--accept-pending` passes while `complete` waits can cancel `complete`; the
+release is then already published, and only that run's verdict is lost.
+
 ### Waive a flaky test by hand
 
 A manual waiver is the admin record that a red is a flake; a leg it names needs

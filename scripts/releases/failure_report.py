@@ -136,9 +136,24 @@ def collect(rows: list[dict], verdict: dict[str, str], *, read_log) -> list[Fail
             for row in chosen]
 
 
-def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hint: str = "") -> str:
+def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, str]:
+    """``{red job: verdict}`` for a run still in progress, gates excluded: a caller still
+    running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
+    return {name: "failed test job (its caller is still running)" if waiver.caller_of(name) else
+            "failed (outside the publishable set)"
+            for name, result in jobs.items() if result in _BAD and name not in waiver.GATES}
+
+
+def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hint: str = "",
+             pending: tuple[str, ...] | list[str] = ()) -> str:
+    """``pending`` are the test jobs still running when the run is already publishable."""
     lines = [f"## {title}", ""]
-    if auto:
+    if pending:
+        lines += [f"**Publishable with {len(pending)} test job{'s' if len(pending) != 1 else ''} still running"
+                  + (f" and {len(auto)} failed" if auto else "") + ".** "
+                  + (publish_hint or "Publishing needs an explicit `--accept-pending`."), "",
+                  "Still running:", *(f"- {name}" for name in pending), ""]
+    elif auto:
         lines += [f"**Green with {len(auto)} auto-waived test failure{'s' if len(auto) != 1 else ''}.** "
                   + (publish_hint or "Publishing needs an explicit `--accept-waived`."), ""]
     if not failures:

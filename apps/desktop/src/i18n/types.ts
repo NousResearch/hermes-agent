@@ -1196,6 +1196,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       refused: string
       failed: string
       alreadyRunning: string
+      confirmTitle: (label: string) => string
+      confirmDesc: string
       receipt: (id: string, outcome: string) => string
       receiptVersions: (pre: string, post: string) => string
       scopesRestored: (profiles: string) => string

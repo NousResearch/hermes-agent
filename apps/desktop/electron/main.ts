@@ -384,6 +384,7 @@ import {
   refusedManagedSshUpdate,
   type RemoteUpdateTarget,
   runManagedSshUpdate,
+  terminateManagedSshServe,
   waitForManagedRemoteClearance,
   waitForManagedSshBootstrapFence,
   waitForManagedUpdateOperations
@@ -10460,34 +10461,21 @@ async function drainManagedSshScope(scope) {
 
     terminalIpc.disposeTerminalSessionsForSshScope(scope.key)
 
+    // Attached to the host's own gateway: nothing owned to stop, so only detach;
+    // the remote `hermes update` restarts its gateway and restore re-attaches.
+    if (state.gateway) {
+      return await releaseSshGatewayState(state).then(() => state.gateway.detach())
+    }
+
     if (state.localPort && state.remotePort) {
       await cancelSshStateForward(state)
       forwardClosed = true
     }
 
-    const expected = {
-      ownershipId: state.ownershipId,
-      pid: state.pid,
-      spawnNonce: state.spawnNonce,
-      profile: state.remoteProfile || '',
-      hermesPath: state.hermesPath,
-      hermesHome: state.hermesHome,
-      startedAt: state.startedAt,
-      creationTimeNs: state.creationTimeNs,
-      creationTime: state.creationTime
-    }
-
-    if (state.remotePlatform === 'Windows') {
-      await terminateOwnedWindowsDashboardForUpdate(
-        state.ssh,
-        { hermesPath: state.hermesPath, hermesHome: state.hermesHome, python: state.pythonPath },
-        expected
-      )
-    } else if (state.remotePlatform === 'Linux' || state.remotePlatform === 'Darwin') {
-      await remoteLifecycle.terminateOwnedDashboardForUpdate(state.ssh, expected)
-    } else {
-      throw new Error(`Unsupported managed SSH update platform: ${state.remotePlatform || 'unknown'}.`)
-    }
+    await terminateManagedSshServe(state, {
+      posix: remoteLifecycle.terminateOwnedDashboardForUpdate,
+      windows: terminateOwnedWindowsDashboardForUpdate
+    })
   } catch (error: any) {
     // Ownership refusal is a no-kill result. Keep the original pool/state and
     // restore its exact forward in place; routing it through generic stale
@@ -10524,7 +10512,7 @@ async function drainManagedSshScope(scope) {
       }
 
       if (state && sshConnections.get(scope.key) === state) {
-        // An attachment never reaches a drain (managedSshDrainBlocker); released all the same.
+        // An attachment was already detached above; releasing again is a no-op.
         await dropSshConnectionState(scope.key, state)
       }
     }

@@ -1004,6 +1004,40 @@ async function runManagedSshUpdate<TScope extends ManagedSshScope>(
   }
 }
 
+// Exact-terminate the Desktop-owned serve a managed SSH scope captured, by the
+// remote platform's ownership check. Never called for an attached scope.
+async function terminateManagedSshServe(
+  state: any,
+  terminate: {
+    posix: (ssh: any, expected: any) => Promise<unknown>
+    windows: (ssh: any, runtime: any, expected: any) => Promise<unknown>
+  }
+): Promise<void> {
+  const expected = {
+    ownershipId: state.ownershipId,
+    pid: state.pid,
+    spawnNonce: state.spawnNonce,
+    profile: state.remoteProfile || '',
+    hermesPath: state.hermesPath,
+    hermesHome: state.hermesHome,
+    startedAt: state.startedAt,
+    creationTimeNs: state.creationTimeNs,
+    creationTime: state.creationTime
+  }
+
+  if (state.remotePlatform === 'Windows') {
+    await terminate.windows(
+      state.ssh,
+      { hermesPath: state.hermesPath, hermesHome: state.hermesHome, python: state.pythonPath },
+      expected
+    )
+  } else if (state.remotePlatform === 'Linux' || state.remotePlatform === 'Darwin') {
+    await terminate.posix(state.ssh, expected)
+  } else {
+    throw new Error(`Unsupported managed SSH update platform: ${state.remotePlatform || 'unknown'}.`)
+  }
+}
+
 function refusedManagedSshUpdate(connectionId: string, correlationId: string, error: string, skipReason?: string) {
   const message = String(error || 'This connection is not managed by Desktop SSH.')
 
@@ -1024,7 +1058,6 @@ function refusedManagedSshUpdate(connectionId: string, correlationId: string, er
 }
 
 const DARWIN_DRAIN_UNSUPPORTED = 'darwin-drain-unsupported'
-const REMOTE_GATEWAY_ATTACHED = 'remote-gateway-attached'
 
 // The POSIX drain signals the owned serve only through a pidfd, which binds the
 // signal to the verified process. Darwin has no equivalent, so
@@ -1032,23 +1065,15 @@ const REMOTE_GATEWAY_ATTACHED = 'remote-gateway-attached'
 // accept a PID-reuse window. Detect that before touching any scope: cycling
 // forwards only to hit the refusal would disrupt healthy sessions for nothing.
 // A macOS remote with no live Desktop-owned serve needs no drain and updates.
+// A scope attached to the host's own gateway owns no serve: its drain only
+// detaches, and the remote `hermes update` drains and restarts that gateway
+// itself, so it never blocks the update.
 function managedSshDrainBlocker(
   scopes: Array<{ profile: string; state?: { gateway?: unknown; remotePlatform?: string } | null }>
 ): null | { reason: string; message: string } {
-  // A connection attached to the host's own gateway owns nothing to drain, and Desktop never stops
-  // or restarts that gateway (its turns may belong to other clients): the host updates itself.
-  const attached = scopes.filter(scope => scope.state?.gateway).map(scope => scope.profile)
-
-  if (attached.length > 0) {
-    return {
-      reason: REMOTE_GATEWAY_ATTACHED,
-      message:
-        `Skipped: this connection uses the Hermes gateway running on the remote (${attached.join(', ')}), ` +
-        'and Desktop does not stop or restart it. Run `hermes update` on the remote; Desktop reconnects when its gateway is back.'
-    }
-  }
-
-  const blocked = scopes.filter(scope => scope.state?.remotePlatform === 'Darwin').map(scope => scope.profile)
+  const blocked = scopes
+    .filter(scope => !scope.state?.gateway && scope.state?.remotePlatform === 'Darwin')
+    .map(scope => scope.profile)
 
   if (blocked.length === 0) {
     return null
@@ -1320,6 +1345,7 @@ export {
   type RemoteUpdateProof,
   type RemoteUpdateTarget,
   runManagedSshUpdate,
+  terminateManagedSshServe,
   UPDATE_EXIT_INDEPENDENT_HANDOFF,
   validateCorrelationId,
   waitForManagedRemoteClearance,

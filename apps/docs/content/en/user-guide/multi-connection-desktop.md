@@ -343,9 +343,8 @@ connection in parallel:
   Settings → Updates).
 - **Remote and SSH** connections are told to update themselves via their own
   backend — the update runs on *that* machine. An SSH connection attached to
-  the host's gateway is skipped with a note: Desktop does not stop or restart
-  that gateway, so run `hermes update` on the host and Desktop reconnects when
-  its gateway is back.
+  the host's gateway detaches, runs `hermes update` on the host (which drains
+  and restarts its own gateway), and re-attaches once the update finishes.
 - **Hermes Cloud** instances are skipped with a *"Managed by Hermes Cloud"*
   note: the platform manages their versions.
 

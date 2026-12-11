@@ -1419,6 +1419,9 @@ export const en: Translations = {
       refused: 'Refused',
       failed: 'Update failed',
       alreadyRunning: 'Update already in progress',
+      confirmTitle: (label: string) => `Update Hermes on ${label}?`,
+      confirmDesc:
+        "Hermes updates and restarts on this machine. If Desktop uses the machine's own gateway, that gateway restarts too, and every client on it (messaging platforms, other Desktop apps) disconnects until it is back. The restart waits for running turns to finish.",
       receipt: (id: string, outcome: string) => `Receipt ${id} · ${outcome}`,
       receiptVersions: (pre: string, post: string) => `${pre} → ${post}`,
       scopesRestored: (profiles: string) => `Restored profiles: ${profiles}`,

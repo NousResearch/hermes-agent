@@ -61,6 +61,7 @@ vi.mock('@/store/session', async () => {
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
+    $sessionOwnerHintsVersion: atom(0),
     $sessions: atom([]),
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
@@ -109,6 +110,7 @@ vi.mock('@/store/profile', async () => {
 
   return {
     $activeGatewayProfile: atom('ops'),
+    $newChatRoute: atom(null),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,

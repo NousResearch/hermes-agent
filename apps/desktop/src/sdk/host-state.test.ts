@@ -152,6 +152,36 @@ describe('host.state.focusedSessionProfile', () => {
     session.$selectedStoredSessionId.set(null)
   })
 
+  it('names the agent the plugin is used for in profile, following the focused chat live', async () => {
+    const { host, profile, session } = await setup()
+
+    // One multiplexed backend: the socket stays on default while another agent's chat is on screen.
+    profile.$activeGatewayProfile.set('default')
+    session.$sessions.set([
+      { connection_id: 'local', id: 'work-1', profile: 'work' } as never,
+      { connection_id: 'local', id: 'home-1', profile: 'default' } as never
+    ])
+    const seen: string[] = []
+    const stop = host.state.profile.subscribe(value => seen.push(value))
+
+    session.$selectedStoredSessionId.set('work-1')
+    expect(host.state.profile.get()).toBe('work')
+    expect(host.state.gatewayProfile.get()).toBe('default')
+
+    session.$selectedStoredSessionId.set('home-1')
+    expect(host.state.profile.get()).toBe('default')
+
+    // A chat focused before its owner hint lands follows the hint once it does.
+    session.$selectedStoredSessionId.set('opened-from-card')
+    session.setSessionOwnerHint('opened-from-card', { connectionId: 'local', mode: 'local', profile: 'work' })
+    expect(host.state.profile.get()).toBe('work')
+    expect(seen.at(-1)).toBe('work')
+
+    stop()
+    session.$sessions.set([])
+    session.$selectedStoredSessionId.set(null)
+  })
+
   it('fails closed when duplicate stored or lineage ids resolve to different connections', async () => {
     const { host, session } = await setup()
 

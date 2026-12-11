@@ -117,8 +117,15 @@ end-to-end and exposes no knobs:
 ## The status bar
 
 Right-click the status bar and enable **System resources** to see live GPU
-utilization, GPU memory, and RAM while local models run. The context meter
-always reflects the window the model is actually running with.
+utilization, GPU memory, and RAM while local models run. Click any of the
+three meters to list the top five processes behind it, grouped by name (a
+browser's many processes show as one row with a count). One list is open at
+a time and it refreshes while open. On Windows the GPU lists cover every GPU
+vendor; on Linux they need an NVIDIA card; on macOS only the RAM list fills.
+**Open Task Manager** (Activity Monitor on macOS, your system monitor on
+Linux) opens the OS tool for ending processes; it is hidden when Desktop is
+connected to a remote machine, whose processes the lists then describe. The
+context meter always reflects the window the model is actually running with.
 
 ## Finding more models
 

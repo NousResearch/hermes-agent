@@ -4454,7 +4454,13 @@ export const en: Translations = {
         gpuMemory: 'GPU memory',
         ram: 'RAM',
         unifiedNote: 'Unified memory — the GPU and system share this pool.',
-        toggle: 'System resources'
+        toggle: 'System resources',
+        processesLoading: 'Finding processes…',
+        processesEmpty: 'No per-process data on this system.',
+        processesError: 'Could not read processes.',
+        openTaskManager: 'Open Task Manager',
+        openActivityMonitor: 'Open Activity Monitor',
+        openSystemMonitor: 'Open System Monitor'
       },
       contextUsagePanel: {
         categories: {

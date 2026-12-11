@@ -444,7 +444,13 @@ export const zhHantChrome = {
         gpuMemory: '顯示記憶體',
         ram: '記憶體',
         unifiedNote: '統一記憶體——GPU 與系統共享此記憶體池。',
-        toggle: '系統資源'
+        toggle: '系統資源',
+        processesLoading: '正在尋找處理程序…',
+        processesEmpty: '此系統沒有個別處理程序的資料。',
+        processesError: '無法讀取處理程序。',
+        openTaskManager: '開啟工作管理員',
+        openActivityMonitor: '開啟活動監視器',
+        openSystemMonitor: '開啟系統監視器'
       },
       contextUsagePanel: {
         categories: {

@@ -4295,7 +4295,13 @@ export const zhOverrides = {
         gpuMemory: '显存',
         ram: '内存',
         unifiedNote: '统一内存——GPU 与系统共享此内存池。',
-        toggle: '系统资源'
+        toggle: '系统资源',
+        processesLoading: '正在查找进程…',
+        processesEmpty: '此系统没有按进程的数据。',
+        processesError: '无法读取进程。',
+        openTaskManager: '打开任务管理器',
+        openActivityMonitor: '打开活动监视器',
+        openSystemMonitor: '打开系统监视器'
       },
       contextUsagePanel: {
         categories: {

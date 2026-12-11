@@ -1556,6 +1556,23 @@ export interface LocalHardware {
   vram_used_bytes: number | null
 }
 
+/** A System Resources meter that expands to the processes behind it. */
+export type LocalProcessMetric = 'gpu_util' | 'ram' | 'vram'
+
+/** One executable's share of a meter; `count` processes share the name (a browser's children). */
+export interface LocalProcessGroup {
+  name: string
+  count: number
+  /** Bytes for memory meters, percent of the device for utilization. */
+  value: number
+}
+
+export interface LocalTopProcesses {
+  metric: LocalProcessMetric
+  unit: 'bytes' | 'percent'
+  processes: LocalProcessGroup[]
+}
+
 export interface LocalCatalogModel {
   id: string
   display_name: string

@@ -3305,7 +3305,13 @@ export const jaOverrides = {
         gpuMemory: 'GPU メモリ',
         ram: 'RAM',
         unifiedNote: 'ユニファイドメモリ——GPU とシステムがこのプールを共有します。',
-        toggle: 'システムリソース'
+        toggle: 'システムリソース',
+        processesLoading: 'プロセスを取得中…',
+        processesEmpty: 'このシステムではプロセスごとのデータがありません。',
+        processesError: 'プロセスを読み取れませんでした。',
+        openTaskManager: 'タスク マネージャーを開く',
+        openActivityMonitor: 'アクティビティモニタを開く',
+        openSystemMonitor: 'システムモニターを開く'
       },
       contextUsagePanel: {
         categories: {

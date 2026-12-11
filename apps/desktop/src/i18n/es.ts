@@ -4871,7 +4871,13 @@ export const esOverrides = {
         gpuMemory: 'Memoria de GPU',
         ram: 'RAM',
         unifiedNote: 'Memoria unificada: la GPU y el sistema comparten este espacio.',
-        toggle: 'Recursos del sistema'
+        toggle: 'Recursos del sistema',
+        processesLoading: 'Buscando procesos…',
+        processesEmpty: 'No hay datos por proceso en este sistema.',
+        processesError: 'No se pudieron leer los procesos.',
+        openTaskManager: 'Abrir el Administrador de tareas',
+        openActivityMonitor: 'Abrir Monitor de Actividad',
+        openSystemMonitor: 'Abrir el monitor del sistema'
       },
       contextUsagePanel: {
         categories: {

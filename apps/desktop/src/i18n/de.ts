@@ -4887,7 +4887,13 @@ export const deOverrides = {
         gpuMemory: 'GPU-Speicher',
         ram: 'RAM',
         unifiedNote: 'Unified Memory — die GPU und das System teilen sich diesen Speicherpool.',
-        toggle: 'Systemressourcen'
+        toggle: 'Systemressourcen',
+        processesLoading: 'Prozesse werden ermittelt…',
+        processesEmpty: 'Keine Prozessdaten auf diesem System.',
+        processesError: 'Prozesse konnten nicht gelesen werden.',
+        openTaskManager: 'Task-Manager öffnen',
+        openActivityMonitor: 'Aktivitätsanzeige öffnen',
+        openSystemMonitor: 'Systemmonitor öffnen'
       },
       contextUsagePanel: {
         categories: {

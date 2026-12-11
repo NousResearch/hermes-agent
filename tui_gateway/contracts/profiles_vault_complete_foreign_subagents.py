@@ -709,6 +709,9 @@ class SubagentSnapshot(Result):
     delegation_id: str | None = None
     task_index: int | None = None
     model: str | None = None
+    #: The child's provider and reasoning level (``none``, ``low``, ...; None = the provider's default).
+    provider: str | None = None
+    reasoning_effort: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
     tool_count: int | None = None

@@ -48,12 +48,17 @@ class TaskRoute:
     # with the parent's: narrowing only). Inspired by Muse Code's custom agent definitions (prompt + tools).
     instructions: Optional[str] = None
     toolsets: Optional[list[str]] = None
+    # The task's own model/provider/reasoning_effort override (agent/subagents/task_model.py), as resolved
+    # (``reasoning_effort`` normalized); None when the task set none.
+    requested: Optional[dict[str, Any]] = None
 
     def report(self) -> Optional[dict[str, Any]]:
-        """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        if self.backend == "default" and not self.label:
+        """The ``route`` a backend-routed or overridden task's result carries (None for the default backend's
+        unlabelled, un-overridden route)."""
+        if self.backend == "default" and not self.label and not self.requested:
             return None
-        return {"backend": self.backend, **({"label": self.label} if self.label else {})}
+        return {"backend": self.backend, **({"label": self.label} if self.label else {}),
+                **({"requested": dict(self.requested)} if self.requested else {})}
 
     def refused_entry(self, index: int) -> dict[str, Any]:
         """Result entry for a task this route refused: no child was built for it."""
@@ -372,20 +377,26 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     except DelegationRouteError as exc:
         return [], str(exc)
     declared = _declared_parameters(provider, config)
+    from agent.subagents.task_model import apply_task_model_override, task_override_request
     context = route_context() if _takes_context(provider) else None
     cache: dict[str, TaskRoute] = {}
+    override_cache: dict[str, Any] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):
         try:
             route = _route_one(provider, declared, i, task, config, context)
             _check_backend_effort(i, route, config)
-            request = {name: task[name] for name in declared if task.get(name) is not None}
+            # The task's own model/provider/reasoning_effort ride the request too, so a continue after a restart
+            # re-resolves the same override.
+            request = {**{name: task[name] for name in declared if task.get(name) is not None},
+                       **task_override_request(task)}
             task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
             if task_route.toolsets:
                 from agent.subagents.toolsets import route_cap_error
                 if cap_error := route_cap_error(parent_agent, task_route.toolsets):
                     raise DelegationRouteError(f"Task {i}: {cap_error}")
-            routes.append(replace(task_route, request=request))
+            resolved = replace(task_route, request=request)
+            routes.append(apply_task_model_override(resolved, task, parent_agent, i, override_cache, config))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

@@ -101,30 +101,20 @@ def _compute_stats_for_test(
 
 def _stats_for_entry(
     entry: QuarantineEntry,
-    stats_list: Sequence[TestFlakeStats],
+    grouped: dict[tuple[str, str], dict[str, tuple[str, str, list[Outcome]]]],
 ) -> TestFlakeStats | None:
-    matched = [s for s in stats_list if _entry_matches_test(entry, s.suite, s.test_id)]
-    if not matched:
+    """An entry's stats over distinct runs: outcomes of every case it matches combine per run,
+    so five green cases in one run count as one run, not five."""
+    merged: dict[str, tuple[str, str, list[Outcome]]] = {}
+    for (suite, test_id), per_run in grouped.items():
+        if not _entry_matches_test(entry, suite, test_id):
+            continue
+        for run_id, (ts, sha, outcomes) in per_run.items():
+            prev_ts, prev_sha, prev = merged.get(run_id, ("", "", []))
+            merged[run_id] = (prev_ts or ts, prev_sha or sha, [*prev, *outcomes])
+    if not merged:
         return None
-    if len(matched) == 1:
-        return matched[0]
-    runs = sum(s.runs for s in matched)
-    passed = sum(s.passed for s in matched)
-    flaky = sum(s.flaky for s in matched)
-    failed = sum(s.failed for s in matched)
-    flake_events = sum(s.flake_events for s in matched)
-    return TestFlakeStats(
-        suite=entry.suite,
-        test_id=entry.test_id,
-        runs=runs,
-        passed=passed,
-        flaky=flaky,
-        failed=failed,
-        flake_events=flake_events,
-        flake_rate=(flake_events / runs) if runs else 0.0,
-        trailing_regression=any(s.trailing_regression for s in matched),
-        quarantined=True,
-    )
+    return _compute_stats_for_test(entry.suite, entry.test_id, merged, quarantined=True)
 
 
 def aggregate_observations(
@@ -190,7 +180,7 @@ def aggregate_observations(
     ordered_entries = sorted(
         quarantined_entries, key=lambda e: (e.expires_at, e.suite, e.test_id)
     )
-    active_pairs = tuple((entry, _stats_for_entry(entry, all_stats)) for entry in ordered_entries)
+    active_pairs = tuple((entry, _stats_for_entry(entry, grouped)) for entry in ordered_entries)
     expired_pairs = tuple((entry, st) for entry, st in active_pairs if entry.is_expired(check_date))
     healthy_pairs = tuple(
         (entry, st)

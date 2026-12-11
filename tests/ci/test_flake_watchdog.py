@@ -239,6 +239,29 @@ def test_aggregation_reports_expired_healthy_and_active_quarantines():
     assert "Active Quarantines (3)" in md
 
 
+def test_entry_graduation_counts_distinct_runs_not_matched_cases():
+    """A whole-file entry matching five green cases in one run has one run of evidence, not five."""
+    entry = _q_entry("python", "tests/a/test_file.py")
+    one_run = [fw.TestObservation("python", f"tests/a/test_file.py::test_{i}", "r1", "passed") for i in range(5)]
+    report = fw.aggregate_observations(
+        one_run, quarantined_entries=[entry], today=date(2026, 12, 10), min_runs=5,
+        generated_at=datetime(2026, 12, 10, 8, 15, tzinfo=UTC),
+    )
+    assert report.healthy_quarantines == ()
+    [(_, st)] = report.active_quarantines
+    assert (st.runs, st.passed) == (1, 1)
+
+    five_runs = [
+        fw.TestObservation("python", f"tests/a/test_file.py::test_{i}", f"r{r}", "passed")
+        for r in range(5) for i in range(2)
+    ]
+    report = fw.aggregate_observations(
+        five_runs, quarantined_entries=[entry], today=date(2026, 12, 10), min_runs=5,
+        generated_at=datetime(2026, 12, 10, 8, 15, tzinfo=UTC),
+    )
+    assert [e.test_id for e, _ in report.healthy_quarantines] == [entry.test_id]
+
+
 # ── GitHub Actions artifact collection ──────────────────────────────────────
 
 

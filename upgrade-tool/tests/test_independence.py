@@ -113,6 +113,7 @@ def test_source_independence() -> None:
         siblings = {p.stem for p in path.parent.glob('*.py')} if in_tests else set()
         siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/lib') else ())
         siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/detect') else ())
+        siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/cli') else ())
         errors += check(path.read_text(encoding='utf-8'), path, allowed | siblings)
     assert not errors, '\n' + '\n'.join(errors)
 

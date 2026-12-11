@@ -1,0 +1,41 @@
+"""A complete two-target registry run through the production CLI, including crash tests."""
+
+import sys
+from contextlib import contextmanager
+from dataclasses import replace
+
+from hermes_upgrade import cli, migrations
+from hermes_upgrade.engine.api import Notice
+from hermes_upgrade.passes.api import Binding, Pass, Registry, Slot, Variant
+
+
+@contextmanager
+def document(ctx, member, write):
+    yield int(member.home.read_text(member.key)), None
+
+
+def pending(value, state):
+    return value < int(state.target.split('.')[-1])
+
+
+def advance(value, state):
+    if pending(value, state):
+        state.ctx.progress(63, 100)
+        state.home.write_text(state.key, state.target.split('.')[-1])
+        state.ctx.owe('files', 'refresh')
+
+
+TOY = Registry({v: {'counter': (Slot('advance', None, '0.20.1'),)} for v in ('0.20.1', '0.20.2')},
+               {'counter': Pass('counter', 'each-home', 'text', 'fixed', 'counter')},
+               {'counter': Binding(document)}, [Variant('advance', '0.20.1', pending, run=advance)])
+
+
+def chain():
+    notice = Notice('notify', 'each-home', 'network', 'sync', applies=lambda home: True)
+    return tuple(replace(m, steps=TOY.steps(m.target), notices=(notice,))
+                 if m.target in TOY.plans else m for m in migrations.MIGRATIONS)
+
+
+if __name__ == '__main__':
+    migrations.MIGRATIONS = chain()
+    raise SystemExit(cli.main(sys.argv[1:], coverage=TOY.coverage))

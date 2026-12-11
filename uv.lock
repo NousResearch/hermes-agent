@@ -551,7 +551,7 @@ wheels = [
 
 [[package]]
 name = "browser-harness"
-version = "0.1.15"
+version = "0.1.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cdp-use" },
@@ -559,9 +559,9 @@ dependencies = [
     { name = "pillow" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b8/cb/507a8523a9d86d2bbe759962354916cffaa779b7e5337b27f3d93da475b4/browser_harness-0.1.15.tar.gz", hash = "sha256:790d29db12fd84c3eb7d76531385806987fee6bace74a18c3e21ae6f5cdc9a99", size = 150008, upload-time = "2026-11-25T11:56:51.947Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/49/186dcc421a30b0bcf58120c330a7cee3faa85247f44227539907528298e1/browser_harness-0.1.16.tar.gz", hash = "sha256:37c5027f0ddec2f6c4be5accacf26e38d3d676be6b813dcaff7b2f39ca96802b", size = 156318, upload-time = "2026-12-07T04:48:50.054Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/f4/c9a43db589c78f667e3d858289f8bc2397cf420736c26963c318d12e1de4/browser_harness-0.1.15-py3-none-any.whl", hash = "sha256:a0d7e2913101278abe6cd7b416d6c84b3d9dd8d65dbb37cc9e7cd23af38d9b5e", size = 154972, upload-time = "2026-11-25T11:56:50.824Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/d9/3aea21d0ade254dfebdc93f0200b20599fd782048d0b1fae67c99ef24409/browser_harness-0.1.16-py3-none-any.whl", hash = "sha256:60a7b4212bcb5ffaf5d269fb6a05688e53076046e1b023e1beb3873f90ede418", size = 161560, upload-time = "2026-12-07T04:48:48.566Z" },
 ]
 
 [[package]]
@@ -2405,7 +2405,7 @@ requires-dist = [
     { name = "azure-identity", marker = "extra == 'azure-identity'", specifier = "==1.26.0" },
     { name = "boto3", marker = "extra == 'bedrock'", specifier = "==1.43.115" },
     { name = "brotlicffi", marker = "extra == 'messaging'", specifier = "==1.2.1.0" },
-    { name = "browser-harness", marker = "python_full_version >= '3.14'", specifier = "==0.1.15" },
+    { name = "browser-harness", marker = "python_full_version >= '3.14'", specifier = "==0.1.16" },
     { name = "certifi", marker = "python_full_version >= '3.14'", specifier = "==2026.10.19" },
     { name = "concurrent-log-handler", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = "==0.9.30" },
     { name = "croniter", marker = "python_full_version >= '3.14'", specifier = "==6.2.4" },

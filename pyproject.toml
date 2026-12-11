@@ -147,7 +147,7 @@ dependencies = [
   # wrapper over it). Pure Python, and its pins match Pillow/websockets above,
   # so it rides in the main venv and every install, Desktop bundle included,
   # ships it without a separate tool environment.
-  "browser-harness==0.1.15; python_version >= '3.14'",
+  "browser-harness==0.1.16; python_version >= '3.14'",
   # .gitignore-aware file matching for desktop build stamp.
   "pathspec==1.1.1; python_version >= '3.14'",
   "fastapi>=0.104.0,<1; python_version >= '3.14'",
@@ -695,9 +695,9 @@ override-dependencies = [
   # [tool.uv]: a plugin that requires pillow<13 also gets 13.0.0. Keep the
   # version equal to the direct dependency (uv overrides replace that
   # requirement too); PM's `uv pip check` accepts the result because uv.lock
-  # records this override (pm/pip_check.py). 0.1.15 is the newest release that
-  # clears the rolling 3-day exclude-newer quarantine; 0.1.16 (2026-12-07
-  # 04:48Z) carries the same pillow pin and can be adopted once it ages out.
+  # records this override (pm/pip_check.py). 0.1.16 is the newest release; it
+  # and 0.1.15 are the two that declare pillow==13.0.0, and 0.1.16 clears the
+  # rolling 3-day exclude-newer quarantine as of 2026-12-11.
   "Pillow==13.0.0",
   # misaki[en] (pulled by [kittentts]) lists spacy-curated-transformers.
   # The newest release that fits spacy 3.8 (2.x needs thinc 9), 0.3.1, caps

@@ -1,6 +1,6 @@
-import { useAuiState } from '@assistant-ui/react'
+import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
@@ -33,8 +33,8 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
+  hasTypedChar: boolean
   queued: boolean
-  text: string
 }) {
   return {
     showAttachments: state.attachments > 0 && !state.dictating,
@@ -43,7 +43,7 @@ function composerView(state: {
     // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
     // composer state, so the text stays empty the whole time; the cycling headline must not
     // paint over that text either (#164399).
-    showPlaceholder: !/[^\r\n]/.test(state.text) && !state.dictating && !state.composing,
+    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
 }
@@ -100,10 +100,18 @@ export function PortalComposer(props: PortalComposerProps) {
   const advanced = useStore($interfaceMode) === 'advanced'
   const scope = useComposerScope()
   const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
-  const text = useAuiState(selector => selector.composer.text)
+  const aui = useAui()
+  // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
+  // characters 2..N never re-renders the entire Portal composer card chrome.
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.
-  const empty = text.trim().length === 0
+  const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
+  const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  // Track live draft length only while transcribing so idle typing never re-renders the card.
+  const transcribingDraftLength = useAuiState(selector =>
+    dictation.status === 'transcribing' ? selector.composer.text.length : -1
+  )
+  const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerGrown(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
@@ -131,12 +139,13 @@ export function PortalComposer(props: PortalComposerProps) {
     conversationActive: conversation.active,
     conversationMuted: conversation.muted,
     conversationStatus: conversation.status,
-    draftText: text,
+    getDraftLength,
+    transcribingDraftLength,
     voiceStatus: dictation.status
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, queued: Boolean(queued), text })
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,

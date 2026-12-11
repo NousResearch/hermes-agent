@@ -585,7 +585,7 @@ def build_anthropic_client(
     ``provider`` is the route's provider id, so the wire auth style agrees with
     :func:`anthropic_route_is_oauth` for the same route; with ``requested_provider`` it names the
     custom entry whose ``extra_headers`` the client sends."""
-    sdk = _require_sdk("the Anthropic provider")
+    sdk = _require_sdk(f"the Anthropic Messages wire ({base_url or 'api.anthropic.com'})")
     if callable(api_key) and not isinstance(api_key, str):
         return _build_anthropic_client_with_bearer_hook(
             api_key, base_url, timeout, drop_context_1m_beta=drop_context_1m_beta, provider=provider,

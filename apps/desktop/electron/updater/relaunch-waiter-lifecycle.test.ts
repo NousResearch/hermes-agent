@@ -430,7 +430,16 @@ exit $LASTEXITCODE
 // Hermes has quit; the gateway it started (4242) runs from the package's payload and the app paused
 // it (pause-for-update: restart when idle). It has a shell child (4343); 77 runs from elsewhere, and
 // 88 only reuses a dead parent's PID (born before 4242). Windows refuses the swap while 4242 or 4343 runs.
-function packageReleaseWrapper(root: string, opts: { gatewayPolls: number; drainSeconds: number }): string {
+// `recordOwner` is who wrote the pause record (default: this waiter's app); `reusedPid` is a captured
+// PID that another process holds by the time the waiter stops it.
+interface PackageReleaseOptions {
+  gatewayPolls: number
+  drainSeconds: number
+  recordOwner?: number
+  reusedPid?: number
+}
+
+function packageReleaseWrapper(root: string, opts: PackageReleaseOptions): string {
   const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`
   const calls = path.join(root, 'calls.txt')
   const record = path.join(root, 'gateway-pause.json')
@@ -445,8 +454,13 @@ $born = [datetime]'2026-12-11T13:06:00'
 function Start-Sleep { param($Milliseconds, $Seconds) }
 function Get-Process {
   param($Id, $ErrorAction)
+  if ($Id -ne $PID) {
+    # The live process behind a PID captured in a snapshot; a reused PID names a younger one.
+    $start = if ($Id -eq ${opts.reusedPid ?? -1}) { $born.AddHours(1) } elseif ($Id -eq 4343) { $born.AddMinutes(1) } else { $born }
+    return [pscustomobject]@{ Id = $Id; StartTime = $start }
+  }
   # The quitting app records the gateway it paused while the waiter waits for it to exit.
-  Set-Content -LiteralPath ${quote(record)} -Value ('{"owner_pid": ' + $PID + ', "gateways": [{"pid": 4242, "paused": true}]}')
+  Set-Content -LiteralPath ${quote(record)} -Value ('{"owner_pid": ' + ${opts.recordOwner ?? '$PID'} + ', "gateways": [{"pid": 4242, "paused": true}]}')
   return $null
 }
 function Get-AppxPackage {
@@ -472,8 +486,8 @@ function Get-CimInstance {
   ) + $others
 }
 function Stop-Process {
-  param($Id, [switch]$Force, $ErrorAction)
-  Add-Content -LiteralPath ${quote(calls)} -Value "stop:$Id" -Encoding UTF8
+  param($Id, $InputObject, [switch]$Force, $ErrorAction)
+  Add-Content -LiteralPath ${quote(calls)} -Value "stop:$($InputObject.Id)" -Encoding UTF8
 }
 function Add-Type {
   Add-Content -LiteralPath ${quote(calls)} -Value 'register' -Encoding UTF8
@@ -489,7 +503,7 @@ exit $LASTEXITCODE
 `
 }
 
-function runPackageRelease(opts: { gatewayPolls: number; drainSeconds: number }): { lines: string[]; log: string } {
+function runPackageRelease(opts: PackageReleaseOptions): { lines: string[]; log: string; recordLeft: boolean } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relaunch-package-release-'))
   const wrapper = path.join(root, 'run.ps1')
   fs.writeFileSync(wrapper, packageReleaseWrapper(root, opts), 'utf8')
@@ -506,7 +520,8 @@ function runPackageRelease(opts: { gatewayPolls: number; drainSeconds: number })
 
     return {
       lines: fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').trim().split(/\r?\n/),
-      log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''
+      log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '',
+      recordLeft: fs.existsSync(path.join(root, 'gateway-pause.json'))
     }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -536,6 +551,33 @@ test.skipIf(!powershell)(
     assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
     assert.equal(lines.slice(register).filter(line => line.startsWith('stop:')).length, 0)
     assert.match(log, /stopping pid=4242 python\.exe: the paused gateway did not exit within its drain window/)
+  },
+  40_000
+)
+
+test.skipIf(!powershell)(
+  "another app's pause record is left in place and buys its gateway no drain window here",
+  (): void => {
+    const { lines, log, recordLeft } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 120, recordOwner: 999 })
+    const register = lines.indexOf('register')
+
+    assert.match(log, /ignoring a gateway pause record from another attempt \(owner=999\)/)
+    assert.equal(recordLeft, true)
+    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.match(log, /stopping pid=4242 python\.exe: it still runs from the package being replaced/)
+  },
+  40_000
+)
+
+test.skipIf(!powershell)(
+  'a captured PID that another process took over before the stop is left alone',
+  (): void => {
+    const { lines, log, recordLeft } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 0, reusedPid: 4343 })
+    const register = lines.indexOf('register')
+
+    assert.equal(recordLeft, false, 'this waiter consumes its own record')
+    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')), ['stop:4242'])
+    assert.match(log, /not stopping pid=4343: it is no longer the cmd\.exe captured before/)
   },
   40_000
 )

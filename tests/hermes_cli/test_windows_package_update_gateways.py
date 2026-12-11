@@ -97,3 +97,33 @@ def test_cancel_lets_the_paused_gateways_keep_serving_and_drops_the_record(tmp_p
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": True}]}
     assert cancelled == ["default"]
     assert not record.exists()
+
+
+def test_cancel_starts_again_a_gateway_whose_stop_had_already_begun(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "home": str(tmp_path / "default"), "paused": True},
+        {"pid": 42, "home": str(tmp_path / "work"), "paused": True},
+    ]}), encoding="utf-8")
+    # default was idle and began exiting the moment it was paused; work was still draining.
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
+                        lambda home, **_: {"cancelled": Path(home).name == "work"})
+
+    def exited(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    ensured = []
+    monkeypatch.setattr(psutil, "Process", exited)
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **_: ensured.append(Path(home).name) or SimpleNamespace(state="ready"))
+
+    assert release.cancel(record) == {"gateways": [
+        {"pid": 41, "cancelled": False, "restarted": True},
+        {"pid": 42, "cancelled": True},
+    ]}
+    assert ensured == ["default"]
+    assert not record.exists()

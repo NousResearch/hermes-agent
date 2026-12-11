@@ -5,6 +5,7 @@ import { test } from 'vitest'
 import type { runAppInstallerChecker } from '../appinstaller-checker'
 
 import { packageUpdateGateways } from './package-update-gateways'
+import { packageGatewayPauseRecord } from './relaunch-waiter'
 
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
   const events: string[] = []
@@ -31,4 +32,25 @@ test('the package update pauses its gateways after the app backends stop, and a 
     'hermes_cli.windows_package_update_gateways cancel --record C:\\Temp\\pause.json home=C:\\Users\\me\\.hermes wait=true',
     'restore'
   ])
+})
+
+test('each quitting app names its own pause record, so concurrent installs never share one', async (): Promise<void> => {
+  const records: string[] = []
+
+  const run = (async (_python: string, _module: string, options: { args?: readonly string[] }) => {
+    const args = options.args ?? []
+    records.push(args[args.indexOf('--record') + 1])
+
+    return { code: 0, stdout: '{"gateways": []}' }
+  }) as unknown as typeof runAppInstallerChecker
+
+  for (const ownerPid of [77, 78]) {
+    await packageUpdateGateways({
+      python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid,
+      log: () => {}, run, teardown: () => {}, restore: async () => {}
+    }).teardown()
+  }
+
+  assert.deepEqual(records, [packageGatewayPauseRecord(77), packageGatewayPauseRecord(78)])
+  assert.notEqual(records[0], records[1])
 })

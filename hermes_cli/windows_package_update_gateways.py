@@ -18,8 +18,9 @@ Run with the BUNDLED payload python, by the desktop app, before it quits for the
     python.exe -P -m hermes_cli.windows_package_update_gateways pause --owner-pid <pid> --record <file>
     python.exe -P -m hermes_cli.windows_package_update_gateways cancel --record <file>
 
-``cancel`` undoes a pause when the update fails before the app quits. Both print one JSON line and
-exit 0; a gateway that does not answer is reported, never stopped here.
+``cancel`` undoes a pause when the update fails before the app quits, and starts again a gateway
+whose stop had already begun. Both print one JSON line and exit 0; a gateway that does not answer is
+reported, never stopped here.
 """
 
 from __future__ import annotations
@@ -89,8 +90,30 @@ def pause(owner_pid: int, record: Path) -> dict:
     return result
 
 
+# A gateway whose stop had begun when the update failed: how long it may take to exit, then how long
+# the restart may take. Desktop's own restore cannot cover it: with a remote primary it never ensures
+# the local gateway, and it ensures no other profile's.
+_EXIT_WAIT_SECONDS = 15.0
+_RESTART_TIMEOUT_SECONDS = 30.0
+
+
+def _restart_exited(pid: int, home: Path) -> bool:
+    """Start a gateway the failed update already stopped again, once it has gone (``gateway ensure``)."""
+    import psutil
+    from hermes_cli.gateway_runtime import ensure_gateway_runtime
+
+    try:
+        psutil.Process(pid).wait(timeout=_EXIT_WAIT_SECONDS)
+    except psutil.NoSuchProcess:
+        pass
+    except psutil.TimeoutExpired:
+        return False
+    return ensure_gateway_runtime(home, timeout=_RESTART_TIMEOUT_SECONDS).state == "ready"
+
+
 def cancel(record: Path) -> dict:
-    """Let the gateways a failed update paused keep serving; a stop already begun cannot be undone."""
+    """Let the gateways a failed update paused keep serving, and start again the ones whose stop had
+    already begun. The record stays until every one is settled: it is all that names them."""
     from gateway.control_socket import cancel_gateway_update_pause
 
     try:
@@ -100,8 +123,12 @@ def cancel(record: Path) -> dict:
     outcomes = []
     for entry in recorded.get("gateways") or []:
         if entry.get("paused"):
-            ack = cancel_gateway_update_pause(Path(entry["home"]))
-            outcomes.append({"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))})
+            home = Path(entry["home"])
+            ack = cancel_gateway_update_pause(home)
+            outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
+            if not outcome["cancelled"]:
+                outcome["restarted"] = _restart_exited(int(entry["pid"]), home)
+            outcomes.append(outcome)
     record.unlink(missing_ok=True)
     return {"gateways": outcomes}
 

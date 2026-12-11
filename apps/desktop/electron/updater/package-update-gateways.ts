@@ -9,7 +9,8 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
 
 export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update_gateways'
-const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = 20_000
+// Cancel may also wait for a gateway whose stop had begun to exit and start it again.
+const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = { pause: 20_000, cancel: 90_000 } as const
 
 export interface PackageUpdateGatewaysDeps {
   python: string
@@ -29,19 +30,19 @@ export interface PackageUpdateGatewaysDeps {
 export interface PackageUpdateHandoff {
   /** The app's backends, then a best-effort pause: an unpaused gateway gets the waiter's short grace. */
   teardown: () => Promise<void>
-  /** The update failed before the app quit: the paused gateways keep serving, the backends return. */
+  /** The update failed before the app quit: the paused gateways keep serving (or start again), the backends return. */
   restore: () => Promise<void>
 }
 
 export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageUpdateHandoff {
   const run = deps.run ?? runAppInstallerChecker
-  const record = deps.record ?? packageGatewayPauseRecord()
+  const record = deps.record ?? packageGatewayPauseRecord(deps.ownerPid)
 
   const call = async (verb: 'pause' | 'cancel', args: string[]): Promise<void> => {
     const result = await run(deps.python, PACKAGE_UPDATE_GATEWAYS_MODULE, {
       args: [verb, ...args, '--record', record],
       env: { ...deps.env, PYTHONPATH: deps.pythonPath, HERMES_HOME: deps.hermesHome },
-      timeoutMs: PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS,
+      timeoutMs: PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS[verb],
       waitForExit: true,
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })

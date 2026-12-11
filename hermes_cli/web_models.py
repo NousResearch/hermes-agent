@@ -265,12 +265,12 @@ class LearningNodeEdit(BaseModel):
     profile: Optional[str] = None
 
 class DebugShareRequest(BaseModel):
-    # Set by the client only after the user confirmed the public upload; missing/false is refused
-    # so an empty POST can never publish logs (#94876).
-    consent: bool = False
-    # Accepted for compatibility: the public summary carries no log text, so it is always "redacted".
-    redact: bool = True
-    lines: int = 200  # recent log lines scanned for the summary's error counts
+    # Set by the client only after the user confirmed the Nous-private notice (full logs go to
+    # Nous-internal storage); missing/false is refused so an empty POST uploads nothing (#94876).
+    # A legacy ``consent: true`` agreed to the old public-paste summary, not to sending full logs,
+    # so it is not accepted in its place, and an older backend refuses this body for lacking it.
+    nous_consent: bool = False
+    lines: int = 200  # log lines per file in the report section of the bundle
 
 class TTSSpeakRequest(BaseModel):
     text: str

@@ -52875,6 +52875,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
           }
         },
         "title": "WakeStartParams",
@@ -52882,7 +52894,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -52960,6 +52972,30 @@
             "default": null,
             "title": "Enabled Persisted"
           },
+          "persist_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist Error"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
+          },
           "capture": {
             "anyOf": [
               {
@@ -52995,6 +53031,21 @@
             ],
             "default": null,
             "title": "Frame Length"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -53116,6 +53167,21 @@
           "frame_length": {
             "title": "Frame Length",
             "type": "integer"
+          },
+          "unheard": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unheard"
           }
         },
         "required": [
@@ -53197,6 +53263,43 @@
           "disabled_persisted"
         ],
         "title": "WakeStopResult",
+        "type": "object"
+      },
+      "WakeUnheardPhrase": {
+        "additionalProperties": false,
+        "description": "``speech/wake_word/phrases.py::UnheardPhrase`` \u2014 an agent's wake phrase the listener will\nnot answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or\n``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword).",
+        "properties": {
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Taken By"
+          }
+        },
+        "required": [
+          "phrase",
+          "profile",
+          "reason"
+        ],
+        "title": "WakeUnheardPhrase",
         "type": "object"
       },
       "WorkerExecution": {

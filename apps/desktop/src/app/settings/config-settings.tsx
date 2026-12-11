@@ -28,7 +28,7 @@ import { $disableF12, setDisableF12 } from '@/store/disable-f12'
 import { $alwaysExternalLinks, setAlwaysExternalLinks } from '@/store/external-links'
 import { $keepAwakeMode, type KeepAwakeMode, setKeepAwakeMode } from '@/store/keep-awake'
 import { refreshMemoryStatus } from '@/store/memory-status'
-import { notify, notifyError } from '@/store/notifications'
+import { notifyError } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
@@ -43,7 +43,14 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext, saveDraftSnapshot } from './config-draft'
+import {
+  type ConfigSettingsDraft,
+  ConfigSettingsDraftContext,
+  newConfigDraft,
+  saveDraftSnapshot,
+  withOwnedFrom
+} from './config-draft'
+import { ownedConfigWrites } from './config-owned-writes'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -84,6 +91,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
+import { SttProviderField } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -265,7 +273,9 @@ function isUnifiedGlobalModel(
   agentModel: boolean | undefined,
   subpage: string | undefined
 ): boolean {
-  return Boolean(redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined))
+  return Boolean(
+    redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined)
+  )
 }
 
 function filterConfigVisibleFields(
@@ -275,8 +285,7 @@ function filterConfigVisibleFields(
   agentModel: boolean | undefined,
   unifiedGlobalModel: boolean
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered =
-    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -500,15 +509,7 @@ function ConfigSettingsInner({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
   useEffect(() => {
     if (loadedConfig && !draft.current) {
-      draft.current = {
-        config: loadedConfig,
-        baseline: loadedConfig,
-        writeScope: owner ?? writeScope ?? scopeProfile,
-        version: 0,
-        savedVersion: 0,
-        removals: [],
-        queue: Promise.resolve()
-      }
+      draft.current = newConfigDraft(loadedConfig, owner ?? writeScope ?? scopeProfile)
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
       setConfig(loadedConfig)
     }
@@ -613,7 +614,7 @@ function ConfigSettingsInner({
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
-          hermesConfigCacheWriter(pending.writeScope)(snapshot)
+          hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
           const savedScope = pending.writeScope
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
@@ -622,6 +623,8 @@ function ConfigSettingsInner({
           if ('memory' in patch) {
             refreshMemoryStatus()
           }
+
+          afterPlainSave(patch)
 
           if (pending.version === v) {
             // The repo-discovery scan reads the ACTIVE agent's workspace
@@ -654,10 +657,13 @@ function ConfigSettingsInner({
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
-  const applyConfig = (next: HermesConfigRecord, removed: readonly string[][] = []) => {
+  const applyConfig = (proposed: HermesConfigRecord, removed: readonly string[][] = []) => {
     if (!draft.current) {
       return
     }
+
+    // Owned keys change only through their own writes: a proposal's (even a stale one's) are ignored.
+    const next = withOwnedFrom(proposed, draft.current.config, draft.current.ownedKeys)
 
     const version = draft.current.version + 1
     draft.current.removals.push(...removed.map(path => ({ path, version })))
@@ -686,6 +692,16 @@ function ConfigSettingsInner({
 
     applyConfig(next, removed)
   }
+
+  const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
+    applyConfig,
+    config,
+    draft,
+    failedMessage: c.autosaveFailed,
+    queryClient,
+    setConfig,
+    wipeConfirmTitle: c.toolsetsWipeConfirm
+  })
 
   const sectionFields = useMemo(() => {
     if (!schema || !config) {
@@ -749,27 +765,8 @@ function ConfigSettingsInner({
     [activeSectionId, agentModel, compactAgent, config, locale, redesign, schema, t]
   )
 
-  function handleImport(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-
-    if (!file) {
-      return
-    }
-
-    const reader = new FileReader()
-
-    reader.onload = () => {
-      try {
-        updateConfig(JSON.parse(String(reader.result)))
-        notify({ kind: 'success', title: c.imported, message: t.common.saving })
-      } catch (err) {
-        notifyError(err, c.invalidJson)
-      }
-    }
-
-    reader.readAsText(file)
-    e.target.value = ''
-  }
+  const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({
@@ -879,6 +876,18 @@ function ConfigSettingsInner({
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
         </SubagentModelGate>
+      ) : key === 'stt.provider' ? (
+        <SttProviderField
+          config={config}
+          {...agentRowCopy(key)}
+          onCommandProvider={value =>
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+          }
+          onOwnedKeys={registerOwnedKeys}
+          onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
+          profile={hostScope()}
+          schema={field}
+        />
       ) : key === 'display.personality' ? (
         <PersonalityField
           config={config}
@@ -907,7 +916,7 @@ function ConfigSettingsInner({
           enumOptions={
             key === 'tts.elevenlabs.voice_id'
               ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config)
+              : enumOptionsFor(key, getNested(config, key), config, undefined, field.options)
           }
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}

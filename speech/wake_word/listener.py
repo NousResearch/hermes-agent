@@ -141,8 +141,13 @@ def _confirmation_frames(cfg: dict[str, Any]) -> int:
 
 
 def wake_phrase(cfg: Optional[dict[str, Any]] = None) -> str:
-    """Human-facing wake phrase label (purely cosmetic; engine keys detection)."""
+    """Human-facing wake phrase label. The open-vocabulary sherpa engine spots the agent's own
+    phrase (``hey <name>`` by default, not the merged config's "hey hermes"), so that is what it
+    advertises; the fixed-model engines keep the configured label."""
     cfg = cfg if cfg is not None else load_wake_word_config()
+    if str(_get(cfg, "provider")).strip().lower() == "sherpa":
+        from speech.wake_word.phrases import own_wake_phrase
+        return own_wake_phrase()
     return str(_get(cfg, "phrase")) or "hey hermes"
 
 
@@ -186,34 +191,6 @@ def wake_surface_enabled(surface: str, cfg: Optional[dict[str, Any]] = None) -> 
     cfg = cfg if cfg is not None else load_wake_word_config()
     want = str(_get(cfg, "surface")).strip().lower() or "auto"
     return bool(cfg.get("enabled")) and want in ("auto", surface.strip().lower())
-
-
-# ── Multi-profile phrase enrollment (open-vocabulary routing) ──
-
-def _active_profile_name() -> str:
-    with suppress(Exception):
-        from hermes_cli.profiles import get_active_profile_name
-        return get_active_profile_name() or "default"
-    return "default"
-
-
-def enrolled_profile_phrases() -> dict[str, str]:
-    """Map ``profile name -> wake phrase`` for every wake-enabled profile, reading each profile's own
-    ``config.yaml`` raw (``load_config()`` targets only the ACTIVE profile). Phrase defaults to
-    ``"hey <profile>"``; the sherpa engine listens for all and routes to the match. Unreadable → skipped."""
-    phrases: dict[str, str] = {}
-    with suppress(Exception):
-        from hermes_cli.config import read_user_config_raw
-        from hermes_cli.profiles import get_profile_dir, list_profiles
-        for info in list_profiles():
-            name = getattr(info, "name", None) or str(info)
-            with suppress(Exception):
-                wc = read_user_config_raw(Path(get_profile_dir(name)) / "config.yaml").get("wake_word") or {}
-                if isinstance(wc, dict) and wc.get("enabled"):
-                    phrase = str(wc.get("phrase") or f"hey {name}").strip()
-                    if phrase:
-                        phrases[name] = phrase
-    return phrases
 
 
 # ── Audio capture (lazy — never import sounddevice at module load) ──
@@ -913,6 +890,14 @@ def get_last_match() -> Optional[tuple[str, str]]:
     """(matched phrase, profile) of the most recent wake fire when the engine reports
     per-phrase matches (sherpa multi-profile routing); None otherwise."""
     return None if (det := _current_detector()) is None else getattr(det.engine, "last_match", None)
+
+
+def unheard_phrases() -> list[dict[str, str]]:
+    """``[{phrase, profile, reason, taken_by?}]``: agents' phrases the armed listener will not
+    answer to (``phrases.UnheardPhrase``), so the surfaces can say so."""
+    if (det := _current_detector()) is None:
+        return []
+    return [entry.wire() for entry in det.engine.unheard]
 
 
 def feed_audio(*, owner: object, pcm_int16) -> bool:

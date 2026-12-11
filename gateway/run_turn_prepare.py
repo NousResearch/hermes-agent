@@ -115,42 +115,66 @@ def _recover_or_remember_model(runner, skey, model):
     return model
 
 
-def _managed_oauth_env_host(provider: str) -> str:
+_MANAGED_OAUTH_AUTH_TYPES = frozenset({"oauth_external", "oauth_device_code", "oauth_minimax"})
+
+
+def _oauth_registry_row(provider: str):
+    """Resolve *provider* (or a registered alias) to its canonical ``PROVIDER_REGISTRY`` row."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from providers import get_provider_profile
+
+    key = str(provider or "").strip().lower()
+    if not key:
+        return None
+    row = PROVIDER_REGISTRY.get(key)
+    if row is None and (profile := get_provider_profile(key)) is not None:
+        row = PROVIDER_REGISTRY.get(profile.name)
+    return row
+
+
+def _managed_oauth_env_host(provider: str, base_url_env_var: Optional[str] = None) -> str:
     """The profile's documented host override for a managed OAuth provider, read through the
     secret scope like the resolver reads it: the process env holds the launch profile's value."""
     from agent.secret_scope import get_secret_str
-    from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+    from hermes_cli.auth_constants import OAUTH_BASE_URL_ENV_VARS
 
-    if provider == "openai-codex":
-        return get_secret_str("HERMES_CODEX_BASE_URL", "").strip()
-    raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
-    return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    if provider == "xai-oauth":
+        from hermes_cli.auth_xai import DEFAULT_XAI_OAUTH_BASE_URL, _xai_validate_inference_base_url
+
+        raw = get_secret_str("HERMES_XAI_BASE_URL", "").strip() or get_secret_str("XAI_BASE_URL", "").strip()
+        return _xai_validate_inference_base_url(raw, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    env_var = base_url_env_var or OAUTH_BASE_URL_ENV_VARS.get(provider)
+    return get_secret_str(env_var, "").strip() if env_var else ""
 
 
 def _session_override_uses_managed_oauth(override: Optional[dict]) -> bool:
-    """Only official Codex/xAI/Anthropic routes borrow the profile's current OAuth credential.
+    """Only official OAuth routes (Anthropic and OAuth providers/plugins on their managed host)
+    borrow the profile's current OAuth credential.
 
     A direct alias can retain the provider label but owns its endpoint/key. Never refresh a
     custom host's credential from the official provider's store (or the reverse).
     """
     from agent.anthropic_credentials import is_native_anthropic_host
-    from hermes_cli.auth import PROVIDER_REGISTRY
 
     if not override or override.get("owns_credentials"):
         return False
-    provider = str(override.get("provider") or "")
+    provider = str(override.get("provider") or "").strip().lower()
+    base_url = (override.get("base_url") or "").rstrip("/")
+    if not provider or not base_url:
+        return False
     if provider == "anthropic":
         # A refresh revokes the previous OAuth access token. Not gated on the recorded key's shape:
         # a turn that ran on the pool's Console-key backup must still return to the subscription.
-        base_url = override.get("base_url") or ""
-        return bool(base_url) and is_native_anthropic_host(base_url)
-    if provider not in ("openai-codex", "xai-oauth"):
+        return is_native_anthropic_host(base_url)
+    pconfig = _oauth_registry_row(provider)
+    if pconfig is None or pconfig.auth_type not in _MANAGED_OAUTH_AUTH_TYPES:
         return False
-    # The managed host is the registry default OR its documented override (HERMES_CODEX_BASE_URL /
-    # HERMES_XAI_BASE_URL): the auth store still owns the bearer for either.
-    managed_hosts = {PROVIDER_REGISTRY[provider].inference_base_url.rstrip("/"),
-                     _managed_oauth_env_host(provider).rstrip("/")} - {""}
-    return (override.get("base_url") or "").rstrip("/") in managed_hosts
+    managed_hosts = {
+        (pconfig.inference_base_url or "").rstrip("/"),
+        str((pconfig.extra or {}).get("cn_inference_base_url") or "").rstrip("/"),
+        _managed_oauth_env_host(pconfig.id, pconfig.base_url_env_var).rstrip("/"),
+    } - {""}
+    return base_url in managed_hosts
 
 
 def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_url: Optional[str]) -> dict:
@@ -184,7 +208,11 @@ def resolve_override_runtime_kwargs(provider: str, model: Optional[str], base_ur
 def _resolve_session_override_runtime(override: dict, *, managed_oauth: bool) -> dict:
     runtime = resolve_override_runtime_kwargs(override["provider"], override.get("model"), override.get("base_url"))
     if managed_oauth:
-        if (runtime.get("provider") != override["provider"]
+        expected = {override["provider"], str(override["provider"]).strip().lower()}
+        pconfig = _oauth_registry_row(override["provider"])
+        if pconfig is not None and pconfig.id:
+            expected.add(pconfig.id)
+        if (runtime.get("provider") not in expected
                 or (runtime.get("base_url") or "").rstrip("/") != override["base_url"].rstrip("/")
                 or not runtime.get("api_key")):
             raise RuntimeError("Managed OAuth resolution no longer matches the session route")

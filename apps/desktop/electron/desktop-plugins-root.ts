@@ -22,6 +22,8 @@ import { FAILSAFE_SCHEMA, load as loadYaml } from 'js-yaml'
 
 import { INSTALL_ORIGIN, PACKAGE_MARKER } from '../../shared/src/desktop-plugin-files'
 
+import { copyHolds, DESKTOP_TREE_MAX_BYTES } from './desktop-half-tree'
+
 export { INSTALL_ORIGIN, PACKAGE_MARKER }
 
 export const DESKTOP_PLUGINS_DIR = 'desktop-plugins'
@@ -31,7 +33,8 @@ export interface DesktopHalfMarker {
   package: string
   /** Where the half was copied from — refreshed whenever that source changes. */
   source: string
-  /** mtimeMs of the source `plugin.js` at copy time; a newer source re-copies. */
+  /** mtimeMs of the source `plugin.js` at copy time. Informational: freshness is the whole
+   *  half's content (`copyHolds`), and older writers still read this field. */
   sourceMtimeMs: number
   /** The package folder is a symlink (a dev checkout linked into `plugins/`):
    *  the copy re-syncs on ANY byte difference and the renderer watches the
@@ -370,6 +373,38 @@ const ROOT_LAYOUT_SKIP = new Set(['.git', '__pycache__'])
 
 export const rootLayoutFilter = (src: string) => !ROOT_LAYOUT_SKIP.has(path.basename(src))
 
+/** Whether the copy at `target` stays: the same source, link mode and version as `marker`, holding the
+ *  whole half. A timestamp alone misses a `cp -p`, an archive extracted with its own mtimes or a same-tick
+ *  rewrite, and an update that changes only a stylesheet or chunk; a new version is always a new copy, so
+ *  the marker never names a version its files are not. A corrupt `sourceMtimeMs` (older writers still read
+ *  it) is repaired best-effort, so the next pass retries it instead of failing a healthy half. */
+async function keepCurrentCopy(
+  target: string,
+  existing: DesktopHalfMarker,
+  marker: DesktopHalfMarker,
+  skip: ReadonlySet<string>,
+  plain: boolean
+): Promise<boolean> {
+  if (
+    existing.source !== marker.source ||
+    Boolean(existing.linked) !== Boolean(marker.linked) ||
+    existing.version !== marker.version ||
+    !(await copyHolds(marker.source, target, skip, plain))
+  ) {
+    return false
+  }
+
+  if (typeof existing.sourceMtimeMs !== 'number') {
+    try {
+      await writeDesktopHalfMarker(target, marker)
+    } catch (error) {
+      console.warn(`[desktop-plugins] cannot repair marker of ${marker.package}: ${String(error)}`)
+    }
+  }
+
+  return true
+}
+
 /** Copy one unified package's desktop half into the app root as
  *  `<appRoot>/<packageName>/`, stamping the marker: its `desktop/` folder, or
  *  the package root (minus `ROOT_LAYOUT_SKIP`) when `plugin.js` sits at the root, as the
@@ -402,6 +437,8 @@ export async function materializeDesktopHalf(
   if (targetIsLink && !existing) {
     return null
   }
+
+  const skip: ReadonlySet<string> = rootLayout ? ROOT_LAYOUT_SKIP : new Set()
 
   const marker: DesktopHalfMarker = {
     package: packageName,
@@ -439,24 +476,8 @@ export async function materializeDesktopHalf(
       }
     }
 
-    // An installed package re-copies when its source is newer. A linked dev
-    // checkout compares bytes: mtime alone misses a `cp -p` / `git stash pop`
-    // that lands an older timestamp, and the copy would stay stale silently.
-    if (
-      existing &&
-      !targetIsLink &&
-      existing.source === sourceDir &&
-      Boolean(existing.linked) === linked &&
-      (linked ? await sameFile(path.join(target, 'plugin.js'), entry) : existing.sourceMtimeMs >= stat.mtimeMs)
-    ) {
-      // A copy made before markers named the version learns it in place, so the app can say what it runs.
-      if (existing.version === marker.version) {
-        return null
-      }
-
-      await writeDesktopHalfMarker(target, { ...existing, version: marker.version })
-
-      return target
+    if (existing && !targetIsLink && (await keepCurrentCopy(target, existing, marker, skip, !linked || rootLayout))) {
+      return null
     }
   }
 
@@ -474,9 +495,6 @@ export async function materializeDesktopHalf(
   return target
 }
 
-/** The whole published folder (the Webapp's host-side install applies the same cap); the loader reads
- *  at most a 16 MB `plugin.js` from it. */
-const DESKTOP_TREE_MAX_BYTES = 64 * 1024 * 1024
 
 /** What `publishDesktopTree` copies. `plainWithin` names the clone or installed package the tree must
  *  stay inside as plain files and folders; `null` only for a development checkout the user linked in. */

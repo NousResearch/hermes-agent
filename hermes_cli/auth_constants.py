@@ -162,6 +162,14 @@ _minimax_err = _provider_error_factory("minimax-oauth")
 _openrouter_err = _provider_error_factory("openrouter")
 
 
+# Overrides the runtime reads in a provider's own resolver rather than through its registry ``base_url_env_var``.
+OAUTH_BASE_URL_ENV_VARS: dict[str, str] = {
+    "openai-codex": "HERMES_CODEX_BASE_URL",
+    "nous": "NOUS_INFERENCE_BASE_URL",
+    "qwen-oauth": "HERMES_QWEN_BASE_URL",
+}
+
+
 def _decode_jwt_claims(token: Any) -> dict[str, Any]:
     if not isinstance(token, str) or token.count(".") != 2:
         return {}

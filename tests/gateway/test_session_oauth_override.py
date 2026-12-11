@@ -270,3 +270,160 @@ def test_anthropic_oauth_session_override_follows_the_pool_across_refresh_and_ba
         assert runtime["credential_pool"].entry_id_for_api_key(expected) == entry
         signatures.add(runner._agent_config_signature(model, runtime, [], ""))
     assert len(signatures) == 4, "each new credential must rebuild the cached agent"
+
+
+def _register_temp_provider(request, profile):
+    """Register *profile* for one test and tear down every registry mirror it populates."""
+    import hermes_cli.auth
+    from hermes_cli import auth_plugin_providers
+    import providers
+    from providers import register_provider
+
+    register_provider(profile)
+    slug = profile.name
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(slug, None),
+        providers._SOURCES.pop(slug, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
+    ))
+
+
+def test_plugin_oauth_session_override_follows_refresh_and_relogin(tmp_path, monkeypatch, request):
+    """Plugin OAuth providers (e.g. google-ai-ultra) must refresh expired tokens and adopt
+    re-logins instead of pinning the switch-time access token in the session override."""
+    from providers.base import ProviderProfile
+
+    slug = "plugin-oauth-fixture"
+    endpoint = "https://plugin-oauth.invalid/v1beta"
+    refresh_calls = []
+
+    def fake_refresh(entry):
+        refresh_calls.append(entry.id)
+        return {
+            "access_token": "refreshed-token",
+            "refresh_token": "refresh-rotated",
+            "expires_at_ms": int((time.time() + 3600) * 1000),
+        }
+
+    _register_temp_provider(request, ProviderProfile(
+        name=slug,
+        auth_type="oauth_external",
+        base_url=endpoint,
+        refresh_credential=fake_refresh,
+        proactive_refresh_margin_seconds=300,
+    ))
+
+    runner = _runner(monkeypatch, tmp_path)
+    (tmp_path / "config.yaml").write_text("model:\n  provider: openrouter\n  default: default-model\n", encoding="utf-8")
+
+    def write_pool(rows):
+        (tmp_path / "auth.json").write_text(json.dumps(
+            {"version": 1, "providers": {}, "credential_pool": {slug: rows}}), encoding="utf-8")
+
+    # 1. Expired switch-time token in the pool triggers proactive refresh instead of replaying the dead bearer.
+    write_pool([{
+        "id": "entry1", "label": "user@example.com", "auth_type": "oauth", "priority": 0,
+        "source": "manual:loopback_pkce", "access_token": "stale-switch-token",
+        "refresh_token": "refresh-initial", "expires_at_ms": int((time.time() - 600) * 1000),
+    }])
+    runner._session_model_overrides["session"] = {
+        "model": "plugin-model", "provider": slug, "api_key": "stale-switch-token",
+        "base_url": endpoint, "api_mode": "chat_completions", "owns_credentials": False,
+        "request_overrides": {}, "capabilities": {},
+    }
+    stale_sig = runner._agent_config_signature("plugin-model", dict(runner._session_model_overrides["session"]), [], "")
+
+    model, runtime = runner._resolve_session_agent_runtime(session_key="session")
+    assert refresh_calls == ["entry1"]
+    assert (model, runtime["provider"], runtime["api_key"]) == ("plugin-model", slug, "refreshed-token")
+    assert runtime["credential_pool"].entry_id_for_api_key("refreshed-token") == "entry1"
+    refreshed_sig = runner._agent_config_signature(model, runtime, [], "")
+    assert refreshed_sig != stale_sig
+
+    # 2. Re-login replaces the pool row with a new id and token; the live session must adopt it next turn.
+    write_pool([{
+        "id": "entry2", "label": "user@example.com", "auth_type": "oauth", "priority": 0,
+        "source": "manual:loopback_pkce", "access_token": "relogin-token",
+        "refresh_token": "refresh-relogin", "expires_at_ms": int((time.time() + 3600) * 1000),
+    }])
+    model, runtime = runner._resolve_session_agent_runtime(session_key="session")
+    assert (model, runtime["provider"], runtime["api_key"]) == ("plugin-model", slug, "relogin-token")
+    assert runtime["credential_pool"].entry_id_for_api_key("relogin-token") == "entry2"
+    relogin_sig = runner._agent_config_signature(model, runtime, [], "")
+    assert relogin_sig != refreshed_sig
+
+    # 3. Logged-out store keeps the session route and last-known credential rather than drifting to default.
+    write_pool([])
+    model, runtime = runner._resolve_session_agent_runtime(session_key="session")
+    assert (model, runtime["provider"], runtime["api_key"]) == ("plugin-model", slug, "relogin-token")
+
+    # 4. Custom endpoint or owns_credentials=True never borrows the profile's OAuth token.
+    write_pool([{
+        "id": "entry3", "label": "user@example.com", "auth_type": "oauth", "priority": 0,
+        "source": "manual:loopback_pkce", "access_token": "profile-oauth-token",
+        "refresh_token": "refresh-3", "expires_at_ms": int((time.time() + 3600) * 1000),
+    }])
+    for custom_override in (
+        {"model": "plugin-model", "provider": slug, "api_key": "explicit-key",
+         "base_url": "https://private.invalid/v1", "api_mode": "chat_completions", "owns_credentials": False},
+        {"model": "plugin-model", "provider": slug, "api_key": "explicit-key",
+         "base_url": endpoint, "api_mode": "chat_completions", "owns_credentials": True},
+    ):
+        runner._session_model_overrides["session"] = dict(custom_override)
+        model, runtime = runner._resolve_session_agent_runtime(session_key="session")
+        assert (model, runtime["provider"], runtime["api_key"]) == ("plugin-model", slug, "explicit-key")
+
+
+def test_builtin_oauth_providers_managed_classification(monkeypatch):
+    """All built-in OAuth providers qualify on their managed hosts and stay isolated on custom hosts."""
+    from gateway.run_turn_prepare import _session_override_uses_managed_oauth
+
+    nous_default = PROVIDER_REGISTRY["nous"].inference_base_url
+    qwen_default = PROVIDER_REGISTRY["qwen-oauth"].inference_base_url
+    minimax_global = PROVIDER_REGISTRY["minimax-oauth"].inference_base_url
+    minimax_cn = PROVIDER_REGISTRY["minimax-oauth"].extra["cn_inference_base_url"]
+
+    assert _session_override_uses_managed_oauth({"provider": "nous", "base_url": nous_default})
+    assert _session_override_uses_managed_oauth({"provider": "qwen-oauth", "base_url": qwen_default})
+    assert _session_override_uses_managed_oauth({"provider": "minimax-oauth", "base_url": minimax_global})
+    assert _session_override_uses_managed_oauth({"provider": "minimax-oauth", "base_url": minimax_cn})
+    assert not _session_override_uses_managed_oauth({"provider": "nous", "base_url": "https://private.invalid/v1"})
+    assert not _session_override_uses_managed_oauth({"provider": "qwen-oauth", "base_url": qwen_default, "owns_credentials": True})
+    assert not _session_override_uses_managed_oauth({"provider": "deepseek", "base_url": PROVIDER_REGISTRY["deepseek"].inference_base_url})
+
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://staging-nous.invalid/v1")
+    monkeypatch.setenv("HERMES_QWEN_BASE_URL", "https://staging-qwen.invalid/v1")
+    assert _session_override_uses_managed_oauth({"provider": "nous", "base_url": "https://staging-nous.invalid/v1"})
+    assert _session_override_uses_managed_oauth({"provider": "qwen-oauth", "base_url": "https://staging-qwen.invalid/v1"})
+
+
+def test_oauth_alias_override_canonicalizes_and_registry_api_key_stops_fallthrough(monkeypatch, request):
+    """Profile aliases (e.g. ``codex``) classify and validate against their canonical id, while
+    a provider registered with ``registry_auth_type='api_key'`` never falls through to ``profile.auth_type``."""
+    from gateway.run_turn_prepare import _resolve_session_override_runtime, _session_override_uses_managed_oauth
+    from providers import ProviderProfile
+
+    codex_url = PROVIDER_REGISTRY["openai-codex"].inference_base_url
+    assert _session_override_uses_managed_oauth({"provider": "codex", "base_url": codex_url})
+    monkeypatch.setattr(
+        "gateway.run_turn_prepare.resolve_override_runtime_kwargs",
+        lambda provider, model, base_url: {
+            "provider": "openai-codex", "base_url": codex_url, "api_key": "fresh-codex-token",
+        },
+    )
+    resolved = _resolve_session_override_runtime(
+        {"provider": "codex", "model": "gpt-5.4", "base_url": codex_url},
+        managed_oauth=True,
+    )
+    assert resolved["api_key"] == "fresh-codex-token"
+
+    slug = "test-api-key-setup-oauth-plugin"
+    endpoint = "https://api-key-plugin.invalid/v1"
+    _register_temp_provider(request, ProviderProfile(
+        name=slug,
+        auth_type="oauth_external",
+        registry_auth_type="api_key",
+        base_url=endpoint,
+    ))
+    assert not _session_override_uses_managed_oauth({"provider": slug, "base_url": endpoint})

@@ -93,3 +93,92 @@ def test_every_toolset_route_resolves_the_name_in_the_target_profile(client, met
 
     resp = client.request(method.upper(), path, **kwargs)
     assert resp.status_code == 400 and "Unknown toolset" in resp.text
+
+
+def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(client, homes, monkeypatch):
+    """Unset stt.provider is autodetect: the picker must name what a transcription would actually run
+    for THIS profile (a cloud key there wins over a missing local engine), not assume Local Whisper."""
+    _root, work = homes
+    (work / ".env").write_text("GROQ_API_KEY=gsk-work\n", encoding="utf-8")
+    for key in ("GROQ_API_KEY", "OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
+                "ELEVENLABS_API_KEY", "DEEPINFRA_API_KEY", "HERMES_LOCAL_STT_COMMAND"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    from speech.transcription import transcriber
+    monkeypatch.setattr(transcriber, "_HAS_FASTER_WHISPER", False)
+    monkeypatch.setattr(transcriber, "_has_local_command", lambda: False)
+    monkeypatch.setattr(transcriber, "_HAS_OPENAI", True)
+
+    assert client.get("/api/tools/toolsets/stt/config?profile=work").json()["stt_auto_provider"] == "groq"
+    assert client.get("/api/tools/toolsets/stt/config").json()["stt_auto_provider"] == "none"
+
+
+def test_the_stt_pick_reports_the_keys_it_owns_and_what_it_wrote(client, homes):
+    """The page saves stt.provider only through the pick, so the route names the keys a pick writes
+    (from the writer itself) and answers each pick with exactly what it wrote."""
+    _root, work = homes
+    keys = client.get("/api/tools/toolsets/stt/config?profile=work").json()["selection_keys"]
+    assert keys == ["stt.provider"]
+
+    answer = client.put("/api/tools/toolsets/stt/provider?profile=work", json={"provider": "Groq"}).json()
+    assert answer["written"] == {"stt.provider": "groq"}
+    assert "provider: groq" in _config(work)
+
+
+def test_stt_rows_tell_an_unentitled_nous_plan_from_signed_out_and_offer_xai_its_key(client, homes, monkeypatch):
+    """Signing in cannot fix a plan without the feature, so the managed row says which; the xAI row
+    carries XAI_API_KEY, the credential the runtime accepts beside its OAuth sign-in."""
+    from types import SimpleNamespace
+
+    import hermes_cli.nous_subscription as subscription
+
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+
+    def rows_for(source: str) -> dict:
+        account = SimpleNamespace(logged_in=True, source=source, tool_gateway_entitled_for=lambda _category: False)
+        features = SimpleNamespace(nous_auth_present=True, account_info=account)
+        monkeypatch.setattr(subscription, "get_nous_subscription_features", lambda *a, **k: features)
+        return {row["name"]: row for row in client.get("/api/tools/toolsets/stt/config").json()["providers"]}
+
+    rows = rows_for("account")
+    assert rows["Nous Subscription"]["status"] == "needs_auth"
+    assert rows["Nous Subscription"]["auth_detail"] == "not_entitled"
+    assert [env["key"] for env in rows["xAI"]["alt_env_vars"]] == ["XAI_API_KEY"]
+    assert rows["xAI"]["env_vars"] == []
+    # A failed lookup (refused token, outage) proves nothing about the plan: sign-in stays.
+    assert rows_for("error")["Nous Subscription"]["auth_detail"] == "signed_out"
+
+
+def test_plugin_stt_readiness_runs_in_the_target_profiles_secret_scope(client, homes, monkeypatch):
+    """The documented plugin contract: is_available() reads credentials with get_secret, and the
+    picker calls it inside the target profile's scope, so a key in one profile's .env counts there only."""
+    from agent import transcription_registry
+    from agent.secret_scope import get_secret
+    from agent.transcription_provider import TranscriptionProvider
+
+    class ScopedASR(TranscriptionProvider):
+        @property
+        def name(self):
+            return "scoped-asr"
+
+        def is_available(self):
+            return bool(get_secret("SCOPED_ASR_KEY"))
+
+        def transcribe(self, file_path, **kwargs):
+            return {"success": True, "transcript": "", "provider": self.name}
+
+    _root, work = homes
+    monkeypatch.delenv("SCOPED_ASR_KEY", raising=False)
+    (work / ".env").write_text("SCOPED_ASR_KEY=work-only\n", encoding="utf-8")
+    transcription_registry._reset_for_tests()
+    transcription_registry.register_provider(ScopedASR())
+    try:
+        def status(query: str) -> str:
+            rows = client.get(f"/api/tools/toolsets/stt/config{query}").json()["providers"]
+            return next(row["status"] for row in rows if row.get("stt_provider") == "scoped-asr")
+
+        assert status("?profile=work") == "ready"
+        assert status("") == "needs_setup"
+    finally:
+        transcription_registry._reset_for_tests()
+

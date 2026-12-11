@@ -84,6 +84,11 @@ def test_rollover_rotates_a_desktop_chat_and_refuses_other_surfaces(tmp_path):
             result = await mutate('compress', {'rollover': True}, 'continue')
             child = result['target_session_id']
             assert result['previous_target_session_id'] == sid and child != sid
+            calls = len(peer.requests)
+            repeat = await mutate('compress', {'rollover': True}, 'continue-again')
+            assert repeat.get('status') == 'noop' and repeat['target_session_id'] == child, repeat
+            assert len(peer.requests) == calls
+            assert rows('SELECT id FROM sessions WHERE parent_session_id=?', child) == []
             assert rows('SELECT title, pinned, end_reason FROM sessions WHERE id=?', sid) == [(None, 1, 'compression')]
             assert rows('SELECT title, pinned, end_reason FROM sessions WHERE id=?', child) == [(TITLE, 1, None)]
             assert any('Kanban board/card IDs' in str(message.get('content'))

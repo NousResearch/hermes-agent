@@ -63,6 +63,13 @@ async def prepare_compress(authority, live, payload, prepared):
     if runtime.get('api_mode') == 'codex_app_server':
         raise AuthorityRefusal('runtime_coordination_required')
     store = authority_persistence(authority)
+    if rollover and _rollover_awaits_input(store, snapshot['target']):
+        # A fresh request id on the segment this command just created must not summarize again.
+        # Exact replay of the first request still returns its stored receipt, before this prepare.
+        return {'status': 'noop', 'target_session_id': snapshot['target'],
+                'previous_target_session_id': snapshot['target'],
+                'summary': {'headline': 'This chat was just continued. Send a message before continuing again.',
+                            'aborted': False}}
     history = [m.as_openai_message() for m in store.messages.read_conversation(snapshot['target'])]
     messages = [m for m in history if m.get('role') in {'user', 'assistant', 'tool'}]
     head, tail = messages, []
@@ -133,6 +140,28 @@ async def prepare_compress(authority, live, payload, prepared):
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
                 in_place=not rollover and is_truthy_value(options.get('in_place'), default=True))
+
+
+def _rollover_awaits_input(store, target) -> bool:
+    """True when *target* is a compression continuation that has no user turn of its own.
+
+    Copied tail rows keep the parent's timestamps. The checkpoint row is marked. A delegate
+    delivery is not the user typing. A later user row is newer than the segment's start.
+    """
+    current = store.sessions.get(target)
+    if current is None or not current.parent_session_id:
+        return False
+    parent = store.sessions.get(current.parent_session_id)
+    if parent is None or parent.end_reason != 'compression':
+        return False
+    for message in store.messages.read_conversation(target):
+        if message.role != 'user' or message.compressed_summary:
+            continue
+        if message.display_kind in {'async_delegation_complete', 'hidden'}:
+            continue
+        if message.timestamp is not None and message.timestamp > current.started_at:
+            return False
+    return True
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

@@ -285,7 +285,7 @@ Async cron and delegation completions appear as collapsed timeline disclosures. 
 
 In an existing, idle Desktop chat, type `/continue`. Hermes writes a handoff checkpoint and starts a new context segment of the same conversation. The title and built-in pin stay in place, the earlier transcript remains available, and background work still reports to the chat. The checkpoint is context, not a new message from you or authorization to take action.
 
-Unlike `/compress`, `/continue` requests a new segment even if you normally compress in place. If there is nothing to summarize or the checkpoint fails, the existing segment stays active. This command requires the canonical gateway.
+Unlike `/compress`, `/continue` requests a new segment even if you normally compress in place. Repeating it before you send another message does not open a second segment. If there is nothing to summarize or the checkpoint fails, the existing segment stays active. This command requires the canonical gateway.
 
 #### Status bar
 

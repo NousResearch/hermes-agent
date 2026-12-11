@@ -110,6 +110,21 @@ const WAKE_START_TIMEOUT_MS = 180_000
 const compressNoticeAction = (summary: NonNullable<SessionCompressResponse['summary']>) =>
   summary.blocked_by_data_policy ? { action: RECOVERY_ACTIONS.openCompressionModel() } : {}
 
+const continuedWithoutNewInput = (result: SessionCompressResponse | null | undefined): boolean =>
+  result?.status === 'noop' && Boolean(result.target_session_id) && result.target_session_id === result.previous_target_session_id
+
+const rolloverStopNotice = (result: SessionCompressResponse | null | undefined) => {
+  const quiet = continuedWithoutNewInput(result)
+
+  return {
+    durationMs: quiet ? 5_000 : undefined,
+    kind: quiet ? 'info' as const : 'error' as const,
+    message: result?.summary?.headline ?? (quiet
+      ? 'This chat was just continued. Send a message before continuing again.'
+      : 'No continuation was created.')
+  }
+}
+
 const wakeDeviceLabel = (device?: WakeInputDeviceStatus): string => {
   if (!device) {
     return 'system default'
@@ -949,7 +964,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             if (rollover && (!result?.previous_target_session_id || !result.target_session_id || result.target_session_id === result.previous_target_session_id)) {
               dismissNotification(noticeId)
-              notify({ kind: 'error', message: result?.summary?.headline ?? 'No continuation was created.' })
+              notify({ id: noticeId, ...rolloverStopNotice(result) })
               return
             }
             // Replace the transcript with the post-compress history so the

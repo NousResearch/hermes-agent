@@ -26,15 +26,33 @@ def test_hey_hermes_wakes_the_default_agent_from_another_agents_listener(monkeyp
     assert routes["hey work"] == "work"
 
 
-def test_listener_phrase_stays_its_own_when_no_enrolled_agent_claims_it(monkeypatch):
-    # Default agent not wake-enabled: nobody else answers to "hey hermes", so the agent
-    # that armed the listener keeps it, as before routing existed.
+def test_hey_hermes_reaches_hermes_even_when_only_another_agent_turned_wake_on(monkeypatch):
+    # The wake word was only ever enabled with "work" on screen: Hermes's config never got
+    # enabled: true, yet "hey hermes" must still wake Hermes, and "work" answers to its own.
     _enable_wake("work")
     monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
 
-    routes = ww.wake_phrase_routes({"profile_routing": True})
+    assert ww.wake_phrase_routes({"profile_routing": True}) == {"hey work": "work", "hey hermes": "default"}
 
-    assert routes == {"hey work": "work", "hey hermes": "work"}
+
+def test_a_phrase_differing_only_in_case_or_spacing_is_one_route(monkeypatch):
+    # The sherpa engine uppercases every phrase: "Hey Hermes" and "hey hermes" are one keyword.
+    # Keyed verbatim, both survived and the listener's own agent overwrote Hermes in the engine.
+    _enable_wake("default", phrase='"Hey  Hermes"')
+    _enable_wake("work", phrase='"HEY WORK"')
+    monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
+
+    assert ww.wake_phrase_routes({"profile_routing": True}) == {"hey hermes": "default", "hey work": "work"}
+
+
+def test_routing_off_answers_to_the_armed_agents_own_phrase(monkeypatch):
+    # Merged config defaults give every agent "hey hermes"; armed for "work" with routing off,
+    # the listener must answer to "hey work", not to Hermes's phrase.
+    _enable_wake("default")
+    _enable_wake("work", profile_routing="false")
+    monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
+
+    assert ww.wake_phrase_routes({"profile_routing": False, "phrase": "hey hermes"}) == {"hey work": "work"}
 
 
 def test_configured_phrase_wins_and_routing_off_listens_for_one_phrase(monkeypatch):

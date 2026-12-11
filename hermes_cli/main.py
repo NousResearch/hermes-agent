@@ -8,7 +8,15 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-# hermes_bootstrap must be the very first import — it sets up UTF-8 stdio on
+# Loading the CLI's ~260 modules runs ~25 collections (~7 ms) that find next to no garbage, so
+# collection stays off until the end of this module. An exception escaping the import leaves it off:
+# Hermes processes load this module as their entry, so that is a process failing to start.
+import gc
+
+_GC_WAS_ENABLED = gc.isenabled()
+gc.disable()
+
+# hermes_bootstrap must be the first Hermes import — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
 # here would block ``hermes update``.
@@ -253,7 +261,6 @@ if _startup_fast.try_fast_version():
 import argparse
 import atexit
 import contextlib
-import gc
 import json
 import shutil
 import subprocess
@@ -588,7 +595,6 @@ cmd_tools = _lazy("hermes_cli.main_agent_cmds", "cmd_tools")
 cmd_slack = _lazy("hermes_cli.main_platform_setup", "cmd_slack")
 cmd_whatsapp = _lazy("hermes_cli.main_platform_setup", "cmd_whatsapp")
 cmd_whatsapp_cloud = _lazy("hermes_cli.main_platform_setup", "cmd_whatsapp_cloud")
-from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli.main_dashboard import (
     _attach_to_host_backend,
     _finalize_update_output,
@@ -2186,7 +2192,8 @@ def _dashboard_sanitize_desktop_env(headless_backend) -> None:
     HERMES_DASHBOARD_SESSION_TOKEN, which the terminal pane never receives and
     the terminal tool's env policy strips from agent children.
     """
-    desktop_owned_child = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop_owned_child = is_desktop_owned_backend()
     if (
         not headless_backend
         and not desktop_owned_child
@@ -2279,7 +2286,8 @@ def _dashboard_prepare_runtime(args, headless_backend) -> bool:
     # wait_for_mcp_discovery covers a server still connecting at first turn.
     # A standalone (non-Desktop) dashboard may sit idle and unvisited for days
     # (#58733): it arms discovery instead and the first /api/ws client fires it.
-    desktop = _is_desktop_owned_backend()
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    desktop = is_desktop_owned_backend()
     if headless_backend and desktop:
         return True
     try:
@@ -3104,6 +3112,10 @@ def main():
     # those registered at import (``logging.shutdown``). Once per process, however often main() runs.
     atexit.unregister(_collect_then_freeze)
     atexit.register(_collect_then_freeze)
+    # What is alive now (modules, functions, tables) lives for the whole run: frozen, it is never
+    # walked again by the collections the command triggers. Once per process.
+    if not gc.get_freeze_count():
+        gc.freeze()
     _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
@@ -3214,6 +3226,13 @@ def main():
     else:
         parser.print_help()
 
+
+if _GC_WAS_ENABLED:
+    # What the import allocated lives on: freeze-then-unfreeze moves it straight to the oldest
+    # generation, so enabling does not start with a young pass over all of it (~5 ms).
+    gc.freeze()
+    gc.unfreeze()
+    gc.enable()
 
 if __name__ == "__main__":
     main()

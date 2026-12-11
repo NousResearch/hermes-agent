@@ -149,7 +149,7 @@ class TestAttachUrl:
         monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
         record = types.SimpleNamespace(host="::1", port=9119, pid=4242, role="dashboard")
         monkeypatch.setattr(main_dashboard, "_host_backend_attachment", lambda: record)
-        monkeypatch.setattr(main_dashboard, "_is_desktop_owned_backend", lambda: False)
+        monkeypatch.setattr("hermes_cli.process_identity.is_desktop_owned_backend", lambda: False)
         monkeypatch.setattr(main_dashboard, "_explicit_endpoint_flags", lambda: set())
         monkeypatch.setattr(hr, "probe_owner", lambda _r: {"servesSpa": True, "pid": 4242})
         monkeypatch.setattr(

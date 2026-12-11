@@ -109,21 +109,3 @@ def test_a_chat_only_parse_matches_the_whole_tree(argv, monkeypatch, capsys):
 def test_runs_that_need_the_whole_tree_never_parse_chat_only(argv, monkeypatch):
     monkeypatch.setattr("sys.argv", ["hermes", *argv])
     assert not main._parses_as_chat_only(argv)
-
-
-def test_a_run_exits_without_walking_the_heap_again(tmp_path):
-    """main() collects what is garbage at exit, then freezes the rest, so interpreter finalization
-    does not walk every object again (~20 ms a run)."""
-    import os
-    import subprocess
-    import sys
-
-    code = ("import atexit, gc, sys\n"
-            "atexit.register(lambda: print('frozen', gc.get_freeze_count() > 0, file=sys.__stderr__))\n"
-            "sys.argv = ['hermes', 'config', 'get', 'model.provider']\n"
-            "from hermes_cli.main import main\nmain()\n")
-    env = {**os.environ, "HERMES_HOME": str(tmp_path / "home")}
-    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
-                            check=False)
-
-    assert "frozen True" in result.stderr, result.stderr  # the key is unset here: exit code 1, same exit path

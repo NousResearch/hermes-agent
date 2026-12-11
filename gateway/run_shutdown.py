@@ -176,6 +176,27 @@ def _effective_watchdog_leash(runner: object) -> float:
     return effective_stop_watchdog_delay(runner, resolve_shutdown_watchdog_delay(effective_stop_drain_timeout(runner)))
 
 
+# Reserve for the phases that follow the tool/env sweep (session-db close, adapter release,
+# exit bookkeeping): the environment sweep must not spend the whole leash.
+_ENV_CLEANUP_RESERVE_S = 15.0
+
+
+def _env_cleanup_deadline(runner: object, elapsed: float) -> Optional[float]:
+    """Monotonic deadline bounding the shutdown environment sweep on ``runner``.
+
+    The sweep's per-env cleanups can each block on a sync-back of up to ~120s
+    (``subprocess.run`` timeout on the ssh backend), so an unbounded sweep can overrun the
+    very watchdog leash the stop must finish under. The budget is the leash minus what the
+    stop already spent minus ``_ENV_CLEANUP_RESERVE_S`` for the phases that follow; a spent
+    budget yields ``time.monotonic()`` — skip everything rather than run past the leash.
+    The leash helpers are duck-typed and fail-open, so bare shutdown-path test doubles get a
+    sane budget too."""
+    budget = _effective_watchdog_leash(runner) - elapsed - _ENV_CLEANUP_RESERVE_S
+    if budget <= 0:
+        return time.monotonic()
+    return time.monotonic() + budget
+
+
 def _active_async_delegation_count() -> int:
     """Process-local async delegations that a graceful restart must not amputate. A module
     function, not a mixin method: every stop-path double gets it without a stub."""
@@ -1641,11 +1662,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             return None
 
     @staticmethod
-    def _stop_kill_tool_subprocesses(phase: str) -> list:
+    def _stop_kill_tool_subprocesses(phase: str, env_cleanup_deadline: Optional[float] = None) -> list:
         """Kill tool subprocesses + terminal envs + browsers; returns cron job IDs marked interrupted.
 
-        Called twice: after a drain timeout (reclaim children before systemd SIGKILLs) and as a final
-        catch-all. Best-effort; one failing subsystem cannot block the rest.
+        Called twice: after a drain timeout (reclaim children before systemd SIGKILLs) and as a
+        final catch-all. Best-effort; one failing subsystem cannot block the rest.
+        The terminal env sweep is bounded by *env_cleanup_deadline* (a ``time.monotonic()``
+        instant derived from the watchdog leash by ``_env_cleanup_deadline``) and capped at
+        3 concurrent cleanups, so a fleet of slow sync-backs cannot outrun the leash.
         """
 
         def _step(label: str, fn: Callable[[], Any]) -> Any:
@@ -1693,7 +1717,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _step("async interrupt_all", _interrupt_delegations)
         def _cleanup_environments() -> None:
             from terminal_backends.lifecycle import cleanup_all_environments
-            cleanup_all_environments()
+            cleanup_all_environments(deadline=env_cleanup_deadline, max_workers=3)
 
         def _cleanup_browsers() -> None:
             from browser.session_lifecycle import cleanup_all_browsers
@@ -1704,7 +1728,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         return _marked_cron_jobs
 
     @staticmethod
-    async def _stop_kill_tool_subprocesses_off_loop(phase: str) -> list:
+    async def _stop_kill_tool_subprocesses_off_loop(phase: str, env_cleanup_deadline: Optional[float] = None) -> list:
         """Run _stop_kill_tool_subprocesses in a worker thread; returns cron job IDs marked interrupted.
 
         ``kill_all`` fans out into per-target ``kill_process`` calls that do blocking work
@@ -1718,7 +1742,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         watchdog remains the hard backstop.
         """
         return await asyncio.to_thread(
-            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase
+            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase, env_cleanup_deadline
         )
 
     async def _stop_begin_teardown(self, ctx: GatewayShutdownMixin._StopContext) -> None:
@@ -1838,7 +1862,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             logger.debug("Re-signaled interrupt for work still live at settle-window exit")
         # Kill tool subprocesses NOW: deferring past adapter/DB teardown risks the systemd cgroup SIGKILL.
         # Off-loop: the sweep does blocking kills that must not monopolize the event loop (#116327).
-        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop("post-interrupt")
+        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
+            "post-interrupt", env_cleanup_deadline=_env_cleanup_deadline(self, ctx.elapsed()))
         logger.info("Shutdown phase: post-interrupt tool kill done at +%.2fs", ctx.elapsed())
         # Last window with the transport up (the cron worker's own notice arrives after teardown).
         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
@@ -1919,7 +1944,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         self._shutdown_event.set()
         # Global catch-all subprocess kill (safe to repeat) for the graceful path and late respawns.
         # Off-loop: same blocking sweep as the post-interrupt kill (#116327).
-        await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup")
+        await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
+            "final-cleanup", env_cleanup_deadline=_env_cleanup_deadline(self, ctx.elapsed()))
         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
         # Reap the auxiliary-client cache: clients bound to dead worker-thread loops leak httpx transports.
         def _reap_aux_clients() -> None:

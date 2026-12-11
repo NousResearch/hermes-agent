@@ -12,6 +12,7 @@ import sys
 import inspect
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any, Dict, Optional
 from terminal_backends.backends import (
@@ -336,21 +337,61 @@ def drain_teardown_workers(timeout: float = 15.0) -> None:
             sys.modules["terminal_backends.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=timeout)
 
 
-def cleanup_all_environments():
-    """Clean up ALL active environments (process exit). Use with caution."""
+def cleanup_all_environments(deadline: Optional[float] = None, max_workers: int = 1) -> int:
+    """Clean up ALL active environments (process exit). Use with caution.
+
+    *deadline*, when given, is a ``time.monotonic()`` instant bounding the sweep:
+    environments still pending once it passes are skipped (and logged) instead of
+    cleaned. The gateway shutdown path derives it from the shutdown watchdog leash,
+    because serial per-env cleanups (each up to ~120s of ``subprocess.run``
+    sync-back on the ssh backend) can otherwise overrun the leash the whole stop
+    must finish under. Cleanups already in flight when the deadline passes are
+    still awaited — each is individually bounded by backend timeouts, and the
+    caller's shutdown watchdog remains the hard backstop. *max_workers* caps
+    concurrent cleanups (1 = the historic serial behaviour, the default); above 1,
+    independent per-env teardowns run in a small thread pool while registration
+    bookkeeping stays behind the existing env locks.
+    """
     from tools.terminal_tool import _active_environments
     # A command still running when the host exits would outlive it in its own process group.
     kill_live_foreground_processes()
     # ...and one that already exited may have left a daemonized descendant in its scope.
     from terminal_backends.local import stop_foreground_scopes  # health: allow PLC0415 -- host-exit only; the lifecycle module must import without the local backend (a remote-only terminal loads just its own backend)
     stop_foreground_scopes()
-    cleaned = 0
-    for task_id in list(_active_environments.keys()):
+    def _clean(task_id: str) -> bool:
         try:
             cleanup_vm(task_id)
-            cleaned += 1
+            return True
         except Exception as e:
             logger.error("Error cleaning %s: %s", task_id, e, exc_info=True)
+            return False
+
+    task_ids = list(_active_environments.keys())
+    cleaned = 0
+    skipped: list[str] = []
+    max_workers = max(1, int(max_workers))
+    if max_workers == 1 and deadline is None:
+        for task_id in task_ids:
+            if _clean(task_id):
+                cleaned += 1
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            in_flight = []
+            for task_id in task_ids:
+                if deadline is not None and time.monotonic() >= deadline:
+                    skipped.append(task_id)
+                    continue
+                in_flight.append(pool.submit(_clean, task_id))
+                if len(in_flight) >= max_workers:
+                    cleaned += sum(f.result() for f in in_flight)
+                    in_flight.clear()
+            cleaned += sum(f.result() for f in in_flight)
+
+    if skipped:
+        logger.warning(
+            "Skipped %d environment(s) past the cleanup deadline budget: %s",
+            len(skipped), ", ".join(skipped),
+        )
 
     if cleaned > 0:
         logger.info("Cleaned %d environments", cleaned)

@@ -225,7 +225,7 @@ async def test_gateway_stop_kills_tool_subprocesses_before_adapter_disconnect_on
         call_order.append("kill_all")
         return 2
 
-    def _fake_cleanup_envs():
+    def _fake_cleanup_envs(*args, **kwargs):
         call_order.append("cleanup_environments")
 
     def _fake_cleanup_browsers():

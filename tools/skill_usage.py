@@ -673,6 +673,18 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
     """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision). Never hub;
     bundled built-ins only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
     skill_dir = _find_skill_dir(skill_name)
+    if skill_dir is None:
+        return _archive_skill(skill_name, None)
+    # health: allow PLC0415 -- the skill manager imports the usage module for sidecar locks
+    from tools.skill_manager_tool import _skill_mutation_lock
+
+    with _skill_mutation_lock(skill_name, target_path=skill_dir):
+        if _find_skill_dir(skill_name) != skill_dir:
+            return False, f"skill '{skill_name}' changed before archiving; retry"
+        return _archive_skill(skill_name, skill_dir)
+
+
+def _archive_skill(skill_name: str, skill_dir: Path | None) -> tuple[bool, str]:
     if skill_dir is None and _find_external_skill_dir(skill_name) is not None:
         return False, _external_read_only_message(skill_name)
     if not is_curation_eligible(skill_name, skill_dir):
@@ -709,10 +721,25 @@ def _restore_owner_conflict(skill_name: str) -> str | None:
 
 def restore_skill(skill_name: str) -> tuple[bool, str]:
     """Restore a skill to the live tree and record the transition under its declared name."""
+    # health: allow PLC0415 -- the skill manager imports the usage module for sidecar locks
+    from tools.skill_manager_tool import _skill_mutation_locks
+
     if error := _restore_owner_conflict(skill_name):
         return False, error
     if not _archive_dir().exists():
         return False, "no archive directory"
+    source = _find_archived_skill_dir(skill_name)
+    if source is None:
+        return False, f"skill '{skill_name}' not found in archive"
+    skill_md = source / "SKILL.md"
+    declared_name = read_skill_name(skill_md, fallback=skill_name)
+    with _skill_mutation_locks([skill_name, declared_name]):
+        if not skill_md.is_file() or read_skill_name(skill_md, fallback=skill_name) != declared_name:
+            return False, f"skill '{skill_name}' changed before restoring; retry"
+        return _restore_skill(skill_name, source, declared_name)
+
+
+def _find_archived_skill_dir(skill_name: str) -> Path | None:
     # Exact name first (recursive: older archives left nested layouts), then the timestamped duplicate. Only
     # "<skill>-YYYYMMDDHHMMSS" counts — a bare startswith("<skill>-") would let restoring "git" steal "git-helpers".
     dirs = _archived_skill_dirs()
@@ -723,14 +750,15 @@ def restore_skill(skill_name: str) -> tuple[bool, str]:
         (p for p in dirs if p.name.startswith(prefix) and len(p.name) - len(prefix) == 14
          and p.name[len(prefix):].isdigit()), reverse=True) or [
         p for p in dirs if read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
-    if not candidates:
-        return False, f"skill '{skill_name}' not found in archive"
+    return candidates[0] if candidates else None
+
+
+def _restore_skill(skill_name: str, source: Path, declared_name: str) -> tuple[bool, str]:
+    for name in dict.fromkeys((skill_name, declared_name)):
+        if error := _restore_owner_conflict(name):
+            return False, error
     if (dest := _skills_dir() / skill_name).exists():
         return False, f"destination already exists: {dest}"
-    source = candidates[0]
-    declared_name = read_skill_name(source / "SKILL.md", fallback=skill_name)
-    if declared_name != skill_name and (error := _restore_owner_conflict(declared_name)):
-        return False, error
     if _find_skill_dir(declared_name) is not None:
         return False, f"skill '{declared_name}' already exists in the live library"
     return _relocate(source, dest, declared_name, "restore")

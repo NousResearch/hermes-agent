@@ -95,12 +95,13 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
-def _skill_target_lock_path(name: str) -> Optional[Path]:
+def _skill_target_lock_path(name: str, *, target_path: Optional[Path] = None) -> Optional[Path]:
     """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
     whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
     try:
-        found = _find_skill(name)
-        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
+        if target_path is None and (found := _find_skill(name)) is not None:
+            target_path = found["path"]
+        real = os.path.normcase(os.path.realpath(target_path)) if target_path is not None else None
     except (OSError, ValueError):
         return None
     if real is None:
@@ -109,18 +110,21 @@ def _skill_target_lock_path(name: str) -> Optional[Path]:
     return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
 
 
-def _skill_mutation_lock(name: str):
+def _skill_mutation_lock(name: str, *, target_path: Optional[Path] = None):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    return _skill_mutation_locks([name])
+    return _skill_mutation_locks([name], target_paths={name: target_path} if target_path is not None else None)
 
 
-def _skill_mutation_locks(names):
+def _skill_mutation_locks(names, *, target_paths: Optional[dict[str, Path]] = None):
     """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
     path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
-    batch) already holds this skill's target lock, so it is not looked up again."""
+    batch) already holds this skill's target lock, so it is not looked up again. Callers
+    that resolve skills by declared identity can supply their exact path."""
     held = getattr(_held_locks, "paths", set())
     name_locks = {n: _skill_lock_path(n) for n in names}
-    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
+    overrides = target_paths or {}
+    targets = {t for n, p in name_locks.items() if p not in held
+               and (t := _skill_target_lock_path(n, target_path=overrides.get(n)))}
     stack = ExitStack()
     for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
         stack.enter_context(skill_file_lock(lock_path))

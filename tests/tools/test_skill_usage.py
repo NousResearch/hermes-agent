@@ -3,6 +3,8 @@
 import json
 import multiprocessing as mp
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -361,6 +363,83 @@ def test_archive_and_restore_key_on_skill_name_not_directory_name(skills_home):
     ok, msg = restore_skill("huggingface-accelerate")
     assert ok, msg
     assert (skills_dir / "huggingface-accelerate" / "SKILL.md").exists()
+
+
+def test_archive_waits_for_an_edit_using_the_package_folder(skills_home):
+    from tools.skill_manager_tool import _skill_mutation_lock, skill_manage
+    from tools.skill_usage import archive_skill, mark_agent_created
+
+    skills = skills_home / "skills"
+    assert not archive_skill("missing-tool")[0]
+    assert not (skills / ".locks").exists()
+    declared_name = "declared-tool"
+    folder = _write_skill(skills, "legacy-folder", category="tools")
+    live = folder / "SKILL.md"
+    live.write_text(live.read_text(encoding="utf-8").replace("name: legacy-folder", f"name: {declared_name}"),
+                    encoding="utf-8")
+    mark_agent_created(declared_name)
+    # Directory-name lookup in skill_manage prefers this unrelated package.
+    other = _write_skill(skills, declared_name) / "SKILL.md"
+    other.write_text(other.read_text(encoding="utf-8").replace(f"name: {declared_name}", "name: other-tool"),
+                     encoding="utf-8")
+    started = threading.Event()
+
+    def archive():
+        started.set()
+        return archive_skill(declared_name)
+
+    alias = "tools/legacy-folder"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with _skill_mutation_lock(alias):
+            pending = pool.submit(archive)
+            assert started.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                pending.result(timeout=2)
+            edit = json.loads(skill_manage("patch", alias, old_string="# body", new_string="# updated"))
+            assert edit["success"], edit
+        ok, message = pending.result(timeout=5)
+
+    assert ok, message
+    archived = skills / ".archive" / declared_name / "SKILL.md"
+    assert "# updated" in archived.read_text(encoding="utf-8")
+    assert not live.exists()
+    assert "# body" in other.read_text(encoding="utf-8")
+
+
+def test_restore_waits_for_creation_using_the_declared_name(skills_home):
+    from tools.skill_manager_tool import _skill_mutation_lock, skill_manage
+    from tools.skill_usage import archive_skill, mark_agent_created, restore_skill
+
+    skills = skills_home / "skills"
+    name = "declared-tool"
+    alias = "archive-folder"
+    live = _write_skill(skills, name) / "SKILL.md"
+    original = live.read_text(encoding="utf-8")
+    mark_agent_created(name)
+    assert archive_skill(name)[0]
+    archive_root = skills / ".archive"
+    (archive_root / name).rename(archive_root / alias)
+    started = threading.Event()
+
+    def restore():
+        started.set()
+        return restore_skill(alias)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with _skill_mutation_lock(name):
+            pending = pool.submit(restore)
+            assert started.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                pending.result(timeout=2)
+            replacement = original.replace("# body", "# replacement")
+            result = json.loads(skill_manage("create", name, content=replacement))
+            assert result["success"], result
+        ok, message = pending.result(timeout=5)
+
+    assert not ok and "already exists in the live library" in message
+    assert (archive_root / alias / "SKILL.md").read_text(encoding="utf-8") == original
+    assert not (skills / alias).exists()
+    assert "# replacement" in live.read_text(encoding="utf-8")
 
 
 def test_forget_removes_record(skills_home):

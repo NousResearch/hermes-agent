@@ -455,6 +455,9 @@ new inactivity window for automatic archival and bulk pruning. The skill retains
 date and usage counts. The restore refuses if a bundled or hub-installed skill has since been
 installed under the same name (would shadow upstream).
 
+Archive and restore coordinate with skill edits. An archive waits for an in-progress edit to
+finish, even when the edit uses the folder name and the archive uses the declared name.
+
 ## Disabling per environment
 
 The curator is on by default. To turn it off:

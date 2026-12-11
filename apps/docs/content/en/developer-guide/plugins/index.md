@@ -2454,8 +2454,8 @@ listens for the event frame of type `plugin.<plugin_id>.pane.changed`:
 
 The reverse direction: a tool (or any code running for a session) asks the desktop half of the
 same plugin to act and waits for its answer. `ctx.request_client(session_id, name, payload=None, *,
-timeout=60)` sends a `plugin.request` server request to the windows viewing `session_id`; the
-desktop half answers it with `ctx.onRequest(name, handler)`
+timeout=60)` sends a `plugin.request` server request to the windows viewing `session_id`, one at a
+time until one answers, so the handler runs in at most one window; the desktop half answers it with `ctx.onRequest(name, handler)`
 ([Desktop Plugin SDK](../desktop-plugin-sdk.md#plugin-requests)).
 
 ```python
@@ -2481,8 +2481,9 @@ def canvas_tool(args, *, session_id=None, **_):
 - The session is looked up like `emit_to_session`'s (the conversation id or its agent's current id), on
   a gateway that owns sessions; with no window to ask (a `hermes chat` terminal declines, cron, a
   `dashboard.turn_isolation` compute child) the call raises `reason == "unanswered"` at once.
-- The request is never replayed to a window that reconnects, so one call never runs the handler twice
-  in one window.
+- The request is never replayed to a window that reconnects, so one call never runs the handler twice.
+- The payload and the answer travel as plain JSON, `plugins.isolation: host` included: a dict whose keys
+  look like the host wire's own tags (`__record__`) arrives unchanged.
 
 **Security.** A plugin method gets the same gate as a plugin slash command on that gateway: the connection
 needs the `session:control` capability, and a call that names a `session_id` must pass that session's

@@ -6,6 +6,7 @@ import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createPluginContext } from '@/contrib/plugin'
+import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
 import { $previewTabs, closeRightRail, openPreview, setPreviewTabPinned } from '@/store/preview'
@@ -964,7 +965,9 @@ describe('plugin.request routing', () => {
     const answered = ask('pen-canvas', 'canvas.run')
     await settled(answered.respond, answered.decline)
     expect(answered.respond).toHaveBeenCalledWith({ ok: true, value: { ran: { n: 1 } } })
-    expect(seen).toMatchObject([{ payload: { n: 1 }, sessionId: 'session-a', windowShowsSession: true }])
+    expect(seen).toMatchObject([
+      { payload: { n: 1 }, sessionId: 'session-a', windowServesProfile: true, windowShowsSession: true }
+    ])
 
     // No handler under that plugin's id here (the desktop half is off in this window): a decline,
     // so another window that has it still answers (and with none, the backend refuses at once).
@@ -997,6 +1000,65 @@ describe('plugin.request routing', () => {
     const thrown = ask('pen-canvas', 'canvas.boom')
     await settled(thrown.respond, thrown.decline)
     expect(thrown.respond).toHaveBeenCalledWith({ error: 'editor not ready', ok: false })
+    disposers.forEach(dispose => dispose())
+  })
+
+  it("never says a background profile's chat is shown here, even on the chat in view", async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    const seen: boolean[][] = []
+
+    pen.onRequest('canvas.run', request => {
+      seen.push([request.windowServesProfile, request.windowShowsSession])
+
+      return request.windowShowsSession ? 'acted' : request.decline()
+    })
+
+    const fromBackground = { decline: vi.fn(), fail: vi.fn(), respond: vi.fn() }
+    handleServerRequest(
+      {
+        ...fromBackground,
+        id: 'srq-bg',
+        method: 'plugin.request',
+        params: { name: 'canvas.run', payload: null, plugin: 'pen-canvas', session_id: 'session-a' },
+        profile: 'work'
+      },
+      deps,
+      'session-a'
+    )
+    await settled(fromBackground.respond, fromBackground.decline)
+    expect(fromBackground.decline).toHaveBeenCalledTimes(1)
+
+    const fromThisProfile = ask('pen-canvas', 'canvas.run')
+    await settled(fromThisProfile.respond, fromThisProfile.decline)
+    expect(fromThisProfile.respond).toHaveBeenCalledWith({ ok: true, value: 'acted' })
+    expect(seen).toEqual([
+      [false, false],
+      [true, true]
+    ])
+    disposers.forEach(dispose => dispose())
+  })
+
+  it('aborts the running handler when the backend withdraws the request', async () => {
+    const disposers: (() => void)[] = []
+    const pen = createPluginContext('pen-canvas', dispose => void disposers.push(dispose))
+    let signal: AbortSignal | undefined
+
+    pen.onRequest(
+      'canvas.slow',
+      request =>
+        new Promise((_, reject) => {
+          signal = request.signal
+          request.signal.addEventListener('abort', () => reject(new Error('stopped')))
+        })
+    )
+
+    const slow = ask('pen-canvas', 'canvas.slow')
+    await vi.waitFor(() => expect(signal).toBeDefined())
+    expect(signal?.aborted).toBe(false)
+    abortPluginRequest('srq-1')
+    await settled(slow.respond, slow.decline)
+    expect(signal?.aborted).toBe(true)
     disposers.forEach(dispose => dispose())
   })
 })

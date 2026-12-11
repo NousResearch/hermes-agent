@@ -1,12 +1,12 @@
 name: local-memory
 repo: https://github.com/zahidabdillahdev/local-memory
 sha: 3c9e1862cd65d7023e9020da2401c4030430667a
-description: "Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating"
+description: "Local-first SQLite memory with hybrid FTS5/vector recall, tiered session context, and evidence-sufficiency gating Disclosure — stores memories, conversation events and session summaries in a local SQLite database in the profile's home and backfills past sessions from that profile's Hermes state.db (read-only); with a remote embedding provider configured, memory text and queries are sent to that provider using the key you set, and fact extraction and summaries use the profile's configured model."
 maintainer: zahidabdillahdev
 tier: community
 category: memory
 version: "1.0.4"
-requires_hermes: ">=0.21.6"
+requires_hermes: ">=0.22.3"
 docs_url: https://github.com/zahidabdillahdev/local-memory#readme
 readme: true
 capabilities:

@@ -348,7 +348,8 @@ rather than waiving whole shards:
   `HERMES_TEST_QUARANTINE_MODE=exclude`, run matching quarantined tests in a
   same-host `continue-on-error` pass via `--quarantine-mode only` (zero
   overhead when no matching entries exist), and upload `flake-report-python-*`
-  JUnit XML telemetry artifacts.
+  JUnit XML telemetry artifacts. The pass runs only when the blocking step
+  (`id: blocking-tests`) ran, so a failed setup step skips it too.
 - **Schema & SLA guard:** `repo-guards.yml` runs
   `scripts/ci/check_quarantine_manifest.py` on every PR/push/release to enforce
   the schema, confirm every referenced test file exists, and fail expired

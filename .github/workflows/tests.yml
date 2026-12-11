@@ -107,6 +107,7 @@ jobs:
             test-durations-
 
       - name: Run tests
+        id: blocking-tests
         # Per-file isolation via scripts/run_tests.sh: each test file runs
         # in its own freshly-spawned `python -m pytest <file>` subprocess
         # with bounded parallelism. No xdist, no shared workers, no
@@ -129,7 +130,7 @@ jobs:
           NOUS_API_KEY: ""
 
       - name: Run quarantined Python tests (non-blocking)
-        if: ${{ !cancelled() && matrix.slice == 1 }}
+        if: ${{ !cancelled() && matrix.slice == 1 && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 15
         run: |
@@ -265,6 +266,7 @@ jobs:
           NOUS_API_KEY: ""
 
       - name: Run e2e tests
+        id: blocking-tests
         # One subprocess per file, in parallel: the core suites spawn real
         # processes (serve, gateway, tui_gateway, MCP servers, SQLite writers)
         # and must not share interpreter state.
@@ -297,7 +299,7 @@ jobs:
           NOUS_API_KEY: ""
 
       - name: Run quarantined Python E2E tests (non-blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 15
         run: |
@@ -485,6 +487,7 @@ jobs:
           python -c "import sqlite3, hermes_agent.compat as compat; compat.install(); import sqlite_support as w; print('sqlite', sqlite3.sqlite_version); assert not w.is_sqlite_wal_reset_vulnerable()"
 
       - name: Run upgrade e2e tests (${{ matrix.shard }})
+        id: blocking-tests
         run: |
           set -euo pipefail
           source .venv/bin/activate
@@ -512,7 +515,7 @@ jobs:
           NOUS_API_KEY: ""
 
       - name: Run quarantined upgrade E2E tests (${{ matrix.shard }}, non-blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 20
         run: |

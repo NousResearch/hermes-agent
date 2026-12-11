@@ -702,6 +702,43 @@ def test_repo_guards_and_watchdog_workflows_are_wired():
     assert "python3 -m scripts.ci.flake_watchdog" in str(wd_step.get("run", ""))
 
 
+def _quarantine_lanes():
+    """(label, steps, blocking index, observation index) for every job that excludes quarantined tests."""
+    for workflow in (TESTS_WORKFLOW, TESTS_OS_WORKFLOW):
+        doc = YAML(typ="safe").load(workflow.read_text(encoding="utf-8"))
+        for job_id, job in doc["jobs"].items():
+            steps = job.get("steps") or []
+            blocking = [
+                i for i, s in enumerate(steps) if (s.get("env") or {}).get("HERMES_TEST_QUARANTINE_MODE") == "exclude"
+            ]
+            observe = [i for i, s in enumerate(steps) if "--quarantine-mode only" in str(s.get("run", ""))]
+            if blocking:
+                assert len(blocking) == 1 and len(observe) == 1, f"{workflow.name}:{job_id}"
+                yield f"{workflow.name}:{job_id}", steps, blocking[0], observe[0]
+
+
+def test_quarantine_pass_runs_only_when_the_blocking_suite_ran():
+    """A failed setup step (bubblewrap, deps) skips the blocking suite; the quarantine pass must not
+    then run quarantined tests in an environment the suite never got."""
+    lanes = list(_quarantine_lanes())
+    assert len(lanes) == 6
+    for label, steps, blocking, observe in lanes:
+        step_id = steps[blocking].get("id", "blocking-tests")
+
+        def runs(outcome: str, job_failed: bool) -> bool:
+            ctx = {
+                "steps": {step_id: {"outcome": outcome}},
+                "matrix": {"slice": 1},
+                "__status__": {"always": True, "success": not job_failed, "failure": job_failed, "cancelled": False},
+            }
+            return gha.condition(steps[observe].get("if"), ctx)
+
+        assert observe > blocking, label
+        assert runs("success", job_failed=False), label
+        assert runs("failure", job_failed=True), label
+        assert not runs("skipped", job_failed=True), f"{label}: runs after setup failed and skipped the suite"
+
+
 def test_os_and_upgrade_workflows_wire_quarantine_observation_and_junit():
     tests_doc = YAML(typ="safe").load(TESTS_WORKFLOW.read_text(encoding="utf-8"))
     tests_os_doc = YAML(typ="safe").load(TESTS_OS_WORKFLOW.read_text(encoding="utf-8"))

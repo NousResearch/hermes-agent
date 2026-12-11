@@ -244,6 +244,7 @@ jobs:
             os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-
 
       - name: Run ${{ matrix.marker }} tests
+        id: blocking-tests
         # scripts/run_tests.sh — the canonical runner, same as every other
         # lane: per-file subprocess isolation (run_tests_parallel.py). It
         # natively tolerates per-file empty collections (a platform-gated
@@ -337,7 +338,7 @@ jobs:
           NOUS_API_KEY: ''
 
       - name: Run quarantined ${{ matrix.marker }} tests (non-blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 15
         shell: bash
@@ -452,6 +453,7 @@ jobs:
             os-test-durations-windows-${{ runner.arch }}-
 
       - name: Run windows tests
+        id: blocking-tests
         shell: bash
         run: |
           set -uo pipefail
@@ -491,7 +493,7 @@ jobs:
           NOUS_API_KEY: ''
 
       - name: Run quarantined windows tests (non-blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 15
         shell: bash
@@ -599,6 +601,7 @@ jobs:
           prune-python-cache: true
 
       - name: Run Windows E2E suite
+        id: blocking-tests
         shell: bash
         run: |
           scripts/run_tests.sh tests/e2e/core/windows/ -- \
@@ -615,7 +618,7 @@ jobs:
           NOUS_API_KEY: ''
 
       - name: Run quarantined Windows E2E tests (non-blocking)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.blocking-tests.outcome == 'success' || steps.blocking-tests.outcome == 'failure') }}
         continue-on-error: true
         timeout-minutes: 15
         shell: bash

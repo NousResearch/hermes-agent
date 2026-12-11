@@ -76,11 +76,16 @@ function onGatewayReady(
     for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
       const normalized = normalizeProfileKey(profile)
       reported.add(normalized)
-      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
+      ingestBackendSkin(profileSkin, {
+        apply: false,
+        profile: normalized,
+        background: normalized !== activeProfile,
+        connectionId
+      })
     }
 
     // The list is complete: a profile it leaves out went back to the stock skin.
-    retainBackendProfileSkins(reported)
+    retainBackendProfileSkins(reported, connectionId)
   }
 
   // Backends with the change watcher broadcast pet/cron/sessions change
@@ -160,6 +165,9 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
     if (fromActiveConnection(event)) {
       const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
       ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
+    } else if (event.connectionId?.trim()) {
+      // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
+      ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
     ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })

@@ -9,8 +9,8 @@ import {
   $backendThemes,
   $pendingSkinApply,
   __resetBackendSkinSync,
-  ingestBackendSkin,
-  publishConnectionPalettes
+  activateConnectionSkins,
+  ingestBackendSkin
 } from './backend-sync'
 
 const skin = (name: string) => ({
@@ -259,19 +259,36 @@ describe('ingestBackendSkin', () => {
     )
   })
 
-  it('repaints a same-named skin with the palette of the connection that becomes active', () => {
-    const white = { name: 'neon', colors: { background: '#ffffff', ui_accent: '#00ff00', banner_text: '#000000' } }
+  it("paints the picked gateway's own copy of a same-named skin, per profile, without a fresh ready", () => {
+    const colored = (background: string) => ({
+      name: 'neon',
+      colors: { background, ui_accent: '#ff33aa', banner_text: '#eeeeee' }
+    })
+    const painted = () => $backendThemes.get().neon?.colors.background
 
-    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default', connectionId: 'local' })
-    const local = $backendThemes.get().neon?.colors
-    ingestBackendSkin(white, { apply: false, profile: 'default', activeConnection: false, connectionId: 'mini' })
-    expect($backendThemes.get().neon?.colors).toEqual(local)
+    $activeGatewayProfile.set('default')
+    // Gateway A on screen: dark `neon` on default, green `neon` on its background `work` profile.
+    ingestBackendSkin(colored('#101020'), { apply: false, profile: 'default', connectionId: 'a' })
+    ingestBackendSkin(colored('#00aa00'), { apply: false, profile: 'work', background: true, connectionId: 'a' })
+    // Gateway B, not on screen, serves white `neon`.
+    ingestBackendSkin(colored('#ffffff'), {
+      apply: false,
+      profile: 'default',
+      activeConnection: false,
+      connectionId: 'b'
+    })
+    expect(painted()).toBe('#101020')
 
-    // Switching reuses the open socket: no fresh gateway.ready arrives from either side.
-    publishConnectionPalettes('mini')
-    expect($backendThemes.get().neon?.colors.background).toBe('#ffffff')
+    // A switch reuses the open sockets: no gateway.ready arrives from either side.
+    activateConnectionSkins('b')
+    expect(painted()).toBe('#ffffff')
 
-    publishConnectionPalettes('local')
-    expect($backendThemes.get().neon?.colors).toEqual(local)
+    $activeGatewayProfile.set('work')
+    activateConnectionSkins('a')
+    expect(painted()).toBe('#00aa00')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon', work: 'neon' })
+
+    $activeGatewayProfile.set('default')
+    expect(painted()).toBe('#101020')
   })
 })

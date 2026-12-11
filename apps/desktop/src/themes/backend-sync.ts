@@ -90,22 +90,32 @@ export const $pendingSkinApply = atom<string | null>(null)
 // downgrades another profile's apply.
 const lastSyncedByProfile = new Map<string, { applied: boolean; name: string }>()
 
-// Every skin the active connection reported, by profile then name. `$backendThemes` and
-// `$backendCustomCSS` are keyed by skin name alone, and two profiles can each own a
-// `neon.yaml` (or a `mono` with its own CSS): a background profile's copy waits here and
-// replaces the shared entries only when that profile becomes the active one.
-const skinsByProfile = new Map<string, Map<string, HermesSkin>>()
+// Every skin each owner reported, by owner (gateway connection + profile) then name.
+// `$backendThemes` and `$backendCustomCSS` are keyed by skin name alone, and two profiles, or the
+// same profile on two gateways, can each own a `neon.yaml` (or a `mono` with its own CSS): a copy
+// that is not on screen waits here and replaces the shared entries only when its owner becomes
+// the active one. A gateway switch reuses the open socket, so no fresh `gateway.ready` repaints it.
+const skinsByOwner = new Map<string, Map<string, HermesSkin>>()
+// Each owner's current skin name, so a gateway switch rebuilds `$backendProfileSkins` from its own.
+const currentSkinByOwner = new Map<string, string>()
+// The connection on screen (`''` until one is named: a single-gateway session never names it).
+let activeConnectionKey = ''
 
-// Each gateway connection's own palette for every custom skin name it reported, so the connection
-// that becomes active repaints with its own colours: a socket that stays open across a switch
-// sends no fresh `gateway.ready`, and the name-keyed store may hold another connection's palette.
-const palettesByConnection = new Map<string, Map<string, DesktopTheme>>()
+const OWNER_SEPARATOR = '\u0000'
+const ownerKey = (connection: string, profile: string) => `${connection}${OWNER_SEPARATOR}${profile}`
+
+function ownedProfiles(connection: string): string[] {
+  const prefix = ownerKey(connection, '')
+
+  return [...skinsByOwner.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))
+}
 
 /** Test-only: reset the module's apply guard + registry between cases. */
 export function __resetBackendSkinSync(): void {
   lastSyncedByProfile.clear()
-  skinsByProfile.clear()
-  palettesByConnection.clear()
+  skinsByOwner.clear()
+  currentSkinByOwner.clear()
+  activeConnectionKey = ''
   $backendThemes.set({})
   $backendProfileSkins.set({})
   $pendingSkinApply.set(null)
@@ -116,15 +126,15 @@ export interface IngestBackendSkinOptions {
   apply: boolean
   /** Owning profile for this skin (falls back to `skin.profile`, then `'default'`). */
   profile?: string | null
-  /** From the connection on screen (default true): only its skins are kept per profile and
-   *  fill `$backendProfileSkins`; another connection's skin registers its palette (never its CSS)
-   *  only under a name nothing has registered yet. */
+  /** From the connection on screen (default true): only its skins fill `$backendProfileSkins`
+   *  and replace the shared entries; another connection's skin is kept for that connection and
+   *  registers its palette (never its CSS) only under a name nothing has registered yet. */
   activeConnection?: boolean
   /** Belongs to a profile of the active connection other than the one on screen: kept for that
    *  profile and published into the name-keyed stores when it becomes active (default false). */
   background?: boolean
-  /** The reporting gateway connection: its palette is kept for it and republished by
-   *  `publishConnectionPalettes` when that connection becomes the active one. */
+  /** The reporting gateway connection (omitted: the connection on screen). Its skins are kept for
+   *  it and republished by `activateConnectionSkins` when it becomes the active connection. */
   connectionId?: null | string
 }
 
@@ -165,13 +175,13 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
  *  goes, the stylesheet on its `default` skin goes, its other remembered skins stay (they are skin
  *  files it can switch back to), and a named-skin apply baseline turns into a stock one, so
  *  switching back repaints while a later `default` report keeps its own baseline. */
-export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
+export function retainBackendProfileSkins(reported: ReadonlySet<string>, connectionId?: null | string): void {
   const active = normalizeProfileKey($activeGatewayProfile.get())
 
   // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin).
-  for (const profile of [...skinsByProfile.keys()]) {
+  for (const profile of ownedProfiles(connectionId?.trim() || activeConnectionKey)) {
     if (!reported.has(profile)) {
-      ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active })
+      ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active, connectionId })
     }
   }
 }
@@ -197,8 +207,8 @@ function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string
 /** Another connection's converted theme without its stylesheet, or nothing once the name is
  *  registered: the name-keyed store (and its localStorage cache) holds one palette per skin name,
  *  and only the active connection may replace it. Another gateway's same-named `neon.yaml` still
- *  makes `neon` listable while no one else holds it, but never repaints the active profile's; it takes
- *  the name when its own connection becomes the active one (`publishConnectionPalettes`). */
+ *  makes `neon` listable while no one else holds it, but never repaints the active profile's; it
+ *  takes the name when its own connection becomes the active one (`activateConnectionSkins`). */
 function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | null {
   if (!theme || name in $backendThemes.get()) {
     return null
@@ -209,20 +219,22 @@ function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | n
   return palette
 }
 
-function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin): void {
-  const skins = skinsByProfile.get(profileKey) ?? new Map<string, HermesSkin>()
+function rememberOwnerSkin(owner: string, name: string, skin: HermesSkin): void {
+  const skins = skinsByOwner.get(owner) ?? new Map<string, HermesSkin>()
   // Report order: `default` and `nous` share a stylesheet key, and the later report wins it.
   skins.delete(name)
   skins.set(name, skin)
-  skinsByProfile.set(profileKey, skins)
+  skinsByOwner.set(owner, skins)
+  currentSkinByOwner.set(owner, name)
 }
 
-/** The active profile changed: its own copies of every skin it reported take the shared entries,
- *  and the built-in-named CSS becomes exactly its own (a name it never reported carries none). */
-function publishProfileSkins(profile: string): void {
+/** The owner on screen changed (profile or gateway): its own copies of every skin it reported take
+ *  the shared entries, and the built-in-named CSS becomes exactly its own (a name it never reported
+ *  carries none). */
+function publishOwnerSkins(profile: null | string = $activeGatewayProfile.get()): void {
   const css: Record<string, string> = {}
 
-  for (const [name, skin] of skinsByProfile.get(normalizeProfileKey(profile)) ?? []) {
+  for (const [name, skin] of skinsByOwner.get(ownerKey(activeConnectionKey, normalizeProfileKey(profile))) ?? []) {
     const sheet = skin.customCSS?.trim()
 
     if (cacheable(name)) {
@@ -244,21 +256,25 @@ function publishProfileSkins(profile: string): void {
   }
 }
 
-$activeGatewayProfile.listen(publishProfileSkins)
+$activeGatewayProfile.listen(profile => publishOwnerSkins(profile))
 
-/** `connectionId` became the active connection: the palettes it reported take their names back. */
-export function publishConnectionPalettes(connectionId: null | string): void {
-  for (const [name, theme] of palettesByConnection.get(connectionId?.trim() ?? '') ?? []) {
-    publishSkin(name, theme, undefined, false)
+/** `connectionId` became the active connection: its profiles' skins take the shared entries and the
+ *  per-profile fallbacks back, exactly as its own `gateway.ready` left them. */
+export function activateConnectionSkins(connectionId: null | string): void {
+  activeConnectionKey = connectionId?.trim() ?? ''
+
+  const fallbacks: Record<string, string> = {}
+
+  for (const profile of ownedProfiles(activeConnectionKey)) {
+    const name = currentSkinByOwner.get(ownerKey(activeConnectionKey, profile))
+
+    if (name && name !== 'default' && !RETIRED_SKINS.has(name)) {
+      fallbacks[profile] = name
+    }
   }
-}
 
-function rememberConnectionPalette(connectionId: null | string | undefined, name: string, theme: DesktopTheme) {
-  const key = connectionId?.trim()
-
-  if (key) {
-    palettesByConnection.set(key, (palettesByConnection.get(key) ?? new Map()).set(name, theme))
-  }
+  $backendProfileSkins.set(fallbacks)
+  publishOwnerSkins()
 }
 
 /**
@@ -281,18 +297,23 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: 
   }
 
   const profileKey = normalizeProfileKey(options.profile ?? skin?.profile ?? null)
+  const reporter = options.connectionId?.trim() || ''
 
   if (activeConnection) {
-    rememberProfileSkin(profileKey, name, skin as HermesSkin)
+    activeConnectionKey = reporter || activeConnectionKey
+    rememberOwnerSkin(ownerKey(activeConnectionKey, profileKey), name, skin as HermesSkin)
     recordBackendProfileSkin(profileKey, name)
+  } else if (reporter) {
+    rememberOwnerSkin(ownerKey(reporter, profileKey), name, skin as HermesSkin)
   }
 
   if (!background) {
-    if (theme) {
-      rememberConnectionPalette(options.connectionId, name, theme)
-    }
-
     publishSkin(name, activeConnection ? theme : paletteOnly(name, theme), skin?.customCSS, activeConnection)
+  }
+
+  // Apply baselines belong to the connection on screen: another gateway never applies.
+  if (!activeConnection) {
+    return
   }
 
   const lastSynced = lastSyncedByProfile.get(profileKey) ?? null

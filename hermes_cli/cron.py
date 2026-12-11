@@ -237,8 +237,11 @@ def _last_run_display(job: dict[str, Any]) -> str:
 
 def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     """``(label, value)`` detail rows for one job in ``cron list``."""
-    # `repeat` / `deliver` may be present-but-null (dict-default only covers a missing key).
+    # `repeat` / `deliver` may be present-but-null (dict-default only covers a missing key),
+    # or a non-dict on legacy/hand-edited records - `.get` would crash either way.
     repeat_info = job.get("repeat") or {}
+    if not isinstance(repeat_info, dict):
+        repeat_info = {}
     repeat_times = repeat_info.get("times")
     # `deliver` may be present-but-null in the job record (same pitfall as `repeat` above), so coalesce to
     # the default rather than relying on the dict-default, which only applies to a missing key. A null value
@@ -248,6 +251,24 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
     monitor_source = job.get("monitor_script") or job.get("monitor_url")
     mon_state = job.get("monitor_state") or {}
     latest_execution = job.get("latest_execution") or {}
+    # `schedule` may be a plain string (or null) on legacy/hand-edited records. The eager default
+    # `job.get("schedule_display", job.get("schedule", {}).get(...))` evaluates the inner `.get`
+    # even when schedule_display exists, so a str/None schedule crashes the whole listing.
+    schedule_display = job.get("schedule_display")
+    if not schedule_display:
+        raw_schedule = job.get("schedule")
+        if isinstance(raw_schedule, dict):
+            schedule_display = (
+                raw_schedule.get("display")
+                or raw_schedule.get("value")
+                or raw_schedule.get("expr")
+                or raw_schedule.get("run_at")
+                or "?"
+            )
+        elif raw_schedule is not None:
+            schedule_display = str(raw_schedule)
+        else:
+            schedule_display = "?"
     optional = [
         ("Skills", ", ".join(skills) if skills else ""),
         ("Script", job.get("script")),
@@ -267,7 +288,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
          if latest_execution else "")]
     return [
         ("Name", job.get("name", "(unnamed)")),
-        ("Schedule", job.get("schedule_display", job.get("schedule", {}).get("value", "?"))),
+        ("Schedule", schedule_display),
         ("Repeat", f"{repeat_info.get('completed', 0)}/{repeat_times}" if repeat_times else "∞"),
         _next_run_row(job),
         ("Deliver", deliver if isinstance(deliver, str) else ", ".join(deliver)),

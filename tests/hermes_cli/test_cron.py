@@ -311,6 +311,76 @@ class TestCronListStatusRendering:
         assert "not delivered" not in last_run_line
 
 
+class TestCronListLegacyJobShapes:
+    """`cron list` must survive legacy/MCP-shaped records: `schedule` can be a raw string
+    (even when `list_jobs` derived `schedule_display`) or null, and `repeat` can be a non-dict.
+
+    Each shape is its own case on purpose: one record carrying both a non-dict `repeat` and a
+    raw-string `schedule` crashes on `repeat` first, so it can never prove the eager-default
+    path for `schedule_display`.
+    """
+
+    @pytest.mark.parametrize(
+        ("record", "expected_schedule"),
+        [
+            # `list_jobs()` derives `schedule_display` for these records, but the raw string
+            # `schedule` stays in the record. The old dict-only default
+            # `job.get("schedule_display", job.get("schedule", {}).get(...))` is evaluated
+            # eagerly, so the str schedule crashed the listing even though the display existed.
+            (
+                {
+                    "schedule": "every 60m",
+                    "schedule_display": "every 60m",
+                    "repeat": {"times": None},
+                },
+                "every 60m",
+            ),
+            # Present-but-null schedule without a derived display: the dict default only
+            # covers a missing key, so the inner `.get` ran on None.
+            ({"schedule": None, "schedule_display": None, "repeat": None}, "?"),
+            # Legacy repeat shapes: a non-dict `repeat` must not crash the row builder.
+            (
+                {
+                    "schedule": "every 60m",
+                    "schedule_display": "every 60m",
+                    "repeat": "forever",
+                },
+                "every 60m",
+            ),
+        ],
+        ids=[
+            "string-schedule-with-display",
+            "null-schedule-no-display",
+            "non-dict-repeat",
+        ],
+    )
+    def test_list_tolerates_legacy_job_shapes(
+        self, tmp_cron_dir, capsys, monkeypatch, record, expected_schedule
+    ):
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda: [1])
+        monkeypatch.setattr(
+            "cron.jobs.list_jobs",
+            lambda include_disabled=False: [
+                {
+                    "id": "legacy-1",
+                    "name": "Legacy job",
+                    "deliver": None,
+                    "enabled": True,
+                    **record,
+                }
+            ],
+        )
+
+        cron_command(Namespace(cron_command="list", all=True))
+
+        out = capsys.readouterr().out
+        assert "Legacy job" in out
+        schedule_line = next(l for l in out.splitlines() if l.strip().startswith("Schedule:"))
+        assert expected_schedule in schedule_line
+        assert "∞" in out
+        assert "local" in out
+
+
 class TestGatewayNotRunningWarning:
     """`cron create` / `cron list` must warn when the gateway (and thus the
     cron ticker) isn't running, since jobs only fire inside the gateway.

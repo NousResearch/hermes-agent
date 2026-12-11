@@ -355,6 +355,22 @@ describe('ingestBackendSkin', () => {
     expect(fresh.$backendProfileSkins.get()).toEqual({})
   })
 
+  it("never paints this computer's boot skin on another connection's same-named profile", async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+
+    // A remote primary whose ready is partial (no profile_skins) and launched on `work`, not the
+    // boot profile: nothing from it ever speaks for its own `default`.
+    fresh.activateConnectionSkins('remote')
+    fresh.ingestBackendSkin(skin('neon'), { apply: false, profile: 'work', background: true, connectionId: 'remote' })
+    expect(fresh.$backendProfileSkins.get()).toEqual({ work: 'neon' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
+
+    // Back on this computer's gateway, which has not reported yet: the boot skin is its own.
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+  })
+
   it('a reconnect gap that names no connection keeps the skins on screen', () => {
     $activeGatewayProfile.set('default')
     ingestBackendSkin(skinWithCSS('mono', '.local { color: gold; }'), {

@@ -30,7 +30,10 @@ PYTEST_LOG = """2026-12-08T09:40:00.0000000Z ============ test session starts ==
 
 def _row(name: str, step: str = "Run e2e tests", job_id: int = 1, conclusion: str = "failure") -> dict:
     return {"name": name, "conclusion": conclusion, "id": job_id, "html_url": f"https://example.test/job/{job_id}",
-            "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": conclusion}]}
+            "steps": [{"name": "Set up job", "conclusion": "success",
+                       "started_at": "2026-12-08T09:39:00Z", "completed_at": "2026-12-08T09:40:00Z"},
+                      {"name": step, "conclusion": conclusion,
+                       "started_at": "2026-12-08T09:40:00Z", "completed_at": "2026-12-08T09:41:02Z"}]}
 
 
 def test_the_excerpt_starts_at_the_first_failing_assertion_and_drops_timestamps():
@@ -47,8 +50,8 @@ def test_the_excerpt_starts_at_the_first_failing_assertion_and_drops_timestamps(
     ("Run ./.github/actions/setup-pm", "", True),
     ("Set up job", "", True),
     ("", "", True),  # no step failed: the runner was lost
-    ("Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
-    ("Fetch one exact downloadable artifact", "curl: (7) Failed to connect to releases.astral.sh", True),
+    ("Stage macOS packages and feed inputs to R2", "2026-12-08T09:41:02.1739980Z TimeoutError: Operation timed out", True),
+    ("Fetch one exact downloadable artifact", "2026-12-08T09:41:00Z curl: (7) Failed to connect to releases.astral.sh", True),
     ("Build and package", "error TS2304: Cannot find name 'x'", False),
     ("Run e2e tests", PYTEST_LOG, False),
 ])
@@ -57,12 +60,51 @@ def test_infra_is_a_red_that_never_reached_its_work_or_one_the_network_explains(
     assert failure_report.infra(row, log) is infra
 
 
+def test_only_network_errors_in_the_failed_build_step_can_trigger_a_rerun():
+    row = _row(BUILD, "Build and package")
+    row["steps"].append({"name": "Post Restore cache", "conclusion": "success",
+                         "started_at": "2026-12-08T09:41:02Z", "completed_at": "2026-12-08T09:41:05Z"})
+
+    def reruns(log):
+        return infra_red([row], lambda _: log)
+
+    # Setup recovered in the second the build started. The build itself printed nothing.
+    assert not reruns("2026-12-08T09:40:00.050Z Warning: 502 Bad Gateway while restoring cache\n")
+    assert not reruns("2026-12-08T09:39:59Z ECONNRESET\n2026-12-08T09:41:03Z ETIMEDOUT\n")
+    assert not reruns("Failed to connect to the cache\n")
+    exit_line = "2026-12-08T09:41:02.190Z ##[error]Process completed with exit code 1.\n"
+    post = "2026-12-08T09:41:02.300Z Warning: 503 Service Unavailable\n"
+    assert not reruns(exit_line + post)
+    assert not reruns(post)
+    later_exit = "2026-12-08T09:41:02.800Z ##[error]Process completed with exit code 1.\n"
+    assert not reruns("2026-12-08T09:41:01Z ##[error]Invalid configuration\n" + post + later_exit)
+    assert not reruns("2026-12-08T09:41:02.100Z ##[error]Invalid configuration\n" + post + later_exit)
+    assert not reruns("2026-12-08T09:41:02.210Z Post job cleanup.\n" + post + later_exit)
+    # The staging timeout and runner exit can both precede cleanup in that same second.
+    assert reruns("2026-12-08T09:41:02.1739980Z TimeoutError: Operation timed out\n" + exit_line)
+    assert reruns("2026-12-08T09:41:02.100Z ##[error]502 Bad Gateway\n")
+    row["steps"][1]["completed_at"] = None
+    assert not reruns("2026-12-08T09:41:01Z Operation timed out\n")
+
+
+def test_passing_check_output_that_spans_the_setup_boundary_is_not_infra():
+    row = _row(BUILD, "Build and package")
+    log = ("2026-12-08T09:40:00.500Z ##[group]PASS tests-js :: check (1.0s)\n"
+           "2026-12-08T09:40:01Z stderr | simulated ECONNRESET\n"
+           "2026-12-08T09:40:02Z ##[endgroup]\n"
+           "2026-12-08T09:41:01Z ##[error]Invalid configuration\n")
+    failure, = failure_report.collect([row], {BUILD: BLOCK}, read_log=lambda _: log)
+    assert not failure.infra
+    assert "Invalid configuration" in failure.excerpt
+    assert failure_report.infra(row, log + "2026-12-08T09:41:02Z fatal: Connection reset by peer\n")
+
+
 def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
     reads = []
 
     def read(job_id):
         reads.append(job_id)
-        return {2: "error TS2304", 3: "Failed to connect to releases.astral.sh"}.get(job_id, "")
+        return {2: "error TS2304", 3: "2026-12-08T09:41:00Z Failed to connect to releases.astral.sh"}.get(job_id, "")
 
     gate = {"name": "Stable release is green", "conclusion": "failure", "id": 9, "steps": []}
     # Only a red test leg: nothing blocks, nothing reruns, and its log is not read for this.
@@ -79,7 +121,7 @@ def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
 def test_relabelling_a_verdict_changes_only_the_report_text(monkeypatch):
     """The rerun decision and the blocked banner read the policy verdict, never its label."""
     rows = [_row(BUILD, "Stage packages", 3), _row(LEG, job_id=1)]
-    read = {3: "Failed to connect to releases.astral.sh"}.get
+    read = {3: "2026-12-08T09:41:00Z Failed to connect to releases.astral.sh"}.get
     monkeypatch.setattr(failure_report, "LABELS", {**failure_report.LABELS, waiver.Verdict.BLOCKING: "Hard stop",
                                                    waiver.Verdict.AUTO_LEG: "BLOCKING-looking leg"})
     assert infra_red(rows, lambda job_id: read(job_id, ""))

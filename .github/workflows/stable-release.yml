@@ -715,13 +715,14 @@ jobs:
 
   publish-bundles:
     name: Publish tested bundle artifacts
-    needs: [admit, acceptance, candidate-manifest]
-    # acceptance's own needs include signed-package arms that skip when there is no published
-    # baseline (the first bundled release). Without !cancelled() that skip propagates here and
-    # publication then refuses publish-bundles=skipped. acceptance itself is the gate.
+    # Stages the accepted candidate's versioned files and an uncommitted Store draft; nothing a
+    # customer reads moves until the ordered publication pass flips the draft and the heads.
+    # It waits for the built, signed, staged and smoked candidate (candidate-manifest), not for
+    # the test callers, so the run is publishable (`publishable`) while they still run.
+    needs: [admit, candidate-manifest]
     if: >-
       !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
-      && needs.acceptance.result == 'success' && needs.candidate-manifest.result == 'success'
+      && needs.candidate-manifest.result == 'success'
     permissions:
       contents: write
       actions: read
@@ -735,6 +736,49 @@ jobs:
       claim-object: ${{ needs.admit.outputs.claim-object }}
       manifest-sha256: ${{ needs.candidate-manifest.outputs.manifest-sha256 }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
+
+  publishable:
+    name: Stable release is publishable
+    # Stable only (lanes.POLICY_JOBS). Passes once every job whose output ships passed: the
+    # builds, signing, staging and native smokes (candidate-manifest), Docker with its tests
+    # (publish-docker) and the versioned bundle publish (publish-bundles). The test callers keep
+    # running and reporting. The sequencer reads this job's success in a run still in progress
+    # as "publishable with pending tests", which only `release.py publish --accept-pending`
+    # ships (scripts/releases/sequencer.py); complete still waits for every test, and only a
+    # green (or accepted auto-waived) run autopublishes.
+    needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles]
+    if: always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 15
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit docker candidate-manifest publish-docker publish-bundles
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+          LANES: ${{ needs.admit.outputs.lanes }}
+          POLICY: ${{ needs.admit.outputs.policy }}
+      # The same archive check complete makes, so an early flip ships only a validated candidate.
+      - name: Validate the accepted candidate archive
+        if: fromJSON(needs.admit.outputs.lanes).bundles
+        run: python -m scripts.releases.stable complete
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
+          CANDIDATE_MANIFEST_URL: ${{ needs.candidate-manifest.outputs.manifest-url }}
+          CANDIDATE_MANIFEST_SHA256: ${{ needs.candidate-manifest.outputs.manifest-sha256 }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
 
   publish-canary:
     name: Publish the canary to its channels
@@ -964,7 +1008,12 @@ jobs:
     name: Stable release is green
     if: always()
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
-            publish-canary, windows-packaged, macos-packaged-arm64]
+            publish-canary, windows-packaged, macos-packaged-arm64, publishable]
+    # Its ordered publication pass moves the stable heads; so does a `release.py publish
+    # --accept-pending` pass dispatched while this run's tests still ran. Both take this group.
+    concurrency:
+      group: ${{ needs.admit.outputs.policy == 'stable' && 'stable-heads' || format('complete-{0}', github.run_id) }}
+      cancel-in-progress: false
     # imagetools needs no BuildKit, but it reads the current builder's buildkitd.toml
     # registry config. Not useblacksmith/setup-docker-builder: its no-cache-key fallback marks
     # docker.io `http = true`, Docker Hub 301s the plain-HTTP manifest PUT to HTTPS, Go replays
@@ -1018,7 +1067,7 @@ jobs:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
       # Reads the same listing as acceptance: an auto-waived Full CI pipeline red passes here too.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker publishable
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}

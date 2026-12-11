@@ -49,6 +49,13 @@ class MCPRuntimeStore:
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Held across "adopt/register a server, then record its tool names" and across the unscoped re-key,
+    # so a re-key never lands between the two (taken before ``lock``, never while holding it).
+    keying: threading.RLock = field(default_factory=threading.RLock)
+    # Bumped by every unscoped re-key; ``rekeyed_scope`` is where bare keys went. Work that captured keys
+    # before awaiting (shutdown) follows them with ``follow_rekey``.
+    key_generation: int = 0
+    rekeyed_scope: Optional[str] = None
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
 
@@ -361,31 +368,49 @@ _KEYED_SETS = ("connecting", "parallel_safe")
 
 
 def rekey_unscoped_connections(scope: str) -> None:
+    """Move every bare-name connection, its ledgers and its registered tools under ``(scope, name)``.
+
+    Runs under ``_store.keying``, the lock discovery holds from adopting a server until its tool names are
+    recorded (and lazy registration until ``lazy_tool_names`` is), so no server is caught half-registered
+    with tools still process-global. ``key_generation`` tells work that captured keys earlier (a shutdown
+    awaiting its servers) that they moved."""
     from tools.registry import registry  # health: allow PLC0415 -- avoid models<->registry cycle
 
-    with _store.lock:
-        for attr in _KEYED_LEDGERS:
-            ledger = getattr(_store, attr)
-            for key in [k for k in ledger if isinstance(k, str)]:
-                ledger[(scope, key)] = ledger.pop(key)
-        for attr in _KEYED_SETS:
-            keys = getattr(_store, attr)
-            bare = {k for k in keys if isinstance(k, str)}
-            keys.difference_update(bare)
-            keys.update((scope, k) for k in bare)
-        tool_names = []
-        for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
-            _store.scope_keys[key] = scope
-            tool_names += getattr(_store.servers.get(key), "_registered_tool_names", None) or ()
-        for key in [k for k in _store.lazy_tool_names if _key_scope(k) == scope]:
-            tool_names += _store.lazy_tool_names[key]
-        for key in set(_store.servers) | set(_store.lazy_tool_names):
-            if _key_scope(key) == scope:
-                _store.tool_scopes.setdefault(key, set()).add(scope)
-    from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
+    with _store.keying:
+        with _store.lock:
+            _store.key_generation += 1
+            _store.rekeyed_scope = scope
+            for attr in _KEYED_LEDGERS:
+                ledger = getattr(_store, attr)
+                for key in [k for k in ledger if isinstance(k, str)]:
+                    ledger[(scope, key)] = ledger.pop(key)
+            for attr in _KEYED_SETS:
+                keys = getattr(_store, attr)
+                bare = {k for k in keys if isinstance(k, str)}
+                keys.difference_update(bare)
+                keys.update((scope, k) for k in bare)
+            tool_names = []
+            for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
+                _store.scope_keys[key] = scope
+                tool_names += getattr(_store.servers.get(key), "_registered_tool_names", None) or ()
+            for key in [k for k in _store.lazy_tool_names if _key_scope(k) == scope]:
+                tool_names += _store.lazy_tool_names[key]
+            for key in set(_store.servers) | set(_store.lazy_tool_names):
+                if _key_scope(key) == scope:
+                    _store.tool_scopes.setdefault(key, set()).add(scope)
+        from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
 
-    rekey_unscoped(scope)
-    registry.move_to_scope(tool_names, scope)
+        rekey_unscoped(scope)
+        registry.move_to_scope(tool_names, scope)
+
+
+def follow_rekey(keys, generation: int) -> set:
+    """*keys* as they are now: a bare key captured at ``key_generation`` *generation* also names its
+    ``(scope, name)`` form once a later re-key moved it. Call under ``_store.lock``."""
+    keys = set(keys)
+    if _store.key_generation != generation and _store.rekeyed_scope is not None:
+        keys |= {(_store.rekeyed_scope, k) for k in keys if isinstance(k, str)}
+    return keys
 
 
 class ToolFilterMode(str, Enum):

@@ -541,6 +541,7 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
     """
     wildcard = scope is None and names is None
     with _store.lock:
+        generation = _store.key_generation
         selected = [key for key in _store.servers if wildcard or _store.scope_keys.get(key) == scope]
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
@@ -564,8 +565,10 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                         _store.orphaned_adopters.setdefault(adopter, set()).add(_key_name(key))
 
     def clear_selected_status():
-        _store.connecting.difference_update(selected_status)
-        for key in selected_status:
+        # A re-key during the await moved bare keys under the launch scope; clear them where they are now.
+        status = _models.follow_rekey(selected_status, generation)
+        _store.connecting.difference_update(status)
+        for key in status:
             _store.connect_errors.pop(key, None)
             _store.scope_keys.pop(key, None)
             _store.tool_scopes.pop(key, None)
@@ -578,9 +581,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
                 if isinstance(result, Exception):
                     logger.debug("Error closing MCP server '%s': %s", server.name, result)
             with _store.lock:
-                for key in selected:
-                    _store.servers.pop(key, None)
-                    _store.scope_keys.pop(key, None)
+                for key in _models.follow_rekey(selected, generation):
+                    # Only the connections this shutdown closed: a re-keyed key may hold a newer one.
+                    if key in selected or any(_store.servers.get(key) is s for s in servers_snapshot):
+                        _store.servers.pop(key, None)
+                        _store.scope_keys.pop(key, None)
                 clear_selected_status()
                 _clear_connect_cooldowns(None if wildcard else selected_status)
 

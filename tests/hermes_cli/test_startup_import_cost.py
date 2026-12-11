@@ -47,3 +47,15 @@ def test_listing_skills_loads_no_http_stack(tmp_path):
     )
     assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"
 
+
+
+def test_plugin_discovery_loads_no_platform_adapter_base(tmp_path):
+    """A deferred platform's client tools import light ``gateway.platforms`` siblings; the adapter base
+    (the session and compression stack) loads only when an adapter is built."""
+    code = (
+        "import sys\n"
+        "from hermes_cli.plugins import discover_plugins\n"
+        "discover_plugins()\n"
+        "print('gateway.platforms.base' in sys.modules)\n"
+    )
+    assert _run(code, HERMES_HOME=str(tmp_path)) == "False"

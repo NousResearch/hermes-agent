@@ -62,8 +62,8 @@ use that space, and returning to Chats preserves your sidebar visibility prefere
 
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; use the Plugins tab in Capabilities to manage plugin settings. Pinned chats
-live in Pinned and are not duplicated under their agents; pinned rows show the agent name, while
-rows under an agent show age.
+appear in Pinned and stay visible in their projects. Unfiled pinned chats are not duplicated in the
+agent's loose chat list. Rows in Pinned show the agent name; rows under an agent show age.
 Agents are grouped by machine; clicking an agent's name or avatar opens its Bot Chat.
 Use its separate settings action to configure it. New session lets you choose
 an agent when there is more than one; Start blank uses the current machine's default agent.

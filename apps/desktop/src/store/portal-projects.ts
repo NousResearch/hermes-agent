@@ -1303,7 +1303,6 @@ export function mergePortalProjectView(params: {
   owner?: AgentSidebarOwner
   removedIds: ReadonlySet<string>
   archivedIds: ReadonlySet<string>
-  isPinned: (id: string, row?: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>) => boolean
   searching: boolean
   filtering?: boolean
   filterSession?: (row: SessionInfo) => boolean
@@ -1317,7 +1316,6 @@ export function mergePortalProjectView(params: {
     backendSupportsProjectId,
     filtering,
     filterSession,
-    isPinned,
     loadedProjectSessions,
     optimisticMap,
     owner,
@@ -1347,14 +1345,14 @@ export function mergePortalProjectView(params: {
     id: string,
     row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'cwd' | 'id' | 'profile' | 'project_id'>
   ) => {
-    if (!id || removedIds.has(id) || archivedIds.has(id) || row?.archived || isPinned(id, row)) {
+    if (!id || removedIds.has(id) || archivedIds.has(id) || row?.archived) {
       return true
     }
 
     const optimistic = optimisticFor(id)
     const live = findLiveSessionByIdentity(allAgentSessionsById, id)
 
-    if (live && (removedIds.has(live.id) || archivedIds.has(live.id) || live.archived || isPinned(live.id, live))) {
+    if (live && (removedIds.has(live.id) || archivedIds.has(live.id) || live.archived)) {
       return true
     }
 

@@ -147,10 +147,13 @@ interface SidebarSessionsSectionProps {
   projectOverview?: SidebarProjectTree[]
   // Per-project preview rows (from the backend tree), keyed by project id.
   projectOverviewPreviews?: Record<string, SessionInfo[]>
-  // The exclusion the previews were built with (pins, filter misses, removed
+  // The exclusion the previews were built with (Home pins, filter misses, removed
   // ids) plus how many of each project's `sessionCount` it hides — applied
   // again when a row hydrates its full lanes on "Show all".
-  projectOverviewHidden?: { isHidden: (session: SessionInfo) => boolean; counts: Record<string, number> }
+  projectOverviewHidden?: {
+    isHidden: (session: SessionInfo, isHome: boolean) => boolean
+    counts: Record<string, number>
+  }
   // True while the backend project tree is loading (overview skeleton).
   projectsLoading?: boolean
   onEnterProject?: (id: string) => void
@@ -536,7 +539,9 @@ export function SidebarSessionsSection({
       <Component
         activeProjectId={activeProjectId}
         hiddenSessionCount={projectOverviewHidden?.counts[project.id]}
-        isSessionHidden={projectOverviewHidden?.isHidden}
+        isSessionHidden={
+          projectOverviewHidden && (session => projectOverviewHidden.isHidden(session, Boolean(project.isNoProject)))
+        }
         key={project.id}
         onEnter={onEnterProject}
         onNewSession={onNewSessionInWorkspace}

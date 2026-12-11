@@ -78,7 +78,6 @@ const viewIds = (project: PortalProject) =>
     archivedIds: new Set(),
     backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
     backendSupportsProjectId: true,
-    isPinned: () => false,
     loadedProjectSessions: [],
     owner,
     project,
@@ -134,7 +133,6 @@ describe('a local-only project after a reload', () => {
         archivedIds: new Set(),
         backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
         backendSupportsProjectId: true,
-        isPinned: () => false,
         loadedProjectSessions: [],
         owner,
         project,
@@ -178,7 +176,6 @@ describe('a local-only project after a reload', () => {
       archivedIds: new Set(),
       backendEntry: undefined,
       backendSupportsProjectId: true,
-      isPinned: () => false,
       loadedProjectSessions: [draft, recent],
       owner,
       project,
@@ -234,7 +231,6 @@ describe('a local-only project after a reload', () => {
       archivedIds: new Set(['older-archived']),
       backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
       backendSupportsProjectId: true,
-      isPinned: id => id === 'older-pinned',
       loadedProjectSessions: [loadedRow, compressedTip],
       optimisticMap: { [portalOptimisticKey(owner, 'older-opt-moved')]: 'p_backend' },
       owner,
@@ -243,9 +239,8 @@ describe('a local-only project after a reload', () => {
       searching: false
     })
 
-    // loaded-1 + lineage-tip (deduped with lineage-root) + older-alive-1 + older-alive-2 = 4.
-    // Excludes older-removed, older-archived, older-pinned, older-opt-moved, loaded-reassigned.
-    expect(collapsed.count).toBe(4)
+    // Counts the pinned chat too, but still excludes removed, archived, and reassigned chats.
+    expect(collapsed.count).toBe(5)
     expect(collapsed.sessions.map(s => s.id)).toEqual(['loaded-1', 'lineage-tip'])
     expect(getSession).not.toHaveBeenCalled()
 
@@ -256,7 +251,6 @@ describe('a local-only project after a reload', () => {
       archivedIds: new Set(),
       backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
       backendSupportsProjectId: true,
-      isPinned: () => false,
       loadedProjectSessions: [loadedRow],
       owner,
       project,
@@ -272,7 +266,6 @@ describe('a local-only project after a reload', () => {
       backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
       backendSupportsProjectId: true,
       filtering: true,
-      isPinned: () => false,
       loadedProjectSessions: [loadedRow],
       owner,
       project,
@@ -318,7 +311,6 @@ describe('a local-only project after a reload', () => {
         archivedIds: new Set(),
         backendEntry: portalProjectSessionsEntry(project, owner, {}, $portalLocalProjectSessions.get()),
         backendSupportsProjectId: true,
-        isPinned: () => false,
         loadedProjectSessions: [],
         owner,
         project,

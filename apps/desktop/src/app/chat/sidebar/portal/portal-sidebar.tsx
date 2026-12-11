@@ -194,25 +194,6 @@ function PortalPinnedShelf() {
   )
 }
 
-function isOwnerSessionPinned(
-  pinnedKeys: ReadonlySet<string>,
-  owner: AgentSidebarOwner,
-  id: string,
-  row?: { connection_id?: string; id: string; profile?: string }
-): boolean {
-  if (row && pinnedKeys.has(sessionRowKey(row))) {
-    return true
-  }
-
-  const profile = owner.profile || 'default'
-
-  if (pinnedKeys.has(sessionRowKey({ connection_id: owner.connectionId ?? undefined, id, profile }))) {
-    return true
-  }
-
-  return owner.connectionId === 'local' && pinnedKeys.has(sessionRowKey({ connection_id: undefined, id, profile }))
-}
-
 /** Per-row project filter predicate (undefined when neither status nor hide-messaging narrows rows). */
 function projectSessionFilter(
   statusFilter: ReturnType<typeof useAgentSidebar>['statusFilter'],
@@ -234,6 +215,7 @@ function resolveAgentProjectSessions(
     backendSupportsProjectId?: boolean
     optimisticMap?: Readonly<Record<string, string | null | undefined>>
     owner?: AgentSidebarOwner
+    pinnedKeys?: ReadonlySet<string>
   }
 ): { looseCount: number; map: Map<string, string | null> } {
   const map = new Map<string, string | null>()
@@ -282,7 +264,7 @@ function resolveAgentProjectSessions(
       }
     }
 
-    if (!pid) {
+    if (!pid && !options?.pinnedKeys?.has(sessionRowKey(row))) {
       loose.push(row)
     }
   }
@@ -338,7 +320,7 @@ function buildAgentChatLimits(params: {
   compact: boolean
   groupRows: number
   pinnedRows: number
-  /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
+  /** Pins stay in projects but don't consume slots in the loose chat list. */
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
@@ -363,12 +345,11 @@ function buildAgentChatLimits(params: {
     const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
-    // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
-    const agentSessions = rawAgentSessions.filter(row => !params.pinnedKeys.has(sessionRowKey(row)))
-    const resolved = resolveAgentProjectSessions(agentProjects, agentSessions, backendOwnerMap, {
+    const resolved = resolveAgentProjectSessions(agentProjects, rawAgentSessions, backendOwnerMap, {
       backendSupportsProjectId,
       optimisticMap: params.optimisticMap,
-      owner
+      owner,
+      pinnedKeys: params.pinnedKeys
     })
     resolvedProjectsByAgent.set(agentKey(agent), resolved.map)
 
@@ -382,7 +363,7 @@ function buildAgentChatLimits(params: {
     const projectCounts = new Map<string, number>()
 
     for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+      const loaded = rawAgentSessions.filter(row => resolved.map.get(row.id) === project.id)
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -395,7 +376,6 @@ function buildAgentChatLimits(params: {
         ),
         backendOwnerMap,
         backendSupportsProjectId,
-        isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
         loadedProjectSessions: loaded,
         optimisticMap: params.optimisticMap,
         owner,
@@ -731,12 +711,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const extraChats = extraChatsByAgent[key] ?? 0
               const baseLimit = dynamicLimits[key] ?? AGENT_CHAT_CAP
               const agentProjects = agentPortalProjectsFor(allProjects, owner)
-              // A resting agent list leaves pinned chats to the Pinned section above it, so its
-              // rows and its cap count unpinned chats only; a search still lists every match.
-              const listedSessions = searching
-                ? sessions
-                : sessions.filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
-              const ordered = sortPortalSessions(listedSessions, ordering, dotStates, chatOrder[key])
+              // Only loose chats are deduplicated against Pinned; project membership is independent.
+              const showLooseRow = (row: SessionInfo) => searching || !shared.pinnedIds.has(sessionRowKey(row))
+              const ordered = sortPortalSessions(sessions, ordering, dotStates, chatOrder[key])
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
@@ -747,11 +724,11 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const looseSessions: typeof ordered = []
 
               if (showArchived) {
-                looseSessions.push(...ordered)
+                looseSessions.push(...ordered.filter(showLooseRow))
               } else {
                 // A draft tab's provisional row is never filed into a project:
                 // it has no stored session and must not move a project count.
-                looseSessions.push(...ordered.filter(row => row.provisional))
+                looseSessions.push(...ordered.filter(row => row.provisional && showLooseRow(row)))
 
                 for (const row of ordered.filter(candidate => !candidate.provisional)) {
                   const projectId = resolvedMap?.has(row.id)
@@ -765,7 +742,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     const list = loadedByProject.get(projectId) ?? []
                     list.push(row)
                     loadedByProject.set(projectId, list)
-                  } else {
+                  } else if (showLooseRow(row)) {
                     looseSessions.push(row)
                   }
                 }
@@ -796,7 +773,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     backendSupportsProjectId,
                     filtering: statusOrArchivedFiltering,
                     filterSession: filterProjectRow,
-                    isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
                     loadedProjectSessions: loadedByProject.get(project.id) ?? [],
                     optimisticMap,
                     owner,

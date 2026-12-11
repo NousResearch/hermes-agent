@@ -1614,7 +1614,7 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('keeps pinned chats in Pinned alone, out of their agent’s rows and cap', () => {
+  it('keeps unfiled pinned chats in Pinned alone, out of their agent’s rows and cap', () => {
     $sessions.set([
       ...Array.from({ length: 4 }, (_, index) =>
         makeSessionInfo({

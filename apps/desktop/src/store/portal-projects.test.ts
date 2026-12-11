@@ -398,7 +398,6 @@ describe('portal-projects store', () => {
       allAgentSessionsById: new Map(),
       archivedIds: new Set(),
       backendEntry,
-      isPinned: () => false,
       loadedProjectSessions: [],
       project,
       removedIds: new Set(),
@@ -437,7 +436,7 @@ describe('portal-projects store', () => {
                   { id: 's-2', last_active: 400, started_at: 400, title: 'Old chat 2' },
                   { id: 's-3', last_active: 300, started_at: 300, title: 'Detached chat 3' },
                   { id: 's-4', last_active: 200, started_at: 200, title: 'Deleted chat 4' },
-                  { id: 's-5', last_active: 100, started_at: 100, title: 'Pinned chat 5' }
+                  { id: 's-5', last_active: 100, pinned: true, started_at: 100, title: 'Pinned chat 5' }
                 ]
               }
             ],
@@ -501,19 +500,19 @@ describe('portal-projects store', () => {
       archivedIds: new Set(),
       backendEntry,
       backendOwnerMap,
-      isPinned: id => id === 's-5',
       loadedProjectSessions: [liveRow1],
       project: entry.projects[0],
       removedIds: new Set(['s-4']),
       searching: false
     })
 
-    // Live row wins for s-1; s-2 comes from fetched project_sessions; s-3 detached, s-4 deleted, s-5 pinned.
+    // Live row wins for s-1; detached s-3 and deleted s-4 are excluded.
     expect(view.hydrated).toBe(true)
-    expect(view.count).toBe(2)
+    expect(view.count).toBe(3)
     expect(view.sessions.map(s => [s.id, s.title])).toEqual([
       ['s-1', 'Live fresh title 1'],
-      ['s-2', 'Old chat 2']
+      ['s-2', 'Old chat 2'],
+      ['s-5', 'Pinned chat 5']
     ])
   })
 

@@ -155,7 +155,7 @@ describe('cron run rows carry their owning connection', () => {
     // The ambient local door can resolve a profile to its legacy remote
     // override; a `local` tag would pin those runs back to this machine.
     setApiRequestLocalMode(true)
-    const pending = deferred<{ runs: typeof run[] }>()
+    const pending = deferred<{ runs: (typeof run)[] }>()
     api.mockReturnValueOnce(pending.promise)
     const request = getCronJobRuns('job-1')
     setApiRequestConnection('gw-tailscale')

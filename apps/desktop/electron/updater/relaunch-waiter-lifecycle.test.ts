@@ -548,7 +548,13 @@ test.skipIf(!powershell)(
     const { lines, log } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 0 })
     const register = lines.indexOf('register')
 
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.deepEqual(
+      lines
+        .slice(0, register)
+        .filter(line => line.startsWith('stop:'))
+        .sort(),
+      ['stop:4242', 'stop:4343']
+    )
     assert.equal(lines.slice(register).filter(line => line.startsWith('stop:')).length, 0)
     assert.match(log, /stopping pid=4242 python\.exe: the paused gateway did not exit within its drain window/)
   },
@@ -558,12 +564,22 @@ test.skipIf(!powershell)(
 test.skipIf(!powershell)(
   "another app's pause record is left in place and buys its gateway no drain window here",
   (): void => {
-    const { lines, log, recordLeft } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 120, recordOwner: 999 })
+    const { lines, log, recordLeft } = runPackageRelease({
+      gatewayPolls: 1_000_000,
+      drainSeconds: 120,
+      recordOwner: 999
+    })
     const register = lines.indexOf('register')
 
     assert.match(log, /ignoring a gateway pause record from another attempt \(owner=999\)/)
     assert.equal(recordLeft, true)
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.deepEqual(
+      lines
+        .slice(0, register)
+        .filter(line => line.startsWith('stop:'))
+        .sort(),
+      ['stop:4242', 'stop:4343']
+    )
     assert.match(log, /stopping pid=4242 python\.exe: it still runs from the package being replaced/)
   },
   40_000
@@ -576,7 +592,10 @@ test.skipIf(!powershell)(
     const register = lines.indexOf('register')
 
     assert.equal(recordLeft, false, 'this waiter consumes its own record')
-    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')), ['stop:4242'])
+    assert.deepEqual(
+      lines.slice(0, register).filter(line => line.startsWith('stop:')),
+      ['stop:4242']
+    )
     assert.match(log, /not stopping pid=4343: it is no longer the cmd\.exe captured before/)
   },
   40_000

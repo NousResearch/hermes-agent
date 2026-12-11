@@ -47,7 +47,9 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })
 
-    deps.log(`[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`)
+    deps.log(
+      `[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`
+    )
   }
 
   return {

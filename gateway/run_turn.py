@@ -1404,14 +1404,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return self._run_agent_timeout_result(worker, turn_ctx)
 
     def _run_agent_evict_on_fallback(self, turn_ctx: TurnContext) -> None:
-        """Evict the cached agent after a fallback served a SUCCESSFUL run (so /model shows the active model and the next
-        message retries the primary). Skip failed runs (evict → recreate loops) and a benched primary a rebuild would retry."""
+        """After a successful fallback, evict so /model shows it and the next turn retries an available primary."""
         from agent.fallback_cooldown import primary_still_benched
         session_key, _agent, _result_for_fb = turn_ctx.session_key, turn_ctx.agent_holder[0], turn_ctx.result_holder[0]
         if _agent is None or not hasattr(_agent, 'model') or (_result_for_fb and _result_for_fb.get("failed")) or primary_still_benched(_agent):
             return
-        # A provider fallback is drift even when it serves the configured model name on another endpoint.
-        if getattr(_agent, "_provider_fallback_active", False) is not True:
+        if (generation := getattr(turn_ctx, "run_generation", None)) is not None and not self._is_session_run_current(session_key, generation):  # ty: ignore[missing-attribute]
+            return  # A late fallback must not evict a successor installed after /stop or /new.
+        if getattr(_agent, "_provider_fallback_active", False) is not True:  # Same model on another endpoint is still drift.
             # A LOCAL session runs its frozen launch policy's model, not the gateway's configured one.
             from gateway.session_authorities import active_authority
             from gateway.session_policy import policy_for_source, turn_model

@@ -97,6 +97,7 @@ def execution(old, signature="old"):
         _apply_fallback_chain_to_agent=lambda *a: None,
         _init_cached_agent_for_turn=lambda *a: None,
         _enforce_agent_cache_cap=lambda: None,
+        _idle_compact_after_for_source=lambda source, cfg: None,
     )
     releases = []
 

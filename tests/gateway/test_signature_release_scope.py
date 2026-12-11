@@ -1,9 +1,10 @@
 """Profile routing and repeated churn controls for signature retirement."""
 from types import MethodType
 from unittest.mock import Mock
+
 import pytest
-from gateway.run_agent_cache import GatewayAgentCacheMixin
-from tests.gateway.test_signature_change_releases_memory import execution, ResourceAgent, no_source_updater
+
+from tests.gateway.test_signature_change_releases_memory import ResourceAgent, execution, no_source_updater
 
 
 def test_displaced_release_preserves_route_owner():

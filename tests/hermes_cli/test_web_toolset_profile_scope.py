@@ -130,3 +130,37 @@ def test_stt_rows_tell_an_unentitled_nous_plan_from_signed_out_and_offer_xai_its
     assert [env["key"] for env in rows["xAI"]["alt_env_vars"]] == ["XAI_API_KEY"]
     assert rows["xAI"]["env_vars"] == []
 
+
+def test_plugin_stt_readiness_runs_in_the_target_profiles_secret_scope(client, homes, monkeypatch):
+    """The documented plugin contract: is_available() reads credentials with get_secret, and the
+    picker calls it inside the target profile's scope, so a key in one profile's .env counts there only."""
+    from agent import transcription_registry
+    from agent.secret_scope import get_secret
+    from agent.transcription_provider import TranscriptionProvider
+
+    class ScopedASR(TranscriptionProvider):
+        @property
+        def name(self):
+            return "scoped-asr"
+
+        def is_available(self):
+            return bool(get_secret("SCOPED_ASR_KEY"))
+
+        def transcribe(self, file_path, **kwargs):
+            return {"success": True, "transcript": "", "provider": self.name}
+
+    root, work = homes
+    monkeypatch.delenv("SCOPED_ASR_KEY", raising=False)
+    (work / ".env").write_text("SCOPED_ASR_KEY=work-only\n", encoding="utf-8")
+    transcription_registry._reset_for_tests()
+    transcription_registry.register_provider(ScopedASR())
+    try:
+        def status(query: str) -> str:
+            rows = client.get(f"/api/tools/toolsets/stt/config{query}").json()["providers"]
+            return next(row["status"] for row in rows if row.get("stt_provider") == "scoped-asr")
+
+        assert status("?profile=work") == "ready"
+        assert status("") == "needs_setup"
+    finally:
+        transcription_registry._reset_for_tests()
+

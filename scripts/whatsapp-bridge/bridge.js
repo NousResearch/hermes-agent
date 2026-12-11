@@ -43,6 +43,7 @@ import {
   buildPollPayload,
   createCloseBackoff,
   createReconnectScheduler,
+  createSelfChatRejectionEvent,
   createVersionSelector,
   installConsoleStamps,
   pairCloseFailure,
@@ -777,14 +778,7 @@ async function startSocket() {
       if (!msg.key.fromMe) {
         if (WHATSAPP_MODE === 'self-chat') {
           try {
-            writeJsonLine({
-              event: 'ignored',
-              reason: 'self_chat_mode_rejects_non_self',
-              // Every other chat on the owner's own account lands here: full ids would turn
-              // bridge.log into a contact and group list (#149860).
-              chatId: redactWhatsAppId(chatId),
-              senderId: redactWhatsAppId(senderId),
-            });
+            writeJsonLine(createSelfChatRejectionEvent());
           } catch {}
           continue;
         }

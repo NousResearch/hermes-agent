@@ -223,7 +223,9 @@ Rules for steps:
    changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51".
 2. **Tolerant of unsettled input.** The source may be any state real release `source` can leave
    behind, including one where its own lazy migrations have not run. A file or store that does not
-   exist is normal.
+   exist is normal. The floor is the 0.22.0 level: data in an older shape never reaches a step
+   (preflight refuses it, section 7), so a step copies only the part of Hermes's migration ladders
+   that starts at that level.
 3. **Deterministic.** No clock, random ids, hostname or environment in the output unless the real
    release writes one; such a field is listed in the migration's research spec.
 4. **Scoped.** Touch only paths named in the migration's research spec.
@@ -260,6 +262,9 @@ Refuse to run (exit 3) when:
 - free space is below the estimated stage size plus a margin;
 - this Python's SQLite lacks FTS5 or the trigram tokenizer and a migration in the run needs them;
 - the data is newer than 1.0.2, or shows no evidence of any supported release;
+- any home holds data older than the 0.22.0 level (for example a dormant profile whose `state.db`
+  no 0.22 release ever opened, or a config stamp below 50). The refusal names every such path.
+  The tool never modifies data in a pre-0.22.0 shape, and no migration carries code for one;
 - the installation is not writable, or `.upgrade/lock` is held.
 
 ## 8. Command line and progress

@@ -17,7 +17,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { OUT_OF_STORE_PUBLISHER } from '../../../scripts/msix-shared.mjs'
-import { byteRange, fetchTextWithRetries, validatePinnedManifest } from './windows-bundled-helpers.mjs'
+import { awaitCheckRun, byteRange, fetchTextWithRetries, requireInstalledOld, validateBaselineRow, validatePinnedManifest } from './windows-bundled-helpers.mjs'
 
 test('native acceptance descriptor CLI uses explicit publisher and a stable subscription across upgrades', () => {
   const feed = fs.mkdtempSync(path.join(os.tmpdir(), 'wbh-descriptor-'))
@@ -146,4 +146,46 @@ test('the leg pins the manifest, then fetches only the slot it asks for, SHA-che
     server.closeAllConnections(); server.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('an early-started leg admits only the published OLD row it installs, and only a manifest upgrading from it', () => {
+  const manifest = transition()
+  const row = { ...manifest.old, platform: 'windows', arch: 'arm64' }
+  const ok = { arch: 'arm64', expectedPublisher: 'CN=Fixture' }
+  assert.equal(validateBaselineRow(JSON.stringify(row), ok).version, '1.2.0.0')
+  assert.throws(() => validateBaselineRow(JSON.stringify(row), { ...ok, arch: 'x64' }), /architecture/)
+  assert.throws(() => validateBaselineRow(JSON.stringify(row), { ...ok, expectedPublisher: 'CN=Other' }), /OUT_OF_STORE_PUBLISHER/)
+  assert.throws(() => validateBaselineRow(JSON.stringify({ ...row, artifact: { ...row.artifact, sha256: 'x' } }), ok), /SHA-256/)
+  manifest.old = row
+  // Key order is not identity: the planner and the transition serialize the same row.
+  const reordered = Object.fromEntries(Object.entries(row).reverse())
+  assert.equal(requireInstalledOld(manifest, reordered), manifest)
+  assert.throws(() => requireInstalledOld(manifest, { ...row, artifact: { ...row.artifact, sha256: 'c'.repeat(64) } }), /differs/)
+})
+
+test('the NEW wait follows this run\'s latest planner attempt, survives API blips and fails fast on a red planner', async () => {
+  const mine = id => `https://github.com/o/r/actions/runs/7/job/${id}`
+  const replies = [
+    () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }) },
+    () => new Response('{}', { status: 502 }),
+    () => Response.json({ check_runs: [] }),
+    () => Response.json({ check_runs: [{ id: 1, status: 'completed', conclusion: 'failure', details_url: mine(1) },
+      { id: 2, status: 'in_progress', conclusion: null, details_url: mine(2) },
+      { id: 9, status: 'completed', conclusion: 'success', details_url: 'https://github.com/o/r/actions/runs/8/job/9' }] }),
+    () => Response.json({ check_runs: [{ id: 1, status: 'completed', conclusion: 'failure', details_url: mine(1) },
+      { id: 2, status: 'completed', conclusion: 'success', details_url: mine(2) }] }),
+  ]
+  const seen = []
+  const fetchImpl = async (url, init) => { seen.push([url, init.headers.Authorization]); return replies[seen.length - 1]() }
+  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't', sleep: async () => {} }
+  assert.equal((await awaitCheckRun({ ...base, fetchImpl })).id, 2)
+  assert.equal(seen.length, 5)
+  assert.match(seen[0][0], /\/commits\/a{40}\/check-runs\?check_name=Pin%20\(win32\)&filter=all/)
+  assert.equal(seen[0][1], 'Bearer t')
+  const red = async () => Response.json({ check_runs: [{ id: 3, status: 'completed', conclusion: 'skipped', details_url: mine(3) }] })
+  await assert.rejects(awaitCheckRun({ ...base, fetchImpl: red }), /concluded skipped/)
+  let clock = 0
+  const pending = async () => Response.json({ check_runs: [] })
+  await assert.rejects(awaitCheckRun({ ...base, fetchImpl: pending, timeoutMs: 60_000, now: () => clock,
+    sleep: async ms => { clock += ms } }), /did not pass within 1 min/)
 })

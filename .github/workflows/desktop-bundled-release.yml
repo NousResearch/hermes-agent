@@ -553,12 +553,11 @@ jobs:
           CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
         run: python -m scripts.releases.channel_publish request --out "$RUNNER_TEMP/channel-request.json"
 
-      # Healthy restores take 0.3-4.5 min; a stall or cache outage degrades to a cold
-      # preparation instead of failing or hanging the build.
+      # Healthy restores take 0.3-4.5 min. The action bounds a stalled download itself (2 min
+      # per cache segment), discards a torn extraction and degrades to a cold preparation; no
+      # step-level timeout, which would kill it before that cleanup and leave torn files.
       - name: Restore desktop dependency inputs
         id: build-cache
-        timeout-minutes: 12
-        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: restore
@@ -1201,12 +1200,11 @@ jobs:
           CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
         run: python -m scripts.releases.channel_publish request --out "$RUNNER_TEMP/channel-request.json"
 
-      # Healthy restores take 0.3-4.5 min; a stall or cache outage degrades to a cold
-      # preparation instead of failing or hanging the build.
+      # Healthy restores take 0.3-4.5 min. The action bounds a stalled download itself (2 min
+      # per cache segment), discards a torn extraction and degrades to a cold preparation; no
+      # step-level timeout, which would kill it before that cleanup and leave torn files.
       - name: Restore desktop dependency inputs
         id: build-cache
-        timeout-minutes: 12
-        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: restore

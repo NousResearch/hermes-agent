@@ -19,6 +19,11 @@ console, where no answer can ever arrive, so it is given a closed stdin pipe and
 every prompt takes its documented non-interactive path. Gateway mode retains its
 non-interactive behavior. Child output stays visible and is mirrored by the
 parent's update output stream.
+A skill update that stopped on a conflict stays pending when its review prompt cannot be
+answered: the review prompt takes the same non-interactive path and leaves the update
+unaccepted. If local content or its baseline changed during review, run
+`hermes skills resolve NAME --refresh` to discard the stale review (including edited
+drafts) and reconcile current content before reviewing again.
 
 ## New-code owner
 

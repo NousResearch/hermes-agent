@@ -297,6 +297,17 @@ def _root_summary_gates(
     return roots or summary_gates
 
 
+def _gate_explained(
+    gate: tuple[str, workflow_jobs.Job] | None,
+    unexcused: list[tuple[str, workflow_jobs.Job] | None],
+) -> bool:
+    """Whether a failed summary gate waits on an unexcused root failure (an unplaced one counts)."""
+    if gate is None or gate[1].workflow != workflow_jobs.ROOT:
+        return bool(unexcused)
+    waits_on = workflow_jobs.ancestors(workflow_jobs.ROOT, gate[1].id)
+    return any(item is None or item[0] in waits_on for item in unexcused)
+
+
 def _select_root_failures(
     failed_jobs: list[Mapping[str, object]],
     listing: frozenset[str],
@@ -337,13 +348,11 @@ def _select_root_failures(
         )
     ]
     roots = leaf_or_needed + unexplained_aggregators
-    if roots:
-        # If every leaf/aggregator failure is already excused by a waiver yet a summary gate
-        # still failed, the gate failed for its own reason and must be judged too.
-        if summary_gates and all(str(job["name"]) in excused for job, _resolved in roots):
-            return [*roots, *_root_summary_gates(summary_gates)]
-        return roots
-    return _root_summary_gates(summary_gates)
+    # A failed summary gate is judged too unless an unexcused root failure it waits on explains
+    # it: a gate that failed beside an unrelated or waived failure failed for its own reason.
+    unexcused = [resolved for job, resolved in roots if str(job["name"]) not in excused]
+    gates = [item for item in _root_summary_gates(summary_gates) if not _gate_explained(item[1], unexcused)]
+    return [*roots, *gates]
 
 
 def _infra_step_reason(steps: object) -> str | None:

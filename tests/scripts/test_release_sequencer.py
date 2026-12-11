@@ -1811,6 +1811,47 @@ def test_cascading_aggregator_chains_do_not_burn_when_upstream_gate_timed_out():
     assert [item.name for item in deterministic_gate.non_retryable] == [phase_gate]
 
 
+def test_summary_gate_failing_beside_a_failure_it_does_not_wait_on_is_judged():
+    from scripts.releases import retry_policy
+
+    # Docker publication times out; acceptance, which does not wait on it, fails on its own.
+    docker_publish = _failed_job("Publish tested Docker image / Publish tested Docker image (slim/amd64)",
+                                 job_id=40, conclusion="cancelled")
+    acceptance = _failed_job("All release acceptance checks pass", job_id=41, step_name="Run gate")
+    publication = _failed_job("All artifact publication succeeded", job_id=42, step_name="Run gate")
+    complete = _failed_job("Stable release is green", job_id=43, step_name="Run gate")
+    deterministic_log = lambda _id: "ValueError: candidate manifest digest mismatch\n"
+
+    burned = retry_policy.classify_attempt(
+        [docker_publish, acceptance, publication, complete], read_log=deterministic_log,
+    )
+    assert not burned.retryable
+    assert [item.name for item in burned.non_retryable] == [acceptance["name"]]
+
+    # The timeout alone fails only the gates that wait on it, so the attempt still retries.
+    retried = retry_policy.classify_attempt([docker_publish, publication, complete], read_log=deterministic_log)
+    assert retried.retryable, retried.reason
+    assert [item.name for item in retried.failures] == [docker_publish["name"]]
+
+    # A waived leg excuses the matrix gate it turned red, and that gate does not explain acceptance.
+    leg = "Install and update E2E / windows: installer-script -> hermes-update (v0.22.0 -> HEAD) / e2e"
+    source_legs = [
+        {"id": 50 + index, "name": f"Install and update E2E / {os_name}: installer-script -> installer-script "
+                                   f"(v0.22.0 -> HEAD) / {job}", "conclusion": "success"}
+        for index, (os_name, job) in enumerate((("linux", "install & update"), ("macos", "install & update"),
+                                                ("windows", "e2e")))
+    ]
+    waived = retry_policy.classify_attempt(
+        [_failed_job(leg, job_id=44), _failed_job("Install and update E2E / Source matrix gate", job_id=45),
+         *source_legs, acceptance, complete],
+        read_log=deterministic_log,
+        waivers=[{"runId": 77, "jobs": {"install-e2e": [leg]}}],
+        run_id=77,
+    )
+    assert not waived.retryable
+    assert [item.name for item in waived.non_retryable] == [acceptance["name"]]
+
+
 def test_waived_deterministic_leg_does_not_burn_attempt_when_green_or_alongside_e2e_flake():
     from scripts.releases import retry_policy, sequencer
 

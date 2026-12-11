@@ -1,4 +1,4 @@
-import { isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
+import { isStableOpen, pluginSocketPathFor, reconnectBackoffDelayMs } from '@hermes/shared'
 import type { ReadableAtom } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
@@ -159,10 +159,15 @@ async function pluginSocketUrl(
     return null
   }
 
-  const base = connection.baseUrl.replace(/^http/, 'ws')
-  const join = suffix.includes('?') ? '&' : '?'
+  // The agent rides as `?profile=` like every other plugin socket's: a token remote serving several
+  // agents otherwise opens this one on its launch profile while `ctx.rest` reaches the focused one.
+  const url = new URL(
+    `${connection.baseUrl.replace(/^http/, 'ws')}${pluginSocketPathFor(`/api/plugins/${pluginId}${suffix}`, scope.profile)}`
+  )
 
-  return `${base}/api/plugins/${pluginId}${suffix}${join}token=${encodeURIComponent(connection.token)}`
+  url.searchParams.set('token', connection.token)
+
+  return url.toString()
 }
 
 const scopeKey = (scope: PluginRequestScope) => `${scope.connectionId ?? ''}\n${scope.profile ?? ''}`

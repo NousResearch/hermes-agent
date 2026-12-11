@@ -901,13 +901,18 @@ def test_restart_of_a_unit_naming_no_account_still_clears_a_stale_pid_file(servi
     assert not pid_file.exists()
 
 
-@pytest.mark.parametrize("line", ["user=" + SERVICE_USER, "DynamicUser=yes\nUser=" + SERVICE_USER],
-                         ids=["unreadable-user-line", "dynamic-user"])
-def test_restart_of_a_unit_it_will_not_rewrite_reads_the_pid_in_that_units_home(service_account, monkeypatch, line):
-    """A refused rewrite must not leave the PID read in the caller's home (another gateway may run there)."""
+@pytest.mark.parametrize("line", ["user=" + SERVICE_USER, "DynamicUser=yes\nUser=" + SERVICE_USER, None],
+                         ids=["unreadable-user-line", "dynamic-user", "another-installs-home"])
+def test_restart_of_a_unit_it_will_not_rewrite_reads_the_pid_in_that_units_home(service_account, monkeypatch, tmp_path,
+                                                                             line):
+    """A refused rewrite must not leave the PID read in the caller's home (another gateway may run there).
+    An outdated unit pinning another install's home is judged against the caller's home, as start does."""
     _install(False)
     unit = gw.get_systemd_unit_path(system=True)
-    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", line + "\n"))
+    home = service_account.target_home if line else tmp_path / "other-install" / ".hermes"
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", (line or f"User={SERVICE_USER}") + "\n")
+                    .replace(str(service_account.target_home), str(home)).replace("Description=", "Description=old "))
+    before = unit.read_text()
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
     homes = []
     monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: homes.append(os.environ["HERMES_HOME"]))
@@ -915,7 +920,8 @@ def test_restart_of_a_unit_it_will_not_rewrite_reads_the_pid_in_that_units_home(
 
     _cli("restart", "--system", "--yes")
 
-    assert homes and set(homes) == {str(service_account.target_home)}
+    assert homes and set(homes) == {str(home)}
+    assert unit.read_text() == before
 
 
 def test_an_adopted_home_keeps_its_account_when_its_link_is_retargeted(service_account, monkeypatch, tmp_path):

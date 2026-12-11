@@ -216,7 +216,8 @@ def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_acc
     if resolves:  # a passwd entry under tmp_path: a real one would lead the command to a real home
         from tests.hermes_cli.test_gateway_installed_unit_account import _nss
         # "aliased": NSS names uid 31415 "shared-name", which is uid 27182
-        _nss(monkeypatch, tmp_path, forward_uid=27182 if resolves == "aliased" else 31415)
+        # the account whose home the unit pins (a scratch dir), never a real passwd home
+        _nss(monkeypatch, service_account.target_home.parent, forward_uid=27182 if resolves == "aliased" else 31415)
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
     before = unit.read_text()
@@ -304,8 +305,8 @@ def test_a_numeric_user_line_publishes_the_launcher_by_uid(service_account, monk
     assert f"User={uid}" in unit.read_text().splitlines()
     assert published is (who != "uid-without-account")
     assert set(chowned) == ({(uid, os.getegid())} if who == "this-uid" else set())
-    if who == "uid-without-account" and verb == "restart":
-        assert "has no account on this host, so it is left as installed" in capsys.readouterr().out
+    if who == "uid-without-account" and verb == "restart":  # exported home, no entry to remap: judged first
+        assert "Refusing to rewrite" in capsys.readouterr().out  # before adopting, as start (and 3df5d8bd) did
 
 
 @pytest.mark.parametrize("verb", ["stop", "restart", "status", "install"])
@@ -319,7 +320,7 @@ def test_a_unit_account_whose_group_has_no_entry(service_account, monkeypatch, t
     from tests.hermes_cli.test_gateway_installed_unit_account import _nss
 
     home_tests._install(False)
-    _nss(monkeypatch, tmp_path, forward_uid=31415)  # uid 31415 "shared-name", home under tmp_path
+    _nss(monkeypatch, service_account.target_home.parent, forward_uid=31415)  # uid 31415, the unit's account home
     by_gid = grp.getgrgid
     gid = os.getgid()  # _nss's primary gid; here it has no group entry
     monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == gid else by_gid(g))

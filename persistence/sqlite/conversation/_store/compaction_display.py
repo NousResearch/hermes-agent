@@ -32,7 +32,13 @@ def not_a_later_tool_copy_sql(alias: str) -> str:
 
 def later_tool_copy_ids(db: Any, rows: Iterable[Any]) -> set[int]:
     """Python twin of :func:`not_a_later_tool_copy_sql` over display-set *rows*: the ids it skips.
-    Empty when the rows carry no slot (``display_order``) or archive flag (``compacted``)."""
+    Empty when the rows carry no slot (``display_order``) or archive flag (``compacted``).
+
+    Over a lineage read it also skips a tool result a rotation carried into a later segment: the closed
+    parent keeps its original live (a rotation ends the parent, it does not compact it), while the child's
+    copy is often a pruned stub with other content and so another display key. Shown, the stub paints a
+    second time, ordered by the child row's id: after the turn's final answer. The SQL twin reads one
+    session, where no copy from another segment can occur."""
     from persistence.sqlite.conversation._store.messages import _is_model_only_row
     tools = [row for row in rows if row["role"] == "tool"]
     if not tools or "compacted" not in tools[0].keys():
@@ -49,5 +55,27 @@ def later_tool_copy_ids(db: Any, rows: Iterable[Any]) -> set[int]:
         slot = row["display_order"]
         if row["message_uid"] and slot is not None and not row["active"] and not _is_model_only_row(db, row):
             first_slot[owner(row)] = min(first_slot.get(owner(row), slot), slot)
-    return {row["id"] for row in candidates if row["message_uid"] and row["display_order"] is not None
-            and first_slot.get(owner(row), row["display_order"]) < row["display_order"]}
+    in_session = {row["id"] for row in candidates if row["message_uid"] and row["display_order"] is not None
+                  and first_slot.get(owner(row), row["display_order"]) < row["display_order"]}
+    return in_session | _carried_tool_copy_ids(db, candidates)
+
+
+def _carried_tool_copy_ids(db: Any, candidates: list[Any]) -> set[int]:
+    """Tool results a rotation carried into a later lineage segment and rewrote there, next to their original.
+
+    A copy is the same call's result (``message_uid`` and ``tool_call_id``) in another session than the first
+    displayable row holding them; rows come in id order, so that first row is the earliest segment's. It is
+    skipped only when it differs from that original (a pruned stub, a re-stamped timestamp): an identical copy
+    already shares the original's display key and folds as before, keeping the row it is shown under."""
+    from persistence.sqlite.conversation._store.messages import _is_model_only_row
+    originals: dict[tuple[Any, Any], Any] = {}
+    for row in candidates:
+        if row["message_uid"] and not _is_model_only_row(db, row):
+            originals.setdefault((row["message_uid"], row["tool_call_id"]), row)
+    carried: set[int] = set()
+    for row in candidates:
+        original = originals.get((row["message_uid"], row["tool_call_id"])) if row["message_uid"] else None
+        if original is not None and original["session_id"] != row["session_id"] and (
+                original["content"], original["timestamp"]) != (row["content"], row["timestamp"]):
+            carried.add(row["id"])
+    return carried

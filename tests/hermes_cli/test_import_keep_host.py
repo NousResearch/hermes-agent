@@ -4,6 +4,7 @@ Real ``hermes backup`` of a source home, real ``hermes import --keep-host`` into
 that looks like a Hermes Cloud agent (Nous sign-in, platform config, NOUS_* keys), then the undo.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -352,13 +353,18 @@ def test_undo_removes_the_profile_the_transfer_brought_only_after_releasing_its_
     assert seen == [("writer", False, True)] and not (dst / "profiles/writer").exists()
 
 
-def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch):
-    """A source's external memory file must not irreversibly replace the cloud copy."""
+@pytest.mark.parametrize("spelling", ["memory-provider/store.json", "memory-provider\\store.json"],
+                         ids=["slash", "backslash"])
+def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monkeypatch, install_memory_provider, spelling):
+    """A source's external memory file must not irreversibly replace the cloud copy, however the
+    archive separates its folders: the undo point holds the file the restore replaces."""
     src, dst, tmp = homes
+    for home in (src, dst):
+        install_memory_provider(home, "memory-provider")
     archive = _backup(monkeypatch, src, tmp / "src.zip")
     member = "_external/memory-provider/store.json"
     with zipfile.ZipFile(archive, "a") as zf:
-        zf.writestr(member, '{"memory": "source"}\n')
+        zf.writestr("_external/" + spelling, '{"memory": "source"}\n')
     _write(tmp, "memory-provider/store.json", '{"memory": "cloud"}\n')
     external_file = tmp / "memory-provider/store.json"
 
@@ -369,6 +375,217 @@ def test_undo_point_holds_the_memory_provider_files_outside_the_home(homes, monk
 
     _import(monkeypatch, dst, _undo_point(dst), keep_host=True)
     assert external_file.read_text() == '{"memory": "cloud"}\n'
+
+
+@pytest.mark.parametrize("active", [False, True], ids=["provider-installed", "provider-active"])
+def test_keep_host_leaves_the_proxy_token_out_of_its_undo_point_where_a_provider_declares_the_home(
+        homes, monkeypatch, install_memory_provider, active):
+    """A provider declaring the folder that holds the Hermes home does not carry a ``_external/``
+    proxy-token member into the plan: the live token is neither replaced nor copied into the undo point,
+    also when the provider is the active one, whose declared files every full backup collects."""
+    src, dst, tmp = homes
+    for home in (src, dst):
+        install_memory_provider(home, "dst")
+    if active:
+        with (dst / "config.yaml").open("a") as config:
+            config.write("memory:\n  provider: declaring\n")
+    (dst / "proxy_token").write_text("live-token\n")
+    (dst / ".proxy_token.k2v9x1aq.tmp").write_text("staged-token\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/dst/proxy_token", "archived-token\n")
+        zf.writestr("_external/dst/notes.txt", "source notes\n")
+
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert (dst / "proxy_token").read_text() == "live-token\n"
+    assert (dst / "notes.txt").read_text() == "source notes\n"
+    with zipfile.ZipFile(_undo_point(dst)) as zf:
+        names = zf.namelist()
+    assert [n for n in names if "proxy_token" in n.casefold()] == []
+    if active:  # the provider's other files stay in
+        assert "_external/dst/SOUL.md" in names
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("active", [False, True], ids=["provider-installed", "provider-active"])
+def test_undo_brings_back_a_file_under_a_linked_provider_folder_whose_real_name_has_a_backslash(
+        homes, monkeypatch, install_memory_provider, active):
+    """A provider folder declared as a link to a folder named ``provider\\data``: the undo point names
+    the replaced file so that undoing writes its bytes back to that same file, also when the provider
+    is the active one and a full backup would name the file by its folder's real name."""
+    src, dst, tmp = homes
+    store = tmp / "provider\\data"
+    store.mkdir()
+    (tmp / "provider-state").symlink_to(store, target_is_directory=True)
+    marker = store / "marker.txt"
+    marker.write_text("original\n")
+    for home in (src, dst):
+        install_memory_provider(home, "provider-state")
+    if active:
+        with (dst / "config.yaml").open("a") as config:
+            config.write("memory:\n  provider: declaring\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert marker.read_text() == "replacement\n"
+
+    assert _run(monkeypatch, dst, _undo_point(dst), keep_host=True) is None
+    assert marker.read_text() == "original\n"
+
+
+def test_undo_after_an_import_run_twice_brings_back_the_files_only_the_second_run_replaced(
+        homes, monkeypatch, install_memory_provider):
+    """The first run installs the memory provider and leaves its file out; the second run, which
+    reuses the first run's undo point, replaces that file. Undoing brings back its original bytes."""
+    src, dst, tmp = homes
+    install_memory_provider(src, "provider-state")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+    _write(tmp, "provider-state/marker.txt", "original\n")
+    marker = tmp / "provider-state/marker.txt"
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    assert marker.read_text() == "original\n"
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert marker.read_text() == "replacement\n"
+    assert len(list((dst / "backups").glob("pre-transfer-*.zip"))) == 1
+
+    assert _run(monkeypatch, dst, _undo_point(dst), keep_host=True) is None
+    assert marker.read_text() == "original\n"
+
+
+def test_an_undo_that_may_finish_on_a_second_run_asks_for_the_undo_again_not_the_transfer(
+        homes, monkeypatch, capsys, install_memory_provider):
+    """The transfer's prune removes the memory provider plugin this agent ran (the archive lacks it),
+    so undoing reinstalls it and leaves that provider's files outside the home for a second undo run.
+    The text both Cloud clients show for that failed undo must not send the user back to the transfer
+    the undo reverses; running the undo again finishes it."""
+    from hermes_cli.cloud_agents.transfer import failure_text
+    src, dst, tmp = homes
+    install_memory_provider(dst, "host-state", name="hostprov")
+    with (dst / "config.yaml").open("a") as config:
+        config.write("memory:\n  provider: hostprov\n")
+    _write(tmp, "host-state/marker.txt", "host original\n")
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True)
+    undo = _undo_point(dst)
+    capsys.readouterr()
+
+    assert _run(monkeypatch, dst, undo, keep_host=True) == 1
+    text = failure_text(capsys.readouterr().out.splitlines()[-40:])
+
+    assert "transfer" not in text.casefold()
+    assert text.splitlines()[-1].startswith("Run it again:")
+    assert _run(monkeypatch, dst, undo, keep_host=True) is None
+    assert (dst / "SOUL.md").read_text() == "cloud persona\n" and not (dst / "skills/mine").exists()
+
+
+def test_a_keep_host_import_that_restarted_its_gateway_does_not_say_the_gateway_was_not_started(
+        homes, monkeypatch, capsys, install_memory_provider):
+    """On an s6 host a --keep-host import pauses the gateway and starts it again after the restore,
+    also when the import installed a memory provider plugin and asks for a second run. Its closing
+    lines must not claim the gateway was left stopped; the second run pauses it again and finishes."""
+    from gateway import control_socket
+    from hermes_cli import backup_keep_host as keep_host
+    from hermes_cli import profiles_remove, service_manager
+    src, dst, tmp = homes
+    started = []
+
+    class Manager:
+        def _run_svc(self, *args):
+            pass
+
+        def start(self, slot):
+            started.append(slot)
+
+    monkeypatch.setattr(keep_host, "_s6_slot", lambda home: "gateway-default")
+    monkeypatch.setattr(service_manager, "S6ServiceManager", Manager)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda home, timeout: {"pausing": True})
+    monkeypatch.setattr(profiles_remove, "wait_profile_unowned", lambda home, timeout: True)
+    install_memory_provider(src, ".memstore")
+    with (src / "config.yaml").open("a") as config:
+        config.write("memory:\n  provider: declaring\n")
+    _write(tmp, ".memstore/peer.json", "peer\n")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    (tmp / ".memstore/peer.json").unlink()
+    capsys.readouterr()
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    out = capsys.readouterr().out
+
+    assert started == ["gateway-default"]
+    assert "was not started" not in out
+    assert out.splitlines()[-1] == "Run the same import again; it may restore them."
+    _import(monkeypatch, dst, archive, keep_host=True)
+    assert (tmp / ".memstore/peer.json").read_text() == "peer\n"
+    assert started == ["gateway-default"] * 2
+
+
+@pytest.mark.parametrize("refusal", [errno.EXDEV, errno.EBUSY], ids=["cross-device", "busy"])
+def test_a_second_run_that_cannot_rename_its_extended_undo_point_leaves_it_and_restores_nothing(
+        homes, monkeypatch, capsys, install_memory_provider, refusal):
+    """The second run adds the files it will replace to the first run's undo point by renaming a full
+    copy over it. When that rename fails, the undo point keeps its bytes (no copy is written over it,
+    even one that runs out of space), no staged copy is left, and the run refuses before replacing
+    anything."""
+    import shutil
+    src, dst, tmp = homes
+    install_memory_provider(src, "provider-state")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/provider-state/marker.txt", "replacement\n")
+    _write(tmp, "provider-state/marker.txt", "original\n")
+    marker = tmp / "provider-state/marker.txt"
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+    undo = _undo_point(dst)
+    before = undo.read_bytes()
+    real_replace, real_copy = os.replace, shutil.copyfile
+
+    def replace(src_path, dst_path, *args, **kwargs):
+        if Path(dst_path) == undo:
+            raise OSError(refusal, "rename refused")
+        return real_replace(src_path, dst_path, *args, **kwargs)
+
+    def copy_out_of_space(src_path, dst_path, *args, **kwargs):
+        if Path(dst_path) == undo:
+            Path(dst_path).write_bytes(Path(src_path).read_bytes()[:12])
+            raise OSError(errno.ENOSPC, "no space left")
+        return real_copy(src_path, dst_path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(shutil, "copyfile", copy_out_of_space)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as refused:
+        _run(monkeypatch, dst, archive, keep_host=True)
+
+    assert refused.value.code == 1
+    assert "could not back up this agent first (the undo point)" in capsys.readouterr().out
+    assert undo.read_bytes() == before
+    assert list(undo.parent.glob("*.partial")) == []
+    assert marker.read_text() == "original\n"
+
+
+@pytest.mark.platforms("posix")
+def test_keep_host_leaves_out_external_files_no_installed_provider_declares(homes, monkeypatch, capsys):
+    """Members the restore does not write are neither backed up into the undo point nor able to
+    refuse the import (here: a linked file they would otherwise replace)."""
+    src, dst, tmp = homes
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    with zipfile.ZipFile(archive, "a") as zf:
+        zf.writestr("_external/notes/mine.txt", "from the archive\n")
+        zf.writestr("_external/linked.txt", "from the archive\n")
+    _write(tmp, "notes/mine.txt", "mine\n")
+    (tmp / "linked.txt").symlink_to(tmp / "notes/mine.txt")
+
+    assert _run(monkeypatch, dst, archive, keep_host=True) == 1
+
+    assert (tmp / "notes/mine.txt").read_text() == "mine\n"
+    assert (dst / "SOUL.md").read_text() == "source persona\n"
+    with zipfile.ZipFile(_undo_point(dst)) as zf:
+        assert not [n for n in zf.namelist() if n.startswith("_external/")]
+    assert "_external/linked.txt: no installed memory provider declares" in capsys.readouterr().out
 
 
 def test_a_retry_after_a_failed_restore_keeps_the_first_undo_point(homes, monkeypatch, capsys):
@@ -415,6 +632,216 @@ def test_a_repeated_host_key_in_the_backup_never_replaces_the_cloud_key():
     merged = merge_env("API_SERVER_KEY=cloud\nOPENAI_API_KEY=mine\nAPI_SERVER_KEY=laptop\n", "API_SERVER_KEY=cloud\n")
     assert [line for line in merged.splitlines() if line.startswith("API_SERVER_KEY=")][-1] == "API_SERVER_KEY=cloud"
     assert "OPENAI_API_KEY=mine" in merged
+
+
+def _jobs(home: Path) -> dict[str, dict]:
+    from cron import jobs as cron_jobs
+    with cron_jobs.use_cron_store(home):
+        return {job["name"]: job for job in cron_jobs.list_jobs(include_disabled=True)}
+
+
+@pytest.mark.parametrize("transfer", [True, False])
+def test_a_transfer_brings_the_routines_paused_and_a_plain_keep_host_import_does_not(
+        homes, monkeypatch, capsys, transfer):
+    """``--routines-paused``: every job the backup brings, in the root and in a profile, arrives
+    paused the way ``hermes cron pause`` pauses it, so it runs on one machine only; a profile only
+    the cloud agent has keeps its jobs running, and the sender keeps its own as they were."""
+    from cron import jobs as cron_jobs
+    from hermes_cli.web_routers.actions import _import_report
+    from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    _write(src, "profiles/writer/config.yaml", "display:\n  skin: ares\n")
+    _write(dst, "profiles/cloud/config.yaml", "display:\n  skin: mono\n")
+    for home, name in ((src, "Weekly report"), (src / "profiles/writer", "Writer digest"),
+                       (dst / "profiles/cloud", "Cloud check")):
+        with cron_jobs.use_cron_store(home):
+            cron_jobs.create_job("Summarize the notes.", "every 1d", name=name)
+    with cron_jobs.use_cron_store(src):
+        cron_jobs.pause_job(cron_jobs.create_job("Collect links.", "every 2h", name="Research notes")["id"])
+    sender = (src / "cron/jobs.json").read_bytes()
+    capsys.readouterr()
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=transfer, routines_paused=transfer)
+
+    root, writer = _jobs(dst), _jobs(dst / "profiles/writer")
+    assert set(root) == {"Weekly report", "Research notes"} and set(writer) == {"Writer digest"}
+    assert root["Weekly report"]["state"] == ("paused" if transfer else "scheduled")
+    assert writer["Writer digest"]["state"] == ("paused" if transfer else "scheduled")
+    assert root["Research notes"]["state"] == "paused"
+    assert all(job["last_run_at"] is None for job in [*root.values(), *writer.values()])
+    assert _jobs(dst / "profiles/cloud")["Cloud check"]["state"] == "scheduled"
+    assert (src / "cron/jobs.json").read_bytes() == sender
+    log = tmp / "import.log"
+    log.write_text(capsys.readouterr().out)
+    monkeypatch.setitem(_ACTION_LOG_STARTS, "import", (4242, 0))
+    assert _import_report(log, 4242).get("routines_paused") == (2 if transfer else None)
+
+
+@pytest.mark.parametrize("live_mode", [0o640, None])
+def test_the_paused_routine_list_gets_the_owner_and_mode_a_plain_restore_gives_it(homes, monkeypatch, live_mode):
+    """Pausing rewrites the job list in a staging store, but the published file still takes the
+    live file's owner and mode (or the new-file mode, and no chown, when there was none)."""
+    import shutil
+    import stat
+
+    from cron import jobs as cron_jobs
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    with cron_jobs.use_cron_store(src):
+        cron_jobs.create_job("Summarize the notes.", "every 1d", name="Weekly report")
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    if live_mode is not None:
+        _write(dst, "cron/jobs.json", json.dumps({"jobs": []}))
+        os.chmod(dst / "cron/jobs.json", live_mode)
+    plain = tmp / "plain"
+    shutil.copytree(dst, plain)
+    chowns = []
+    real_chown = os.chown
+
+    def chown(path, uid, gid, *args, **kwargs):
+        chowns.append((Path(path), uid, gid))
+        return real_chown(path, uid, gid, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chown", chown)
+    _import(monkeypatch, plain, archive, keep_host=True)
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=True, routines_paused=True)
+
+    def mode(home: Path) -> int:
+        return stat.S_IMODE((home / "cron/jobs.json").stat().st_mode)
+
+    def owner_calls(home: Path) -> list:
+        target = (home / "cron/jobs.json").resolve()
+        return [(uid, gid) for path, uid, gid in chowns if path.resolve() == target]
+
+    assert _jobs(dst)["Weekly report"]["state"] == "paused"
+    assert mode(dst) == mode(plain) == (live_mode or mode(plain))
+    live = (os.getuid(), os.getgid())
+    assert owner_calls(dst) == owner_calls(plain) == ([live] if live_mode is not None else [])
+
+
+def _due_watch(monkeypatch, home: Path, witness: Path) -> None:
+    """A script-only job, already due, that appends to ``witness`` each time it runs."""
+    from datetime import UTC, datetime, timedelta
+
+    from cron import jobs as cron_jobs
+    _write(home, "scripts/probe.sh", f"printf 'fired\\n' >> '{witness}'\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with cron_jobs.use_cron_store(home):
+        cron_jobs.create_job("Watch.", "every 1h", name="Watch", no_agent=True, script="probe.sh")
+        rows = cron_jobs.load_jobs()
+        for row in rows:
+            row["next_run_at"] = (datetime.now(UTC) - timedelta(seconds=4)).isoformat()
+        cron_jobs.save_jobs(rows)
+
+
+def _tick(monkeypatch, home: Path) -> None:
+    """The tick a system crontab runs (``hermes cron tick``): no gateway."""
+    from cron.scheduler import tick
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    tick(verbose=False, headless=True)
+
+
+def _fired(witness: Path) -> int:
+    return len(witness.read_text().splitlines()) if witness.exists() else 0
+
+
+@pytest.mark.parametrize("transfer", [True, False])
+def test_a_tick_at_any_point_of_a_transfer_never_runs_a_copied_routine(homes, monkeypatch, transfer):
+    """A tick from outside the gateway between any two restored files, and at the end, finds no
+    runnable copy (control: without the transfer's options the same ticks run it)."""
+    from hermes_cli.backup_keep_host import KeepHostImport
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    witness = tmp / "fired.txt"
+    _due_watch(monkeypatch, src, witness)
+    # The receiver already has the script, so a tick can fire the copy whichever of the job list
+    # and the script the restore writes first (the backup's member order follows the filesystem).
+    _write(dst, "scripts/probe.sh", (src / "scripts/probe.sh").read_text())
+    archive = _backup(monkeypatch, src, tmp / "src.zip")
+    publish, finish = KeepHostImport.publish, KeepHostImport.finish
+
+    def ticking(original):
+        def run(self, *args):
+            _tick(monkeypatch, dst)
+            return original(self, *args)
+        return run
+
+    monkeypatch.setattr(KeepHostImport, "publish", ticking(publish))
+    monkeypatch.setattr(KeepHostImport, "finish", ticking(finish))
+    _import(monkeypatch, dst, archive, keep_host=True, messaging_off=transfer, routines_paused=transfer)
+    _tick(monkeypatch, dst)
+
+    assert _fired(witness) == (0 if transfer else 1)
+
+
+def test_a_job_an_older_writer_saved_without_an_id_arrives_paused(homes, monkeypatch):
+    """Older writers saved ``job_id`` instead of ``id`` (the due scan repairs it); the transfer
+    repairs it the same way before pausing, instead of failing the restore."""
+    from datetime import UTC, datetime, timedelta
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").write_text(json.dumps({"jobs": [{
+        "job_id": "legacy01", "name": "Legacy", "prompt": "Collect links.",
+        "schedule": {"kind": "interval", "minutes": 60, "display": "every 60m"}, "enabled": True,
+        "state": "scheduled", "next_run_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}]}))
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=True, routines_paused=True)
+
+    legacy = _jobs(dst)["Legacy"]
+    assert legacy["id"] == "legacy01" and legacy["state"] == "paused"
+
+
+def test_a_recurring_job_left_in_state_error_arrives_paused(homes, monkeypatch):
+    """``mark_job_run`` leaves a recurring job whose next run it could not compute enabled in
+    ``state: error``, and the due scan still fires it once it heals: it is a copy that could run."""
+    from cron import jobs as cron_jobs
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    with cron_jobs.use_cron_store(src):
+        job = cron_jobs.create_job("Summarize the notes.", "every 1d", name="Stuck")
+        rows = cron_jobs.load_jobs()
+        next(r for r in rows if r["id"] == job["id"]).update(state="error", next_run_at=None)
+        cron_jobs.save_jobs(rows)
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=True, routines_paused=True)
+
+    assert not cron_jobs.is_job_runnable(_jobs(dst)["Stuck"])
+
+
+def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monkeypatch):
+    """Pause there, resume here: the receiver's copy starts at its next future run, so the occurrence
+    the sender already ran is not run again. A job the user had paused keeps its own resume."""
+    from datetime import UTC, datetime
+
+    from cron import jobs as cron_jobs
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    witness = tmp / "fired.txt"
+    _due_watch(monkeypatch, src, witness)
+    with cron_jobs.use_cron_store(src):
+        held = cron_jobs.create_job("Collect links.", "every 2h", name="Held")
+        cron_jobs.pause_job(held["id"], reason="user reason")
+        rows = cron_jobs.load_jobs()
+        next(r for r in rows if r["id"] == held["id"])["next_run_at"] = "2026-01-05T09:00:00+00:00"
+        cron_jobs.save_jobs(rows)
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=True, routines_paused=True)
+
+    _tick(monkeypatch, src)
+    with cron_jobs.use_cron_store(src):
+        cron_jobs.pause_job("Watch")
+    with cron_jobs.use_cron_store(dst):
+        resumed = cron_jobs.resume_job("Watch")
+        assert cron_jobs.get_job(held["id"])["paused_reason"] == "user reason"
+        held_slot = cron_jobs.get_job(held["id"])["next_run_at"]
+        assert cron_jobs.resume_job(held["id"])["next_run_at"] == held_slot
+    _tick(monkeypatch, dst)
+
+    assert _fired(witness) == 1
+    assert datetime.fromisoformat(resumed["next_run_at"]) > datetime.now(UTC)
 
 
 def test_a_gateway_that_does_not_start_again_after_the_restore_reaches_the_action_status(tmp_path, monkeypatch, capsys):

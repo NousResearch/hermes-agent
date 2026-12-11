@@ -92,7 +92,7 @@ try:
     if fn: T("tool_definitions_ms", lambda: fn(), 20)
 except Exception as e: out["tool_definitions_err"]=repr(e)[:160]
 try:
-    from toolsets import get_all_toolsets, resolve_toolset
+    from tools.toolsets import get_all_toolsets, resolve_toolset
     T("resolve_toolset_hermes_default_ms", lambda: resolve_toolset("hermes-default"), 200)
 except Exception as e: out["toolsets_err"]=repr(e)[:160]
 try:

@@ -62,9 +62,13 @@ export function closeOpenSheet(): void {
   }
 }
 
-// Crossing to wide docks the panel again; a shell flip leaves no redesign sheet behind.
+// Crossing to wide docks the panel again, leaving compact docks the rail the 'nav' sheet lifted (a
+// phone rotated to landscape), and a shell flip leaves no redesign sheet behind.
 const dropWhenDocked = () => {
-  if (!$portalShell.get() || $widthClass.get() === 'wide') {
+  const width = $widthClass.get()
+  const railDocked = width !== 'compact' && $shellSheet.get() === 'nav'
+
+  if (!$portalShell.get() || width === 'wide' || railDocked) {
     $shellSheet.set(null)
   }
 }

@@ -155,6 +155,8 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
 
 def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> None:
     """``hermes plugins update <name> [--force]``: :func:`update_one`, exit 1 on a refusal."""
+    from rich.markup import escape
+
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     console = _pc()._console()
     target = _pc()._require_installed_plugin(name, _pc()._plugins_dir(), console)
@@ -166,9 +168,10 @@ def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> N
     except RepinConsentRequired as exc:
         _pc()._fail(console, f"[yellow]Update of {name} not applied:[/yellow] {exc}")
     except _pc().PluginScanBlocked as exc:
-        _pc()._fail(console, f"[red]Blocked:[/red] {exc}")
+        # The report quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]Blocked:[/red] {escape(str(exc))}")
     except _pc().PluginOperationError as exc:
-        _pc()._fail(console, f"[red]Error:[/red] {exc}")
+        _pc()._fail(console, f"[red]Error:[/red] {escape(str(exc))}")
 
 
 def _post_pull_housekeeping(target: Path, console) -> None:

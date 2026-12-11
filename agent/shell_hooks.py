@@ -42,7 +42,7 @@ _DEFAULT_BLOCK_MESSAGE = "Blocked by shell hook."
 BLOCK_EXIT_CODE = 2
 # Events whose block directive is honored downstream; exit-2 blocking and fail_closed only apply here.
 _BLOCKING_EVENTS = frozenset({"pre_tool_call"})
-_TOOL_EVENTS = frozenset({"pre_tool_call", "post_tool_call"})
+_TOOL_EVENTS = frozenset({"pre_tool_call", "on_tool_start", "post_tool_call"})
 _STDERR_MESSAGE_LIMIT = 400
 _TRUTHY = {"1", "true", "yes", "on"}
 # kwargs promoted to top-level payload keys; everything else lands under ``extra``.

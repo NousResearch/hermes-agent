@@ -7,6 +7,7 @@ staleness state).
 """
 
 import base64
+import binascii
 import errno
 import json
 import logging
@@ -16,12 +17,13 @@ import stat
 import threading
 import time
 from contextlib import ExitStack
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
+from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.binary_extensions import has_binary_extension
+from tools.binary_extensions import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
@@ -31,6 +33,7 @@ from tools.file_operations_common import (
 from tools import file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
@@ -174,7 +177,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
         else f"{m.group(1)}{_res(m.group(2), entry=True)} -> {_res(m.group(3), entry=True)}", patch)
 
 
-def _is_blocked_device(filepath: str, base_dir: str | Path | None = None) -> bool:
+def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) -> bool:
     """True if the path (literal, any symlink hop, or final realpath) is a blocked device.
 
     Literal first so /dev/stdin is caught before resolving to a terminal path;
@@ -268,13 +271,13 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     from terminal_backends.config import _is_container_backend, coerce_ssh_remote_cwd
     from tools.terminal_tool import (
         _create_configured_env, _get_env_config, _is_mounted_host_cwd, _is_unusable_container_cwd,
-        _resolve_task_host_cwd, _select_image, get_session_cwd, resolve_task_overrides)
+        _resolve_task_host_cwd, _select_image, resolve_task_overrides, tool_session_cwd)
 
     config = _get_env_config()
-    env_type = config["env_type"]
     overrides = resolve_task_overrides(raw_task_id)
+    env_type = task_env_type(config, overrides)
     try:
-        recorded_cwd = get_session_cwd(raw_task_id)
+        recorded_cwd = tool_session_cwd(raw_task_id)
     except Exception:
         recorded_cwd = None
     cwd = coerce_ssh_remote_cwd(overrides.get("cwd") or recorded_cwd or config["cwd"], env_type)
@@ -314,21 +317,25 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     with a registered env override keep their isolation. In a hosted scope every
     task id resolves to the agent's sandbox, so these operations run there.
     """
-    from terminal_backends.hosted_scope import admit_env
     from tools.terminal_tool import (
         _active_environments, _env_lock, _last_activity, _start_cleanup_thread,
-        _creation_locks, _creation_locks_lock, _resolve_container_task_id,
-        get_session_cwd, record_session_cwd)
+        _creation_locks, _creation_locks_lock, _cached_env_on_backend, _lookup_active_env,
+        _planned_backends, _resolve_container_task_id, get_session_cwd, record_session_cwd)
 
     raw_task_id = task_id or "default"
     task_id = _resolve_container_task_id(raw_task_id)
+    backends = _planned_backends(raw_task_id)
 
-    # Fast path: cached AND the environment is still alive (cleanup thread may have killed it).
+    # Fast path: cached AND built on the environment still registered for the key. The cleanup
+    # thread may have killed it, and an eviction (degraded backend, sandbox image switch) drops it
+    # without touching this cache, so a fresh env under the same key must not inherit the dead one.
+    # An env on a backend other than the planned one is never reused (``_cached_env_on_backend``).
     with _file_ops_lock:
         cached = _file_ops_cache.get(task_id)
     if cached is not None:
         with _env_lock:
-            if task_id in _active_environments:
+            live = _cached_env_on_backend(task_id, backends)
+            if live is not None and live is cached.env:
                 _last_activity[task_id] = time.time()
                 return cached
             # Env was cleaned up: rescue its cwd into the session record FILL-ONLY
@@ -339,7 +346,10 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
             # ``cached.cwd`` is a snapshot of the SHARED env's cwd at cache-build time, so it is not
             # attributable to this session (same class as the interrupted-command bug, #85658). Rescue a
             # session that has no record, but never overwrite a record the session wrote for itself.
-            old_cwd = getattr(cached, "cwd", None)
+            # A wrapper displaced because it runs on another backend (a local env under an ssh plan)
+            # holds a directory of that backend, never one for the planned env: nothing to rescue.
+            old_tag = getattr(getattr(cached, "env", None), "env_type", None)
+            old_cwd = None if isinstance(old_tag, str) and old_tag not in backends else getattr(cached, "cwd", None)
             if old_cwd:
                 try:
                     if get_session_cwd(raw_task_id) is None:
@@ -355,9 +365,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
     with task_lock:
         # Double-check: another thread may have created it while we waited.
         with _env_lock:
-            terminal_env = admit_env(_active_environments.get(task_id))
-            if terminal_env is not None:
-                _last_activity[task_id] = time.time()
+            terminal_env = _lookup_active_env(task_id, None, backends)
         if terminal_env is None:
             env_type, terminal_env = _create_terminal_env_for_file_ops(raw_task_id, task_id)
             with _env_lock:
@@ -469,7 +477,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
                 document_bytes.decode("utf-8", errors="replace"), str(_resolved), wrap_width)
         else:
             extracted_text = extract_document_bytes(document_bytes, str(_resolved))
-    except (ExtractionError, ValueError, base64.binascii.Error) as exc:
+    except (ExtractionError, ValueError, binascii.Error) as exc:
         logger.debug("document extraction failed for %s", path, exc_info=True)
         # Binary formats surface the specific failure (fallthrough would only
         # give a generic binary error); .ipynb and byte-transport errors fall through.
@@ -519,8 +527,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
-        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline.
-        _mark_full_write_baseline(str(_resolved), task_id)
+        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
+        # database gets none: hashing it closes a descriptor, which drops this
+        # process's own locks on a database it has open (#162877).
+        if not is_sqlite_database(str(_resolved)):
+            _mark_full_write_baseline(str(_resolved), task_id)
         _update_read_timestamp(str(_resolved), task_id)
         file_state.record_read(task_id, str(_resolved))
     return json.dumps(result_dict, ensure_ascii=False)
@@ -1030,6 +1041,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
     if shape is PatchShape.V4A:
+        if patch is None:
+            return tool_error(PATCH_SHAPE_ERROR)
         collected = _collect_v4a_header_paths(patch)
         if isinstance(collected, str):
             return collected
@@ -1043,8 +1056,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         # Lock paths in sorted, deduplicated order so concurrent callers with
         # overlapping multi-file patches can't deadlock (every caller locks in
         # the same order). An unresolvable path is simply not locked.
-        _path_to_resolved: dict[str, str] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
-        _path_to_entry: dict[str, str] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
+        _path_to_resolved: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
+        _path_to_entry: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
         with ExitStack() as _locks:
             for _r in sorted({_r for _r in (*_path_to_resolved.values(), *_path_to_entry.values()) if _r}):
                 _locks.enter_context(file_state.lock_path(_r))
@@ -1064,6 +1077,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                 _replace_target = _path_to_resolved.get(path) or path
                 result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
             else:
+                if patch is None:
+                    return tool_error(PATCH_SHAPE_ERROR)
                 result = file_ops.patch_v4a(
                     _rewrite_v4a_patch_paths_for_host(patch, _path_to_resolved, _path_to_entry, file_ops, task_id))
 
@@ -1296,7 +1311,7 @@ WRITE_FILE_SCHEMA = {
     }
 }
 
-PATCH_SCHEMA = {
+PATCH_SCHEMA: dict[str, Any] = {
     "name": "patch",
     # BASE = replace-only (what nearly every model family was trained on).
     # The V4A `patch` param is LAYERED ON dynamically for OpenAI-family

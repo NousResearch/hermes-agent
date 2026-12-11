@@ -209,7 +209,7 @@ def _serialize_subscription_state(state) -> dict:
     return {
         "ok": True, "logged_in": state.logged_in, "is_admin": state.is_admin,
         "can_change_plan": state.can_change_plan, "org_name": state.org_name,
-        "org_id": state.org_id,
+        "org_id": state.org_id, "paid_plan": state.paid_plan,
         "role": state.role, "context": state.context, "current": current, "tiers": tiers,
         "portal_url": state.portal_url, "error": state.error,
         # Shared two-bar usage model (account-info is the only source with top-up dollars);

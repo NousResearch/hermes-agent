@@ -1,0 +1,22 @@
+{
+  "about": "Failure text that names a transient network or service fault: a fresh request usually succeeds. One definition for scripts/build/transient-failures.mjs (download retries in the desktop build) and tests/install/e2e-assets/leg_retry.py (which install/update E2E legs it reruns). Each entry is a case-insensitive regular expression that Python's re and JavaScript's RegExp read alike; it is matched line by line. A local refusal (ECONNREFUSED to a loopback backend that never started) and a test's own timeout are product failures, not transient ones, and stay out.",
+  "patterns": [
+    "curl: \\(18\\)",
+    "jwt:expired",
+    "response code 618",
+    "\\b(?:http(?: error| status)?|response code|status code|returned error:?)[ :(]*(?:408|429|50[0-4]|618)\\b",
+    "\\b(?:408 request time-?out|429 too many requests|500 internal server error|502 bad gateway|503 service unavailable|504 gateway time-?out)\\b",
+    "returned an error: \\((?:408|429|50[0-4]|618)\\)|does not indicate success: (?:408|429|50[0-4]|618)\\b|\\b(?:408|429|50[0-4]) (?:client|server) error\\b",
+    "\\b(?:econnreset|econnaborted|etimedout|eai_again|enotfound|epipe|enetunreach|ehostunreach|err_socket_timeout|err_stream_premature_close)\\b",
+    "socket hang up",
+    "the read operation timed out|read timed out|tls handshake timeout",
+    "could not resolve host|temporary failure in name resolution",
+    "remote end closed connection|connection reset by peer|the network connection was lost|remotedisconnected|incompleteread",
+    "ssleoferror|unexpected eof while reading|ssl_error_syscall",
+    "nsurlerrordomain code=-100[15]\\b",
+    "npm err! network|err_pnpm_meta_fetch_fail",
+    "\\bund_err_(?:socket|connect_timeout|headers_timeout|body_timeout)\\b|other side closed",
+    "winerror 100(?:54|60)\\b|forcibly closed by the remote host|no such host is known|the underlying connection was closed",
+    "rpc failed; curl (?:18|56)\\b|\\bearly eof\\b"
+  ]
+}

@@ -221,7 +221,7 @@ async def test_start_gateway_does_not_start_cron_after_aborted_startup(tmp_path,
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(config=GatewayConfig(), replace=False, verbosity=None)
@@ -274,7 +274,7 @@ async def test_start_gateway_preserves_service_restart_fallback_after_aborted_st
 
     _patch_aborted_startup(monkeypatch, AbortedStartupRunner)
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     with pytest.raises(SystemExit) as exc:
         await gateway_run.start_gateway(
@@ -344,7 +344,7 @@ async def test_start_gateway_classifies_startup_signal_exit(
         "gateway.run_bootstrap._start_gateway_make_shutdown_signal_handler", capture_signal_state
     )
     monkeypatch.setattr("gateway.run._start_cron_ticker", fail_if_cron_starts)
-    monkeypatch.setattr("tools.mcp.lifecycle.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp.runtime.shutdown_mcp_servers", lambda: None)
 
     result = await gateway_run.start_gateway(
         config=GatewayConfig(), replace=False, verbosity=None
@@ -355,12 +355,13 @@ async def test_start_gateway_classifies_startup_signal_exit(
 
 
 @pytest.mark.asyncio
-async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch):
+@pytest.mark.parametrize("swapped", [False, True])  # True: a warm-pool claim replaced the scheduler while running
+async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch, swapped):
     """``should_exit_with_failure`` used to return before the cooperative teardown, leaking the
     cron ticker / housekeeping threads and open MCP connections for embedded callers (#12175)."""
     import threading
 
-    stopped = []
+    stopped, drained = [], []
     cron_stop = threading.Event()
     threads = [threading.Thread(target=cron_stop.wait, name=n, daemon=True) for n in ("cron", "housekeeping")]
     for thread in threads:
@@ -373,17 +374,27 @@ async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch):
         stopped.append("mcp")
 
     monkeypatch.setattr(gateway_run, "_shutdown_mcp_servers_nonblocking", fake_mcp_shutdown)
-    monkeypatch.setattr(gateway_run, "_stop_cron_provider", lambda provider: stopped.append("provider"))
+    drain = gateway_run._await_thread_exit
+
+    async def observe_drain(thread, **kwargs):
+        drained.append(thread)
+        return await drain(thread, **kwargs)
+
+    monkeypatch.setattr(gateway_run, "_await_thread_exit", observe_drain)
+    monkeypatch.setattr(gateway_run, "_stop_cron_provider", stopped.append)
     monkeypatch.setattr("hermes_cli.nous_auth_keepalive.stop_nous_auth_keepalive", lambda: None)
-    runner = MagicMock(should_exit_with_failure=True, exit_reason="boom", exit_code=None)
+    boot = object()
+    live_provider, live_thread = (object(), threading.Thread()) if swapped else (boot, threads[0])
+    runner = MagicMock(should_exit_with_failure=True, exit_reason="boom", exit_code=None,
+                       _cron_provider=live_provider, _cron_thread=live_thread)
 
     from gateway.run_bootstrap import _start_gateway_shutdown_tail
     result = await _start_gateway_shutdown_tail(
-        runner, None, cron_stop, object(), threads[0], threads[1], watcher_stop, watcher, [False])
+        runner, None, cron_stop, boot, threads[0], threads[1], watcher_stop, watcher, [False])
 
     assert result is False
     assert cron_stop.is_set() and watcher_stop.is_set()
-    assert stopped == ["provider", "mcp"]
+    assert stopped == [live_provider, "mcp"] and drained == [live_thread, threads[1]]
     for thread in threads + [watcher]:
         thread.join(timeout=2)
         assert not thread.is_alive()

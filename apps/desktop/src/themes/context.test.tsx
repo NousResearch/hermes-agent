@@ -150,6 +150,46 @@ describe('ThemeProvider ← local bridge fallback', () => {
     }
   })
 
+  it('drops the local bridge skin once the gateway reports the boot profile back on stock', async () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
+
+    try {
+      Object.defineProperty(window, 'hermesDesktop', {
+        configurable: true,
+        value: { localSkin: { profile: 'research', skin: bloomberg('#ff9f0a') } }
+      })
+      vi.resetModules()
+
+      const [{ ThemeProvider: FreshThemeProvider }, freshSync] = await Promise.all([
+        import('./context'),
+        import('./backend-sync')
+      ])
+
+      render(
+        <FreshThemeProvider>
+          <div />
+        </FreshThemeProvider>
+      )
+      expect(cssVar('--theme-background-seed')).toBe('#000000')
+
+      // A reconnect (or a background skin.changed) says research is on the stock skin now.
+      act(() => freshSync.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'research' }))
+
+      expect(cssVar('--theme-background-seed')).not.toBe('#000000')
+    } finally {
+      cleanup()
+      window.localStorage.clear()
+
+      if (previous) {
+        Object.defineProperty(window, 'hermesDesktop', previous)
+      } else {
+        Reflect.deleteProperty(window, 'hermesDesktop')
+      }
+
+      vi.resetModules()
+    }
+  })
+
   it('keeps a saved desktop appearance ahead of the local bridge fallback', async () => {
     const previous = Object.getOwnPropertyDescriptor(window, 'hermesDesktop')
 

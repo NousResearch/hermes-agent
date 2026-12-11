@@ -4,6 +4,24 @@ There is one kind of new group chat: a **gateway group chat** (the gateway owns 
 
 The Bots roster lists the selected connection/profile's gateway rooms as ordinary Group Chat rows beside legacy renderer rooms. The list keeps itself current (a poll, every socket or source change, and right after a create or disband here); a failed read keeps the last good list and never shows transport text. Opening a room binds and captures that exact authority; changing the foreground profile does not retarget its controls.
 
+## Editing members
+
+Select **Manage members** in the room header or the Members section of **Group details**. On gateways that advertise
+`groups.members.update`, you can change local seats while the group has no active or retryable work.
+The room ID, transcript, attachments and existing member sessions are kept. A new Bot sees the usual
+bounded shared thread context when it takes its first turn. The transcript records additions and removals.
+A paused discussion from before a roster change can be followed up with a new message in the same thread.
+The room must keep two to six Bots.
+Change the lead in room settings before removing it. Bots on other gateways are selected at room
+creation and their existing seats are kept when editing local members. A former member's handle
+stays tied to that Bot so its replies stay correctly attributed.
+
+After a membership edit, the room needs a gateway that supports membership updates to run more turns.
+An older gateway can read the stored chat history, but does not understand how to run turns using the
+roster in effect when each message was written. Keep the room's gateway and any takeover gateway on a
+version that supports membership editing. If you downgraded, upgrading again lets the room use its
+saved roster and history.
+
 ## Which group chats are gateway group chats
 
 One classifier, `groupExecutionMode`, reads `groups.capabilities`. The gateway (`gateway/session_group_controls.py`) answers directly or through the server used by remote connections (`tui_gateway/methods_groups.py`); a standalone server may instead own its own group chats.
@@ -24,7 +42,7 @@ Desktop creates the group chat on its owner, invites each peer on its own gatewa
 
 Invitations allow dispatch for one day and request a 30-day renewal horizon only when advertised. While a group chat is open, Desktop re-seats joined peers after 20 hours or on the first open after restart; only an acknowledged registration makes renewed access fresh. Failed or unconfirmed renewals retry after five minutes, and a newly loaded connection retries immediately. A Send is journaled before waiting up to 45 seconds for renewal, and Stop still holds that Send back. The owner can renew on dispatch only while the current grant remains dispatch-valid. There is no Desktop background renewal loop: after more than a day idle, open the group chat with a reachable lender or use Retry. Re-seating does not revoke earlier grants; they expire or are covered by the gateway's scope revocation.
 
-These owner/lender rules apply to the canonical gateway (`hermes gateway run`), including when `hermes serve` forwards Desktop’s group calls to it. The home must report `driver: true`, `persistent_process: true` and `groups.peer.register` in `groups.capabilities.methods`; it does not need its own `room_link.enabled`. Each member must route consistently to one profile its gateway serves (any served profile, not only `default`; a named profile that inherits the gateway’s `room_link_url` is reached at its `/p/<profile>` mirror). That gateway must report `room_link.enabled: true` and list `groups.peer.invite` in `methods`, with a compatible text-only persistent catalog, matching installation identity and an advertised endpoint reachable from the owner (see [the Bot Mode guide](../../../website/docs/user-guide/bot-mode.md#bots-from-another-gateway-in-a-gateway-owned-group-chat)). Standalone `hermes serve` answering for its own group chats derives `persistent_process` from its lending catalog and skips API-server and endpoint checks for `room_link`; clients should not use it as a home for gateway-owned group chats.
+These owner/lender rules apply to the canonical gateway (`hermes gateway run`), including when `hermes serve` forwards Desktop’s group calls to it. The home must report `driver: true`, `persistent_process: true` and `groups.peer.register` in `groups.capabilities.methods`; it does not need its own `room_link.enabled`. Each member must route consistently to one profile its gateway serves (any served profile, not only `default`; a named profile that inherits the gateway’s `room_link_url` is reached at its `/p/<profile>` mirror). That gateway must report `room_link.enabled: true` and list `groups.peer.invite` in `methods`, with a compatible text-only persistent catalog, matching installation identity and an advertised endpoint reachable from the owner (see [the Bot Mode guide](../../../apps/docs/content/en/user-guide/bot-mode.md#bots-from-another-gateway-in-a-gateway-owned-group-chat)). Standalone `hermes serve` answering for its own group chats derives `persistent_process` from its lending catalog and skips API-server and endpoint checks for `room_link`; clients should not use it as a home for gateway-owned group chats.
 
 Approvals from bots on another gateway use the same pending-action cards. The home accepts `once` or `deny` and answers the exact observed prompt using the lender’s run generation.
 
@@ -64,7 +82,7 @@ ordinary owed revokes. Capacity failures preserve earlier holds.
 
 History shows messages and notices for failed, cancelled and deferred turns (a deferred turn names its reason, such as `member_unavailable`), a stop, the work limit (`room.activity` with status `bounded`), the group chat's end and lost ownership; Other events feed the member chips, handoffs and round strip without adding raw transport rows. Your own messages read as **You**. Group chat text may come from another machine: its `MEDIA:` paths, Markdown images, file links and directive cards stay inert, rich code fences (`listing`, `mermaid`, `svg`) show their source, and an explicit web link to a public host (not loopback, link-local or a private network) opens only on a click.
 
-Read timeouts explain that the gateway may be waiting for a bot’s computer and offer Refresh, without showing raw request text. Errors stay visible, and no failed gateway group chat action falls back to Desktop-run execution. Membership editing is not offered.
+Read timeouts explain that the gateway may be waiting for a bot’s computer and offer Refresh, without showing raw request text. Errors stay visible, and no failed gateway group chat action falls back to Desktop-run execution.
 
 ## Contract tests
 

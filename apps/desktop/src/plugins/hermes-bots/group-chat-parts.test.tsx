@@ -234,16 +234,23 @@ describe('approval card (#91706)', () => {
     const answer = vi.fn(async () => undefined)
     vi.doMock('./group-turns', () => ({ answerGroupClarify: answer }))
     vi.doMock('./group-chat', () => ({ appendGroupChatEntry: vi.fn() }))
-    const { GroupClarifyCard } = await import('./group-chat-parts')
 
-    render(<GroupClarifyCard entry={entry} members={MEMBERS} />)
+    try {
+      const { GroupClarifyCard } = await import('./group-chat-parts')
 
-    expect(screen.queryByRole('button', { name: 'Respond' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
-    // A second click while the first is in flight must not double-submit.
-    fireEvent.click(screen.getByRole('button', { name: 'Allow this session' }))
+      render(<GroupClarifyCard entry={entry} members={MEMBERS} />)
 
-    await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
-    expect(answer).toHaveBeenCalledWith(entry, MEMBERS[0], 'once')
+      expect(screen.queryByRole('button', { name: 'Respond' })).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+      // A second click while the first is in flight must not double-submit.
+      fireEvent.click(screen.getByRole('button', { name: 'Allow this session' }))
+
+      await vi.waitFor(() => expect(answer).toHaveBeenCalledTimes(1))
+      expect(answer).toHaveBeenCalledWith(entry, MEMBERS[0], 'once')
+    } finally {
+      vi.doUnmock('./group-turns')
+      vi.doUnmock('./group-chat')
+      vi.resetModules()
+    }
   })
 })

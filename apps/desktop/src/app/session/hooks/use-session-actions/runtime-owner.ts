@@ -38,7 +38,7 @@ export function reconcileOwnerApprovalMode(info: SessionRuntimeInfo, owner: Sess
 
   if (owner && typeof owner === 'object') {
     reconcileApprovalModeForOwner(
-      { connectionId: owner.connectionId, profile: normalizeProfileKey(owner.profile) },
+      { connectionId: owner.connectionId, profile: owner.profile, targetProfile: owner.targetProfile },
       info.approval_mode
     )
 

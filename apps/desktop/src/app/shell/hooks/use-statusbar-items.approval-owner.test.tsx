@@ -28,9 +28,29 @@ function answer(connectionId: null | string, profile: string, method: string, pa
   return Promise.resolve({ value: configured[key] })
 }
 
+// Box's own socket, so a test can drop and reopen it.
+const boxSocket = {
+  listeners: new Set<(state: string) => void>(),
+  onState(listener: (state: string) => void) {
+    this.listeners.add(listener)
+
+    return () => this.listeners.delete(listener)
+  },
+  emit(state: string) {
+    for (const listener of [...this.listeners]) {
+      listener(state)
+    }
+  }
+}
+
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof Gateway>()),
   activeGatewayConnectionId: () => 'local',
+  gatewayRouteState: (connectionId: null | string) => ({
+    gateway: connectionId === 'box' ? boxSocket : null,
+    key: String(connectionId),
+    open: connectionId === 'box'
+  }),
   activeGatewayProfileKey: () => 'default',
   requestGatewayForAgent: (
     connectionId: null | string,
@@ -76,6 +96,7 @@ beforeEach(() => {
   configured['box::default'] = 'smart'
   configured['local::default'] = 'off'
   calls.length = 0
+  boxSocket.listeners.clear()
   $approvalModes.set({})
   $activeGatewayProfile.set('default')
   $connection.set({ connectionId: 'local', mode: 'local' } as never)
@@ -126,6 +147,20 @@ describe("approval chip follows the selected chat's own gateway (#166589)", () =
     expect(configured['local::default']).toBe('off')
 
     act(() => $selectedStoredSessionId.set('local-chat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
+  })
+
+  it("re-reads when the selected chat's gateway reconnects, though the window's gateway never moved", async () => {
+    act(() => $selectedStoredSessionId.set('box-chat'))
+    render(<ApprovalChip />, { wrapper })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^smart$/i })).toBeTruthy())
+    await waitFor(() => expect(boxSocket.listeners.size).toBe(1))
+
+    // Box restarts with approvals off; only its own socket drops and reopens.
+    configured['box::default'] = 'off'
+    act(() => boxSocket.emit('closed'))
+    act(() => boxSocket.emit('open'))
+
     await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
   })
 })

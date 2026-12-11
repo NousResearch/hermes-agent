@@ -5,10 +5,13 @@ export type ApprovalModeRequester = (method: string, params?: Record<string, unk
 
 /** The agent an approval mode belongs to: a profile on ONE gateway. `default` on Box and `default`
  *  on This device are different agents with their own `approvals.mode`, so a bare profile name
- *  cannot key the cache (#166589). A blank connection is the window's own (`local`). */
+ *  cannot key the cache (#166589). A blank connection is the window's own (`local`). As in
+ *  `SessionOwnerRoute`, `targetProfile` is the backend profile when a remote override serves the
+ *  Desktop-side `profile` under another name; the mode is that backend profile's. */
 export interface ApprovalOwner {
   connectionId?: null | string
   profile: string
+  targetProfile?: string
 }
 
 const APPROVAL_MODES = new Set<ApprovalMode>(['manual', 'smart', 'off'])
@@ -22,8 +25,13 @@ function profileKey(profile: string): string {
   return profile.trim() || 'default'
 }
 
-export function approvalModeKey({ connectionId, profile }: ApprovalOwner): string {
-  return `${connectionId?.trim() || 'local'}::${profileKey(profile)}`
+/** The backend profile `owner`'s mode is read from and written to. */
+function backendProfile({ profile, targetProfile }: ApprovalOwner): string {
+  return targetProfile?.trim() || profile
+}
+
+export function approvalModeKey(owner: ApprovalOwner): string {
+  return `${owner.connectionId?.trim() || 'local'}::${profileKey(backendProfile(owner))}`
 }
 
 /** The cached mode for `owner` in a `$approvalModes` snapshot; an unread agent reads Smart. */
@@ -84,7 +92,10 @@ export async function syncApprovalModeForOwner(
   const key = approvalModeKey(owner)
   const revision = nextRevision(key)
 
-  const result = (await requestGateway('config.get', scopeToProfile(owner.profile, { key: 'approvals.mode' }))) as {
+  const result = (await requestGateway(
+    'config.get',
+    scopeToProfile(backendProfile(owner), { key: 'approvals.mode' })
+  )) as {
     value?: string
   }
 
@@ -110,7 +121,7 @@ export async function setApprovalModeForOwner(
   try {
     const result = (await requestGateway(
       'config.set',
-      scopeToProfile(owner.profile, { key: 'approvals.mode', value: mode })
+      scopeToProfile(backendProfile(owner), { key: 'approvals.mode', value: mode })
     )) as { value?: string }
 
     const authoritative = normalizeApprovalMode(result?.value)

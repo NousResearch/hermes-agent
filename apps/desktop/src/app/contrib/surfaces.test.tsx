@@ -41,7 +41,7 @@ vi.mock('../shell/hooks/use-statusbar-items', () => ({
 }))
 vi.mock('../shell/statusbar-controls', () => ({ StatusbarControls: () => null }))
 vi.mock('../shell/approval-owner', () => ({
-  useApprovalOwnerRequester: () => async () => ({}),
+  useApprovalOwnerSync: () => {},
   useFocusedApprovalOwner: () => ({ connectionId: 'local', profile: 'default' })
 }))
 vi.mock('../routes', () => ({

@@ -1504,7 +1504,27 @@ def get_plugin_error_classification(
 def _ensure_plugins_discovered(force: bool = False) -> PluginManager:
     """Return the global manager after idempotent (or ``force``d) discovery."""
     manager = get_plugin_manager()
+    if manager._discovered and not force:
+        return manager  # warm: the sweep would no-op; skip its discovery lock entirely
+    if not force:
+        # Join an in-flight background scan rather than racing a second full sweep and then
+        # blocking on the discovery lock it holds for its remainder.
+        _join_background_discovery()
     manager.discover_and_load(force=force)
+    return manager
+
+
+async def _ensure_plugins_discovered_async(force: bool = False) -> PluginManager:
+    """Async counterpart of :func:`_ensure_plugins_discovered` for event-loop callers.
+
+    Discovery walks plugin directories and imports everything it finds — seconds under memory
+    pressure — so a late on-loop consumer must not pay it on the loop: an in-flight background
+    scan is joined from a worker thread, and a cold registry is discovered there too. A warm
+    registry returns without a thread hop."""
+    manager = get_plugin_manager()
+    if manager._discovered and not force:
+        return manager
+    await asyncio.to_thread(discover_plugins, force)
     return manager
 
 
@@ -1519,6 +1539,13 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     return entry["handler"] if entry else None
 
 
+async def get_plugin_command_handler_async(name: str) -> Optional[Callable]:
+    """Async :func:`get_plugin_command_handler`: the same lookup with discovery off the loop."""
+    manager = await _ensure_plugins_discovered_async()
+    entry = manager._plugin_commands.get(name)
+    return entry["handler"] if entry else None
+
+
 def registered_plugin_command(name: str) -> Optional[str]:
     """The registered plugin command typed as *name* (a handler answers it), else None: the exact
     spelling, then the case-insensitive and ``_``/``-`` match (:func:`registered_command_key`), then
@@ -1527,9 +1554,23 @@ def registered_plugin_command(name: str) -> Optional[str]:
     return next((key for key in dict.fromkeys(candidates) if key and get_plugin_command_handler(key)), None)
 
 
+async def registered_plugin_command_async(name: str) -> Optional[str]:
+    """Async :func:`registered_plugin_command`: the same resolution with discovery off the loop."""
+    candidates = (name, registered_command_key(await get_plugin_commands_async(), name), name.replace("_", "-"))
+    for key in dict.fromkeys(candidates):
+        if key and await get_plugin_command_handler_async(key):
+            return key
+    return None
+
+
 def get_plugin_commands() -> dict[str, dict]:
     """Plugin commands dict (name -> {handler, description, plugin}) after idempotent discovery."""
     return _ensure_plugins_discovered()._plugin_commands
+
+
+async def get_plugin_commands_async() -> dict[str, dict]:
+    """Async :func:`get_plugin_commands`: the same registry with discovery off the loop."""
+    return (await _ensure_plugins_discovered_async())._plugin_commands
 
 
 def plugin_command_runs_mid_turn(registered: str | None) -> bool:

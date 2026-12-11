@@ -1,0 +1,43 @@
+name: proof-finder
+repo: https://github.com/NousResearch/proof-finder
+sha: fed1efe2537010f8a50c6b71565f850816c7f023
+title: Proof Finder
+description: >-
+  Autonomous Lean 4 theorem proving, counterexample disproof, and multi-kernel
+  verification in Hermes Agent. Runs multi-round research and formalization
+  campaigns with a warm Lean LSP and a live radial proof graph in Hermes
+  Desktop.
+maintainer: NousResearch
+tier: official
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+docs_url: https://github.com/NousResearch/proof-finder/blob/main/docs/README.md
+image: https://raw.githubusercontent.com/NousResearch/proof-finder/fed1efe2537010f8a50c6b71565f850816c7f023/docs/screenshot.png
+screenshots:
+  - https://raw.githubusercontent.com/NousResearch/proof-finder/fed1efe2537010f8a50c6b71565f850816c7f023/docs/screenshot.png
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+    - proof_propose_challenge
+    - proof_create_project
+    - proof_status
+    - lean_check
+    - lean_goal
+    - lean_search
+    - math_python
+    - proof_write_manuscript
+    - proof_review_manuscript
+    - proof_compile_blueprint
+    - proof_record_attempt
+    - proof_decompose
+    - proof_submit_lemma
+    - proof_submit_disproof
+    - proof_verify
+  provides_hooks:
+    - kanban_task_completed
+    - kanban_task_blocked
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

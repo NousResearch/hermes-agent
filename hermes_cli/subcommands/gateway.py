@@ -58,15 +58,8 @@ def _add_system_flag(parser: argparse.ArgumentParser) -> None:
     _flag(parser, "--system", help="Target the Linux system-level gateway service")
 
 
-def build_gateway_parser(
-    subparsers, *, cmd_gateway: Callable, cmd_proxy: Callable, cmd_gateway_enroll: Callable
-) -> None:
-    """Attach the ``gateway`` and ``proxy`` subcommands to ``subparsers``."""
-    gateway_parser = subparsers.add_parser("gateway", help="Messaging gateway management",
-        description="Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)")
-    gateway_subparsers = gateway_parser.add_subparsers(
-        dest="gateway_command", parser_class=_GatewayCommandParser)
-
+def _add_gateway_run_parser(gateway_subparsers) -> None:
+    """Attach the ``gateway run`` foreground subcommand parser."""
     gateway_run = gateway_subparsers.add_parser(
         "run", help="Run gateway in foreground (recommended for WSL and Docker)"
     )
@@ -79,6 +72,16 @@ def build_gateway_parser(
     )
     gateway_run.add_argument(
         "-q", "--quiet", action="store_true", help="Suppress all stderr log output"
+    )
+    gateway_run.add_argument(
+        "--listen",
+        default=None,
+        metavar="HOST:PORT",
+        help=(
+            "Bind the gateway HTTP/WS listener to HOST:PORT for this run "
+            "(e.g. 127.0.0.1:9119, 0.0.0.0:9119, [::1]:9119) without modifying "
+            "config.yaml. Overrides webapp.host/webapp.port."
+        ),
     )
     gateway_run.add_argument(
         "--replace",
@@ -119,6 +122,18 @@ def build_gateway_parser(
     # never started a gateway does not wake messaging bots or the cron ticker (gateway.run_sessions_only).
     _flag(gateway_run, "--sessions-only", help=argparse.SUPPRESS)
     add_accept_hooks_flag(gateway_run)
+
+
+def build_gateway_parser(
+    subparsers, *, cmd_gateway: Callable, cmd_proxy: Callable, cmd_gateway_enroll: Callable
+) -> None:
+    """Attach the ``gateway`` and ``proxy`` subcommands to ``subparsers``."""
+    gateway_parser = subparsers.add_parser("gateway", help="Messaging gateway management",
+        description="Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)")
+    gateway_subparsers = gateway_parser.add_subparsers(
+        dest="gateway_command", parser_class=_GatewayCommandParser)
+
+    _add_gateway_run_parser(gateway_subparsers)
     add_accept_hooks_flag(gateway_parser)
 
     from hermes_cli.gateway_runtime_cli import cmd_gateway_attach, cmd_gateway_ensure

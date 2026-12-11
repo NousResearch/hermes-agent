@@ -134,6 +134,15 @@ export function ModelPill({
     [scope.target]
   )
 
+  // A pill that becomes disabled closes its menu through the same path: dropping
+  // only the local state would leave this composer's short-height claim set under
+  // a menu that is no longer mounted.
+  useEffect(() => {
+    if (disabled) {
+      setMenuOpen(false)
+    }
+  }, [disabled, setMenuOpen])
+
   // An unmount releases its OWN claim and no other: clearing the whole registry here closed a state that a
   // neighbouring composer's still-open menu depended on.
   useEffect(() => () => setComposerModelMenuOpen(scope.target, false), [scope.target])

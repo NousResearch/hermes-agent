@@ -145,10 +145,15 @@ def lost_coverage(jobs: dict[str, str | None]) -> dict[str, list[str]]:
 
 
 def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hint: str = "",
-             pending: tuple[str, ...] | list[str] = (), lost: dict[str, list[str]] | None = None) -> str:
+             pending: tuple[str, ...] | list[str] = (), lost: dict[str, list[str]] | None = None,
+             reused: tuple[str, ...] | list[str] = ()) -> str:
     """``pending`` are the test jobs still running when the run is already publishable; ``lost``
-    the coverage groups (per caller) with no passing leg, which a person must see before accepting."""
+    the coverage groups (per caller) with no passing leg, which a person must see before accepting;
+    ``reused`` the jobs a retry took from earlier runs of the claim (resume.py): they skipped
+    in this run and passed in the run they come from."""
     lines = [f"## {title}", ""]
+    if reused:
+        lines += [f"Reused from earlier runs of the claim (passed there): {', '.join(sorted(reused))}.", ""]
     blocking = [item.name for item in failures if item.verdict.verdict is waiver.Verdict.BLOCKING]
     if blocking:
         # Auto-waived legs never make a run green while a hard gate is red: no flag publishes it.

@@ -822,15 +822,39 @@ def main():
                                 "Builds, signing, staging, Docker and publication jobs are never waivable.")
     waive_cmd.add_argument("--reason", required=True, help="Why the red is a flake; published in the notes")
     waive_cmd.add_argument("--remote", type=str)
+    from scripts.releases.resume import FAILED, JOB_STAGE, STAGES
+
+    retry_cmd = subcommands.add_parser(
+        "retry", aliases=["resume"],
+        help="Run the outstanding attempt again at main's CI code, reusing earlier runs' passed "
+             "stages and signed artifacts instead of rebuilding")
+    retry_target = retry_cmd.add_mutually_exclusive_group(required=True)
+    retry_target.add_argument("--version", help="The stable version whose outstanding attempt to retry")
+    retry_target.add_argument("--tag", help="A canary claim tag to retry")
+    retry_cmd.add_argument("--from", dest="start", required=True, choices=[*STAGES, FAILED],
+                           help="First stage to run again; earlier stages are reused and must have passed. "
+                                "'failed' reuses every passed job and reruns only the rest")
+    retry_cmd.add_argument("--reuse-run", type=int, metavar="RUN_ID",
+                           help="Newest earlier run of the claim to reuse (default: the newest completed one)")
+    retry_cmd.add_argument("--rerun", action="append", metavar="JOB",
+                           help="Also run this job even though it passed (repeatable): " + ", ".join(JOB_STAGE))
+    retry_cmd.add_argument("--test-ref", metavar="REF",
+                           help="Run the source test callers with tests/ from REF on the same release commit")
+    retry_cmd.add_argument("--test-path", action="append", metavar="PATH",
+                           help="With --test-ref: replace only this path under tests/ (repeatable)")
+    retry_cmd.add_argument("--remote", type=str)
     from scripts.releases.channel_build import add_arguments, validate_arguments, cmd_channel
 
     add_arguments(parser)
     args = parser.parse_args()
 
-    from scripts.releases.entrypoint import cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_waive
+    from scripts.releases.entrypoint import (
+        cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_retry, cmd_waive,
+    )
 
     stable_commands = {"release": cmd_release, "publish": cmd_publish, "abandon": cmd_abandon,
-                       "changelog": cmd_changelog, "waive": cmd_waive}
+                       "changelog": cmd_changelog, "waive": cmd_waive, "retry": cmd_retry,
+                       "resume": cmd_retry}
     if args.command:
         if not args.require_green:
             parser.error("stable releases always require green; --no-require-green is for --canary")

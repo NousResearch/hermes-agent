@@ -1,0 +1,23 @@
+name: apple_container
+title: Apple Container
+repo: https://github.com/emilianbold/hermes-plugin-apple-container
+sha: 9e9726eb69a3ed8c45c427605b6460e169225b15
+description: "Run Hermes' terminal, file and code tools inside a lightweight Linux VM on your Mac, using Apple's container runtime, instead of on the Mac itself. Hermes stays on the Mac; the sandbox sees nothing of it until you share a folder. Select it with terminal.backend: apple_container. Unofficial. Disclosure — Runs Hermes' terminal, file and code tools inside an Apple container Linux VM through Apple's `container` CLI, which pulls the sandbox image (about 3 GB) on first use. While no Mac folder is shared, Hermes' dangerous-command approval prompts are skipped for that sandbox, yet with the default network it still has internet access and can reach services on this Mac at the network's gateway address; set the network to none to cut both. Folders, the launch directory, Hermes' skills, cache or registered credential files, and environment variables named in its settings are shared into the sandbox only when the user opts in, and approval prompts stay on while anything is shared."
+maintainer: emilianbold
+tier: community
+category: tools
+version: "0.5.1"
+requires_hermes: ">=0.23.0"
+platforms:
+  - macos
+docs_url: https://github.com/emilianbold/hermes-plugin-apple-container/blob/9e9726eb69a3ed8c45c427605b6460e169225b15/README.md
+readme: true
+known_issues:
+  - Needs an Apple silicon Mac, macOS 26 or later and Apple's container CLI, with its system service started.
+  - Needs plugins.isolation set to in_process; Hermes refuses a terminal backend under host isolation.
+  - The default sandbox image (about 3 GB) is pulled on first use.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

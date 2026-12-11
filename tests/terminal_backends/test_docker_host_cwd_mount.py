@@ -339,7 +339,7 @@ def test_file_tools_first_touch_with_a_recorded_child_of_the_refused_dir(
         docker_run_argv, live_env_registry, service, monkeypatch):
     """A file tool that creates the env before any command reads the session record (a host path
     under the refused dir) and must not start the container there."""
-    from tools import file_tools
+    from tools.builtin.files import tool as file_tools
 
     plan = {"cwd": "/workspace", "host_cwd": str(service), "env_type": "docker",
             "docker_mount_cwd_to_workspace": True, "timeout": 180}

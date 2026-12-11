@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import socket
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from gateway import run_api, webapp_listener as webapp
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _home(tmp_path: Path, config: str | None = None) -> Path:
@@ -24,12 +24,6 @@ def _home(tmp_path: Path, config: str | None = None) -> Path:
     if config is not None:
         (home / "config.yaml").write_text(config, encoding="utf-8")
     return home
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @pytest.mark.parametrize(("raw", "expected"), [

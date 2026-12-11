@@ -48,41 +48,48 @@ def _load_deflake_job() -> dict:
     return doc["jobs"]["deflake"]
 
 
-def _shard_ctx(shard: int, total: int, *, commit: str = "", sha: str = "a" * 40) -> dict:
+def _shard_ctx(shard: int, total: int, *, commit: str = "", sha: str = "a" * 40, specs: str = "",
+               selected: str = "") -> dict:
     return {
         "matrix": {"shard": shard},
         "strategy": {"job-total": total},
-        "inputs": {"commit": commit},
+        "inputs": {"commit": commit, "specs": specs, "app_run_id": ""},
         "github": {"sha": sha},
-        "steps": {"pm": {"outputs": {"python-path": "/venv/bin/python"}}},
+        "steps": {"pm": {"outputs": {"python-path": "/venv/bin/python"}}, "specs": {"outputs": {"list": selected}},
+                  "run": {"outputs": {}}},
         "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
     }
 
 
-def _replay_run_step(
-    script: str,
+def _replay(
+    step: dict,
+    ctx: dict,
     tmp_path: Path,
     *,
-    extra_env: dict[str, str] | None = None,
     expect_success: bool = True,
-    cwd: Path = ROOT / "apps/desktop",
-) -> tuple[int, list[list[str]], str]:
+    root: Path = ROOT,
+) -> tuple[list[list[str]], dict[str, str], str]:
+    """Replay a workflow step and collect pnpm calls, Actions outputs and diagnostics."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     bash = locate_command("bash").command[0]
     calls_file = tmp_path / "calls.jsonl"
     calls_file.write_text("", encoding="utf-8")
+    output_file = tmp_path / "output"
+    output_file.write_text("", encoding="utf-8")
     step_file = tmp_path / "step.sh"
-    step_file.write_text(_RECEIPTS + script, encoding="utf-8", newline="\n")
+    step_file.write_text(_RECEIPTS + gha.render(step["run"], ctx), encoding="utf-8", newline="\n")
     env = {
         "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.defpath, str(Path(bash).parent))),
         "HOME": str(tmp_path),
         "REPLAY_PYTHON": sys.executable,
         "REPLAY_CALLS": str(calls_file),
-        **(extra_env or {}),
+        "GITHUB_OUTPUT": str(output_file),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        **{k: gha.to_string(gha.render(v, ctx)) for k, v in (step.get("env") or {}).items()},
     }
     proc = subprocess.run(
         [bash, "--noprofile", "--norc", "-eo", "pipefail", str(step_file)],
-        cwd=cwd,
+        cwd=root / step.get("working-directory", "."),
         env=env,
         capture_output=True,
         text=True,
@@ -91,8 +98,11 @@ def _replay_run_step(
     )
     if expect_success:
         assert proc.returncode == 0, f"step failed ({proc.returncode}): {proc.stderr}"
+    else:
+        assert proc.returncode != 0, "step unexpectedly succeeded"
     calls = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
-    return proc.returncode, calls, proc.stdout + proc.stderr
+    outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if line)
+    return calls, outputs, proc.stdout + proc.stderr
 
 
 def _playwright_selects(args: list[str], desktop: Path) -> set[str]:
@@ -116,63 +126,83 @@ def _playwright_selects(args: list[str], desktop: Path) -> set[str]:
     }
 
 
-def _extract_shard_flag(args: list[str]) -> str | None:
-    for idx, arg in enumerate(args):
-        if arg.startswith("--shard="):
-            return arg.removeprefix("--shard=")
-        if arg == "--shard" and idx + 1 < len(args):
-            return args[idx + 1]
-    return None
+def _step(job: dict, name: str) -> dict:
+    return next(s for s in job["steps"] if s.get("name") == name)
+
+
+def _shards(job: dict, specs: str = "") -> list[int]:
+    return gha.render(job["strategy"]["matrix"]["shard"], {"inputs": {"specs": specs}})
+
+
+def _playwright_specs(job: dict, ctx: dict, tmp_path: Path) -> list[str]:
+    _calls, outputs, _ = _replay(_step(job, "Select this shard's specs"), ctx, tmp_path / "select")
+    ctx["steps"]["specs"]["outputs"]["list"] = outputs["list"]
+    calls, _, _ = _replay(_step(job, "Run the core suite under xvfb"), ctx, tmp_path / "run")
+    assert len(calls) == 1, calls
+    cmd = calls[0]
+    assert cmd[:6] == ["pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts"], cmd
+    assert cmd[6:] and all(arg.endswith(".spec.ts") for arg in cmd[6:]), cmd
+    return cmd[6:]
 
 
 @pytest.mark.platforms("linux")
-def test_core_job_shards_playwright_across_parallel_runners_without_fail_fast(tmp_path):
+def test_every_core_spec_runs_in_exactly_one_parallel_shard(tmp_path):
     job = _load_core_job()
-    strategy = job.get("strategy") or {}
-    assert strategy.get("fail-fast") is False
-
-    shards = (strategy.get("matrix") or {}).get("shard")
-    assert isinstance(shards, list) and len(shards) >= 3
+    assert job["strategy"].get("fail-fast") is False
+    shards = _shards(job)
     total = len(shards)
-    assert sorted(shards) == list(range(1, total + 1))
-    max_parallel = strategy.get("max-parallel")
-    assert max_parallel is None or max_parallel >= total
-
-    run_step = next(s for s in job["steps"] if s.get("name") == "Run the core suite under xvfb")
+    assert total >= 3 and shards == list(range(1, total + 1))
+    run_step = _step(job, "Run the core suite under xvfb")
     assert run_step.get("working-directory") == "apps/desktop"
     env = run_step.get("env") or {}
     assert str(env.get("CI")) == "true"
     assert str(env.get("HERMES_E2E_REQUIRE_PACKAGED")) == "1"
 
-    seen_shards: list[str] = []
+    ran: list[str] = []
     for shard in shards:
-        ctx = _shard_ctx(shard, total)
-        rendered = gha.render(run_step["run"], ctx)
-        _, calls, _ = _replay_run_step(rendered, tmp_path / f"shard-{shard}")
-        assert len(calls) == 1, calls
-        cmd = calls[0]
-        assert cmd[:6] == ["pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts"], cmd
-        shard_arg = _extract_shard_flag(cmd[6:])
-        assert shard_arg == f"{shard}/{total}", cmd
-        seen_shards.append(shard_arg)
+        ran += _playwright_specs(job, _shard_ctx(shard, total), tmp_path / f"shard-{shard}")
 
-    assert sorted(seen_shards) == sorted(f"{i}/{total}" for i in range(1, total + 1))
+    suite = sorted(p.relative_to(ROOT / "apps/desktop").as_posix()
+                   for p in (ROOT / "apps/desktop/e2e/core").glob("*.spec.ts"))
+    assert sorted(ran) == suite
+
+
+@pytest.mark.platforms("linux")
+def test_a_dispatch_with_specs_runs_only_those_in_one_shard(tmp_path):
+    job = _load_core_job()
+    wanted = "e2e/core/no-idle-reap.spec.ts e2e/core/boot-lifecycle.spec.ts"
+    assert _shards(job, wanted) == [1]
+
+    ctx = _shard_ctx(1, 1, specs=wanted)
+    ctx["github"]["event_name"] = "workflow_dispatch"
+    # Direct dispatch has no run_core input. A saved build still runs the dispatched ref's tests.
+    ctx["inputs"].update(app_run_id="123", commit="older-build")
+    assert gha.condition(job.get("if"), ctx)
+    assert not gha.condition(_load_deflake_job().get("if"), ctx)
+    assert gha.render(job["steps"][0]["with"]["ref"], ctx) == ""
+    ran = _playwright_specs(job, ctx, tmp_path)
+
+    assert ran == wanted.split()
 
 
 def test_core_shards_have_distinct_job_and_failure_artifact_names():
     job = _load_core_job()
-    shards = ((job.get("strategy") or {}).get("matrix") or {}).get("shard")
-    assert isinstance(shards, list) and len(shards) >= 3
+    shards = _shards(job)
     total = len(shards)
 
     job_names = [gha.render(str(job.get("name") or ""), _shard_ctx(s, total)) for s in shards]
     assert len(set(job_names)) == total, job_names
 
-    upload_step = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    upload_step = _step(job, "Upload failure artifacts")
     cond = upload_step.get("if")
-    assert gha.condition(cond, {"__status__": {"always": True, "success": False, "failure": True, "cancelled": False}})
-    assert gha.condition(cond, {"__status__": {"always": True, "success": False, "failure": False, "cancelled": True}})
-    assert not gha.condition(cond, {"__status__": {"always": True, "success": True, "failure": False, "cancelled": False}})
+    status = {"always": True, "success": False, "failure": True, "cancelled": False}
+    assert gha.condition(cond, {**_shard_ctx(1, total), "__status__": status})
+    assert gha.condition(cond, {**_shard_ctx(1, total), "__status__": {**status, "failure": False, "cancelled": True}})
+    green = _shard_ctx(1, total)
+    assert not gha.condition(cond, green)
+    # A spec that failed once and passed re-run alone keeps its first attempt's traces.
+    green["steps"]["run"]["outputs"]["flaky"] = "true"
+    assert gha.condition(cond, green)
 
     name_template = str((upload_step.get("with") or {}).get("name") or "")
     for commit, sha, expected_sha in (
@@ -187,6 +217,20 @@ def test_core_shards_have_distinct_job_and_failure_artifact_names():
         assert all(expected_sha in name for name in artifact_names), artifact_names
 
 
+def _fresh_build(job: dict) -> list[dict]:
+    """Compare the steps a fresh build actually runs, not the saved-app and archive paths."""
+    ctx = _shard_ctx(1, 1, commit="deadbeef" * 5)
+    ctx["env"] = {k: gha.render(v, ctx) for k, v in job.get("env", {}).items()}
+    package = _step(job, "Package the desktop app (electron-builder --dir)")
+    steps = []
+    for step in job["steps"][:job["steps"].index(package) + 1]:
+        if gha.condition(step.get("if"), ctx):
+            active = {k: v for k, v in step.items() if k != "if"}
+            active["with"] = {k: gha.render(v, ctx) for k, v in step.get("with", {}).items()}
+            steps.append(active)
+    return steps
+
+
 @pytest.mark.platforms("linux")
 def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_uploads_artifacts(tmp_path):
     core_job = _load_core_job()
@@ -197,12 +241,8 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
     assert gha.condition(deflake_job.get("if"), {"inputs": {"deflake_specs": '["apps/desktop/e2e/core/boot-lifecycle.spec.ts"]'}})
     assert not gha.condition(deflake_job.get("if"), {"inputs": {"deflake_specs": ""}})
 
-    # Setup steps up through electron-builder packaging stay identical to the core job.
-    core_run_idx = next(i for i, s in enumerate(core_job["steps"]) if s.get("name") == "Run the core suite under xvfb")
-    deflake_run_idx = next(i for i, s in enumerate(deflake_job["steps"]) if s.get("name") == DEFLAKE_RUN_STEP)
-    assert deflake_job["steps"][:deflake_run_idx] == core_job["steps"][:core_run_idx]
-
-    run_step = deflake_job["steps"][deflake_run_idx]
+    assert _fresh_build(deflake_job) == _fresh_build(core_job)
+    run_step = _step(deflake_job, DEFLAKE_RUN_STEP)
     assert run_step.get("working-directory") == "apps/desktop"
     env = run_step.get("env") or {}
     assert str(env.get("CI")) == "true"
@@ -218,16 +258,8 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
         "steps": {"pm": {"outputs": {"python-path": "/venv/bin/python"}}},
         "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
     }
-    summary = tmp_path / "summary.md"
-    rendered = gha.render(run_step["run"], ctx)
-    _, calls, output = _replay_run_step(
-        rendered,
-        tmp_path / "valid",
-        extra_env={
-            "DEFLAKE_SPECS": gha.render(env["DEFLAKE_SPECS"], ctx),
-            "GITHUB_STEP_SUMMARY": str(summary),
-        },
-    )
+    summary = tmp_path / "valid" / "summary.md"
+    calls, _, _ = _replay(run_step, ctx, tmp_path / "valid")
     assert len(calls) == 1, calls
     assert calls[0][:8] == [
         "pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts",
@@ -241,25 +273,15 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
 
     # A selected spec the merge checkout lacks (the base renamed it) fails rather than going untested.
     missing = "apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts"
-    rc, missing_calls, output = _replay_run_step(
-        rendered,
-        tmp_path / "missing",
-        extra_env={"DEFLAKE_SPECS": json.dumps(["apps/desktop/e2e/core/boot-lifecycle.spec.ts", missing])},
-        expect_success=False,
-    )
-    assert rc != 0
+    ctx["inputs"]["deflake_specs"] = json.dumps(["apps/desktop/e2e/core/boot-lifecycle.spec.ts", missing])
+    missing_calls, _, output = _replay(run_step, ctx, tmp_path / "missing", expect_success=False)
     assert missing_calls == []
     assert f"::error::Selected deflake spec {missing} is not in this checkout" in output
 
     # Malformed or unsafe paths fail loudly without invoking Playwright.
     for bad in ('["apps/desktop/e2e/core/tab\\tname.spec.ts"]', '["apps/desktop/e2e/update/app-update.spec.ts"]', "[]"):
-        rc, bad_calls, _ = _replay_run_step(
-            rendered,
-            tmp_path / f"bad-{abs(hash(bad))}",
-            extra_env={"DEFLAKE_SPECS": bad},
-            expect_success=False,
-        )
-        assert rc != 0
+        ctx["inputs"]["deflake_specs"] = bad
+        bad_calls, _, _ = _replay(run_step, ctx, tmp_path / f"bad-{abs(hash(bad))}", expect_success=False)
         assert bad_calls == []
 
     upload_step = next(s for s in deflake_job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
@@ -282,14 +304,9 @@ def test_deflake_runs_exactly_the_touched_specs_when_names_hold_regex_characters
         "e2e/core/chat[1].spec.ts", "e2e/core/a+b.spec.ts", "e2e/core/boot.spec.ts",
         "e2e/core/-boot.spec.ts", "e2e/core/first chat.spec.ts",
     }
-    run_step = next(s for s in _load_deflake_job()["steps"] if s.get("name") == DEFLAKE_RUN_STEP)
-    assert "${{" not in run_step["run"]
-
-    _, calls, _ = _replay_run_step(
-        run_step["run"],
-        tmp_path / "replay",
-        extra_env={"DEFLAKE_SPECS": json.dumps(sorted(f"apps/desktop/{spec}" for spec in touched))},
-        cwd=desktop,
-    )
+    run_step = _step(_load_deflake_job(), DEFLAKE_RUN_STEP)
+    ctx = _shard_ctx(1, 1)
+    ctx["inputs"]["deflake_specs"] = json.dumps(sorted(f"apps/desktop/{spec}" for spec in touched))
+    calls, _, _ = _replay(run_step, ctx, tmp_path / "replay", root=tmp_path)
     assert len(calls) == 1, calls
     assert _playwright_selects(calls[0][8:], desktop) == touched

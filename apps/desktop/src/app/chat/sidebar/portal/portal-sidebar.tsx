@@ -72,6 +72,7 @@ import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-age
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
+import { bucketAgentSessions } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
@@ -743,33 +744,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const allAgentSessionsById = new Map(
                 sessions.filter(row => !row.provisional).map(row => [row.id, row])
               )
-              const loadedByProject = new Map<string, typeof ordered>()
-              const looseSessions: typeof ordered = []
-
-              if (showArchived) {
-                looseSessions.push(...ordered)
-              } else {
-                // A draft tab's provisional row is never filed into a project:
-                // it has no stored session and must not move a project count.
-                looseSessions.push(...ordered.filter(row => row.provisional))
-
-                for (const row of ordered.filter(candidate => !candidate.provisional)) {
-                  const projectId = resolvedMap?.has(row.id)
-                    ? (resolvedMap.get(row.id) ?? null)
-                    : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
-                        backendSupportsProjectId,
-                        optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
-                      })
-
-                  if (projectId) {
-                    const list = loadedByProject.get(projectId) ?? []
-                    list.push(row)
-                    loadedByProject.set(projectId, list)
-                  } else {
-                    looseSessions.push(row)
-                  }
-                }
-              }
+              const { draftsByProject, loadedByProject, looseSessions } = showArchived
+                ? { draftsByProject: new Map<string, typeof ordered>(), loadedByProject: new Map<string, typeof ordered>(), looseSessions: ordered }
+                : bucketAgentSessions(ordered, {
+                    agentProjects,
+                    backendOwnerMap,
+                    backendSupportsProjectId,
+                    draftsLoose: searching || statusOrArchivedFiltering,
+                    optimisticMap,
+                    owner,
+                    resolvedMap
+                  })
 
               const sessionsByProject = new Map<string, typeof ordered>()
               const projectCounts = new Map<string, number>()
@@ -805,7 +790,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     searching
                   })
                   const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
-                  sessionsByProject.set(project.id, sortedProjectSessions)
+                  sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
                   projectCounts.set(project.id, view.count)
                   projectHasMore.set(project.id, view.hasMore)
                   projectHydrated.set(project.id, view.hydrated)

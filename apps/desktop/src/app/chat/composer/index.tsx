@@ -27,8 +27,15 @@ import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { sessionCompacting } from '@/store/compaction'
+import { newSessionDraftAnnouncedFor } from '@/store/composer'
 import { draftRetry } from '@/store/composer-draft-retry'
-import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
+import {
+  browseBackward,
+  browseForward,
+  deriveUserHistory,
+  isBrowsingHistory,
+  resetBrowseState
+} from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
@@ -370,6 +377,43 @@ function useEditorBlurComposition({
   }
 }
 
+function canDrainQueuedShortcut(busy: boolean, sessionLoading: boolean): boolean {
+  return !busy && !sessionLoading
+}
+
+function canBrowseSentHistory(
+  sessionLoading: boolean,
+  currentDraft: string,
+  sessionId: null | string | undefined
+): boolean {
+  return !sessionLoading && (!currentDraft.trim() || isBrowsingHistory(sessionId))
+}
+
+function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | string | undefined): boolean {
+  return !sessionLoading && isBrowsingHistory(sessionId)
+}
+
+function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean): boolean {
+  return sessionLoading || enterLocked(disabled, replyPaused)
+}
+
+function canEscapeHaltTurn(
+  sessionLoading: boolean,
+  awaitingInput: boolean,
+  busy: boolean,
+  voiceStatus: 'idle' | 'recording' | 'transcribing'
+): boolean {
+  return !sessionLoading && escapeHaltsTurn(awaitingInput, busy, voiceStatus)
+}
+
+function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
+  return busy && !sessionLoading
+}
+
+function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boolean {
+  return replyPaused && !sessionLoading
+}
+
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
 export function ChatBar({
@@ -384,6 +428,7 @@ export function ChatBar({
   profile,
   queueSessionKey,
   sessionId,
+  sessionLoading = false,
   state,
   onCancel,
   onChangeCwd,
@@ -512,6 +557,10 @@ export function ChatBar({
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
+  // Runtime-bound controls (send, model/effort switch, queue actions) stay off
+  // while the next chat's runtime is still coming up: the props beside them are
+  // still the previous chat's. The input itself stays editable.
+  const composerControlsDisabled = controlsDisabled(disabled, backendTransition, sessionLoading)
 
   // The draft engine — detached source of truth (DOM + draftRef + edge
   // selectors); typing never re-renders the chrome. ChatBar owns `queueEditRef`
@@ -592,7 +641,8 @@ export function ChatBar({
     onSubmit,
     queueEditRef,
     queueSessionKey,
-    sessionId
+    sessionId,
+    sessionLoading
   })
 
   const statusStackVisible = queuedPrompts.length > 0 || statusPresent
@@ -610,19 +660,24 @@ export function ChatBar({
   // busy) call the raw onCancel and keep draining on settle. Parked entries
   // stay in the panel until resumed, sent, edited, or deleted.
   const haltRun = useCallback(() => {
+    if (sessionLoading) {
+      return
+    }
+
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
     parkQueuedPrompts(activeQueueSessionKeyRef.current)
 
     return onCancel()
-  }, [activeQueueSessionKeyRef, announceComposer, onCancel, t.composer.stopAnnouncement])
+  }, [activeQueueSessionKeyRef, announceComposer, onCancel, sessionLoading, t.composer.stopAnnouncement])
 
   const { compactPill, foldVoice, minimal, stacked, singleColumn } = useComposerMetrics({
     composerDockRef,
     composerRef,
     composerSurfaceRef,
     editorRef,
-    poppedOut
+    poppedOut,
+    sessionKey: activeQueueSessionKey
   })
 
   const hasComposerPayload = hasText || attachments.length > 0
@@ -680,6 +735,7 @@ export function ChatBar({
     queueEdit,
     queuedPrompts,
     sessionId,
+    sessionLoading,
     setComposerText,
     stashAt,
     rememberDraftRetry,
@@ -706,6 +762,24 @@ export function ChatBar({
     triggerKeyConsumedRef,
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
+
+  // A completion popover or the "Add URL" dialog belongs to the session it was
+  // opened on. ChatBar survives a chat switch (HADESK-620), so close them when
+  // the composer's scope moves to another session.
+  const closeTriggerRef = useRef(closeTrigger)
+  closeTriggerRef.current = closeTrigger
+  const browseSessionIdRef = useRef(sessionId)
+  browseSessionIdRef.current = sessionId
+  const closeCompactSheetRef = useRef(compactSheet.setOpen)
+  closeCompactSheetRef.current = compactSheet.setOpen
+
+  useEffect(() => {
+    closeTriggerRef.current()
+    closeCompactSheetRef.current(false)
+    setUrlOpen(false)
+    setUrlValue('')
+    resetBrowseState(browseSessionIdRef.current)
+  }, [activeQueueSessionKey, setUrlOpen, setUrlValue])
 
   // Pull the live contentEditable text into draftRef + the AUI composer state
   // (which drives `hasComposerPayload` → the send button). Shared by the input
@@ -882,11 +956,16 @@ export function ChatBar({
     // error toast rather than flooding the editor.
     if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
       const editor = event.currentTarget
+      const pastedSessionKey = activeQueueSessionKeyRef.current
 
       void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
         if (attached) {
           triggerHaptic('selection')
 
+          return
+        }
+
+        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
           return
         }
 
@@ -1023,7 +1102,7 @@ export function ChatBar({
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
 
-      if (!busy) {
+      if (canDrainQueuedShortcut(busy, sessionLoading)) {
         void drainNextQueued()
       }
 
@@ -1166,8 +1245,7 @@ export function ChatBar({
         return
       }
 
-      // Don't hijack a typed draft unless already browsing — they'd lose it.
-      if (currentDraft.trim() && !isBrowsingHistory(sessionId)) {
+      if (!canBrowseSentHistory(sessionLoading, currentDraft, sessionId)) {
         return
       }
 
@@ -1197,7 +1275,7 @@ export function ChatBar({
       }
 
       // Browsing sent history → step toward the present, restoring the draft.
-      if (isBrowsingHistory(sessionId)) {
+      if (canBrowseForwardHistory(sessionLoading, sessionId)) {
         event.preventDefault()
         triggerKeyConsumedRef.current = true
 
@@ -1245,7 +1323,7 @@ export function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
-      if (enterLocked(disabled, replyPaused)) {
+      if (isEnterBlocked(sessionLoading, disabled, replyPaused)) {
         return
       }
 
@@ -1291,7 +1369,7 @@ export function ChatBar({
       // Otherwise Esc interrupts the running turn (Stop-button parity) — unless
       // the turn is parked waiting on the user, where Esc must not discard the
       // pending prompt. An explicit halt, so it parks the queue too.
-      if (escapeHaltsTurn(awaitingInput, busy, voiceStatus)) {
+      if (canEscapeHaltTurn(sessionLoading, awaitingInput, busy, voiceStatus)) {
         event.preventDefault()
         triggerHaptic('cancel')
         void Promise.resolve(haltRun())
@@ -1325,7 +1403,7 @@ export function ChatBar({
   } = useComposerVoice({
     busy,
     clearDraft,
-    disabled,
+    disabled: composerControlsDisabled,
     focusInput,
     insertText,
     maxRecordingSeconds,
@@ -1351,6 +1429,11 @@ export function ChatBar({
       }
     },
     sessionId,
+    sessionKey: activeQueueSessionKey,
+    // Snapshot during render: the draft engine's layout effect consumes the
+    // announcement before the voice engine's effect runs, and only that
+    // handoff (not a real chat switch) may keep voice running (HADESK-620).
+    sessionHandoff: newSessionDraftAnnouncedFor(activeQueueSessionKey),
     target: scope.target
   })
 
@@ -1358,7 +1441,7 @@ export function ChatBar({
   // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
   useComposerEscCancel({
     awaitingInput,
-    busy,
+    busy: activeSwitchBusy(busy, sessionLoading),
     dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     target: scope.target
@@ -1377,6 +1460,7 @@ export function ChatBar({
       onPickFiles={onPickFiles}
       onPickFolders={onPickFolders}
       onPickImages={onPickImages}
+      sessionKey={activeQueueSessionKey}
       state={state}
     />
   )
@@ -1385,7 +1469,7 @@ export function ChatBar({
     <ComposerControls
       autoSpeak={autoSpeak}
       busy={busy}
-      {...pausedReplyControls(replyPaused, busyAction, canSteer ? () => steerDraft('steer') : undefined)}
+      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
@@ -1399,7 +1483,7 @@ export function ChatBar({
         onToggleMute: conversation.toggleMute,
         status: conversation.status
       }}
-      disabled={controlsDisabled(disabled, backendTransition)}
+      disabled={composerControlsDisabled}
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}
@@ -1540,6 +1624,7 @@ export function ChatBar({
                 queuedPrompts,
                 sendQueuedNow,
                 sessionId,
+                sessionLoading,
                 steerQueuedNow,
                 t
               })}
@@ -1701,7 +1786,7 @@ export function ChatBar({
                       conversation={conversation}
                       conversationActive={voiceConversationActive}
                       dictate={dictate}
-                      disabled={controlsDisabled(disabled, backendTransition)}
+                      disabled={composerControlsDisabled}
                       editorRef={editorRef}
                       guidedChat={guidedChat}
                       hasComposerPayload={hasComposerPayload}
@@ -1737,12 +1822,12 @@ export function ChatBar({
                       attachments={attachments}
                       busy={busy}
                       clearDraft={clearDraft}
-                      compactDisabled={controlsDisabled(disabled, backendTransition)}
+                      compactDisabled={composerControlsDisabled}
                       compactSheet={compactSheet}
                       contextMenu={contextMenu}
                       controls={controls}
                       cwd={cwd}
-                      disabled={disabled}
+                      disabled={composerControlsDisabled}
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}
@@ -1763,8 +1848,10 @@ export function ChatBar({
               <PortalComposerBelowCard
                 conversation={conversation}
                 conversationActive={voiceConversationActive}
+                disabled={controlsDisabled(disabled, backendTransition)}
                 guidedChat={guidedChat}
                 portal={surfaceMode.portal}
+                profile={profile}
               />
             </div>
           </ComposerPrimitive.Root>

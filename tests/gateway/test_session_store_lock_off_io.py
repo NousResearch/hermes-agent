@@ -4,7 +4,10 @@ across SQLite or filesystem I/O (and concurrent cold-load + write never clobbers
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import json
 import threading
+
+import pytest
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionEntry, SessionSource, SessionStore
@@ -706,3 +709,170 @@ def _assert_failed_recovery_save_retried(tmp_path, monkeypatch, *, locked: bool)
         store._ensure_loaded()
     assert json.loads(routing.rows[entry.session_key])["suspended"] is True
     assert store._routing_db_sync_pending is False
+
+
+
+def test_route_mutations_do_no_storage_io_under_the_session_store_lock(tmp_path, monkeypatch):
+    """Each route mutation holds ``SessionStore._lock`` for in-memory work only: with nothing
+    allowlisted, any state.db read or write under it raises (``persistence.core.io_guard``)."""
+    from persistence.core import io_guard
+
+    store = _make_store(tmp_path)
+    assert store.persistence is not None
+    keys = [store.get_or_create_session(
+        SessionSource(platform=Platform.TELEGRAM, chat_id=chat, user_id="u1", chat_type="dm")).session_key
+        for chat in ("1", "2", "3")]
+    removed_sid = store.peek_session_id(keys[1])
+    monkeypatch.setattr(io_guard, "_mode", "raise")
+    monkeypatch.setattr(io_guard, "allowlist", frozenset)
+
+    store.set_model_override(keys[0], {"model": "m1", "provider": "openai"})
+    reset = store.reset_session(keys[0])
+    switched = store.switch_session(keys[0], "sid-target")
+    assert reset is not None and switched is not None
+    assert store.restore_route(reset, expected_session_id="sid-target")
+    assert store.adopt_compression_child(keys[0], reset.session_id, "sid-child")
+    assert store.release_route(keys[0], "sid-child")
+    assert store.remove_by_session_id(removed_sid) == 1
+    assert store.rekey_profile_routing("main", "renamed") == 1
+    assert store.purge_profile_routing("renamed") == 1
+    assert store.list_sessions() == []
+
+
+def _expect_gone(key):
+    def check(rows, store):
+        assert key not in rows and key not in store._entries
+    return check
+
+
+def _expect_sid(key, sid=None):
+    def check(rows, store):
+        live = store._entries[key].session_id
+        assert live != "sid-old" and (sid is None or live == sid)
+        assert json.loads(rows[key])["session_id"] == live
+    return check
+
+
+def _expect_override(rows, store):
+    key = _telegram_entry("1", "sid-old").session_key
+    assert store._entries[key].model_override["model"] == "m2"
+    assert json.loads(rows[key])["model_override"]["model"] == "m2"
+
+
+def _expect_rekeyed(rows, store):
+    old = _telegram_entry("1", "sid-old").session_key
+    new = old.replace("agent:main:", "agent:renamed:")
+    _expect_gone(old)(rows, store)
+    assert json.loads(rows[new])["session_id"] == store._entries[new].session_id == "sid-old"
+
+
+_KEY = "agent:main:telegram:dm:1"
+_ROUTE_MUTATIONS = {
+    "release_route": (lambda s: s.release_route(_KEY, "sid-old"), _expect_gone(_KEY)),
+    "remove_by_session_id": (lambda s: s.remove_by_session_id("sid-old"), _expect_gone(_KEY)),
+    "purge_profile_routing": (lambda s: s.purge_profile_routing("main"), _expect_gone(_KEY)),
+    "rekey_profile_routing": (lambda s: s.rekey_profile_routing("main", "renamed"), _expect_rekeyed),
+    "reset_session": (lambda s: s.reset_session(_KEY), _expect_sid(_KEY)),
+    "switch_session": (lambda s: s.switch_session(_KEY, "sid-target"), _expect_sid(_KEY, "sid-target")),
+    "restore_route": (lambda s: s.restore_route(
+        SessionEntry.from_dict({**s._entries[_KEY].to_dict(), "session_id": "sid-restored"}),
+        expected_session_id="sid-old"), _expect_sid(_KEY, "sid-restored")),
+    "adopt_compression_child": (lambda s: s.adopt_compression_child(_KEY, "sid-old", "sid-child"),
+                                _expect_sid(_KEY, "sid-child")),
+    "set_model_override": (lambda s: s.set_model_override(_KEY, {"model": "m2", "provider": "openai"}),
+                           _expect_override),
+}
+
+
+def _store_with_old_route(tmp_path, monkeypatch, routing_cls=None):
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    old = _telegram_entry("1", "sid-old")
+    store._entries = {old.session_key: old}
+    routing = (routing_cls or _FakeRouting)({old.session_key: json.dumps(old.to_dict())})
+    _fake_routing_store(monkeypatch, routing)
+    return store, routing
+
+
+class _SignallingLock:
+    """``_save_lock`` stand-in that reports when the thread named ``mutator`` starts waiting on it."""
+
+    def __init__(self):
+        self._inner, self.mutator_waiting = threading.Lock(), threading.Event()
+
+    def __enter__(self):
+        if threading.current_thread().name == "mutator":
+            self.mutator_waiting.set()
+        self._inner.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._inner.release()
+
+
+@pytest.mark.parametrize("name", sorted(_ROUTE_MUTATIONS))
+def test_route_mutation_waits_for_an_in_flight_upsert_off_the_lock_and_wins(name, tmp_path, monkeypatch):
+    """A fast UPSERT of the old route is mid-write when the mutation runs: the mutation waits for
+    the write with ``SessionStore._lock`` released, then lands over it (no resurrected route)."""
+    in_upsert, release_upsert = threading.Event(), threading.Event()
+
+    class _PausedRouting(_FakeRouting):
+        def upsert_routing_entry(self, session_key, entry_json, *, routing_scope=""):
+            if threading.current_thread().name == "stale" and not in_upsert.is_set():
+                in_upsert.set()
+                assert release_upsert.wait(5.0)
+            super().upsert_routing_entry(session_key, entry_json, routing_scope=routing_scope)
+
+    store, routing = _store_with_old_route(tmp_path, monkeypatch, _PausedRouting)
+    store._save_lock = save_lock = _SignallingLock()
+    mutate, check = _ROUTE_MUTATIONS[name]
+    stale = threading.Thread(target=store.update_session, args=(_KEY,), name="stale", daemon=True)
+    mutator = threading.Thread(target=mutate, args=(store,), name="mutator", daemon=True)
+    stale.start()
+    try:
+        assert in_upsert.wait(5.0)
+        mutator.start()
+        assert save_lock.mutator_waiting.wait(5.0)
+        assert store._lock.acquire(timeout=2.0), f"{name} held SessionStore._lock while waiting to persist"
+        store._lock.release()
+    finally:
+        release_upsert.set()
+        stale.join(5.0)
+        mutator.join(5.0)
+    assert not stale.is_alive() and not mutator.is_alive()
+    check(routing.rows, store)
+
+
+@pytest.mark.parametrize("name", sorted(_ROUTE_MUTATIONS))
+def test_a_fast_save_numbered_before_a_route_mutation_never_lands_over_it(name, tmp_path, monkeypatch):
+    """A fast save of the old route took its revision before the mutation and reaches storage only
+    after the mutation persisted: the revision fence skips it, so the old route never comes back."""
+    paused, release = threading.Event(), threading.Event()
+    store, routing = _store_with_old_route(tmp_path, monkeypatch)
+    fake = SessionStore._routing_persistence.fget(store)
+
+    def _routing_persistence(_self):
+        if threading.current_thread().name == "stale" and not paused.is_set():
+            paused.set()
+            assert release.wait(5.0)
+        return fake
+
+    monkeypatch.setattr(SessionStore, "_routing_persistence", property(_routing_persistence))
+    mutate, check = _ROUTE_MUTATIONS[name]
+    stale = threading.Thread(target=store.update_session, args=(_KEY,), name="stale", daemon=True)
+    stale.start()
+    try:
+        assert paused.wait(5.0)
+        mutate(store)
+    finally:
+        release.set()
+        stale.join(5.0)
+    assert not stale.is_alive()
+    check(routing.rows, store)
+
+
+def test_no_session_store_route_mutation_remains_allowlisted():
+    from persistence.core import io_guard
+
+    assert not [s for s in io_guard.allowlist() if s.startswith("session_store gateway/session.py:")]

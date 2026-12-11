@@ -409,6 +409,29 @@ server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResu
                doc="Show an accent or layout picker card in the chat and wait for the pick.")
 
 
+class PluginRequestParams(ServerRequestParams):
+    """``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own
+    desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask
+    its own half); ``payload`` is the plugin's own JSON."""
+
+    plugin: str
+    name: str
+    payload: JsonValue = None
+
+
+class PluginRequestResult(Result):
+    """``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,
+    or the handler threw)."""
+
+    ok: bool
+    value: JsonValue = None
+    error: str | None = None
+
+
+server_request("plugin.request", params=PluginRequestParams, result=PluginRequestResult,
+               doc="A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).")
+
+
 # ── the user's computer (device bridge) ───────────────────────────────────────────────────────
 # Sent ONLY to the connection that declared ``client.capabilities {device}``. Electron's main process
 # is the authority: it checks the setting and the grant on every exec. Errors: 4403 refused (setting

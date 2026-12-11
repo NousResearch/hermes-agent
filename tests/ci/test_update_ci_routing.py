@@ -920,7 +920,7 @@ def test_pr_desktop_core_deflake_runs_only_for_pr_touched_core_specs_and_never_o
         "desktop_core_deflake_specs": spec_list,
     }
 
-    # PR touching a core spec: runs deflake only, skips the 6-shard full core suite.
+    # PR touching a core spec: runs deflake only, skips the full sharded core suite.
     pr_touched = _run_workflow(
         ".github/workflows/ci.yaml",
         inputs={},

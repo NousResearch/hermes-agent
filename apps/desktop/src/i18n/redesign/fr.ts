@@ -847,7 +847,11 @@ export const frRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'La machine sur laquelle ce terminal tournait a été supprimée ; le terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
-      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.'
+      'Cette machine n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody:
+      'Le Hermes de cette machine est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody:
+      'Desktop n’a pas pu charger ses machines enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.'
   },
   preview: {
     saveScopeChanged: 'Revenez à la connexion et à l’agent d’origine pour enregistrer ce brouillon.',

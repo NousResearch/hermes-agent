@@ -11,7 +11,6 @@ import importlib
 import threading
 import time
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -31,11 +30,11 @@ def hermes_home(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def server(hermes_home):
-    with patch.dict("sys.modules", {"hermes_cli.env_loader": MagicMock(), "hermes_cli.banner": MagicMock()}):
-        mod = importlib.import_module("tui_gateway.server")
-        yield mod
-        mod._sessions.clear()
-        mod._pending_ws_reaps.clear()
+    mod = importlib.import_module("tui_gateway.server")
+
+    yield mod
+    mod._sessions.clear()
+    mod._pending_ws_reaps.clear()
 
 
 class _Timer:

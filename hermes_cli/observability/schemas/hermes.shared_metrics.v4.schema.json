@@ -4753,6 +4753,14 @@
             "visible_minutes_bucket"
           ],
           "properties": {
+            "desktop_os": {
+              "enum": [
+                "linux",
+                "macos",
+                "windows"
+              ],
+              "description": "The OS the Desktop window ran on, read in the app (the resource names the backend's OS). Absent when the app could not tell or predates the field."
+            },
             "frame_bucket": {
               "enum": [
                 "100ms_to_250ms",

@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import Platform
+from tests.loopback_ports import listen_port as _free_port
 
 linux = pytest.mark.platforms("linux")  # real POSIX signals + psutil /proc listening scan
 
@@ -185,12 +186,6 @@ def _connect_patches(adapter, spawn_bridge):
         patch("subprocess.Popen", side_effect=_popen),
         patch.object(adapter, "_acquire_platform_lock", return_value=True, create=True),
     )
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def _stop(proc: subprocess.Popen) -> None:

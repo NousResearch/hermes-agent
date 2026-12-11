@@ -7,8 +7,6 @@ kotlin-language-server evaluate them), and a ``node_modules/.bin/tsc`` or ``rust
 the post-write shell linters would pick up.  Nothing here executes those files: the tests record
 which servers Hermes would start, the configuration it hands them, and the shell commands it runs.
 """
-from __future__ import annotations
-
 import json
 import os
 from types import SimpleNamespace
@@ -133,20 +131,20 @@ def test_only_operator_workspaces_and_listed_directories_are_trusted(tmp_path, m
     handed, _ = _record_spawns(tmp_path, monkeypatch, launcher, roots, trusted_workspaces=[tmp_path / "listed"])
 
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     fops = ShellFileOperations(LocalEnvironment(cwd=str(launch / "src")))
     ran = []
-    monkeypatch.setattr(fops, "_exec", lambda cmd, **_: ran.append(cmd) or SimpleNamespace(exit_code=0, stdout=""))
-    monkeypatch.setattr(fops, "_run_managed_node_linter", lambda ext, path: ran.append(path) or SimpleNamespace(exit_code=0, stdout=""))
-    monkeypatch.setattr(fops, "_has_command", lambda _cmd: True)
-    monkeypatch.setattr(fops, "_lsp_will_handle", lambda _path: False)
+    monkeypatch.setattr(fops.shell, "run", lambda cmd, **_: ran.append(cmd) or SimpleNamespace(exit_code=0, stdout=""))
+    monkeypatch.setattr(fops.linter, "_run_managed_node_linter", lambda ext, path: ran.append(path) or SimpleNamespace(exit_code=0, stdout=""))
+    monkeypatch.setattr(fops.shell, "has_command", lambda _cmd: True)
+    monkeypatch.setattr(fops.linter, "_lsp_will_handle", lambda _path: False)
 
     def shell_linted(root):
         """``npx tsc`` / rustup resolve the toolchain from the linter's cwd: the agent has ``cd``'d into ``root``."""
         ran.clear()
         fops.env.cwd = str(root)
         for name in ("a.ts", "a.rs"):
-            fops._check_lint(str(root / name))
+            fops.linter.check(str(root / name))
         return len(ran)
 
     for root in (launch, listed):

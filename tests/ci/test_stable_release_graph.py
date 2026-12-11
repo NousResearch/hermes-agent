@@ -57,7 +57,8 @@ def test_diagnostic_archive_cannot_hold_a_docker_release_while_bundle_claims_sti
         jobs["candidates-darwin-arm64"]["if"],
         {},
         {
-            "admit": {"result": "success", "outputs": {"jobs": json.dumps(lane_set.jobs_to_run(macos_lanes))}},
+            "admit": {"result": "success", "outputs": {"jobs": json.dumps(lane_set.jobs_to_run(macos_lanes)),
+                                                      "reused": "[]"}},
             "archive-inputs": {"result": "failure"},
         },
     )
@@ -167,17 +168,33 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert jobs[packaged]["strategy"]["matrix"] == \
             "${{ fromJSON(needs." + receipt + ".outputs." + matrix + ") }}"
     # B5: publish-docker starts when the docker tests pass; it does not wait
-    # for the acceptance join. publish-bundles still does.
+    # for the acceptance join. Neither does publish-bundles: it waits for the built, signed,
+    # staged and smoked candidate, so the run turns publishable while the test callers run.
     assert jobs["publish-docker"]["needs"] == ["admit", "docker"]
     assert {"admit", "docker"} <= ancestors(jobs, "publish-docker")
     assert "acceptance" not in ancestors(jobs, "publish-docker")
-    assert required <= ancestors(jobs, "publish-bundles")
+    shipped = {"archive-inputs", "candidate-manifest", *candidate_calls, *smoke_calls}
+    assert shipped <= ancestors(jobs, "publish-bundles")
+    from scripts.releases import waiver
+
+    for early in ("publish-bundles", "publishable"):
+        assert ancestors(jobs, early).isdisjoint({"acceptance", *waiver.WAIVABLE}), early
+    assert shipped | {"docker", "publish-docker", "publish-bundles"} <= ancestors(jobs, "publishable")
+    # complete (the green verdict and autopublish) still waits for every test, and the canary
+    # and commit publications still wait for acceptance, so require-green keeps its meaning.
+    assert required | {"acceptance", "publishable"} <= ancestors(jobs, "complete")
+    for held in ("publish-canary", "publish-commit"):
+        assert "acceptance" in direct_needs(jobs, held), held
     assert {"publish-docker", "publish-bundles", "publication"} <= ancestors(jobs, "complete")
     assert "promote-docker" not in jobs and "promote-bundles" not in jobs
     # The gates must run to judge a failed or skipped prerequisite, not skip with it.
     for name in ("acceptance", "publication", "complete"):
         failed = {need: {"result": "failure"} for need in ancestors(jobs, name)}
         assert gate(jobs[name]["if"], {}, failed), name
+    # publishable judges a red build too (always()), once admission passed.
+    admitted = {"admit": {"result": "success", "outputs": {"jobs": json.dumps({"publishable": True})}}}
+    failed = {need: {"result": "failure"} for need in ancestors(jobs, "publishable") - {"admit"}}
+    assert gate(jobs["publishable"]["if"], {}, {**failed, **admitted})
 
 
 LANE_SETS = {
@@ -201,7 +218,7 @@ def test_every_lane_controlled_job_runs_exactly_when_the_lane_table_says(lanes, 
     jobs = workflow("stable-release.yml")["jobs"]
     runs = lane_set.jobs_to_run(lanes, policy)
     admit = {"result": "success", "outputs": {"lanes": json.dumps(lane_set.flags(lanes)),
-                                              "jobs": json.dumps(runs), "policy": policy}}
+                                              "jobs": json.dumps(runs), "policy": policy, "reused": "[]"}}
 
     def result(name):
         if name == "admit":
@@ -218,6 +235,31 @@ def test_every_lane_controlled_job_runs_exactly_when_the_lane_table_says(lanes, 
     for name in set(jobs) - set(runs) - {"admit", "acceptance", "publication", "complete",
                                          "candidate-manifest", "publish-bundles"}:
         assert "outputs.jobs" not in str(jobs[name].get("if", "")), name
+
+
+@pytest.mark.parametrize("policy", ("stable", "canary"))
+def test_a_retry_runs_every_consumer_of_a_reused_build(policy):
+    """A retry (release.py retry --from smoke) switches the reused builds off in `jobs`; every
+    job downstream of them still runs, because `reused` stands in for their success."""
+    from scripts.releases import resume
+
+    jobs = workflow("stable-release.yml")["jobs"]
+    lanes = lane_set.NAMES if policy == "stable" else lane_set.CANARY
+    runs = lane_set.jobs_to_run(lanes, policy)
+    chosen = resume.plan(start="smoke", runs=runs, earlier={job: "success" for job in resume.JOB_STAGE})
+    admit = {"result": "success", "outputs": {"lanes": json.dumps(lane_set.flags(lanes)), "policy": policy,
+                                              "jobs": json.dumps(chosen.jobs(runs)),
+                                              "reused": json.dumps(sorted(chosen.reused))}}
+    assert {"archive-inputs", "candidates-darwin-arm64", "candidates-win32-bundle"} <= chosen.reused
+
+    def result(name):
+        if name == "admit":
+            return admit
+        return {"result": "skipped" if name in chosen.reused else "success", "outputs": {"baseline": "published"}}
+
+    for name in chosen.fresh | {job for job in runs if job not in resume.JOB_STAGE and runs[job]}:
+        needs = {need: result(need) for need in direct_needs(jobs, name)}
+        assert gate(jobs[name].get("if", "true"), {}, needs), name
 
 
 def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publication():
@@ -241,7 +283,7 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     # Diagnostic Linux runs on canaries even though a default stable claim leaves it out, while
     # Termux remains opt-in via --with termux.
     assert {job for job, runs in canary.items() if not runs} == (
-        {"publish-bundles", "publish-commit"} | upgrade | termux_jobs
+        {"publish-bundles", "publishable", "publish-commit"} | upgrade | termux_jobs
     )
     for linux_job in ("candidates-linux-x64", "candidates-linux-arm64"):
         assert canary[linux_job] and not lane_set.jobs_to_run(lane_set.DEFAULT)[linux_job], linux_job
@@ -416,6 +458,8 @@ def test_lane_inputs_reach_the_workflows_they_configure():
                    "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
                    "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
         expected = lanes if name == "publication" else {**lanes, **waivers}
+        if name == "acceptance":  # the acceptance gate writes the run's failure report artifact
+            expected["FAILURE_REPORT_DIR"] = "${{ runner.temp }}/failure-report"
         assert gate_step["env"] == expected, name
         if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
             assert jobs[name]["permissions"].get("actions") == "read", name
@@ -523,7 +567,8 @@ def test_claim_custody_and_final_payload_identity_reach_every_privileged_phase()
                               ("candidates-win32-bundle", "RECEIPT_SHA256", "win32-bundle-receipt-sha256")):
         receipt_job = {"candidates-darwin-arm64": "transitions-darwin-arm64",
                        "candidates-win32-bundle": "transitions-win32"}[call]
-        expected = "${{ needs." + call + ".outputs." + output + " }}"
+        # A retry that reuses the build reads the receipt admission verified on R2 (resume.py).
+        expected = "${{ needs." + call + ".outputs." + output + " || needs.admit.outputs." + output + " }}"
         assert jobs[receipt_job]["steps"][-1]["env"][key] == expected
     for name in ("docker", "nix"):
         assert jobs[name]["with"]["version"] == "${{ needs.admit.outputs.version }}"

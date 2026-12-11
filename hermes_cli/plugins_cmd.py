@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
+from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -894,7 +896,8 @@ def _read_manifest_info(d: Path, prefix: str):
             manifest = {}
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
-    return name, manifest.get("version", ""), manifest.get("description", ""), key
+    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
+    return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -1023,7 +1026,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
 
 # memory.provider ("" = built-in) and context.engine config accessors.
 _get_current_memory_provider = functools.partial(_config_str, "memory", "provider", default="")
-_get_current_context_engine = functools.partial(_config_str, "context", "engine", default="compressor")
+def _get_current_context_engine() -> str:
+    """``context.engine`` as the loader takes it: the legacy ``default`` placeholder reads as the built-in."""
+    return normalize_engine_name(_config_str("context", "engine", default="compressor"))
+
+
 _save_memory_provider = functools.partial(_write_config_value, "memory", "provider")
 _save_context_engine = functools.partial(_write_config_value, "context", "engine")
 

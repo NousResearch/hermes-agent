@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
@@ -54,6 +56,20 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
 
 export function isDesktopFsRemoteMode() {
   return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+}
+
+/** Whether "Open containing folder" can work for a session's workspace: only
+ *  when that session's backend is this computer. A row tagged with a Connections
+ *  gateway other than `local` runs there; an untagged row runs on the window's
+ *  primary, remote or not (the rule the sidebar menus already apply). In a
+ *  Webapp tab `local` is the gateway serving the page, not this computer. */
+export function shouldOfferLocalReveal(
+  connectionId: null | string | undefined,
+  primaryRemote = isDesktopFsRemoteMode()
+): boolean {
+  const tagged = String(connectionId || '').trim()
+
+  return tagged ? tagged === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') : !primaryRemote
 }
 
 // Active profile for FS/git REST calls. Without it the Electron api bridge

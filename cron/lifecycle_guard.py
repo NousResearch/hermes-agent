@@ -20,6 +20,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from cron import script_reader
+
 logger = logging.getLogger(__name__)
 
 
@@ -280,10 +282,8 @@ _MAX_REFERENCED_SCRIPT_BYTES = 1024 * 1024
 _MAX_REFERENCED_SCRIPT_DEPTH = 8
 _CONTROL_CHARS = frozenset(";&|()")
 
-# Directory names directly under `Library` that mark a FileProvider-backed subtree: `Mobile
-# Documents` is iCloud Drive; `CloudStorage` hosts third-party providers (Dropbox, OneDrive, Google
-# Drive, ...).
-_CLOUD_PLACEHOLDER_MARKERS = frozenset({"Mobile Documents", "CloudStorage"})
+# FileProvider-backed subtrees (iCloud Drive, ~/Library/CloudStorage); one list shared with the reader.
+_CLOUD_PLACEHOLDER_MARKERS = script_reader.CLOUD_PLACEHOLDER_MARKERS
 
 # Executables whose arguments are DATA (search patterns, SQL, log filters) and cannot execute their
 # argument text. Deliberately conservative: no `awk` (system()), no `sed` (`s///e`), no
@@ -302,8 +302,10 @@ _PIPE_TO_INTERPRETER = re.compile(
     r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
 
-# Bytes sniffed before reading a referenced file in full (see _BINARY_MAGICS).
-_BINARY_SNIFF_BYTES = 4096
+# How long one referenced-script read may take. A read the reader process cannot complete (it times
+# out, crashes or does not start) refuses the command, whether the command runs the file or only
+# mentions it: an unread file may be code an interpreter runs.
+_WORKER_TIMEOUT_S = 5.0
 
 _ReadRemoteScriptFn = Callable[[str], Optional[str]]
 
@@ -355,19 +357,6 @@ _ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Bound the walk: a pathological token run must not spin here.
 _MAX_PREFIX_PEELS = 8
-
-_BINARY_MAGICS = (
-    b"\x7fELF",              # ELF — Linux/BSD executables and shared objects
-    b"\xfe\xed\xfa\xce",     # Mach-O 32-bit
-    b"\xfe\xed\xfa\xcf",     # Mach-O 64-bit
-    b"\xce\xfa\xed\xfe",     # Mach-O 32-bit, byte-swapped
-    b"\xcf\xfa\xed\xfe",     # Mach-O 64-bit, byte-swapped
-    b"\xca\xfe\xba\xbe",     # Mach-O universal ("fat") binary
-    b"MZ",                   # PE/COFF — Windows .exe/.dll
-    b"!<arch>",              # static archive (.a)
-    b"\x1f\x8b",             # gzip
-    b"PK\x03\x04",           # zip (also .jar/.whl/.egg)
-)
 
 
 # --- profile identity -------------------------------------------------------------------------
@@ -503,10 +492,11 @@ _MAX_LIFECYCLE_SCAN_REMOTE_READS = 64
 class _LifecycleScanBudget:
     """Shared work budget for one complete referenced-script walk. ``refusal`` records why the walk
     failed closed for a reason other than a lifecycle command (budget, size, device, live SQLite,
-    cloud placeholder) so the caller can tell the model the real reason (#113944)."""
+    cloud placeholder, read time limit) so the caller can tell the model the real reason (#113944)."""
 
     __slots__ = (
         "bytes_remaining",
+        "failed_reads",
         "lines_remaining",
         "paths_remaining",
         "refusal",
@@ -520,6 +510,9 @@ class _LifecycleScanBudget:
         self.lines_remaining = _MAX_LIFECYCLE_SCAN_LINES
         self.paths_remaining = _MAX_LIFECYCLE_SCAN_PATHS
         self.remote_reads_remaining = _MAX_LIFECYCLE_SCAN_REMOTE_READS
+        # Reads the reader process could not complete in this walk: timed out, crashed, gave no
+        # valid result or did not start.
+        self.failed_reads = 0
         self.refusal: Optional[str] = None
         self.scanned_bodies: set[str] = set()
 
@@ -593,22 +586,6 @@ def _budget_exhausted(budget: _LifecycleScanBudget, what: str, depth: int) -> bo
     )
     budget.refusal = f"the scan budget was exhausted ({what} at depth {depth})"
     return True
-
-
-def _unreadable_reason(path: Path) -> str:
-    """Name why an *executed* script failed closed without being scanned (live SQLite, device,
-    oversized). Message-only: the fail-closed verdict itself came from the bounded reader."""
-    from hermes_cli.sqlite_safe_read import has_live_connection
-
-    if has_live_connection(path):
-        return f"`{path}` is a SQLite database open in this gateway process"
-    try:
-        metadata = os.stat(path)
-    except OSError:
-        return f"`{path}` could not be read"
-    if not stat.S_ISREG(metadata.st_mode):
-        return f"`{path}` is not a regular file"
-    return f"`{path}` is larger than the scan cap ({_MAX_REFERENCED_SCRIPT_BYTES} bytes) or the remaining walk budget"
 
 
 def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) -> bool:
@@ -1276,102 +1253,94 @@ def _walk_candidates(command: str, walk_command: str, cwd: Optional[str], execut
 
 # --- referenced-script reading ----------------------------------------------------------------
 
-def _has_binary_magic(data: bytes) -> bool:
-    """True when *data* starts with a known compiled-binary signature. Deliberately narrower than
-    "contains a NUL": ``bash`` still executes a NUL-bearing script, so a padded script must not
-    bypass the scan. A shebang always wins (interpreted, never binary). Extensions are not
-    consulted: a suffixless script must still be scanned and fail closed if oversized."""
-    if data.startswith(b"#!"):
-        return False
-    return data.startswith(_BINARY_MAGICS)
+_READER_REASONS = {
+    script_reader.REASON_SIZE: "is larger than the scan can read (1 MiB per script, less when the command's scan budget is nearly spent)",
+    script_reader.REASON_SPECIAL: "is not a regular file (a device, FIFO or socket)",
+    script_reader.REASON_CLOUD: "lives on a cloud-synced path (iCloud Drive / ~/Library/CloudStorage) that the guard refuses to open",
+}
+
+
+def _reader_argv(path: Path, byte_limit: int) -> list[str]:
+    """The reader process's command line (tests swap it for a child that misbehaves)."""
+    return [sys.executable, "-I", "-S", "-B", script_reader.__file__, str(path), str(byte_limit)]
 
 
 def _read_referenced_script(
     path: Path, *, max_bytes: Optional[int] = None
 ) -> tuple[Optional[str], bool]:
-    """Read a referenced script without racing SQLite connection lifecycle.
+    """``(text, unsafe)`` for *path*; see :func:`_read_referenced_script_checked`."""
+    text, unsafe, _reason = _read_referenced_script_checked(path, max_bytes=max_bytes)
+    return text, unsafe
 
-    The registry check must cover the complete ``open``/``read``/``close``
-    sequence. A separate ``has_live_connection`` check would leave a race in
-    which another thread opens SQLite after the check but before this function
-    closes its descriptor, cancelling that connection's POSIX locks.
-    """
-    from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
+
+def _read_referenced_script_checked(
+    path: Path, *, max_bytes: Optional[int] = None, budget: Optional[_LifecycleScanBudget] = None,
+) -> tuple[Optional[str], bool, Optional[str]]:
+    """``(text, unsafe, reason)``. Cloud paths and live SQLite paths are refused without being
+    opened; missing paths and directories are nothing to scan; anything else is read by a reader
+    process under a per-read time limit. *reason* names why an unsafe read was refused."""
+    from hermes_cli.sqlite_safe_read import has_live_connection
 
     try:
-        with offline_file_access(path, what="read referenced script"):
-            return _read_referenced_script_unlocked(path, max_bytes=max_bytes)
-    except LiveConnectionError:
-        return None, True
-    except (OSError, ValueError):
-        # Invalid path values, including embedded NULs, are not scripts.
-        return None, False
+        if _on_cloud_path(path):
+            return None, True, f"`{path}` {_READER_REASONS[script_reader.REASON_CLOUD]}"
+        if has_live_connection(path):
+            return None, True, f"`{path}` is a SQLite database open in this gateway process"
+        # Avoid spawning a reader for missing paths or directories. The reader still checks its
+        # actual descriptor: the path can change between here and open().
+        try:
+            metadata = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return None, False, None
+        except OSError:
+            metadata = None  # Let the reader try; a metadata lookup and an open can differ.
+    except ValueError:
+        return None, False, None  # Invalid paths (including embedded NULs) are not scripts.
+    if metadata is not None and stat.S_ISDIR(metadata.st_mode):
+        return None, False, None
+    return _read_referenced_script_isolated(path, max_bytes=max_bytes, budget=budget)
 
 
-def _read_referenced_script_unlocked(
-    path: Path, *, max_bytes: Optional[int] = None
-) -> tuple[Optional[str], bool]:
-    """Return ``(text, unsafe)`` using bounded, regular-file-only reads.
+def _reader_failed(budget: Optional[_LifecycleScanBudget], reason: str) -> tuple[None, bool, str]:
+    """The result of a read the reader process could not complete, counted on the walk's budget."""
+    if budget is not None:
+        budget.failed_reads += 1
+    return None, True, reason
 
-    Shared choke point for every local script read, so the cloud-placeholder refusal lives here: a
-    FileProvider path is never opened — not even to check hydration — because an evicted
-    placeholder's ``open()`` can hang preflight. Lexical check: direct paths; resolved: symlinks.
-    ``max_bytes`` lowers the per-file cap to what the calling walk can still afford.
 
-    See #88052.
-    """
-    byte_limit = _capped_read_limit(max_bytes)
-    if _on_cloud_path(path):
-        return None, True
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+def _read_referenced_script_isolated(
+    path: Path, *, max_bytes: Optional[int] = None, budget: Optional[_LifecycleScanBudget] = None,
+) -> tuple[Optional[str], bool, Optional[str]]:
+    """Read *path* in a reader process (``cron/script_reader.py``). A point-in-time registry check
+    is not enough for an in-process open/read/close: a connection opened during the read would lose
+    its POSIX locks at our close. The child's close cannot touch this process's locks, and no
+    stalled file syscall holds the shared registry lock. The result is the child's stdout; its exit
+    status is never trusted (see the reader's docstring)."""
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
+    timed_out = f"`{path}` could not be read within the {_WORKER_TIMEOUT_S:g} s scan time limit"
     try:
-        descriptor = os.open(path, flags)
-    except (OSError, ValueError):
-        # OSError: unreadable/missing/over-long. ValueError: embedded NUL in *path*. Either is
-        # "nothing to scan" — never crash the guard.
-        return None, False
-    try:
-        # ValueError: an embedded NUL byte in *path* itself — a binary's decoded bytes tokenized into a
-        # bogus script path by the recursion (#77703).
-        metadata = os.fstat(descriptor)
-        # Directories are not scripts. Docker Desktop writes ``fpath=(~/.docker/completions …)`` into
-        # ``~/.zshrc``; the walk then treats that dir as a referenced script and used to fail-closed,
-        # blocking ``source ~/.zshrc`` (#86753). Devices/sockets stay fail-closed.
-        if not stat.S_ISREG(metadata.st_mode):
-            # Directories are not scripts (`fpath=(~/.docker/completions …)` in ~/.zshrc must not
-            # block `source ~/.zshrc`). Devices/sockets stay fail-closed.
-            return None, not stat.S_ISDIR(metadata.st_mode)
-        # Sniff a small prefix first: compiled binaries are never shell scripts, so skip them
-        # WITHOUT reading the rest or feeding decoded garbage into the recursion.
-        # Deliberately NOT keyed on the mere presence of a NUL byte (#77927): bash executes a text script
-        # straight past an embedded NUL, so NUL-bearing text must fall through to the magic-number check +
-        # NUL-strip below.
-        data = os.read(descriptor, _BINARY_SNIFF_BYTES)
-        if _has_binary_magic(data):
-            return None, False
-        # A regular file whose size already exceeds the cap fails closed without reading it (the
-        # walk budget can be far below 1 MiB).
-        if metadata.st_size > byte_limit:
-            return None, True
-        # Read the remainder (bounded); loop because os.read may return short.
-        while len(data) <= byte_limit:
-            chunk = os.read(descriptor, byte_limit + 1 - len(data))
-            if not chunk:
-                break
-            data += chunk
-    except OSError:
-        return None, False
-    finally:
-        os.close(descriptor)
-    if _has_binary_magic(data):
-        return None, False
-    # Size check BEFORE NUL stripping: stripping shrinks the buffer and would let an oversized file
-    # slip under the threshold past this fail-closed branch.
-    if len(data) > byte_limit:
-        return None, True
-    if b"\x00" in data:
-        data = data.replace(b"\x00", b"")
-    return data.decode("utf-8", errors="replace"), False
+        result = bounded_probe_run(
+            _reader_argv(path, _capped_read_limit(max_bytes)), timeout=_WORKER_TIMEOUT_S, text=False,
+            raise_on_spawn_failure=True,
+        )
+    except Exception:
+        # Deliberate catch-all: any spawn failure, not only OSError, must fail closed.
+        logger.warning("lifecycle guard could not start its script reader", exc_info=True)
+        return _reader_failed(budget, f"`{path}` could not be checked: the guard's reader process failed to start")
+    if result is None:
+        return _reader_failed(budget, timed_out)
+    output = result.stdout or b""
+    if not output.endswith(script_reader.END):
+        return _reader_failed(budget, f"`{path}` could not be checked: the guard's reader process failed")
+    tag, payload = output[:1], output[1:-1]
+    if tag == script_reader.TEXT:
+        return payload.decode("utf-8", errors="replace"), False, None
+    if tag == script_reader.SKIP and not payload:
+        return None, False, None
+    if tag == script_reader.UNSAFE and payload in _READER_REASONS:
+        return None, True, f"`{path}` {_READER_REASONS[payload]}"
+    return _reader_failed(budget, f"`{path}` could not be checked: the guard's reader process failed")
 
 
 def _sanitize_remote_script_text(
@@ -1404,13 +1373,20 @@ def _read_script_for_scanning(script_path: str) -> tuple[str, Optional[str]]:
     resolved = _resolve_script_path(script_path)
     if resolved is None:
         return "", None
-    script_text, unsafe = _read_referenced_script(resolved)
+    script_text, unsafe, reason = _read_referenced_script_checked(resolved)
     if unsafe:
-        return "", _unreadable_reason(resolved)
+        return "", reason
     return script_text or "", None
 
 
 # --- recursive walk ---------------------------------------------------------------------------
+
+def _unsafe_read_refuses(budget: _LifecycleScanBudget, failed_before: int, executed: bool) -> bool:
+    """Whether an unsafe read refuses the command: always for a script the command runs; for a
+    mention only when the reader process failed (other unreadable mentions, such as oversized or
+    special files, stay "nothing to scan", as on main)."""
+    return executed or budget.failed_reads > failed_before
+
 
 def _scan_written_bodies(
     bodies: list[str], recurse: Callable[..., bool], cwd: Optional[str], executed: bool,
@@ -1436,7 +1412,8 @@ def _contains_unsafe_gateway_action(
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
-    depth, size, device, live SQLite, cloud) is "nothing to scan" there, never a block (#113944).
+    depth, size, device, live SQLite, cloud) is "nothing to scan" there, never a block (#113944);
+    a read the reader process cannot complete refuses even there.
 
     *written* maps paths to the heredoc bodies written to them anywhere in the walk so far. It is
     shared by every depth so a nested ``sh -c 'bash P'`` / ``systemd-run bash -c P`` payload still
@@ -1489,10 +1466,7 @@ def _contains_unsafe_gateway_action(
         if _on_cloud_path(script_path):
             if candidate_executed:
                 return _refuse_unreadable(
-                    budget, script_path,
-                    f"`{script_path}` lives on a cloud-synced path (iCloud Drive / "
-                    "~/Library/CloudStorage) that the guard refuses to open",
-                )
+                    budget, script_path, f"`{script_path}` {_READER_REASONS[script_reader.REASON_CLOUD]}")
             continue
         resolved = _resolve_lenient(script_path)
         if resolved in visited:
@@ -1504,10 +1478,12 @@ def _contains_unsafe_gateway_action(
         visited.add(resolved)
         # Never read more than the walk can still afford to tokenize; a file larger than the
         # remainder fails closed exactly like an oversized one.
-        script_text, unsafe = _read_referenced_script(script_path, max_bytes=budget.bytes_remaining)
+        failed_before = budget.failed_reads
+        script_text, unsafe, reason = _read_referenced_script_checked(
+            script_path, max_bytes=budget.bytes_remaining, budget=budget)
         if unsafe:
-            if candidate_executed:
-                return _refuse_unreadable(budget, script_path, _unreadable_reason(script_path))
+            if _unsafe_read_refuses(budget, failed_before, candidate_executed):
+                return _refuse_unreadable(budget, script_path, reason or f"`{script_path}` could not be read")
             continue
         if script_text is None and read_remote_script is not None:
             # Local path missing; the remote backend's output crosses the same trust boundary as a
@@ -1541,7 +1517,7 @@ def scan_gateway_lifecycle(
     gateway_pid: Optional[int] = None,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
-    size, device, live SQLite, cloud) so callers can tell the model; ``None`` when the verdict is a
+    size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
     real lifecycle command or the command is allowed. *gateway_pid* additionally refuses executed
     literal-PID kills of that process; pass it only when the command runs in this PID namespace.
 

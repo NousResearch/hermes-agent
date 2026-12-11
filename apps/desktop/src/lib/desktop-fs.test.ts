@@ -20,6 +20,7 @@ import {
   renameDesktopPath,
   selectDesktopPaths,
   setDesktopFsRemotePicker,
+  shouldOfferLocalReveal,
   watchCurrentRemoteFsRenameSupport
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
@@ -661,6 +662,30 @@ describe('desktop filesystem facade', () => {
       if (originalApiImpl) {
         api.mockImplementation(originalApiImpl)
       }
+    }
+  })
+})
+
+describe('shouldOfferLocalReveal', () => {
+  // The OS file manager can only show what is on this computer (#115167): the
+  // focused row's backend decides; the primary's mode only when it is untagged.
+  it.each([
+    ['', false, true],
+    ['', true, false],
+    ['local', true, true],
+    ['mini', false, false],
+    [undefined, true, false]
+  ])('connection %s with primaryRemote=%s -> %s', (connectionId, primaryRemote, expected) => {
+    expect(shouldOfferLocalReveal(connectionId, primaryRemote)).toBe(expected)
+  })
+
+  it('never offers it in a Webapp tab, whose `local` is the gateway serving the page', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      expect(shouldOfferLocalReveal('local', true)).toBe(false)
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
     }
   })
 })

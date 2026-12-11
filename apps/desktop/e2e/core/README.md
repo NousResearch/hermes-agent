@@ -111,8 +111,9 @@ uploading failure traces and HTML reports on failure. Deleted specs and
 `*.unit.test.ts` files are ignored. PRs that touch more than 6 core specs (such
 as mass refactors or renames) skip the PR stress pass with a `::notice::` and
 step summary to avoid runner timeouts; pushes to `main`, manual dispatches, and
-release runs never run this PR job (dispatches and releases run the full
-6-shard suite).
+release runs never run this PR job. Releases and full dispatches run ten
+balanced shards. A direct dispatch with selected specs runs one shard and
+can reuse a saved app build.
 
 Run locally (Linux, after `pnpm run build` in `apps/desktop`):
 

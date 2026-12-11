@@ -303,6 +303,23 @@ def staged_creation_follows(authority, actor, request_id):
     return isinstance(request, dict) and request.get('follow_profile_config') is True
 
 
+def staged_creation_source(authority, actor, request_id, default):
+    """The creation label a retry of *request_id* must carry: the one already staged under that
+    identity (an older build committed the session and stopped before its title), else *default*.
+    A different label would be a different request, refused for good."""
+    from persistence.authority.bindings import local_session_id
+    store = authority_persistence(authority)
+    sid = local_session_id(authority.profile_id, actor.subject, request_id)
+    if store.sessions.get(sid) is None:
+        return default
+    try:
+        request = json.loads(store.bindings.receipt(sid).policy['request_json'])
+    except (KeyError, TypeError, ValueError, AuthorityRefusal):
+        return default
+    source = request.get('source', 'cli') if isinstance(request, dict) else default
+    return source if isinstance(source, str) else default
+
+
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
                         client_local=False, desktop_local=False):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the

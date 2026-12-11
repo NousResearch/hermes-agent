@@ -432,10 +432,26 @@ class WakeStartParams(Params):
     client_capture: bool | None = None
     session_id: str | None = None  # session the wake.detected event is addressed to
     profile: str | None = None
+    #: Retry of an enable that could not be saved: the ``persist_if`` its reply carried; the
+    #: start is refused (``disabled_elsewhere``) if config changed since.
+    persist_if: str | None = None
+
+
+class WakeUnheardPhrase(Result):
+    """``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will
+    not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or
+    ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword)."""
+
+    phrase: str
+    profile: str
+    reason: str
+    taken_by: str | None = None
 
 
 class WakeStartResult(Result):
-    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);
+    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
+    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 
     started: bool
@@ -445,9 +461,14 @@ class WakeStartResult(Result):
     provider: str | None = None
     owner_surface: str | None = None
     enabled_persisted: bool | None = None
+    #: The listener started but ``wake_word.enabled: true`` could not be written: why.
+    persist_error: str | None = None
+    #: With ``persist_error``: the saved state to retry the save over (echo as ``persist_if``).
+    persist_if: str | None = None
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.start", params=WakeStartParams, result=WakeStartResult,
@@ -532,6 +553,7 @@ class WakeStatusResult(Result):
     local_input_available: bool
     sample_rate: int
     frame_length: int
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.status", params=WakeStatusParams, result=WakeStatusResult,

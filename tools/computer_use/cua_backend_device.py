@@ -32,7 +32,7 @@ from typing import Any, Callable
 from terminal_backends.environment import FileFetchError
 from tools.computer_use.cua_backend import CuaDriverBackend
 from tools.computer_use.cua_backend_session import _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, cli_json
-from tools.file_tools import _get_file_ops
+from tools.builtin.files.tool import _get_file_ops
 from tools.user_device.binding import env_route_for_task
 
 logger = logging.getLogger("tools.computer_use.cua_backend")

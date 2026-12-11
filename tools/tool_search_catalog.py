@@ -142,15 +142,15 @@ def _corpus_stats(catalog: list[CatalogEntry]) -> _CorpusStats:
     return doc_lengths, avg_dl, dict(doc_freq), len(catalog)
 
 
-def _gate_token(query_tokens: list[str], doc_freq: dict[str, int], n_docs: int) -> str:
-    """The query token with the highest IDF: the word that names the intent. ``send``,
+def _gate_tokens(query_tokens: list[str], doc_freq: dict[str, int]) -> frozenset[str]:
+    """The query tokens with the highest IDF: the words that name the intent. ``send``,
     ``read``, ``create`` sit in dozens of tool documents and separate nothing; ``gmail``,
-    ``github``, ``incident`` sit in a few and separate everything. A document without this
-    token answered a different question, however many common tokens it shares."""
-    def _idf(token: str) -> float:
-        df = doc_freq.get(token, 0)
-        return math.log(1 + (n_docs - df + 0.5) / (df + 0.5))
-    return max(query_tokens, key=_idf)
+    ``github``, ``incident`` sit in a few and separate everything. A document without one of
+    them answered a different question, however many common tokens it shares. Equally rare
+    tokens all gate: on a small catalog "owned echo" has both words in one tool each, and
+    picking the first would hide the echo tool behind whichever tool says "owned"."""
+    rarest = min(doc_freq.get(token, 0) for token in query_tokens)
+    return frozenset(token for token in query_tokens if doc_freq.get(token, 0) == rarest)
 
 
 # Relevance floor. The rarest-token gate stops queries whose intent word no tool carries; it
@@ -177,7 +177,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
                    corpus_stats: Optional[_CorpusStats] = None) -> list[CatalogEntry]:
     """Top-``limit`` catalog entries for ``query`` by BM25 (exact name match ranks first).
 
-    Admission is by the query's rarest token (:func:`_gate_token`), not by ``score > 0``:
+    Admission is by the query's rarest token (:func:`_gate_tokens`), not by ``score > 0``:
     BM25 is additive over the tokens a document shares with the query, so on a large catalog
     ``score > 0`` admits one-token matches and fills every slot with them (measured: "send
     gmail email" returned 5 incident tools that only shared ``email``). A token no document
@@ -188,7 +188,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
         return []
     corpus_stats = corpus_stats or _corpus_stats(catalog)
     doc_freq = corpus_stats[2]
-    gate = _gate_token(query_tokens, doc_freq, corpus_stats[3])
+    gates = _gate_tokens(query_tokens, doc_freq)
     answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
     required_terms = _required_term_coverage(len(answerable))
     exact_name = query.strip().lower()
@@ -198,7 +198,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
         if entry.name.lower() == exact_name:
             return True
         tokens = set(entry._tokens)
-        return gate in tokens and sum(1 for t in answerable if t in tokens) >= required_terms
+        return not gates.isdisjoint(tokens) and sum(1 for t in answerable if t in tokens) >= required_terms
 
     scored = [
         (float("inf") if entry.name.lower() == exact_name

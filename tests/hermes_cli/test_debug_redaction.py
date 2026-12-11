@@ -47,6 +47,18 @@ def test_secret_named_assignment_loses_its_whole_value(line):
     assert V not in out and V[:6] not in out and V[-4:] not in out, out
 
 
+@pytest.mark.parametrize("line", [
+    'INFO login password="cant guess this long passphrase" retries=3'.replace("cant", "can't"),
+    "INFO login password='it\\'s a long passphrase' retries=3",
+    'INFO login password="ab\\"cd long passphrase" retries=3',
+    'INFO login secret: "long passphrase with \'quotes\'"',
+    'INFO login password="long passphrase cut off by the log line',
+])
+def test_quoted_value_is_masked_to_its_own_closing_quote(line):
+    out = redact_debug_support_text(line)
+    assert "passphrase" not in out and "guess" not in out, out
+
+
 @pytest.mark.parametrize("line", KEEP_LINES)
 def test_ordinary_log_text_is_untouched(line):
     assert redact_debug_support_text(line) == line

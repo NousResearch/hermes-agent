@@ -10,6 +10,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
+import { isMain } from '../utils.mjs'
+
 const COUNT_METRICS = new Set([
   'commits',
   'sidebar_renders',
@@ -221,8 +223,6 @@ function runCli() {
   }
 }
 
-const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)
-
-if (invokedDirectly) {
+if (isMain(import.meta.url)) {
   runCli()
 }

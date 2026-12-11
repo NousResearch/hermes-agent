@@ -207,6 +207,7 @@ jobs:
             # shellcheck disable=SC2086
             (
               cd "$workdir/apps/desktop"
+              node scripts/write-build-stamp.mjs
               xvfb-run -a --server-args="-screen 0 1280x1024x24" \
                 node scripts/perf/run.mjs $PERF_SCENARIOS \
                   --spawn --prod --runs "$PERF_RUNS" --json "$json_out"
@@ -267,7 +268,7 @@ jobs:
             ' "$OUT_DIR/head.json" "$OUT_DIR/baseline-candidate.json"
 
             # Compare against the previous successful nightly `main` artifact if available.
-            PREV_RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "Desktop perf" --branch main --status success --limit 5 --json databaseId --jq '.[0].databaseId // empty' || true)
+            PREV_RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "Desktop perf" --branch main --event schedule --status success --limit 5 --json databaseId --jq '.[0].databaseId // empty' || true)
             if [ -n "$PREV_RUN" ] && gh run download "$PREV_RUN" -R "$GITHUB_REPOSITORY" -n desktop-perf-nightly -D "$OUT_DIR/prev" 2>/dev/null && [ -s "$OUT_DIR/prev/head.json" ]; then
               set +e
               node apps/desktop/scripts/perf/compare.mjs \

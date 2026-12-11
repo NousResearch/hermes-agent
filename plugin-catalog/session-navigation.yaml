@@ -3,14 +3,7 @@ title: Session navigation
 repo: https://github.com/pureliture/session-navigation
 sha: 3355b1fa681b1229090a48b5a2721b5edf597ee3
 subdir: hermes-plugin
-description: >-
-  Reversible request-side context management using deterministic Hide, session-model
-  Summarize and exact Unhide. Disclosure: stores selected session originals and
-  replacements in local SQLite; Summarize sends selected originals through the
-  configured Hermes model provider; mid-session request-copy edits invalidate the
-  provider prompt-cache prefix from the first changed position onward (batched to
-  mitigate). Uses only public Hermes plugin surfaces. No telemetry, credential-file
-  access or self-updater.
+description: "Reversible request-side context management using deterministic Hide, session-model Summarize and exact Unhide. Disclosure — stores selected session originals and replacements in local SQLite under the active profile's plugin-data (sharing with a local Paseo host only when share_with_paseo is turned on); Summarize, and a short cleanup-intent check on user turns, send text through the configured Hermes model provider; when enabled it can force the model to call manage_context to clean up old tool outputs; mid-session hide, summarize and unhide edits invalidate the provider prompt cache from the first changed position onward (batched to mitigate). No telemetry."
 maintainer: pureliture
 tier: community
 category: memory

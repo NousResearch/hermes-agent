@@ -73,6 +73,20 @@ def needs(job: dict) -> set[str]:
     return {listed} if isinstance(listed, str) else set(listed)
 
 
+@functools.cache
+def ancestors(workflow: str, job_id: str) -> frozenset[str]:
+    """Transitive ``needs`` of ``job_id`` inside ``workflow``."""
+    jobs = jobs_of(workflow)
+    seen: set[str] = set()
+    pending = list(needs(jobs[job_id]))
+    while pending:
+        dep = pending.pop()
+        if dep not in seen and dep in jobs:
+            seen.add(dep)
+            pending.extend(needs(jobs[dep]))
+    return frozenset(seen)
+
+
 def aggregator(job: dict) -> bool:
     return "always()" in str(job.get("if", ""))
 

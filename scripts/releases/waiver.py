@@ -285,28 +285,6 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
     return excused, notes
 
 
-def latest_jobs(repository: str, run_id: int | str, run, *, sleep=time.sleep) -> dict[str, str | None]:
-    """``{job name: conclusion}`` for every job of the run's latest attempt.
-
-    Starts at ``JOBS_PAGE_SIZE`` (50) and steps down through smaller page sizes
-    (25, then 10) on transient GitHub HTTP 502/5xx failures.
-    """
-    page_sizes = (JOBS_PAGE_SIZE, *(size for size in _JOBS_FALLBACK_PAGE_SIZES if size < JOBS_PAGE_SIZE))
-    for attempt, page_size in enumerate(page_sizes, start=1):
-        try:
-            rows = run([
-                "gh", "api", "--paginate",
-                f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={page_size}",
-                "--jq", ".jobs[] | [.name, .conclusion] | @json",
-            ])
-            return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
-        except subprocess.CalledProcessError:
-            if attempt >= len(page_sizes):
-                raise
-            sleep(_JOBS_RETRY_DELAY_S * attempt)
-    raise AssertionError("unreachable")
-
-
 def _fetch_jobs_page(repository: str, run_id: int | str, page: int, per_page: int, run, sleep) -> list[dict]:
     endpoint = f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={per_page}&page={page}"
     for attempt in range(1, _JOBS_PAGE_RETRIES + 1):
@@ -327,10 +305,10 @@ def latest_job_details(repository: str, run_id: int | str, run, *,
                        per_page: int = JOBS_PAGE_SIZE, sleep=time.sleep) -> list[dict]:
     """Full job records for every job of the run's latest attempt, fetched page by page.
 
-    Explicit pagination retries individual pages on transient GitHub HTTP 502/5xx errors
-    without restarting earlier pages; if one page exhausts retries at ``per_page``, pagination
-    restarts at smaller page sizes (25, then 10) so giant step-heavy pages stay under
-    GitHub's backend gateway timeout.
+    Canonical reader for ``/actions/runs/{id}/jobs``: retries individual pages on
+    transient GitHub HTTP 502/5xx errors without restarting earlier pages; if one
+    page exhausts retries at ``per_page``, pagination restarts at smaller page sizes
+    (25, then 10) so giant step-heavy pages stay under GitHub's backend gateway timeout.
     """
     sizes = (per_page, *(size for size in _JOBS_FALLBACK_PAGE_SIZES if size < per_page))
     for index, size in enumerate(sizes):
@@ -356,6 +334,16 @@ def latest_job_details(repository: str, run_id: int | str, run, *,
             if index + 1 >= len(sizes):
                 raise
     raise AssertionError("unreachable")
+
+
+def latest_jobs(repository: str, run_id: int | str, run, *,
+                per_page: int = JOBS_PAGE_SIZE, sleep=time.sleep) -> dict[str, str | None]:
+    """``{job name: conclusion}`` view over ``latest_job_details``."""
+    return {
+        str(job["name"]): (raw if isinstance(raw := job.get("conclusion"), str) else None)
+        for job in latest_job_details(repository, run_id, run, per_page=per_page, sleep=sleep)
+        if job.get("name")
+    }
 
 
 def waived_green(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> bool:

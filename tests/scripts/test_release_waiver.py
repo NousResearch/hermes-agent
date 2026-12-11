@@ -33,8 +33,9 @@ def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...
     """``gh api`` answering the git refs API for the claim's waiver tags, and the run's jobs."""
     def run(argv):
         assert argv[:2] == ["gh", "api"], argv
-        if argv[2] == "--paginate" and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
-            return "".join(json.dumps([name, "failure"]) + "\n" for name in failed)
+        if f"/actions/runs/{RUN_ID}/jobs" in argv[2]:
+            return json.dumps({"jobs": [{"id": i, "name": name, "conclusion": "failure"}
+                                        for i, name in enumerate(failed, start=1)]})
         if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
             return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
                                 "object": {"type": "tag", "sha": f"{n}" * 40}} for n in range(1, len(waivers) + 1)])
@@ -204,13 +205,12 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
                "head_branch": "rc.1-v0.22.1", "head_sha": COMMIT}
 
     def state(jobs: dict) -> str:
-        base = _discover_run(tags, releases=[draft], workflow_runs=[red_run])
-
-        def run(argv):
-            if argv[:3] == ["gh", "api", "--paginate"] and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
-                return "".join(json.dumps([name, result]) + "\n" for name, result in jobs.items())
-            return base(argv)
-        (record,) = discover("example/hermes-agent", run)
+        run_jobs = {RUN_ID: [{"id": i, "name": name, "conclusion": result}
+                             for i, (name, result) in enumerate(jobs.items(), start=1)]}
+        (record,) = discover(
+            "example/hermes-agent",
+            _discover_run(tags, releases=[draft], workflow_runs=[red_run], run_jobs=run_jobs),
+        )
         return record["state"]
 
     green = {LEG: "failure", CI_JOB: "success", "All release acceptance checks pass": "success",

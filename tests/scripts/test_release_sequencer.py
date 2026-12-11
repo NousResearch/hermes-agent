@@ -1731,6 +1731,67 @@ def test_standalone_aggregator_and_gate_failures_are_judged_directly():
     ).retryable
 
 
+def test_cascading_aggregator_chains_do_not_burn_when_upstream_gate_timed_out():
+    """Two-gate and transitive chains: a timeout in an upstream aggregator or prerequisite
+    explains downstream ``candidate-manifest`` / phase-gate failures so the attempt retries."""
+    from scripts.releases import retry_policy
+
+    phase_gate = "Build signed release candidates (darwin-arm64) / Stable bundle phase completed"
+    build_result = "Build signed release candidates (darwin-arm64) / bundled darwin-arm64 result"
+    manifest = "Stage verified stable candidate artifacts"
+    archive_inputs = "Archive pinned PM inputs"
+
+    # 1. Two-gate chain: candidate phase gate times out after build jobs passed, causing
+    #    candidate-manifest to fail require_success. Only the timeout is root -> retryable.
+    two_gate = retry_policy.classify_attempt(
+        [_failed_job(phase_gate, job_id=20, conclusion="timed_out"),
+         _failed_job(manifest, job_id=21, step_name="Stage verified stable candidate artifacts"),
+         *_summary_gates_failed()],
+        read_log=lambda _id: "ValueError: Release blocked: candidates-darwin-arm64=failure\n",
+    )
+    assert two_gate.retryable
+    assert [(item.name, item.kind) for item in two_gate.failures] == [
+        (phase_gate, retry_policy.FailureKind.INFRA_TIMEOUT),
+    ]
+
+    # 2. Three-gate chain: intra-workflow result aggregator times out -> phase gate fails ->
+    #    candidate-manifest fails. Only the upstream result aggregator timeout is root.
+    three_gate = retry_policy.classify_attempt(
+        [_failed_job(build_result, job_id=22, conclusion="timed_out"),
+         _failed_job(phase_gate, job_id=23),
+         _failed_job(manifest, job_id=24),
+         *_summary_gates_failed()],
+        read_log=lambda _id: "ValueError: Release blocked\n",
+    )
+    assert three_gate.retryable
+    assert [(item.name, item.kind) for item in three_gate.failures] == [
+        (build_result, retry_policy.FailureKind.INFRA_TIMEOUT),
+    ]
+
+    # 3. Transitive skip cascade: archive-inputs times out -> candidates-* skip ->
+    #    candidate-manifest fails require_success. Only archive-inputs timeout is root.
+    transitive_skip = retry_policy.classify_attempt(
+        [_failed_job(archive_inputs, job_id=25, conclusion="timed_out"),
+         _failed_job(manifest, job_id=26),
+         *_summary_gates_failed()],
+        read_log=lambda _id: "ValueError: Release blocked: candidates-darwin-arm64=skipped\n",
+    )
+    assert transitive_skip.retryable
+    assert [(item.name, item.kind) for item in transitive_skip.failures] == [
+        (archive_inputs, retry_policy.FailureKind.INFRA_TIMEOUT),
+    ]
+
+    # 4. Deterministic failure in the upstream phase gate still burns and blames only that gate.
+    deterministic_gate = retry_policy.classify_attempt(
+        [_failed_job(phase_gate, job_id=27),
+         _failed_job(manifest, job_id=28),
+         *_summary_gates_failed()],
+        read_log=lambda _id: "ValueError: missing expected handoff receipt\n",
+    )
+    assert not deterministic_gate.retryable
+    assert [item.name for item in deterministic_gate.non_retryable] == [phase_gate]
+
+
 def test_waived_deterministic_leg_does_not_burn_attempt_when_green_or_alongside_e2e_flake():
     from scripts.releases import retry_policy, sequencer
 
@@ -1837,24 +1898,28 @@ def test_latest_job_details_paginates_retries_502_and_steps_down_page_size():
         )
 
 
-def test_latest_jobs_steps_down_from_50_to_25_and_10_on_502():
+def test_latest_jobs_delegates_to_latest_job_details_and_steps_down_on_502():
     from scripts.releases import waiver
 
     seen = []
 
     def run(argv):
-        seen.append(argv[3])
-        if "per_page=10" not in argv[3]:
+        seen.append(argv[-1])
+        if "per_page=10" not in argv[-1]:
             raise subprocess.CalledProcessError(1, argv)
-        return json.dumps(["Stable release is green", "success"]) + "\n"
+        return json.dumps({
+            "total_count": 2,
+            "jobs": [
+                {"id": 1, "name": "Stable release is green", "conclusion": "success"},
+                {"id": 2, "name": "nix / nix flake check", "conclusion": "failure"},
+            ],
+        })
 
     result = waiver.latest_jobs("example/project", 48634454811, run, sleep=lambda _: None)
-    assert result == {"Stable release is green": "success"}
-    assert seen == [
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50",
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=25",
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=10",
-    ]
+    assert result == {"Stable release is green": "success", "nix / nix flake check": "failure"}
+    assert any("per_page=50&page=1" in endpoint for endpoint in seen)
+    assert any("per_page=25&page=1" in endpoint for endpoint in seen)
+    assert seen[-1] == "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=10&page=1"
 
 
 def test_no_jobs_api_calls_for_abandoned_published_green_in_progress_or_exhausted_runs():

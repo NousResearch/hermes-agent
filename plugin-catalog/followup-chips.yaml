@@ -7,7 +7,7 @@ description: >-
   across reloads. Unified package: agent half (emission rules for any model)
   plus desktop renderer, installed together.
 repo: https://github.com/nuonrg/hermes-plugin-followup-chips
-sha: a4d27a3dc051a6eae10e362103200290b586d958
+sha: cf3950c58c7a4f9d249b7964e2565e8a6da7326a
 screenshots:
   - https://raw.githubusercontent.com/nuonrg/hermes-plugin-followup-chips/main/showcase.png
   - https://raw.githubusercontent.com/nuonrg/hermes-plugin-followup-chips/main/screenshot-en.png

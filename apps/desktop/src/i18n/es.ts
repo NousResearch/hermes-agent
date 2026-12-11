@@ -5389,6 +5389,7 @@ export const esOverrides = {
         action: 'Envíala de nuevo',
         after: ' si aún quieres que la lleve a cabo.'
       },
+      compactionBoundaryLabel: 'Contexto resumido. Este es un resumen de continuación, no una solicitud para restaurar un chat anterior.',
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
       pinPrompts: 'Fijar mensajes',

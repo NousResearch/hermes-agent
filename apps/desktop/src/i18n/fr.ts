@@ -5414,6 +5414,7 @@ export const frOverrides = {
         action: 'Renvoyez-la',
         after: " si vous voulez toujours que je l'exécute."
       },
+      compactionBoundaryLabel: 'Contexte résumé. Ceci est un résumé de continuation, et non une requête de restauration d’une discussion précédente.',
       editMessage: 'Modifier le message',
       expandMessage: 'Développer le message',
       pinPrompts: 'Épingler les messages',

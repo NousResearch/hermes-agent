@@ -4702,6 +4702,7 @@ export const zhOverrides = {
         action: '再次发送',
         after: '，如果你仍希望我执行它。'
       },
+      compactionBoundaryLabel: '上下文已摘要。这是一份续接摘要，不是恢复先前对话的请求。',
       editMessage: '编辑消息',
       expandMessage: '展开消息',
       pinPrompts: '固定提示',

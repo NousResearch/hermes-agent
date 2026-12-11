@@ -762,6 +762,7 @@ export type TimelineDisplayMetadata =
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }
+  | { compaction_boundary: boolean; display_text?: string }
 
 /** One emoji reaction on a message. One per author, iOS-Tapback style. */
 export interface MessageReaction {
@@ -821,6 +822,7 @@ export interface SessionMessage {
    * so readers must narrow before indexing into it.
    */
   display_metadata?: string | TimelineDisplayMetadata
+  row_kind?: 'message' | 'compaction'
   role: 'assistant' | 'system' | 'tool' | 'user'
   /**
    * Durable `messages.id` from the backend. The renderer's own message ids are

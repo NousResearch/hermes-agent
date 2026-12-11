@@ -5407,6 +5407,7 @@ export const deOverrides = {
         action: 'Senden Sie sie erneut',
         after: ', wenn ich sie noch ausführen soll.'
       },
+      compactionBoundaryLabel: 'Kontext zusammengefasst. Dies ist eine Fortsetzungsübersicht und keine Anfrage, einen früheren Chat wiederherzustellen.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       pinPrompts: 'Prompts anheften',

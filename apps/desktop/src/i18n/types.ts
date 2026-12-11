@@ -4185,6 +4185,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         action: string
         after: string
       }
+      /** Persistent session-scoped marker shown at a stored compaction boundary. */
+      compactionBoundaryLabel: string
       /** Layer titles for the structured error card (agent/error_surface.py).
        *  `generic` is the fallback when the backend sent no descriptor. */
       errorLayers: {

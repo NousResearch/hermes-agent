@@ -2829,6 +2829,7 @@ cli:
       running_processes: "Lopende prosesse: {count}"
       recently_finished: "Onlangs voltooi: {count}"
       background_delegations: "Agtergrond-delegasies: {count} aan die loop"
+      live_subagents: "Lewendige subagente: {count}"
       no_progress: " · geen vordering {seconds}s — word onderbreek"
       quiet: " · stil {seconds}s"
       in_tool: "in {tool}"

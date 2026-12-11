@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from tools import file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
+from agent.subagents.task_model import reasoning_word
 from agent.subagents.registry import (
     _capture_gateway_steer_authority, _close_subagent_steering, _mark_subagent_resumable, _register_subagent,
     _unregister_subagent,
@@ -100,10 +101,7 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     if not isinstance(route, dict):
         return None
     from agent.fast_mode import service_tier_word
-    reasoning = getattr(child, "reasoning_config", None)
-    effort = None
-    if isinstance(reasoning, dict):
-        effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"
+    effort = reasoning_word(getattr(child, "reasoning_config", None))
     return {**route, "provider": _str_or_none(getattr(child, "provider", None)),
             "model": _str_or_none(getattr(child, "model", None)), "reasoning_effort": _str_or_none(effort),
             "service_tier": service_tier_word(_tier_in_effect(child)),
@@ -506,6 +504,9 @@ def _register_child(
         "goal_preview": goal_preview,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
+        # What the child runs on, for every roster surface (/agents, the CLI dock and monitor, the TUI).
+        "provider": _str_or_none(getattr(child, "provider", None)),
+        "reasoning_effort": reasoning_word(getattr(child, "reasoning_config", None)),
         "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop

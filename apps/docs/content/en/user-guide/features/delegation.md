@@ -300,7 +300,30 @@ delegation:
 
 Resolution order: `delegation.base_url` (direct endpoint) takes precedence unless `delegation.provider` is a native-SDK provider (`bedrock`, `vertex`, `google`, `google-genai`), then `delegation.provider` (full credential bundle resolved via the runtime provider system), and when neither is set children inherit the parent's provider and credentials; `delegation.model` applies in all cases, and when it is empty children inherit the parent's model, except that a `delegation.provider` with its own default model supplies that one. Setting `delegation.provider` alongside `delegation.base_url` keeps the explicit endpoint but carries that provider's request overrides into the child. An explicit `delegation.request_overrides` dict is honored on every branch and merges over those runtime-derived values (see [Configuration](#configuration) below).
 
-Note that the pin is global: with the default strategy `delegate_task` has no per-task model parameter, so every child in a batch runs on the configured delegation model. For quality-sensitive subtasks that need a stronger model, either leave `delegation.model` unset for that session, use a delegation strategy plugin (below), or hand the task to the [kanban board](kanban.md#per-task-model-override), which does support a per-task model override.
+The `delegation.*` pin is the default for every child. To use a different model for particular subagents, ask for it (next section).
+
+### Per-task model on request
+
+Tell the agent which model, provider or reasoning level a subagent should use and it sets them on that task:
+
+> "Use Haiku 5.5 with light reasoning for the subagents."
+> "Run the review subagent on gpt-6-luna via openai-codex, minimal reasoning."
+
+`delegate_task` tasks take three optional fields for this. The agent is told to set them only when you ask:
+
+| Field | Accepts |
+|---|---|
+| `model` | Anything `/model` accepts: an exact id (`claude-haiku-5-5`), `vendor/model`, a family alias, or a loose name like `haiku 5.5` when exactly one catalog model matches it |
+| `provider` | A configured provider (`anthropic`, `openrouter`, `nous`, `openai-codex`, a `providers:` entry, ...). Omit it to stay on the current provider, or to let `/model` find a signed-in provider that serves the model |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. `light` means `low`, `extra high` means `xhigh`, `off` means `none` |
+
+Resolution uses the `/model` engine against the task's route (the `delegation.*` pin, else the parent's), with that provider's own credentials. An override applies to that task only and works on any `delegation.backend` except routes that run as another Hermes profile, where the profile's config decides the model. A model that cannot be resolved, or an unknown reasoning level, refuses that task alone with the reason; its siblings still run.
+
+What each subagent runs on is shown wherever subagents are listed: the live dock above the composer (`claude-haiku-5-5 · low`), the Ctrl+T monitor and `/agents` (`claude-haiku-5-5 · anthropic · low`), the TUI agents overlay, and the completion block the agent receives (`model=…` per task). Each result entry carries `route` with the requested values and the actual `provider`, `model` and `reasoning_effort`.
+
+Set `delegation.task_model_override: false` to turn this off. The fields are then left out of the tool schema and a task that still sends them is refused.
+
+For a fixed menu of models the agent picks from on its own, use a delegation strategy plugin (below). The [kanban board](kanban.md#per-task-model-override) also has a per-task model override.
 
 ### Delegation strategies (`delegation.backend`)
 

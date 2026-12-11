@@ -162,6 +162,7 @@ class CLICommandsSessionToolsMixin:
             _cp(f"    {p.get('session_id', '?')} · {up} · {p.get('command', '')[:80]}")
         if finished:
             _cp(f"  {_t('agents.recently_finished', count=len(finished))}")
+        _print_live_subagents(self, view)
         if view is None:
             _print_local_delegations()
         elif n_async := view.active_delegations():
@@ -352,6 +353,35 @@ def print_session_diff(cli, result: dict, stat_only: bool) -> None:
         cli._print_diff_text(f"\n{stat}")
     if (diff or result.get("diff_lines")) and not stat_only:  # a body cut to nothing still names its lines
         cli._print_diff_body(diff, _t("diff.stat_hint_session"), total=int(result.get("diff_lines") or 0))
+
+
+def _print_live_subagents(cli, view) -> None:
+    """Live subagents (this process's registry, or the gateway session's when the agent runs there), each with
+    the model, provider and reasoning level it runs on: ``sa-0-1a2b · running · claude-haiku-4-5 · anthropic · low``."""
+    import time
+    from hermes_cli.cli_subagent_monitor import model_tag
+    try:
+        if view is None:
+            from hermes_cli.gateway_tools import LocalSubagents
+            rows = LocalSubagents(cli).subagent_rows(busy=True)
+        else:
+            rows = view.subagent_rows(busy=True)
+    except Exception:  # health: allow BLE001 -- /agents must still print the rest when the roster is unreadable
+        return
+    if not rows:
+        return
+    _cp(f"  {_t('agents.live_subagents', count=len(rows))}")
+    now = time.time()
+    for row in rows:
+        depth = row.get("depth") if isinstance(row.get("depth"), int) else 0
+        started = row.get("started_at")
+        parts = [str(row.get("subagent_id") or "?"), str(row.get("status") or "running")]
+        if tag := model_tag(row):
+            parts.append(tag)
+        if isinstance(started, (int, float)):
+            parts.append(f"{max(0, int(now - started))}s")
+        parts.append(" ".join((row.get("goal") or "").split())[:60])
+        _cp("    " + "  " * max(0, depth) + " · ".join(p for p in parts if p))
 
 
 def _print_local_delegations() -> None:

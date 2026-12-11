@@ -2829,6 +2829,7 @@ cli:
       running_processes: "العمليات قيد التشغيل: {count}"
       recently_finished: "انتهت مؤخرًا: {count}"
       background_delegations: "التفويضات في الخلفية: {count} قيد التشغيل"
+      live_subagents: "الوكلاء الفرعيون النشطون: {count}"
       no_progress: " · بلا تقدّم منذ {seconds} ث — جارٍ القطع"
       quiet: " · صامت منذ {seconds} ث"
       in_tool: "في {tool}"

@@ -2829,6 +2829,7 @@ cli:
       running_processes: "运行中的进程：{count}"
       recently_finished: "最近完成：{count}"
       background_delegations: "后台委派：{count} 个运行中"
+      live_subagents: "运行中的子代理：{count}"
       no_progress: " · {seconds} 秒无进展 — 正在中断"
       quiet: " · 静默 {seconds} 秒"
       in_tool: "正在执行 {tool}"

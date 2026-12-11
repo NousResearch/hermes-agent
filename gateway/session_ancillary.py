@@ -15,7 +15,7 @@ from persistence.core.errors import AuthorityRefusal
 
 
 _SUBAGENT_FIELDS = (
-    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model',
+    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model', 'provider', 'reasoning_effort',
     'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
 )
 _TAIL_BYTES = 16384

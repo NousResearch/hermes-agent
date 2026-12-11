@@ -285,6 +285,16 @@ def _recovery_lines(evt: dict) -> list[str]:
     return lines
 
 
+def _task_model_label(result: dict) -> str:
+    """``claude-haiku-5-5 · anthropic · low`` for a task whose route was reported (a per-task override or a
+    backend route); '' otherwise (the preamble's Model line already names an inherited batch's model)."""
+    route = result.get("route") if isinstance(result.get("route"), dict) else None
+    if route and route.get("model"):
+        from agent.subagents.task_model import describe_child_model
+        return describe_child_model(route.get("model"), route.get("provider"), route.get("reasoning_effort"))
+    return ""
+
+
 def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> str:
     """Consolidated block for a delegate_task fan-out that finished as one unit."""
     results, goals = evt.get("results") or [], evt.get("goals") or []
@@ -316,7 +326,9 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
         r_goal = goals[idx] if idx < len(goals) else r.get("goal", "")
         icon = "⚠" if r_truncated else ("✓" if r_status in _DONE else "✗")
+        r_model = _task_model_label(r)
         header = (f"--- {icon} TASK {idx + 1}/{n}" + (f": {r_goal}" if r_goal else "") + f"  (status={r_status}"
+                  + (f", model={r_model}" if r_model else "")
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
@@ -381,6 +393,7 @@ def _format_async_delegation(evt: dict) -> str:
         f"Status: {status}" + (f"   API calls: {evt['api_calls']}" if evt.get("api_calls") is not None else "")
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
         + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
+        *([f"Ran on: {label}"] if (label := _task_model_label(evt)) else []),
         "--- RESULT ---"]
     if status in _DONE and summary:
         if truncated:

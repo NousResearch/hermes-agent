@@ -1060,6 +1060,8 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         "model": record.get("model") if is_batch else (result.get("model") or record.get("model")),
         "status": status, **payload, "dispatched_at": dispatched_at, "completed_at": completed_at,
         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
+        # What a routed/overridden child ran on (``Ran on:`` line of the completion block).
+        **({"route": result["route"]} if not is_batch and isinstance(result.get("route"), dict) else {}),
         **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
         **{k: result[k] for k in _STALL_META_KEYS if k in result}}
     return evt, result, silent

@@ -2829,6 +2829,7 @@ cli:
       running_processes: "Запущенных процессов: {count}"
       recently_finished: "Недавно завершено: {count}"
       background_delegations: "Фоновые делегирования: выполняется {count}"
+      live_subagents: "Активные субагенты: {count}"
       no_progress: " · нет прогресса {seconds}с — прерываем"
       quiet: " · тишина {seconds}с"
       in_tool: "в {tool}"

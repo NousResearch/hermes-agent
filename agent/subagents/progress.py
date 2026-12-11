@@ -338,6 +338,9 @@ class _ChildProgressRelay:
         )
         self.batch: list[str] = []
         self.parent_scope: Any = None  # owning parent agent; set by _build_child_progress_callback
+        # What the child runs on, stamped once it is built (``stamp_route``): shown on its start line and relayed.
+        self.provider: Optional[str] = None
+        self.reasoning_effort: Optional[str] = None
         self.tool_count = 0  # per-subagent running counter
 
     def _prefix(self) -> str:
@@ -349,9 +352,27 @@ class _ChildProgressRelay:
             parent_agent=self.session_ref.get("_parent_scope"),
         )
 
+    def stamp_route(self, child: Any) -> None:
+        """Record the built child's actual model, provider and reasoning level (a per-task override or the
+        delegation config may differ from the parent's)."""
+        from agent.subagents.task_model import reasoning_word
+        model, provider = getattr(child, "model", None), getattr(child, "provider", None)
+        if isinstance(model, str) and model:
+            self.model = model
+        self.provider = provider if isinstance(provider, str) and provider else None
+        self.reasoning_effort = reasoning_word(getattr(child, "reasoning_config", None))
+
+    def route_label(self) -> str:
+        """``claude-haiku-4-5 · anthropic · low`` for the CLI tree, '' before the child is stamped."""
+        if not self.model:
+            return ""
+        from agent.subagents.task_model import describe_child_model
+        return describe_child_model(self.model, self.provider, self.reasoning_effort)
+
     def _identity_kwargs(self) -> dict[str, Any]:
         kw: dict[str, Any] = {"task_index": self.task_index, "task_count": self.task_count, "goal": self.goal_label}
-        kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model") if getattr(self, k) is not None})
+        kw.update({k: getattr(self, k) for k in ("subagent_id", "parent_id", "depth", "model", "provider",
+                                                  "reasoning_effort") if getattr(self, k) is not None})
         if self.toolsets is not None:
             kw["toolsets"] = list(self.toolsets)
         # child_session_id / delegation_id are filled into the shared ref once
@@ -386,7 +407,8 @@ class _ChildProgressRelay:
 
     def _on_start(self, tool_name, preview, args, kwargs):
         if self.goal_label:
-            self._tree_line(f"🔀 {_short(self.goal_label, 55)}")
+            label = self.route_label()
+            self._tree_line(f"🔀 {_short(self.goal_label, 55)}" + (f"  [{label}]" if label else ""))
         self._relay("subagent.start", preview=preview or self.goal_label or "", **kwargs)
 
     def _on_complete(self, tool_name, preview, args, kwargs):

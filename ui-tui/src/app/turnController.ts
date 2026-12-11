@@ -178,6 +178,13 @@ const clear = (t: Timer): null => {
   return null
 }
 
+/** What the subagent runs on (per-task model override or inherited route); an event that omits a field keeps the
+ * value an earlier event reported. */
+const subagentRoute = (p: SubagentEventPayload, base: SubagentProgress) => ({
+  provider: p.provider ?? base.provider,
+  reasoningEffort: p.reasoning_effort ?? base.reasoningEffort
+})
+
 class TurnController {
   bufRef = ''
   interrupted = false
@@ -384,14 +391,20 @@ class TurnController {
       const isActiveTurn = () => {
         const current = getUiState()
 
-        return current.sid === sid && isCurrentDestination(destination) && current.busy && !this.interrupted &&
+        return (
+          current.sid === sid &&
+          isCurrentDestination(destination) &&
+          current.busy &&
+          !this.interrupted &&
           current.info?.execution_epoch === info?.execution_epoch &&
           current.info?.execution_generation === info?.execution_generation
+        )
       }
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation
+          session_id: sid,
+          execution_generation: info?.execution_generation
         })
 
         // An already-settled handle is a successful no-op, not a cancelled turn.
@@ -1122,7 +1135,16 @@ class TurnController {
     // parked archive into this one.
     this.segmentMessages = []
     this.pendingSegmentTools = []
-    patchTurnState({ activity: [], outcome: '', streamPendingTools: [], streamSegments: [], subagents: [], toolTokens: 0, tools: [], turnTrail: [] })
+    patchTurnState({
+      activity: [],
+      outcome: '',
+      streamPendingTools: [],
+      streamSegments: [],
+      subagents: [],
+      toolTokens: 0,
+      tools: [],
+      turnTrail: []
+    })
   }
 
   upsertSubagent(
@@ -1186,6 +1208,7 @@ class TurnController {
         inputTokens: p.input_tokens ?? base.inputTokens,
         model: p.model ?? base.model,
         outputTail,
+        ...subagentRoute(p, base),
         outputTokens: p.output_tokens ?? base.outputTokens,
         parentId: p.parent_id ?? base.parentId,
         reasoningTokens: p.reasoning_tokens ?? base.reasoningTokens,

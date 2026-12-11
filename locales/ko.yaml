@@ -2829,6 +2829,7 @@ cli:
       running_processes: "실행 중인 프로세스: {count}개"
       recently_finished: "최근 완료: {count}개"
       background_delegations: "백그라운드 위임: {count}개 실행 중"
+      live_subagents: "실행 중인 서브에이전트: {count}"
       no_progress: " · {seconds}초간 진행 없음 — 중단하는 중"
       quiet: " · {seconds}초간 조용함"
       in_tool: "{tool} 실행 중"

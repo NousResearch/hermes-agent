@@ -1957,6 +1957,10 @@ delegation:
   #                                           # delegation.model to an inexpensive one — children carry the
   #                                           # vast majority of tokens, so this is where spend is cut while
   #                                           # planning quality stays with the frontier parent.
+  # task_model_override: true                 # Let the agent set a subagent's model / provider / reasoning level
+  #                                           # per task when you ask ("use Haiku 5.5 light for the subagents"):
+  #                                           # delegate_task tasks[].model / provider / reasoning_effort, resolved
+  #                                           # like /model. false = fields hidden; only the settings above apply.
   # fallback_providers:                       # Fallback chain for delegated children (same entry format as the
   #   - provider: "openrouter"                # top-level list). Pinned children use only a declared child chain;
   #     model: "deepseek/deepseek-chat"       # unpinned children inherit when unset. [] disables fallback (#65038).

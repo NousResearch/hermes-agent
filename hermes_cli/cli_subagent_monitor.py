@@ -29,6 +29,19 @@ def _clip(value, width):
     return result + ('…' if width else '')
 
 
+def model_tag(row, *, compact=False):
+    """What a subagent row runs on: ``claude-haiku-4-5 · anthropic · low`` (``compact`` drops the provider and any
+    ``vendor/`` prefix: ``claude-haiku-4-5 · low``). An unset reasoning level reads ``default``; '' when the row
+    carries no model at all (an older gateway)."""
+    from agent.subagents.task_model import describe_child_model
+    model = row.get('model')
+    if not isinstance(model, str) or not model.strip():
+        return ''
+    if compact:
+        return describe_child_model(model.strip().rsplit('/', 1)[-1], None, row.get('reasoning_effort'))
+    return describe_child_model(model, row.get('provider'), row.get('reasoning_effort'))
+
+
 class SubagentMonitor:
     def __init__(self, cli):
         self.cli = cli
@@ -242,6 +255,10 @@ class SubagentMonitor:
             lines.append(_clip(' ' + t('cli.subagents.subagents_heading', count=len(self.entries)), columns))
             for row in self.entries[:agent_count]:
                 activity = f"{row['elapsed']}s · " + self._agent_activity(row)
+                # The child's model and reasoning level, when there is room for it beside the task name.
+                tag = model_tag(row, compact=True) if columns >= 70 else ''
+                if tag:
+                    activity = f"{tag} · {activity}"
                 # Reserve activity even on narrow terminals; task names use the remainder.
                 goal_width = max(3, columns - get_cwidth(activity) - 5)
                 lines.append(_clip(f" ● {_clip(row.get('goal'), goal_width)} · {activity}", columns))
@@ -327,7 +344,9 @@ def build_monitor_application(monitor, **kwargs):
                 activity = ''
                 subject = row['command']
             else:
-                prefix = f"{row['elapsed']}s · {row.get('status') or t('cli.subagents.starting')} · "
+                tag = model_tag(row)
+                prefix = f"{row['elapsed']}s · {row.get('status') or t('cli.subagents.starting')} · " + (
+                    f"{tag} · " if tag else '')
                 activity = ' · ' + t('cli.subagents.last_tool', tool=row['last_tool']) if row.get('last_tool') else ''
                 subject = row.get('goal') or row['subagent_id']
             goal_width = max(0, size.columns - 2 - get_cwidth(prefix + activity))
@@ -361,7 +380,9 @@ def build_monitor_application(monitor, **kwargs):
         row = monitor.selected
         title = f"{monitor._title()} · {monitor._counts(session=False)}"
         if monitor.detail and row:
-            title += f" · {monitor._key(row)} · {row.get('goal') or row.get('command') or ''}"
+            tag = model_tag(row) if row.get('kind') != 'process' else ''
+            title += f" · {monitor._key(row)}" + (f" · {tag}" if tag else '') + (
+                f" · {row.get('goal') or row.get('command') or ''}")
         return [('class:subagent-dock.heading', _clip(title, app.output.get_size().columns))]
 
     def footer():

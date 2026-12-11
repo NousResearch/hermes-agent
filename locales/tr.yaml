@@ -2829,6 +2829,7 @@ cli:
       running_processes: "Çalışan süreçler: {count}"
       recently_finished: "Yakın zamanda biten: {count}"
       background_delegations: "Arka plan delegasyonları: {count} çalışıyor"
+      live_subagents: "Etkin alt ajanlar: {count}"
       no_progress: " · {seconds} sn ilerleme yok — kesiliyor"
       quiet: " · {seconds} sn sessiz"
       in_tool: "{tool} aracında"

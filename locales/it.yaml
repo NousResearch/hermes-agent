@@ -2829,6 +2829,7 @@ cli:
       running_processes: "Processi in esecuzione: {count}"
       recently_finished: "Terminati di recente: {count}"
       background_delegations: "Delegazioni in background: {count} in esecuzione"
+      live_subagents: "Subagenti attivi: {count}"
       no_progress: " · nessun progresso da {seconds}s — interruzione in corso"
       quiet: " · silenzio da {seconds}s"
       in_tool: "in {tool}"

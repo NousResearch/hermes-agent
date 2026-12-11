@@ -71,6 +71,15 @@ class _Batch:
         return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
 
 
+def _batch_model_label(child_agents: list[Any]) -> Optional[str]:
+    """The model every child runs on, ``mixed (see each task)`` when tasks run on different models (per-task
+    overrides), None when no child names one."""
+    models = list(dict.fromkeys(m for m in (getattr(c, "model", None) for c in child_agents) if isinstance(m, str) and m))
+    if len(models) > 1:
+        return "mixed (see each task)"
+    return models[0] if models else None
+
+
 def _announce_batch(parent_agent, n_tasks: int, live_deleg_id: Optional[str]) -> None:
     """Announce the batch tag once so interleaved ``[tag n/N]`` lines are attributable."""
     if n_tasks > 1 and live_deleg_id:
@@ -456,9 +465,9 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         # Call-wide goals: completion formatting indexes them by task_index.
         goals=[t["goal"] for t in unit.task_list], context=unit.context,
         toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-        # creds["model"] is None when delegation.model is blank (children inherit): report what the child runs on.
-        role=unit.top_role, model=unit.creds["model"] or next(
-            (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
+        # creds["model"] is None when delegation.model is blank (children inherit) or tasks took different routes
+        # (per-task model overrides): report what the children run on; each task's own line names a mixed batch's.
+        role=unit.top_role, model=unit.creds["model"] or _batch_model_label(child_agents),
         runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,

@@ -41,10 +41,12 @@ from agent.provider_base import ProviderBase
 
 #: Per-task property names core owns. A provider-declared parameter with one of these names is
 #: refused at schema-build time: plugins add parameters, they never redefine core ones, and the
-#: raw route fields (``provider``/``model``/``base_url``/``api_key``) never become model-facing.
+#: raw endpoint fields (``base_url``/``api_key``/``api_mode``) never become model-facing. ``model``,
+#: ``provider`` and ``reasoning_effort`` are core's own per-task override (``agent/subagents/task_model.py``):
+#: the user names a subagent's model the way they would for ``/model``, on any backend.
 RESERVED_TASK_PARAMETERS = frozenset({
     "goal", "context", "index", "output_schema", "images", "group", "role", "toolsets",
-    "acp_command", "acp_args", "provider", "model", "base_url", "api_key", "api_mode",
+    "acp_command", "acp_args", "provider", "model", "base_url", "api_key", "api_mode", "reasoning_effort",
 })
 
 #: Keys a route may carry; anything else in a provider's answer is ignored.

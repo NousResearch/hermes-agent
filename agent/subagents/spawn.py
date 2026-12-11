@@ -344,6 +344,9 @@ def _build_child_agent(
             rt["provider"], None if profile_home is not None else parent_agent, rt["base_url"],
             effective_requested_provider=rt.get("requested_provider"),
         )
+    if callable(getattr(child_progress_cb, "stamp_route", None)):
+        with _quiet("Could not stamp the child's route on its progress relay"):
+            child_progress_cb.stamp_route(child)
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
     child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)

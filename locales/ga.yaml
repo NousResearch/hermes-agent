@@ -2829,6 +2829,7 @@ cli:
       running_processes: "Próisis ag rith: {count}"
       recently_finished: "Críochnaithe le déanaí: {count}"
       background_delegations: "Tarmligin sa chúlra: {count} ag rith"
+      live_subagents: "Fo-ghníomhairí beo: {count}"
       no_progress: " · gan dul chun cinn {seconds}s — ag cur isteach"
       quiet: " · ciúin {seconds}s"
       in_tool: "ag úsáid {tool}"

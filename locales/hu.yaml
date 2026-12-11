@@ -2846,6 +2846,7 @@ cli:
       running_processes: "Futó folyamatok: {count}"
       recently_finished: "Nemrég befejezett: {count}"
       background_delegations: "Háttérdelegálások: {count} fut"
+      live_subagents: "Futó alügynökök: {count}"
       no_progress: " · nincs haladás {seconds} mp — megszakítás"
       quiet: " · csendes {seconds} mp"
       in_tool: "eszköz: {tool}"

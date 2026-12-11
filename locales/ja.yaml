@@ -2829,6 +2829,7 @@ cli:
       running_processes: "実行中のプロセス: {count}"
       recently_finished: "最近完了: {count}"
       background_delegations: "バックグラウンドの委任: {count} 件実行中"
+      live_subagents: "実行中のサブエージェント: {count}"
       no_progress: " · {seconds} 秒間進捗なし — 中断します"
       quiet: " · {seconds} 秒間応答なし"
       in_tool: "{tool} を実行中"

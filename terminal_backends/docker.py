@@ -1533,6 +1533,7 @@ class DockerEnvironment(BaseEnvironment):
                 logger.error("Recovery: not recreating the container: its cwd bind %s is now refused (%s)",
                              source, refusal)
                 self._release_missing_runtime_owner(lease)
+                self._container_id = None  # not transient: a later command must not retry this bind
                 return False
             try:
                 self._container_id = self._docker_run(self.cwd)

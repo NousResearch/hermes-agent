@@ -35,6 +35,8 @@ def test_reuse_rejects_container_when_runtime_fingerprint_drifts(
                 format_arg = cmd[cmd.index("--format") + 1]
                 if format_arg == "{{.Config.Image}}":
                     return subprocess.CompletedProcess(cmd, 0, stdout="python:3.11\n", stderr="")
+                if format_arg == "{{json .Mounts}}":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
                 assert format_arg == (
                     '{{index .Config.Labels "hermes-runtime-fingerprint"}}'
                 )
@@ -111,6 +113,8 @@ def test_runtime_configuration_controls_persistent_reuse(monkeypatch, tmp_path, 
                 stdout = record["image"]
             elif fmt == "{{.HostConfig.NetworkMode}}":
                 stdout = record["network"]
+            elif fmt == "{{json .Mounts}}":
+                stdout = "[]"
             else:
                 assert fmt.startswith('{{index .Config.Labels "')
                 stdout = record["labels"].get(fmt.split('"')[1], "")

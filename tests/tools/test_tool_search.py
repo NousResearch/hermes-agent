@@ -207,7 +207,8 @@ class TestClassification:
     def test_mcp_deferral_decision_is_stable_across_registry_timing(self, monkeypatch):
         """The same ``mcp__`` name answers True before and after its registry entry lands, so a
         late registration cannot reshape the prompt mid-session. A non-MCP unknown name still
-        needs a registry entry."""
+        needs a registry entry. A registered entry stays authoritative: a session-gated GUI
+        toolset keeps even an ``mcp__`` name direct."""
         from tools import deferral
 
         name = "mcp__probe_late__noop"
@@ -217,6 +218,8 @@ class TestClassification:
         assert deferral.is_deferrable_tool_name(name)
         monkeypatch.setattr(deferral, "_registry_toolset", lambda _name: None)
         assert not deferral.is_deferrable_tool_name("probe_plugin_unregistered")
+        monkeypatch.setattr(deferral, "_registry_toolset", lambda _name: "desktop_ui")
+        assert not deferral.is_deferrable_tool_name("mcp__probe_surface__noop")
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 name: accounts-limits
 title: "Accounts & Limits"
 repo: https://github.com/Eltaweeel/hermes-accounts-limits
-sha: fe050c065887cc10f01dd2c64ba05b9436daf7f5
+sha: 2379bcc4f5587e875dfd7a55476b164318b50f2b
 subdir: catalog
 version: "5.0.0"
 description: >-
@@ -30,13 +30,13 @@ maintainer: Eltaweeel
 tier: community
 category: desktop
 requires_hermes: ">=0.22.2"
-docs_url: https://github.com/Eltaweeel/hermes-accounts-limits/blob/fe050c065887cc10f01dd2c64ba05b9436daf7f5/catalog/README.md
+docs_url: https://github.com/Eltaweeel/hermes-accounts-limits/blob/2379bcc4f5587e875dfd7a55476b164318b50f2b/catalog/README.md
 readme: true
-image: https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/banner.png
+image: https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/2379bcc4f5587e875dfd7a55476b164318b50f2b/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/limits-and-routing.png
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/analytics-90d.png
-  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/fe050c065887cc10f01dd2c64ba05b9436daf7f5/docs/screenshots/pricing-and-filters.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/2379bcc4f5587e875dfd7a55476b164318b50f2b/docs/screenshots/limits-and-routing.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/2379bcc4f5587e875dfd7a55476b164318b50f2b/docs/screenshots/analytics-90d.png
+  - https://raw.githubusercontent.com/Eltaweeel/hermes-accounts-limits/2379bcc4f5587e875dfd7a55476b164318b50f2b/docs/screenshots/pricing-and-filters.png
 platforms: [linux, macos, windows]
 capabilities:
   provides_tools: []

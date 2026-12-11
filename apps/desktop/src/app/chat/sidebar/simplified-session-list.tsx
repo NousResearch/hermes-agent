@@ -7,6 +7,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -42,6 +43,8 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $portalDensity } from '@/store/portal-density'
+import { $portalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
@@ -74,6 +77,7 @@ import {
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
+import { portalSessionRowCounts } from './portal/portal-session-row-counts'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -385,6 +389,23 @@ function BranchArrow({ branchParent }: { branchParent?: SessionInfo | null }) {
   )
 }
 
+/** The title line, plus the message/tool-call counts stacked under it when the row has the room
+ *  for a second line. Kept inside the title button so its full-row click target never shrinks. */
+function SessionRowButtonContent({ children, counts }: { children: ReactNode; counts: string }) {
+  if (!counts) {
+    return <>{children}</>
+  }
+
+  return (
+    <>
+      <span className="portal-session-headline">{children}</span>
+      <span className="portal-session-counts" data-slot="session-counts">
+        {counts}
+      </span>
+    </>
+  )
+}
+
 function formatRowAge(row: SessionInfo, now: number, t: Translations): { absolute: string; age: string; iso: string } {
   const timestamp = new Date((row.last_active || row.started_at) * 1000)
   const { unit, value } = coarseElapsed(now - timestamp.getTime())
@@ -626,6 +647,16 @@ function StoredSessionRow({
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
 
+  const density = useStore($portalDensity)
+  const sidebarStyle = useStore($portalSidebarStyle)
+  const counts = portalSessionRowCounts({
+    branchRow: Boolean(branchParent),
+    density,
+    formatters: { messageCount: t.sidebar.messageCount, toolCallCount: t.sidebar.toolCallCount },
+    row,
+    sidebarStyle
+  })
+
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
   const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
@@ -683,6 +714,38 @@ function StoredSessionRow({
     >
       {title}
     </span>
+  )
+
+  const titleButton = (
+    <RowButton
+      aria-current={selected ? 'page' : undefined}
+      aria-describedby={popoverOpenHere ? popoverId : undefined}
+      aria-label={rowAccessibleName}
+      className="portal-session-open"
+      onBlur={() => {
+        setBranchTipOpen(false)
+
+        if (popoverOpenHere) {
+          scheduleSubagentPopoverHide()
+        }
+      }}
+      onFocus={event => {
+        // The branch pill is a visual duplicate of the row's accessible name, so it is not its
+        // own tab stop. Keyboard focus on the row reveals its worktree tip instead.
+        if (branchTag && isKeyboardFocusVisible(event.currentTarget)) {
+          setBranchTipOpen(true)
+        }
+
+        if (popoverEligible && rowRef.current) {
+          scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, true)
+        }
+      }}
+    >
+      <SessionRowButtonContent counts={counts}>
+        <BranchArrow branchParent={branchParent} />
+        {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
+      </SessionRowButtonContent>
+    </RowButton>
   )
 
   const button = (
@@ -755,33 +818,7 @@ function StoredSessionRow({
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
       </span>
-      <RowButton
-        aria-current={selected ? 'page' : undefined}
-        aria-describedby={popoverOpenHere ? popoverId : undefined}
-        aria-label={rowAccessibleName}
-        className="portal-session-open"
-        onBlur={() => {
-          setBranchTipOpen(false)
-
-          if (popoverOpenHere) {
-            scheduleSubagentPopoverHide()
-          }
-        }}
-        onFocus={event => {
-          // The branch pill is a visual duplicate of the row's accessible name, so it is not its
-          // own tab stop. Keyboard focus on the row reveals its worktree tip instead.
-          if (branchTag && isKeyboardFocusVisible(event.currentTarget)) {
-            setBranchTipOpen(true)
-          }
-
-          if (popoverEligible && rowRef.current) {
-            scheduleSubagentPopoverOpen({ anchorEl: rowRef.current, popoverId, sessionId: row.id }, true)
-          }
-        }}
-      >
-        <BranchArrow branchParent={branchParent} />
-        {popoverEligible ? titleSpan : <OverflowTip label={title}>{titleSpan}</OverflowTip>}
-      </RowButton>
+      {titleButton}
       {branchTag && (
         <Tip
           hoverable

@@ -248,8 +248,11 @@ agent can set its own phrase — "hey \<agent\>" for every agent you run.
 With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its
 phrase defaults to `hey <profile name>` when unset (`hey hermes` for the
-default agent). The phrases route the same whichever agent is on screen
-when the listener arms. Say an agent's phrase
+default agent). The default agent always answers to its phrase, even if
+the wake word was only ever turned on with another agent on screen. The
+phrases route the same whichever agent is on screen when the listener
+arms, and they match regardless of case or extra spaces ("Hey  Hermes" is
+"hey hermes"). Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 
@@ -258,7 +261,7 @@ there, and starts hands-free voice:
 - "hey trader" → the `trader` agent
 
 Set `wake_word.profile_routing: false` on the listener's agent to opt out
-and listen only for its own phrase. The CLI and TUI are single-agent
+and listen only for its own phrase (`hey <its name>` unless it sets one). The CLI and TUI are single-agent
 processes: a wake phrase belonging to another agent prints the switch
 command (`hermes -p <profile>`) instead of routing.
 

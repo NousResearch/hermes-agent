@@ -203,38 +203,56 @@ def _profile_wake_phrase(name: str, wake_cfg: dict[str, Any]) -> str:
     return str(wake_cfg.get("phrase") or ("hey hermes" if name == "default" else f"hey {name}")).strip()
 
 
-def enrolled_profile_phrases() -> dict[str, str]:
-    """Map ``profile name -> wake phrase`` for every wake-enabled profile, reading each profile's own
-    ``config.yaml`` raw (``load_config()`` targets only the ACTIVE profile, and its merged defaults would
-    give every agent "hey hermes"). The sherpa engine listens for all and routes to the match. Unreadable → skipped."""
-    phrases: dict[str, str] = {}
+def wake_phrase_key(phrase: str) -> str:
+    """The form a phrase is spotted and routed by: casefolded, whitespace collapsed. The sherpa
+    engine uppercases every phrase, so "Hey Hermes" and "hey hermes" are one keyword there."""
+    return " ".join(str(phrase).casefold().split())
+
+
+def _raw_wake_config(name: str) -> dict[str, Any]:
+    """A profile's own ``wake_word`` section, read raw: ``load_config()`` targets only the ACTIVE
+    profile, and its merged defaults would give every agent "hey hermes". Unreadable → {}."""
     with suppress(Exception):
         from hermes_cli.config import read_user_config_raw
-        from hermes_cli.profiles import get_profile_dir, list_profiles
+        from hermes_cli.profiles import get_profile_dir
+        wc = read_user_config_raw(Path(get_profile_dir(name)) / "config.yaml").get("wake_word") or {}
+        if isinstance(wc, dict):
+            return wc
+    return {}
+
+
+def enrolled_profile_phrases() -> dict[str, str]:
+    """Map ``profile name -> wake phrase`` for every wake-enabled profile (see ``_raw_wake_config``).
+    The sherpa engine listens for all and routes to the match."""
+    phrases: dict[str, str] = {}
+    with suppress(Exception):
+        from hermes_cli.profiles import list_profiles
         for info in list_profiles():
             name = getattr(info, "name", None) or str(info)
-            with suppress(Exception):
-                wc = read_user_config_raw(Path(get_profile_dir(name)) / "config.yaml").get("wake_word") or {}
-                if isinstance(wc, dict) and wc.get("enabled"):
-                    phrase = _profile_wake_phrase(name, wc)
-                    if phrase:
-                        phrases[name] = phrase
+            wc = _raw_wake_config(name)
+            phrase = _profile_wake_phrase(name, wc) if wc.get("enabled") else ""
+            if phrase:
+                phrases[name] = phrase
     return phrases
 
 
 def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
-    """``phrase -> profile`` the listener spots (sherpa). With profile routing every wake-enabled agent
-    answers to its own phrase, wherever the listener was armed: Desktop arms one listener under whichever
-    agent is on screen, and "hey hermes" must still reach Hermes. The listener's configured phrase stays
-    its own agent's only where no enrolled agent claims it."""
+    """``wake_phrase_key(phrase) -> profile``: what the listener spots (sherpa) and which agent each
+    phrase wakes. The listener answers to its own agent's phrase. With profile routing on, every
+    wake-enabled agent also answers to its own phrase wherever the listener was armed (Desktop arms
+    one listener under whichever agent is on screen), and the default agent — Hermes — always answers
+    to its phrase, even when only another agent ever turned the wake word on. Precedence on a clash:
+    an enrolled agent, then Hermes, then the listener's own agent."""
     own = _active_profile_name()
-    phrase = str(_get(cfg, "phrase") or "hey hermes").strip()
+    own_phrase = _profile_wake_phrase(own, _raw_wake_config(own))
     if not bool(cfg.get("profile_routing", True)):
-        return {phrase: own}
+        return {wake_phrase_key(own_phrase): own}
     routes: dict[str, str] = {}
-    for prof, p in enrolled_profile_phrases().items():
-        routes.setdefault(p, prof)
-    routes.setdefault(phrase, own)
+    for prof, phrase in enrolled_profile_phrases().items():
+        routes.setdefault(wake_phrase_key(phrase), prof)
+    routes.setdefault(wake_phrase_key(_profile_wake_phrase("default", _raw_wake_config("default"))), "default")
+    routes.setdefault(wake_phrase_key(own_phrase), own)
+    routes.pop("", None)
     return routes
 
 

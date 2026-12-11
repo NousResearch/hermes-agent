@@ -191,7 +191,8 @@ class _SherpaKwsEngine(_Engine):
             raise RuntimeError(f"sherpa KWS model not found at {d}")
 
         # Phrase set: this profile's phrase plus — with profile routing on — every other
-        # wake-enabled profile's phrase, so ONE listener can wake any profile.
+        # wake-enabled profile's phrase, so ONE listener can wake any profile. Keys arrive
+        # normalised (wake_phrase_key), so each is one distinct keyword and display name.
         phrase_map = ww.wake_phrase_routes(cfg)
         phrases = list(phrase_map)
         tokens = text2token([p.upper() for p in phrases], tokens=str(d / "tokens.txt"), tokens_type="bpe",

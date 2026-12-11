@@ -958,6 +958,12 @@ class GatewayAgent:
             if frame.get("method") in _SERVER_REQUESTS and "id" in frame:
                 self._answer_request(frame)
                 continue
+            if "id" in frame and isinstance(frame.get("method"), str):
+                # A request for a window (a preview read, a plugin's desktop half): a terminal has none, so
+                # it declines at once and the gateway leaves it to the windows (or refuses it now).
+                self.connection.reply(frame["id"], error={"code": -32601,
+                                                          "message": f"a terminal does not answer {frame['method']}"})
+                continue
             kind, payload = params.get("type"), params.get("payload") or {}
             admission = params.get("admission_id") or (payload.get("admission_id") if isinstance(payload, dict) else None)
             if self._admission and admission and admission != self._admission:

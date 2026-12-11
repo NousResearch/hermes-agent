@@ -49,6 +49,35 @@ export function sanitizeFrameSandbox(sandbox: string | undefined): string {
   return tokens.length > 0 ? [...new Set(tokens)].join(' ') : SANDBOXED_FRAME_DEFAULT_SANDBOX
 }
 
+/** The sandbox a frame actually gets: the caller's allowed tokens, plus
+ *  `allow-same-origin` when it asked for `siteOrigin` AND `src` is an `https:`
+ *  page on another origin than the app's own (pure, for tests).
+ *
+ *  Why that pair is safe: `allow-scripts` + `allow-same-origin` lets a frame
+ *  lift its own sandbox only when it is SAME-origin with its parent (it can
+ *  then reach `parent.document` and remove the attribute). A cross-origin
+ *  https site keeps its own origin, so it can reach nothing of the app's —
+ *  the same isolation every ordinary cross-origin iframe has — while popups,
+ *  top navigation and modals stay shut. What it gains is its own cookies and
+ *  storage (partitioned under the app by the browser), which web apps such as
+ *  editors need to run at all. `data:`, `http:` and an app-origin `src` never
+ *  get it. */
+export function frameSandboxFor(src: string, sandbox: string | undefined, siteOrigin: boolean | undefined): string {
+  const tokens = sanitizeFrameSandbox(sandbox)
+
+  return siteOrigin && keepsSiteOrigin(src) ? `${tokens} allow-same-origin` : tokens
+}
+
+function keepsSiteOrigin(src: string): boolean {
+  try {
+    const url = new URL(src)
+
+    return url.protocol === 'https:' && url.origin !== globalThis.location?.origin
+  } catch {
+    return false
+  }
+}
+
 /** Schemes an embed may point at. `file:` would read the user's disk into a
  *  scripted frame, `blob:`/`javascript:` are host-realm content, and a
  *  relative path resolves against the app's own origin. */
@@ -68,6 +97,11 @@ export interface SandboxedFrameProps {
   ref?: React.Ref<HTMLIFrameElement>
   /** Extra sandbox tokens; filtered through the allowlist above. */
   sandbox?: string
+  /** Let an `https:` site on another origin keep that origin (its cookies and
+   *  storage work; nothing of the app's is reachable). Ignored for any other
+   *  `src`. For embedded web apps that crash in an opaque origin. See
+   *  {@link frameSandboxFor}. */
+  siteOrigin?: boolean
   /** Absolute `http(s):` or `data:` URL to embed. Anything else renders nothing. */
   src: string
   style?: React.CSSProperties
@@ -90,7 +124,17 @@ export interface SandboxedFrameProps {
  * (`unsafe-url` would leak the app's origin to the embedded site, which is the
  * point of `no-referrer`).
  */
-export function SandboxedFrame({ className, onError, onLoad, ref, sandbox, src, style, title }: SandboxedFrameProps) {
+export function SandboxedFrame({
+  className,
+  onError,
+  onLoad,
+  ref,
+  sandbox,
+  siteOrigin,
+  src,
+  style,
+  title
+}: SandboxedFrameProps) {
   if (!hasAllowedScheme(src)) {
     console.warn(`[SandboxedFrame] refusing to embed ${JSON.stringify(src)}: only http(s): and data: URLs are allowed`)
 
@@ -123,7 +167,7 @@ export function SandboxedFrame({ className, onError, onLoad, ref, sandbox, src, 
       onLoad={onLoad}
       ref={ref}
       referrerPolicy="no-referrer"
-      sandbox={sanitizeFrameSandbox(sandbox)}
+      sandbox={frameSandboxFor(src, sandbox, siteOrigin)}
       src={src}
       style={style}
       title={title}

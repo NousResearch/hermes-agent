@@ -1,0 +1,37 @@
+name: openrouter-router
+title: "OpenRouter Provider Router"
+repo: https://github.com/LohasGuy/hermes-openrouter-router
+sha: 04bc46b5c1867a15d43f64fa3821bed6e5e9a54b
+description: >-
+  Compare every OpenRouter provider for a model and hard-lock the best one.
+  Ranks providers by 30-minute uptime, blended price and p50 speed, writes only
+  provider_routing.models.<id>.only, and auto-locks the winner whenever the
+  model changes to an OpenRouter model. A desktop pane shows the ranked table
+  with one-click manual lock plus the account balance; two agent tools expose
+  the same thing. Disclosure — network calls to the public openrouter.ai API
+  (/api/v1/providers, /api/v1/models/<id>/endpoints and the server-rendered
+  model page) for provider, price, uptime, latency and throughput, cached on
+  disk for 10 minutes under ~/.hermes/cache/openrouter-router; the account
+  balance reads /api/v1/credits and /api/v1/key with the user's
+  OPENROUTER_API_KEY, resolved through Hermes' secret scope (environment and
+  ~/.hermes/.env only as fallbacks for standalone use) and sent only to
+  openrouter.ai; rewrites the provider_routing.models block of the active
+  profile's config.yaml (never the flat top-level provider_routing.only) from
+  the desktop pane or from the agent-callable tools, which can change routing
+  without an approval prompt; no telemetry, no self-update, no other third
+  party.
+maintainer: LohasGuy
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/LohasGuy/hermes-openrouter-router#readme
+version: "0.2.0"
+readme: true
+capabilities:
+  provides_tools:
+    - openrouter_compare
+    - openrouter_apply
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OPENROUTER_API_KEY

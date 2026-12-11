@@ -184,3 +184,19 @@ async def test_bearer_cannot_cross_profile_binding():
             r = await client.post(path, data=BODY, headers={"Authorization": "Bearer " + SECRET})
             assert r.status == 404
         a.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bearer_replay_identity_uses_body_not_unsigned_request_id():
+    a, app = make_app(routes={"probe": {"secret": SECRET, "signature": "bearer", "prompt": "hi"}})
+    async with TestClient(TestServer(app)) as client:
+        first = await client.post(
+            '/webhooks/probe', data=BODY,
+            headers={"Authorization": "Bearer " + SECRET, "X-Request-ID": "req-1"})
+        assert first.status == 202
+        replay = await client.post(
+            '/webhooks/probe', data=BODY,
+            headers={"Authorization": "Bearer " + SECRET, "X-Request-ID": "req-2"})
+        assert replay.status == 200
+        assert (await replay.json())["status"] == "duplicate"
+        assert a.handle_message.await_count == 1

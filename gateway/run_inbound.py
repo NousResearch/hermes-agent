@@ -662,6 +662,8 @@ class GatewayInboundMixin(
             _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
+            if _cmd_def_inner.name == "stop":
+                self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key)
@@ -1799,7 +1801,10 @@ class GatewayInboundMixin(
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
-
+        from gateway.session_context_refs import authored_reference_context
+        # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
+        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+            return None
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
@@ -1810,13 +1815,7 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        from gateway.session_context_refs import turn_references
-        message_text = await turn_references(self, event, source, session_key, message_text)
-        if message_text is None:
-            return None
-        # After expansion: the quoted reply is someone else's text and stays literal — an
-        # ``@file:`` inside it must never read a local file on the replier's behalf.
-        return self._prepend_inbound_reply_context(event, source, message_text)
+        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

@@ -19,13 +19,19 @@ key to the route for the turn's length (:func:`bind_turn`), which is how ``tools
 it. Every ``device.*`` request goes to the declaring transport ALONE and only it may settle it
 (``gateway.session_server_requests.ask_transport``): a Webapp viewer of the same chat never sees one.
 
-Routes are keyed by ``(profile id, session id)``: one process serves many profiles.
+Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
+per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
+declaration counts as Off (the Desktop still refuses every request for them on its own). That Off is the
+declaring saved connection's alone (``connection_id``): two saved connections to this backend share the
+device id but each keeps its own per-agent settings. Every request names the session's profile
+(``profile``), which is the agent the app judges.
 """
 from __future__ import annotations
 
 import threading
 from typing import Any, Callable, Mapping, Optional
 
+from gateway.session_controls import _profile_label
 from gateway.session_server_requests import ask_transport
 from tools.user_device.descriptor import device_fingerprint
 from tools.user_device.binding import bind_turn_route, unbind_turn_route
@@ -35,6 +41,8 @@ from tools.user_device.routes import DeviceRequestError, GrantBook, forget_route
 class SessionDeviceRoute:
     """One session's user device: the ``tools.user_device.DeviceRoute`` the tools talk to."""
 
+    names_owner = True  # every request names the session's profile (``request``)
+
     def __init__(self, authority, session_id: str, descriptor: Mapping[str, Any], transport) -> None:
         self.authority = authority
         self.session_id = session_id
@@ -42,9 +50,10 @@ class SessionDeviceRoute:
         self.transport = transport
         self.grants = GrantBook()
         self.withdrawn = False
+        self.device_off = False  # withdrawn because the whole computer went Off, not just this agent
 
-    def withdraw(self) -> None:
-        self.withdrawn = True
+    def withdraw(self, *, device_off: bool = False) -> None:
+        self.withdrawn, self.device_off = True, device_off
         self.grants.drop()
 
     def redeclare(self, descriptor: Mapping[str, Any], transport) -> None:
@@ -66,7 +75,9 @@ class SessionDeviceRoute:
             raise DeviceRequestError(0, "the user turned off Execution on this computer")
         if live is None or not self.connected():
             raise DeviceRequestError(0, "the Hermes Desktop app is not connected")
-        result, error = ask_transport(live.event_stream, self.session_id, method, dict(params),
+        # The owning profile rides every request: the app judges that agent's setting, never the one on screen.
+        owned = {**params, "profile": _profile_label(self.authority.profile_id)}
+        result, error = ask_transport(live.event_stream, self.session_id, method, owned,
                                       target=self.transport, cancelled=cancelled, timeout=timeout)
         if error is not None:
             code = error.get("code")
@@ -90,26 +101,44 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
     route is withdrawn)."""
     transport.user_device = dict(device) if device else None
-    off = not device or _is_off(device)
     device_id = device.get("device_id") if device else None
+    connection_id = device.get("connection_id", "") if device else None
+    device_off = not device or device.get("mode") == "off"
     with _lock:
         for key, route in list(_routes.items()):
             mine = route.transport is transport
             same = device_id is not None and route.descriptor.get("device_id") == device_id
-            if off and (mine or same):
-                route.withdraw()  # Off on that computer, from whichever of its connections
-            elif off or not (mine or (same and route.withdrawn)):
+            # The whole computer Off reaches its routes from whichever of its connections, and so does On again.
+            # One agent's setting is per saved connection: it reaches the routes that connection declared, on any
+            # of its sockets, and never another saved connection's to this backend (same device id).
+            own = same and route.descriptor.get("connection_id", "") == connection_id
+            if device_off:
+                if mine or same:
+                    route.withdraw(device_off=True)
+                continue
+            if _is_off(device, route.authority):
+                if own:
+                    route.withdraw()
+                continue
+            # Only a withdrawn route is re-homed to the declaring socket: a live one stays on the socket serving
+            # it (two windows on one connection each keep their own chats).
+            if not (mine or (route.withdrawn and (own or (same and route.device_off)))):
                 continue
             elif same:
+                # A route naming its agent keeps its grants: the app revoked only the changed agent's, and a
+                # revoked one is refused (4403) and asked for again (terminal_backends/device.py). One that
+                # cannot name it (the legacy sidecar) cannot tell, so it forgets them as before.
+                if not route.names_owner:
+                    route.grants.drop()
                 route.redeclare(device, transport)
-                route.grants.drop()  # the app forgets its grants when the setting changes
             else:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
-def _is_off(device: Mapping[str, Any]) -> bool:
-    """A declaration of the setting Off (``mode: "off"``): it withdraws, never grants."""
-    return device.get("mode") == "off"
+def _is_off(device: Mapping[str, Any], authority) -> bool:
+    """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
+    ``off_profiles``): it withdraws, never grants."""
+    return device.get("mode") == "off" or _profile_label(authority.profile_id) in (device.get("off_profiles") or ())
 
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
@@ -123,13 +152,16 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
     with _lock:
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
-            if _is_off(device):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+            if _is_off(device, authority):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+                # Its owner moves with it (the attaching connection's setting judges it now); the facts stay, an
+                # Off declaration carries none.
                 route.transport = transport
-                route.withdraw()
+                route.descriptor = {**route.descriptor, "connection_id": device.get("connection_id", "")}
+                route.withdraw(device_off=device.get("mode") == "off")
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return
-        if _is_off(device):
+        if _is_off(device, authority):
             return  # a chat that never had this device does not get it while the setting is Off
         _routes[key] = route_type(authority, str(session_id), device, transport)
 
@@ -145,7 +177,7 @@ def session_route(authority, session_id) -> Optional[SessionDeviceRoute]:
     transports = stream.fanout.transports() if stream is not None else []
     for transport in reversed(transports):
         declared = getattr(transport, "user_device", None)
-        if isinstance(declared, Mapping) and not _is_off(declared):
+        if isinstance(declared, Mapping) and not _is_off(declared, authority):
             note_connection(authority, session_id, transport)
             with _lock:
                 return _routes.get(_key(authority, session_id))

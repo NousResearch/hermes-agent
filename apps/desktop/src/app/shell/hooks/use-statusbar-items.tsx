@@ -1,6 +1,6 @@
-import { gaugeTitle } from '@hermes/shared'
+import { gaugeTitle, type ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
@@ -36,6 +36,9 @@ import {
   Terminal,
   Zap
 } from '@/lib/icons'
+import { modelOptionsQueryKey } from '@/lib/model-options'
+import { planGaugeFromPlanUsage } from '@/lib/plan-gauge'
+import { queryClient } from '@/lib/query-client'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
@@ -92,6 +95,10 @@ import { CRON_ROUTE, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
 import { STATUSBAR_WAITING, type StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
+
+// Re-renders the bar when a cached query changes. The gauge reader below is
+// cache-only: it never starts a fetch.
+const subscribeQueryCache = (onStoreChange: () => void) => queryClient.getQueryCache().subscribe(onStoreChange)
 
 interface StatusbarItemsOptions {
   agentsOpen: boolean
@@ -452,7 +459,20 @@ export function useStatusbarItems({
   // Both ride the same usage payload the context meter does (session.usage
   // ticks mid-turn, message.complete after) — no extra RPC, no polling.
   const cacheHit = cacheHitLabel(currentUsage)
-  const planGauge = currentUsage.plan_gauge
+  // A resumed/idle chat has no reply headers in this gateway process yet, so
+  // its usage payload carries no plan gauge until the first turn. The composer
+  // already cached this session's model catalog — with the account's window
+  // gauges on a Nous usage-window plan — so read that cache (never fetch) and
+  // fall back to it; the right-click menu's Plan usage row follows the same
+  // gauge, so it does not silently disappear while the chat sits idle.
+  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
+    queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
+  )
+  const accountPlanGauge = useMemo(
+    () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
+    [cachedModelOptions]
+  )
+  const planGauge = currentUsage.plan_gauge ?? accountPlanGauge
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
 
@@ -828,7 +848,7 @@ export function useStatusbarItems({
         to: `${SETTINGS_ROUTE}?tab=billing`,
         // Listed in the bar's show/hide menu only for window plans; everyone else never sees the entry.
         toggleLabel: planGauge ? copy.togglePlanUsage : undefined,
-        variant: 'link'
+        variant: 'action'
       },
       systemResourcesItem,
       {

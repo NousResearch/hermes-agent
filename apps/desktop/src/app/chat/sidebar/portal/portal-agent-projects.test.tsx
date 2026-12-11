@@ -736,6 +736,36 @@ describe('PortalAgentProjects reordering', () => {
 
     expect(await screen.findByText('Delete “Alpha Renamed”?')).toBeTruthy()
   })
+
+  it('ignores IME composition Enter while renaming but commits on a plain Enter (HADESK-570)', async () => {
+    const [alphaId] = seedProjects('Alpha')
+
+    renderProjectList({ agent: localAgent, owner: localOwner })
+
+    fireEvent.contextMenu(item('Alpha'), { button: 2 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename…' }))
+
+    const input = await screen.findByRole('textbox', { name: 'Rename Alpha' })
+
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+
+    fireEvent.change(input, { target: { value: 'Alpha Composed' } })
+
+    // Composition commits carry isComposing or the legacy VK_PROCESSKEY keyCode;
+    // neither may double as the rename shortcut.
+    fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+
+    const projectName = () =>
+      agentPortalProjectsFor($portalAgentProjects.get(), localOwner).projects.find(p => p.id === alphaId)?.name
+
+    expect(projectName()).toBe('Alpha')
+    expect(input.isConnected).toBe(true)
+
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(projectName()).toBe('Alpha Composed'))
+  })
 })
 
 it('offers the legacy project-filing import in the selected language', async () => {

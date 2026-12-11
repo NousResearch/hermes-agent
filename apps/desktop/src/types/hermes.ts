@@ -1225,8 +1225,18 @@ export interface ProfileSoul {
   exists: boolean
 }
 
+/** A profile whose delete did not finish: its files remain, so `hermes profile list` shows it as delete incomplete. */
+export interface UnfinishedProfileDelete {
+  /** How to finish the delete or keep the profile (CLI commands). */
+  message: string
+  name: string
+  path: string
+}
+
 export interface ProfilesResponse {
   profiles: ProfileInfo[]
+  /** Absent on older backends. */
+  unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
 export interface SkillInfo {
@@ -1710,6 +1720,9 @@ export interface BackendUpdateCheckResponse {
    *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
   ahead_of_release?: boolean | null
   can_apply: boolean
+  /** True when the connected backend is a git source install that can persist a channel via
+   *  `POST /api/hermes/update/channel`. Absent on older backends that predate channel switching. */
+  channel_selectable?: boolean
   update_command: string | null
   message: string | null
   commits?: BackendUpdateCommit[]

@@ -204,9 +204,9 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
     await beat(page)
 
-    // Add Mini from Settings → Gateways, as on native Desktop: a remote gateway with its token.
+    // Add Mini from Settings → Machines, as on native Desktop: a remote gateway with its token.
     await page.goto(`${hub.origin}/#/settings?tab=gateway`)
-    await page.getByRole('button', { name: 'Add connection' }).click()
+    await page.getByRole('button', { name: 'Add machine' }).click()
     await page.getByPlaceholder('Homelab', { exact: true }).fill('Mini')
     await page.getByLabel(/^(Machine|Gateway) URL$/).fill(mini.origin)
     await page.getByLabel('Session token').fill(miniToken)

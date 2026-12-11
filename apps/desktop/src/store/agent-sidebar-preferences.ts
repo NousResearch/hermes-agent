@@ -40,16 +40,8 @@ export const $hiddenSidebarAgentsExpanded = persistentAtom(
   Codecs.bool
 )
 
-/** Redesign-only Agents section disclosure. Global: one window presentation preference, never shared
- *  with classic's section atoms, so collapsing in one shell leaves the other untouched. */
-export const $portalAgentsSectionOpen = persistentAtom(
-  'hermes.desktop.portalSidebar.agentsOpen.global.v1',
-  true,
-  Codecs.bool
-)
-
-/** Redesign-only Pinned section disclosure, scoped like `$portalAgentsSectionOpen`: classic's
- *  Pinned section keeps its own (session-only) `$sidebarPinsOpen`. */
+/** Redesign-only Pinned section disclosure. Global: one window presentation preference, never
+ *  shared with classic's Pinned section, which keeps its own (session-only) `$sidebarPinsOpen`. */
 export const $portalPinnedSectionOpen = persistentAtom(
   'hermes.desktop.portalSidebar.pinnedOpen.global.v1',
   true,

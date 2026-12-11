@@ -54,7 +54,7 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
       const leading = page.locator('[data-slot="portal-compact-nav-toggle"]')
 
       await expect(leading).toBeVisible()
-      await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).toHaveCount(0)
+      await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).toHaveCount(0)
 
       const headerLayout = await page.evaluate(() => {
         const menu = document.querySelector<HTMLElement>('[data-slot="portal-compact-nav-toggle"]')
@@ -120,7 +120,7 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
 
     await page.setViewportSize({ height: 844, width: 640 })
     await expect(page.locator('[data-slot="portal-compact-nav-toggle"]')).toHaveCount(0)
-    await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).toBeVisible()
+    await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).toBeVisible()
 
     await page.setViewportSize({ height: 900, width: 1024 })
     await expect(page.locator('[data-slot="portal-compact-nav-toggle"]')).toHaveCount(0)

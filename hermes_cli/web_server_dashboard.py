@@ -137,8 +137,8 @@ def _should_mount_headless(application: FastAPI) -> bool:
 def mount_spa(application: FastAPI):
     """Mount the built SPA; unmatched paths fall back to index.html for client-side routing.
 
-    Dashboard injects its session token into index.html; Webapp instead receives
-    the same credential through an operator-only launch fragment. Behind a path-prefix reverse
+    No HTML carries the session token on the dashboard or the Webapp: a browser receives it through
+    an operator-only launch link (``/webapp/launch``). Behind a path-prefix reverse
     proxy (``X-Forwarded-Prefix: /hermes``) the served index.html is rewritten so absolute
     asset URLs and the runtime ``__HERMES_BASE_PATH__`` honour that prefix without a rebuild.
 
@@ -162,22 +162,8 @@ def mount_spa(application: FastAPI):
 
         @application.get("/{full_path:path}")
         async def no_frontend(full_path: str):
-            # Desktop token handshake: the Electron shell boots by fetching `/` and reading
-            # ``window.__HERMES_SESSION_TOKEN__`` for /api/ws auth. When headless 404'd every
-            # path, a renderer whose spawn token no longer matched (e.g. after `hermes update`)
-            # white-screened. Serve a token-only page at the exact root, but ONLY when the auth
-            # gate is off: on a gated serve the token must never be readable without auth.
-            # See #94227, #95575.
-            gated = bool(getattr(application.state, "auth_required", False))
-            withheld = gated or bool(getattr(_server().app.state, "withhold_session_token", False))
-            if full_path == "" and not withheld:
-                return HTMLResponse(
-                    "<!doctype html><html><head><script>"
-                    f"window.__HERMES_SESSION_TOKEN__={json.dumps(_server()._SESSION_TOKEN)};"
-                    "window.__HERMES_AUTH_REQUIRED__=false;"
-                    f"</script></head><body>{_HEADLESS_MSG}</body></html>",
-                    headers=_NO_STORE,
-                )
+            # Never a token page: the client that spawned this backend provisioned its token, and any
+            # process that can reach the port could read one served here.
             return JSONResponse({"error": _HEADLESS_MSG}, status_code=404)
         return
 
@@ -193,12 +179,13 @@ def mount_spa(application: FastAPI):
         return getattr(application.state, "web_dist", None) or WEB_DIST
 
     def _serve_index(request: Request, prefix: str = ""):
-        """index.html with the session token + base-path injected.
+        """index.html with the base path and the other bootstrap values injected.
 
-        When the OAuth auth gate is active (``app.state.auth_required``), the legacy
-        ``_SESSION_TOKEN`` is NOT injected — the SPA reads identity from ``/api/auth/me`` over
-        cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use for /api/pty
-        and /api/ws (ticket vs token).
+        Only a surface whose policy allows it (``html_token``, the gateway listener while it does not
+        withhold it) gets the session token; the dashboard and the Webapp never do. When the OAuth
+        auth gate is active (``app.state.auth_required``) the SPA reads identity from
+        ``/api/auth/me`` over cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use
+        for /api/pty and /api/ws (ticket vs token).
         """
         try:
             html = (web_dist() / "index.html").read_text(encoding="utf-8-sig")
@@ -221,10 +208,10 @@ def mount_spa(application: FastAPI):
         # Only a host that records its surface (the gateway's Webapp) names it to the page.
         surface = getattr(application.state, "ui_surface", None)
         surface_js = "" if surface is None else f"window.__HERMES_UI_SURFACE__={json.dumps(surface)};"
-        # Webapp grants host files and shell.exec as well as PTYs: its existing
-        # session token must come from the operator, never anonymous HTML. The
-        # gateway-hosted listener (gateway/run_api.py) never publishes it either:
-        # local clients use tickets.
+        # The session token must come from the operator (a launch link), never anonymous HTML: any
+        # local account, or a sandbox reaching host loopback, can fetch this page. The
+        # gateway-hosted listener (gateway/run_api.py) never publishes it either: local clients
+        # use tickets.
         withheld = (gated or bool(getattr(_server().app.state, "withhold_session_token", False))
                     or not policy(application.state).html_token)
         token_js = "" if withheld else f'window.__HERMES_SESSION_TOKEN__="{_server()._SESSION_TOKEN}";'
@@ -941,12 +928,14 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
     removed_entries = resolved_removed_entries()
     active = _category_active_names()
 
-    for name, version, description, source, dir_str, key in _discover_all_plugins():
+    entries = _discover_all_plugins()
+    keys = {entry[5] for entry in entries}
+    for name, version, description, source, dir_str, key in entries:
         # Same verdict as `hermes plugins list` / the TUI hub: name+key aliases for the lists, bundled
         # backends/platforms/providers and the live memory provider count as enabled without a list
         # entry (#73131, #82898).
         runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active)
+            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys)
         if runtime_status == "not enabled":
             runtime_status = "inactive"
 

@@ -9,7 +9,9 @@ def test_the_default_builds_everything_but_termux_and_diagnostic_linux():
     assert lane_set.select() == lane_set.DEFAULT
     assert "linux" in lane_set.CANARY
     assert "termux" not in lane_set.CANARY
+    assert "windows-store" not in lane_set.CANARY
     assert "termux" in lane_set.select(policy="canary", with_=["termux"])
+    assert "windows-store" in lane_set.select(policy="canary", with_=["windows-store"])
     assert not lane_set.has_bundles(["linux"])
     assert lane_set.DIAGNOSTIC_CALLS.isdisjoint(lane_set.CANDIDATE_CALLS)
 
@@ -59,7 +61,7 @@ def test_every_job_names_real_lanes():
 def test_a_job_runs_only_when_every_lane_it_needs_is_on():
     windows_only = lane_set.jobs_to_run(["windows", "docker"])
     assert {job for job, runs in windows_only.items() if runs} == {
-        "docker", "publish-docker", "candidates-win32-arm64", "candidates-win32-x64",
+        "archive-inputs", "docker", "publish-docker", "candidates-win32-arm64", "candidates-win32-x64",
         "candidates-win32-bundle", "candidate-manifest", "publish-bundles"}
     # A test lane for something that is not built is inert.
     assert not lane_set.jobs_to_run(["upgrade", "windows"])["transitions-darwin-arm64"]
@@ -71,7 +73,7 @@ def test_a_job_runs_only_when_every_lane_it_needs_is_on():
 
 
 def test_each_windows_lane_alone_builds_its_own_package_with_the_shared_jobs():
-    shared = {"candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle",
+    shared = {"archive-inputs", "candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle",
               "candidate-manifest", "publish-bundles"}
     for lanes in (["windows"], ["windows-store"]):
         assert {job for job, runs in lane_set.jobs_to_run(lanes).items() if runs} == shared

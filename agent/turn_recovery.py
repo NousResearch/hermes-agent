@@ -615,11 +615,12 @@ def _usage_window_reset_context(agent) -> dict[str, float]:
     return {"reset_at": resets_ms / 1000} if isinstance(resets_ms, (int, float)) and resets_ms > 0 else {}
 
 
-def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
+def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
     """The rejected request carried an ENABLED config: the route refuses that reasoning level
     (#100536: ``reasoning.effort: max`` on a Responses relay). A rejection listing the levels it
     accepts (llama-server's chat template, #164122) gets the nearest one for this route; otherwise
-    the reasoning fields are omitted (route default), since resending would 400 identically."""
+    the reasoning fields are omitted (route default), since resending would 400 identically. True when
+    the retry goes out at a listed level."""
     from agent.reasoning_effort import chat_endpoint_efforts, clamp_config_to_levels, rejection_listed_efforts
 
     # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
@@ -630,8 +631,9 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
     if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
-        return
+        return True
     _drop_rejected_effort(agent, sent)
+    return False
 
 
 def _drop_rejected_effort(agent, sent: dict) -> None:
@@ -655,15 +657,16 @@ def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bo
     visit = route_visit(agent)
     sent = getattr(agent, "_wire_reasoning_config", None)
     if _retry.reasoning_mandatory_retry_visit == visit:
-        learned = getattr(agent, "_reasoning_effort_levels", None) or ()
-        if _retry.reasoning_clamp_drop_visit == visit or not (isinstance(sent, dict) and sent.get("effort") in learned):
+        # Only the retry this rung clamped onto a listed level: a floor-effort retry keeps main's verdict.
+        if _retry.reasoning_clamp_visit != visit or _retry.reasoning_clamp_drop_visit == visit or not isinstance(sent, dict):
             return False
         _retry.reasoning_clamp_drop_visit = visit
         _drop_rejected_effort(agent, sent)
         return True
     _retry.reasoning_mandatory_retry_visit = visit
     if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
-        _recover_rejected_effort(agent, api_error, sent)
+        if _recover_rejected_effort(agent, api_error, sent):
+            _retry.reasoning_clamp_visit = visit
         return True
     agent._reasoning_disable_rejected = True
     # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the

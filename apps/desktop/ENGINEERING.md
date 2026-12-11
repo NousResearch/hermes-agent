@@ -165,7 +165,13 @@ A unified plugin package has two halves, and each one has a single scope:
   keeps following the package it was taken from while that package is installed. A
   name with no copy yet takes the first home that has it, the default home first
   (`reconcilePass` in `electron/desktop-plugins-root.ts` and its Python twin in
-  `hermes_cli/desktop_plugin_halves.py`).
+  `hermes_cli/desktop_plugin_halves.py`). So once a copy comes from an agent (taken
+  first, or adopted with "Use vX in the app"), a later install of the same package
+  in the default home does not take it over; it shows as a mismatch instead. When
+  the followed package's new half is refused (the plain-tree check), the app keeps
+  the copy it has and the plugin's detail sheet names the refusal. Only an
+  uninstalled package, or one with no desktop half left, hands the name to the next
+  home.
 - **The agent half is per agent.** Each agent runs the `plugin.yaml` package
   installed in its own home.
 - **"The current agent" is the agent the plugin is being used for.** That is the
@@ -174,17 +180,23 @@ A unified plugin package has two halves, and each one has a single scope:
   stays where it was when you open another agent's chat. `store/focused-agent.ts` is
   the one derivation. `host.state.profile`, `focusedSessionOwner` and
   `focusedSessionProfile` read it, and so do `ctx.rest` and `ctx.socket` (a plugin's
-  backend calls carry that agent's profile and connection). A plugin that has to
+  backend calls carry that agent's profile and connection; every plugin socket URL
+  names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
+  rides on). A plugin that has to
   fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
   `gateway`.
 - **A mismatch is shown, never resolved silently.** When an agent's installed package
-  (its `plugin.yaml` version, or the catalog commit when both name one) differs from
+  (its manifest's version, or the catalog commit when both name one) differs from
   the app's copy (the package marker stamps both), the plugin's detail sheet and
   that agent's Plugins row say so: "work has v2.0.0 · the app is running v1.0.0". The
   only way to switch copies is the explicit "Use v2.0.0 in the app". It re-copies
   through the same reconcile copy and marker (`adoptDesktopHalf`), and later passes
-  keep following that choice. A remote backend's packages are not on this machine,
-  so that case keeps saying "unavailable (remote backend)".
+  keep following that choice. Both sides read the version the manifest declares, as
+  written (`declared_version` in `hermes_cli/plugins_manifest.py`; Electron's
+  marker writer parses the same text with YAML's failsafe schema), so an unquoted
+  `version: 1.10` is `1.10` on both and never a mismatch with itself. A native
+  window's remote backend keeps its packages on another machine, so that case keeps
+  saying "unavailable (remote backend)".
 
 ## Cross everything as an observable ladder
 

@@ -1,11 +1,15 @@
-"""The per-project checkpoint index keeps git's stat cache across resets.
+"""Checkpoint index resets: content-safe by default, stat-cache-keeping on opt-in.
 
 A plain ``git read-tree <tip>`` writes every index entry with zeroed stat data,
-so the ``git add -A`` of the next checkpoint has to re-read and re-hash every
-tracked file. On a large project that made each checkpoint cost the project's
-whole size (minutes for a few GB) and tripped the stage timeout. The resets in
-``_take``, ``diff`` and ``_safe_restore_plan`` must leave the cached stat of
-unchanged files in place.
+so the ``git add -A`` of the next checkpoint re-reads and re-hashes every
+tracked file. That is the default because it sees every content change: the
+first test below pins a same-size rewrite that restores the old mtime, which a
+kept stat cache can miss.
+
+``checkpoints.trust_stat_cache`` opts into ``read-tree -m``, which keeps the
+cached stat of unchanged files across the resets in ``_take``, ``diff`` and
+``_safe_restore_plan`` so a checkpoint costs what changed rather than the
+project's whole size.
 """
 
 import os
@@ -43,7 +47,7 @@ def project(tmp_path):
 
 @pytest.fixture()
 def mgr():
-    return CheckpointManager(enabled=True, max_snapshots=50)
+    return CheckpointManager(enabled=True, max_snapshots=50, trust_stat_cache=True)
 
 
 def _index_mtimes(project: Path) -> dict[str, int]:
@@ -62,11 +66,15 @@ def _index_mtimes(project: Path) -> dict[str, int]:
     return mtimes
 
 
-def test_take_stages_from_an_index_that_still_knows_unchanged_files(mgr, project, monkeypatch):
-    assert mgr.ensure_checkpoint(str(project), "first") is True
-    mgr.new_turn()
-    (project / "f0.txt").write_text("changed\n")
+def _checkpointed_bytes(project: Path, commit: str, name: str) -> str:
+    store = _store_path(get_hermes_home() / "checkpoints")
+    ok, out, err = _run_git(["show", f"{commit}:{name}"], store, str(project))
+    assert ok, err
+    return out.strip()
 
+
+def _spy_on_staging(monkeypatch, project: Path) -> dict[str, int]:
+    """Capture the index's cached mtimes just before ``add -A`` runs."""
     seen: dict[str, int] = {}
     original = CheckpointManager._stage_with_oversize_preflight
 
@@ -75,6 +83,59 @@ def test_take_stages_from_an_index_that_still_knows_unchanged_files(mgr, project
         return original(self, store, working_dir, index_file)
 
     monkeypatch.setattr(CheckpointManager, "_stage_with_oversize_preflight", spy)
+    return seen
+
+
+def test_default_captures_a_same_size_rewrite_that_restores_mtime(project):
+    """Regression: by default a checkpoint must not trust the stat cache.
+
+    ``cp -p``, archive extraction and re-stamping build steps rewrite a file
+    without changing its size or mtime. With the stat cache kept, git sees the
+    same size and mtime (plus the same ctime: on Windows it is the creation
+    time, elsewhere whole seconds are compared by default) and reports no
+    change, so the edit is never checkpointed and cannot be rolled back.
+    """
+    mgr = CheckpointManager(enabled=True, max_snapshots=50)
+    assert mgr.trust_stat_cache is False
+
+    target = project / "f0.txt"
+    target.write_bytes(b"aaaa")
+    past = time.time() - 3600
+    os.utime(target, (past, past))
+    assert mgr.ensure_checkpoint(str(project), "first") is True
+    before = os.stat(target)
+
+    target.write_bytes(b"bbbb")
+    os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(target)
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(project), "second") is True
+    checkpoints = mgr.list_checkpoints(str(project))
+    assert len(checkpoints) == 2
+    assert _checkpointed_bytes(project, checkpoints[0]["hash"], "f0.txt") == "bbbb"
+
+
+def test_default_reset_drops_the_stat_cache(project, monkeypatch):
+    mgr = CheckpointManager(enabled=True, max_snapshots=50)
+    assert mgr.ensure_checkpoint(str(project), "first") is True
+    mgr.new_turn()
+    (project / "f0.txt").write_text("changed\n")
+
+    seen = _spy_on_staging(monkeypatch, project)
+    assert mgr.ensure_checkpoint(str(project), "second") is True
+    # Every entry is "stat unknown" (zero mtime), so add -A re-hashes them all.
+    assert len(seen) == 5
+    assert not any(seen.values()), seen
+
+
+def test_take_stages_from_an_index_that_still_knows_unchanged_files(mgr, project, monkeypatch):
+    assert mgr.ensure_checkpoint(str(project), "first") is True
+    mgr.new_turn()
+    (project / "f0.txt").write_text("changed\n")
+
+    seen = _spy_on_staging(monkeypatch, project)
     assert mgr.ensure_checkpoint(str(project), "second") is True
 
     unchanged = {p: m for p, m in seen.items() if p != "f0.txt"}

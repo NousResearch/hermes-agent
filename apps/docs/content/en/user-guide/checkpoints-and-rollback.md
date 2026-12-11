@@ -93,6 +93,7 @@ checkpoints:
   max_snapshots: 20           # max checkpoints per project (enforced via ref rewrite + gc)
   max_total_size_mb: 500      # hard cap on total store size; oldest commits dropped
   max_file_size_mb: 10        # skip any single file larger than this
+  trust_stat_cache: false     # faster staging on large trees; can miss some edits (see below)
 
   # Auto-maintenance (on by default): sweep ~/.hermes/checkpoints/ in the
   # background on the gateway's housekeeping tick (the CLI never runs it)
@@ -288,6 +289,7 @@ With a container terminal backend (`docker`, `modal`, `daytona`, `vercel_sandbox
 - **Real pruning, off the hot path** — `max_snapshots` and the size cap are enforced by rewriting the per-project ref at checkpoint time (cheap); the store is then marked `.gc-pending` and the periodic prune runs `git gc --prune=now` once, so loose objects don't accumulate and a tool call never waits on a full repack.
 - **Concurrent operations** — snapshots, restores, diffs and maintenance use one process-shared store lock. An operation reports a busy store rather than running GC over another process's unpublished objects. A restore applies its selected tree before pruning the safety snapshot's history.
 - **No-change snapshots** — if there are no changes since the last snapshot, the checkpoint is skipped.
+- **Staging cost and `trust_stat_cache`** — by default every checkpoint re-reads and re-hashes every tracked file, so on a large project each snapshot costs the project's whole size. Setting `trust_stat_cache: true` keeps Git's stat cache (size, mtime, ctime) between snapshots so only files whose stat changed are hashed, which is several times faster on large trees. The trade-off: a rewrite that keeps the same size and restores the old modification time (`cp -p`, archive extraction, build steps that re-stamp files) can look unchanged, and the next checkpoint then skips it, so that content cannot be rolled back. On Linux and macOS the rewrite also has to land within the same whole second as the file's previous change, because Git compares ctime in whole seconds by default; on Windows, where Git's ctime is the file's creation time, it can happen at any time. Leave it off unless snapshot time on a large tree matters more than catching those edits.
 - **Non-fatal errors** — snapshot failures do not block your tools. Pruning failures are logged as warnings; explicit maintenance reports an error count.
 
 ## Where Checkpoints Live

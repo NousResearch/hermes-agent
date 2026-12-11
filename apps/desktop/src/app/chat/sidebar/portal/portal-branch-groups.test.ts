@@ -138,7 +138,13 @@ describe('branchDisplayTitle', () => {
         rowId: 14,
         timestamp: 301
       },
-      { id: 'u2', parts: [{ text: 'First new prompt after tool parent', type: 'text' }], role: 'user', rowId: 15, timestamp: 302 }
+      {
+        id: 'u2',
+        parts: [{ text: 'First new prompt after tool parent', type: 'text' }],
+        role: 'user',
+        rowId: 15,
+        timestamp: 302
+      }
     ]
     const seededAfterTools = makeBranch('b4', 'parent', {
       fork_after_row_id: 14,

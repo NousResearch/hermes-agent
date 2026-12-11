@@ -34,7 +34,11 @@ function hideReviewPanel(chat: null | string): () => void {
     render: () => null
   })
   $layoutTree.set(
-    split('row', [group(['sessions']), group(['workspace']), group(['portal-overview', 'files', 'review'], { active: 'review' })])
+    split('row', [
+      group(['sessions']),
+      group(['workspace']),
+      group(['portal-overview', 'files', 'review'], { active: 'review' })
+    ])
   )
   $selectedStoredSessionId.set(chat)
   expect(toggleDeveloperToolPanel()).toBe(true)

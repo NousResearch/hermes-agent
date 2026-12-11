@@ -8,7 +8,7 @@ maintainer: Mint
 tier: community
 category: tools
 docs_url: https://docs.mint.gg/integrations/mcp
-requires_hermes: ">=0.21.6"
+requires_hermes: ">=1.0.0"
 readme: true
 platforms: []
 known_issues:

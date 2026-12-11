@@ -98,3 +98,18 @@ def test_a_finite_turn_its_stop_gate_does_not_serve_is_never_promised_a_later_tu
         assert policy._can_deliver_completion(), "the finite stop gate delivers it"
         with bind_state(hosted_scope_for("agent-finite")):
             assert not policy._can_deliver_completion()
+
+
+def test_a_finite_turn_promised_an_already_notifying_job_holds_it(sleeper, monkeypatch):
+    """A resumed session (``chat -q -c``) polls a job an earlier turn already set to notify. The finite
+    note promises this turn the result, so the gateway watcher and drain must leave it to the turn."""
+    from gateway.session_finite import finite_turn_scope, held_for_finite_turn
+    import tools.process_registry_wait_policy as policy
+
+    _home, session = sleeper
+    session.notify_on_complete = True
+    monkeypatch.setattr(policy, "_count_unchanged", lambda _session: policy._PROMOTE_AFTER)
+    with finite_turn_scope(True):
+        result = policy.apply_wait_poll_policy("poll", session.id, {"status": "running"})
+        assert result.get("notify_on_complete") is True
+        assert held_for_finite_turn(session.id)

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from agent.completion_notices.awaiting import release, take_ready
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
@@ -1666,16 +1667,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
-                requeue = []
-                async_events = []
-                while not _pr.completion_queue.empty():
-                    try:
-                        evt = _pr.completion_queue.get_nowait()
-                    except Exception:
-                        break
-                    (async_events if evt.get("type") == "async_delegation" else requeue).append(evt)
-                for evt in requeue:
-                    _pr.completion_queue.put(evt)
+                # The rest goes back while take_ready still holds it: a stop gate never sees it gone.
+                ready = take_ready(_pr.completion_queue, 0)
+                try:
+                    async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
+                    for evt in ready:
+                        if evt.get("type") != "async_delegation":
+                            _pr.completion_queue.put(evt)
+                finally:
+                    release(ready)
                 # A fan-out finishing together yields N completions for one session; group by full route +
                 # parent session so each group becomes ONE consolidated turn.
                 # A same-tick drain often carries several completions for the SAME originating session (a

@@ -66,6 +66,17 @@ def _owned_completion_texts(registry, owner: str) -> list[str]:
     return texts
 
 
+def _hold_owned_processes(registry, owner: str) -> None:
+    """Reserve every notifying process this gate is about to wait on for the rest of the turn, so a
+    gateway watcher never takes a completion the gate counted (one an earlier turn armed included)."""
+    from gateway.session_finite import hold_for_finite_turn
+
+    with registry._lock:
+        owned = [s for s in registry._running.values() if s.owner_task_id == owner and s.notify_on_complete]
+    for session in owned:
+        hold_for_finite_turn(session)
+
+
 def _can_continue_turn(agent: Any) -> bool:
     """Whether the agent loop will actually make another model call if this gate resumes it."""
     from agent.conversation_loop import _review_input_budget_exhausted
@@ -93,6 +104,7 @@ def finite_completion_note(agent: Any, owner: Optional[str]) -> Optional[str]:
     from agent.tool_executor import _run_with_activity_heartbeat
     from terminal_backends.process_registry import process_registry
 
+    _hold_owned_processes(process_registry, owner)
     if not awaits_notification(process_registry, [owner]):
         return None
     agent._finite_completion_rounds = rounds + 1

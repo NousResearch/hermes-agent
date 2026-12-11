@@ -9,6 +9,7 @@ import {
   Button,
   Codicon,
   ConfirmDialog,
+  defaultAgentDisplayName,
   Dialog,
   DialogContent,
   DialogFooter,
@@ -24,7 +25,9 @@ import {
   isSubmitEnter,
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
   Tip,
@@ -39,12 +42,14 @@ import { type ReactNode, useEffect, useState } from 'react'
 import {
   $boardSlug,
   $pinnedBoards,
+  type BoardProjectChoice,
   boardsKey,
   createBoard,
   deleteBoard,
+  fetchAgentProjects,
   fetchBoards,
-  fetchProjects,
   pluginOs,
+  projectFields,
   projectsKey,
   setBoardPinned,
   updateBoard,
@@ -52,35 +57,89 @@ import {
 } from './api'
 import { PinnedBoardTabs } from './pinned-board-tabs'
 import { runExportBoardFlow, runImportBoardFlow } from './transfer'
-import type { BoardMeta } from './types'
+import type { BoardMeta, KanbanAgentProject } from './types'
 import { errText, FIELD_LABEL, useKanban } from './ui'
 
 const NO_PROJECT = '__none__'
+const NO_CHOICE: BoardProjectChoice = { id: '', profile: '' }
+
+// Select values are strings: `<agent>/<project id>` (profile names never contain '/').
+const choiceValue = (choice: BoardProjectChoice) => (choice.id ? `${choice.profile}/${choice.id}` : NO_PROJECT)
+
+function choiceFromValue(value: string): BoardProjectChoice {
+  const cut = value.indexOf('/')
+
+  return value === NO_PROJECT || cut < 0 ? NO_CHOICE : { id: value.slice(cut + 1), profile: value.slice(0, cut) }
+}
+
+/** Projects grouped under their agent, in the backend's agent order (default first). */
+function byAgent(projects: readonly KanbanAgentProject[]): [string, KanbanAgentProject[]][] {
+  const groups = new Map<string, KanbanAgentProject[]>()
+
+  for (const project of projects) {
+    groups.set(project.profile, [...(groups.get(project.profile) ?? []), project])
+  }
+
+  return [...groups]
+}
+
+/** A board's stored project as a picker choice. Boards made before the owner was recorded
+ *  match by id (project ids are unique random tokens across stores). */
+function boardChoice(board: BoardMeta, projects: readonly KanbanAgentProject[]): BoardProjectChoice {
+  if (!board.project_id) {
+    return NO_CHOICE
+  }
+
+  const profile = board.project_profile ?? projects.find(project => project.id === board.project_id)?.profile
+
+  return profile === undefined ? NO_CHOICE : { id: board.project_id, profile }
+}
 /** Mirrors `kanban_db.DEFAULT_BOARD` — the board that always exists. */
 const DEFAULT_BOARD = 'default'
 
-/** Board scope = a first-class Hermes project. Its primary repo becomes the
- *  board's default workspace root; new tasks inherit it as a worktree with a
- *  deterministic branch. "No project" falls back to scratch sandboxes. */
-function ProjectPicker({ onChange, value }: { onChange: (id: string) => void; value: string }) {
-  const k = useKanban()
+const NO_PROJECTS: KanbanAgentProject[] = []
+
+function useAgentProjects(): KanbanAgentProject[] {
   const scope = useKanbanScope()
-  const { data } = useQuery({ queryKey: projectsKey(scope), queryFn: fetchProjects, staleTime: 30_000 })
-  const projects = data?.projects ?? []
+  // Refetched whenever a picker opens: a project just made on any agent must be offered at once.
+  const { data } = useQuery({
+    queryKey: projectsKey(scope),
+    queryFn: fetchAgentProjects,
+    refetchOnMount: 'always',
+    staleTime: 30_000
+  })
+
+  // A stable empty list: the settings dialog re-derives its choice when this changes.
+  return data?.projects ?? NO_PROJECTS
+}
+
+/** Board scope = a first-class Hermes project, from ANY agent (boards are shared by every
+ *  agent; each agent keeps its own projects). Its primary repo becomes the board's default
+ *  workspace root; new tasks inherit it as a worktree with a deterministic branch, resolved in
+ *  the owning agent whichever agent adds them. "No project" falls back to scratch sandboxes. */
+function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectChoice) => void; value: BoardProjectChoice }) {
+  const k = useKanban()
+  const projects = useAgentProjects()
 
   return (
     <label className="flex flex-col gap-1">
       <span className={FIELD_LABEL}>{k.project}</span>
-      <Select onValueChange={id => onChange(id === NO_PROJECT ? '' : id)} value={value || NO_PROJECT}>
+      <Select onValueChange={next => onChange(choiceFromValue(next))} value={choiceValue(value)}>
         <SelectTrigger>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={NO_PROJECT}>{k.noProject}</SelectItem>
-          {projects.map(project => (
-            <SelectItem key={project.id} value={project.id}>
-              {project.name}
-            </SelectItem>
+          {byAgent(projects).map(([profile, items]) => (
+            <SelectGroup key={profile}>
+              {/* '' = an older gateway's untagged list: the requesting agent's, no heading. */}
+              {profile && <SelectLabel>{defaultAgentDisplayName(profile)}</SelectLabel>}
+              {items.map(project => (
+                <SelectItem key={choiceValue(project)} value={choiceValue(project)}>
+                  {project.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           ))}
         </SelectContent>
       </Select>
@@ -180,7 +239,7 @@ function BoardNameField({
 function NewBoardDialog({ onClose, open }: { onClose: () => void; open: boolean }) {
   const k = useKanban()
   const [name, setName] = useState('')
-  const [project, setProject] = useState('')
+  const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
 
   const slug = name
     .trim()
@@ -191,12 +250,12 @@ function NewBoardDialog({ onClose, open }: { onClose: () => void; open: boolean 
   useEffect(() => {
     if (open) {
       setName('')
-      setProject('')
+      setProject(NO_CHOICE)
     }
   }, [open])
 
   const create = useBoardWrite(
-    () => createBoard(slug, name.trim(), project || undefined),
+    () => createBoard(slug, name.trim(), project.id ? project : undefined),
     result => {
       $boardSlug.set(result.board.slug)
       onClose()
@@ -214,7 +273,7 @@ function NewBoardDialog({ onClose, open }: { onClose: () => void; open: boolean 
     >
       {/* Enter submits only while the scope is untouched — once a project is
           picked the choice is worth a deliberate click. */}
-      <BoardNameField onChange={setName} onEnter={() => slug && !project && create.mutate()} slug={slug} value={name} />
+      <BoardNameField onChange={setName} onEnter={() => slug && !project.id && create.mutate()} slug={slug} value={name} />
       <ProjectPicker onChange={setProject} value={project} />
     </BoardDialog>
   )
@@ -257,20 +316,30 @@ function RenameBoardDialog({ board, onClose }: { board: BoardMeta | null; onClos
 
 function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onClose: () => void }) {
   const k = useKanban()
-  const [project, setProject] = useState('')
+  const projects = useAgentProjects()
+  const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
+  // Set once the user picks: a later project-list refresh must not overwrite their choice.
+  const [edited, setEdited] = useState(false)
   // Null while closed — see RenameBoardDialog on why this can't live inside
   // the mutation callback.
   const slug = board?.slug ?? ''
 
   useEffect(() => {
-    if (board) {
-      setProject(board.project_id || '')
-    }
+    setEdited(false)
   }, [board])
+
+  useEffect(() => {
+    if (board && !edited) {
+      setProject(boardChoice(board, projects))
+    }
+  }, [board, edited, projects])
 
   // The name lives in the rename dialog; '' clears the scope, which also
   // drops the mirrored default_workdir on the backend.
-  const save = useBoardWrite(() => updateBoard(slug, { project_id: project }), onClose)
+  const save = useBoardWrite(
+    () => updateBoard(slug, projectFields(project)),
+    onClose
+  )
 
   return (
     <BoardDialog
@@ -281,7 +350,18 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
       open={Boolean(board)}
       title={board ? k.boardSettingsFor(board.name || board.slug) : k.settingsDots}
     >
-      <ProjectPicker onChange={setProject} value={project} />
+      {board?.project_owner_missing && board.project_profile && (
+        <p className="text-[0.6875rem] leading-relaxed text-ds-warning" role="status">
+          {k.projectOwnerMissing(board.project_profile)}
+        </p>
+      )}
+      <ProjectPicker
+        onChange={choice => {
+          setEdited(true)
+          setProject(choice)
+        }}
+        value={project}
+      />
     </BoardDialog>
   )
 }

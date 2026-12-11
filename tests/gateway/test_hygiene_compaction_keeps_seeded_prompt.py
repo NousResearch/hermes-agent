@@ -101,8 +101,8 @@ def test_compression_agent_refreshes_auto_ttl_after_context_engine_start(monkeyp
         runtime["platform"] = platform
     with (
         patch("plugins.context_engine.load_context_engine", return_value=Engine()),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         if kind == "hygiene":

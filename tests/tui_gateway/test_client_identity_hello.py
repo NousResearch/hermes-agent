@@ -121,3 +121,20 @@ async def test_client_activity_is_advertised_only_where_reports_are_kept(tmp_pat
     finally:
         await connection.close()
         await conn.connection.close()
+
+
+@pytest.mark.asyncio
+async def test_client_activity_connection_is_advertised_only_where_connection_presence_is_kept(
+        tmp_path, monkeypatch):
+    """``sessions: []`` with ``can_alert: true`` is presence only on a connection keeping a
+    connection-level record; stdio keeps none, so it must not invite that frame."""
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    try:
+        reply = await _request(connection, peer, 1, {'server_requests': True})
+        assert reply['result']['client_activity_connection'] is True, reply
+        assert hasattr(peer.client_presence, 'read_client')
+        reply = await _request(conn.connection, conn.transport, 2, {'server_requests': True})
+        assert reply['result']['client_activity_connection'] is False, reply
+    finally:
+        await connection.close()
+        await conn.connection.close()

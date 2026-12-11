@@ -186,18 +186,10 @@ class TestMakeToolResultMessage:
 
 
 class TestFileMutationTargets:
-    def test_v4a_move_file_includes_source_and_destination(self):
-        targets = _extract_file_mutation_targets(
-            "patch",
-            {
-                "mode": "patch",
-                "patch": (
-                    "*** Begin Patch\n"
-                    "*** Move File: old/name.py -> new/name.py\n"
-                    "*** End Patch\n"
-                ),
-            },
-        )
+    @pytest.mark.parametrize("mode", [{"mode": "patch"}, {}], ids=["legacy-mode", "no-mode"])
+    def test_v4a_move_file_includes_source_and_destination(self, mode):
+        body = "*** Begin Patch\n*** Move File: old/name.py -> new/name.py\n*** End Patch\n"
+        targets = _extract_file_mutation_targets("patch", {**mode, "patch": body})
         assert targets == ["old/name.py", "new/name.py"]
 
 

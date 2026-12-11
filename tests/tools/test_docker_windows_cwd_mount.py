@@ -10,7 +10,7 @@ and tools have to follow that mount — any drive, any directory, not one user.
 import os
 
 import tools.terminal_tool as tt
-from tools.environments.docker import DockerEnvironment
+from terminal_backends.docker import DockerEnvironment
 
 
 WIN_WS = r"D:\Work\proj"
@@ -88,7 +88,7 @@ class TestToolsFollowTheMount:
         assert tt._sanitize_cwd_for_live_env(env, WIN_FILE) == f"{mount}/Downloads/clip.jpg"
 
     def test_file_ops_rewrite_a_mounted_windows_path(self):
-        from tools.file_operations import ShellFileOperations
+        from tools.builtin.files.operations import ShellFileOperations
 
         env = type("E", (), {
             "env_type": "docker", "cwd": "/host-cwd",

@@ -1,0 +1,110 @@
+"""A turn's metadata writes (terminal cwd, silence decision) persist without blocking routing
+lookups (#158204)."""
+
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+import hermes_constants
+from gateway.config import GatewayConfig, Platform
+from gateway.session import SessionSource, SessionStore
+from gateway.session_terminal_cwd import persist_turn_cwd
+from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+
+@pytest.fixture
+def cwd_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    config = GatewayConfig(write_sessions_json=False)
+    sessions_dir = tmp_path / "sessions"
+    store = SessionStore(sessions_dir, config)
+    entry = store.get_or_create_session(
+        SessionSource(platform=Platform.LOCAL, chat_id="s0", chat_type="dm")
+    )
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    record_session_cwd(entry.session_key, str(cwd))
+    try:
+        yield store, entry, cwd
+    finally:
+        clear_session_cwd(entry.session_key)
+        store.close_all_db_handles()
+
+
+def _restarted_metadata(store, entry, key):
+    store.close_all_db_handles()
+    restarted = SessionStore(store.sessions_dir, store.config)
+    try:
+        return restarted.get_session_metadata(entry.session_key, key)
+    finally:
+        restarted.close_all_db_handles()
+
+
+def _terminal_cwd(store, entry, cwd):
+    persist_turn_cwd(SimpleNamespace(session_store=store), entry.session_key, entry.created_at)
+    return "terminal_cwd", str(cwd)
+
+
+def _room_silence_decision(store, entry, cwd):
+    store.set_session_metadata(entry.session_key, "room_silence_decision", {"silent": True})
+    return "room_silence_decision", {"silent": True}
+
+
+# Each write returns the (metadata key, value) a restarted store must read back.
+_TURN_WRITES = {"terminal_cwd": _terminal_cwd, "room_silence_decision": _room_silence_decision}
+
+
+@pytest.mark.parametrize("write", sorted(_TURN_WRITES))
+def test_store_lock_is_available_during_turn_metadata_write(cwd_turn, monkeypatch, write):
+    store, entry, cwd = cwd_turn
+    routing = store.persistence.routing
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_write(write):
+        def wrapped(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(timeout=10):
+                    raise TimeoutError("test did not release the routing write")
+            return write(*args, **kwargs)
+
+        return wrapped
+
+    monkeypatch.setattr(
+        routing, "upsert_routing_entry", hold_write(routing.upsert_routing_entry)
+    )
+    monkeypatch.setattr(
+        routing, "replace_routing_entries", hold_write(routing.replace_routing_entries)
+    )
+    outcome = {}
+
+    def run():
+        try:
+            outcome["expected"] = _TURN_WRITES[write](store, entry, cwd)
+        except BaseException as exc:  # surfaced by the assertion below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    try:
+        assert entered.wait(timeout=5), "metadata save did not reach the routing write"
+        assert store._lock.acquire(timeout=2), (
+            "metadata routing write held the session-store lock"
+        )
+        store._lock.release()
+    finally:
+        release.set()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "metadata save did not finish"
+    assert "error" not in outcome, outcome.get("error")
+    key, value = outcome["expected"]
+    assert _restarted_metadata(store, entry, key) == value
+
+
+def test_turn_cwd_survives_store_restart(cwd_turn):
+    store, entry, cwd = cwd_turn
+    key, value = _terminal_cwd(store, entry, cwd)
+    assert _restarted_metadata(store, entry, key) == value
+    assert not (store.sessions_dir / "sessions.json").exists()

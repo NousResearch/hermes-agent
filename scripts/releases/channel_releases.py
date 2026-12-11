@@ -257,10 +257,11 @@ def advance_stable(env: dict, release: dict, root: Path) -> dict:
     return publish_release("stable-release", scoped_env, root)
 
 
-def promote_stable_feeds(candidate: dict, root: Path, public_base: str) -> None:
+def promote_stable_feeds(candidate: dict, root: Path, public_base: str,
+                         *, verified_root: Path | None = None) -> None:
     from scripts.bundles.release_artifacts import promote
 
-    promote(candidate, root, public_base)
+    promote(candidate, root, public_base, verified_root=verified_root)
 
 
 def verify_bootstrap(request: dict, manifest: dict, base: str, repository: str) -> bool:
@@ -326,7 +327,7 @@ def verify_canary_outputs(request: dict, manifest: dict, reader) -> None:
                  for entry in live["files"]]
         if live["version"] != request["version"] or sorted(files, key=lambda x: x["url"]) != sorted(pinned["files"], key=lambda x: x["url"]):
             raise ChannelError("Canary macOS feed has not promoted these packages")
-        descriptor = ET.fromstring(reader.read_bytes("releases/win32/canary/canary.appinstaller"))
+        descriptor = ET.fromstring(reader.read_bytes("releases/win32/canary/canary.appinstaller"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python; reads our own published canary feed file
         bundle = descriptor.find("{*}MainBundle")
         native = next(p for p in manifest["packages"] if p["platform"] == "win32")
         if bundle is None or any(bundle.get(k) != v for k, v in {
@@ -336,10 +337,11 @@ def verify_canary_outputs(request: dict, manifest: dict, reader) -> None:
         if not uri.startswith(base + "/releases/win32/canary/"):
             raise ChannelError("Canary Windows feed archive mismatch")
         r2.download_public_object(base, uri.removeprefix(base + "/"), root / "promoted.msixbundle",
-                                  expected_size=native["artifact"]["size"], expected_sha256=native["artifact"]["sha256"])
+                                  expected_size=native["artifact"]["size"], expected_sha256=native["artifact"]["sha256"],
+                                  ranged=True)
 
 
-def publish_release(policy: str, env: dict, root: Path) -> dict:
+def publish_release(policy: str, env: dict, root: Path, *, verified_root: Path | None = None) -> dict:
     tag, commit = admit_transaction(policy, env)
     # Stable's tag is the attempt ref: native receipts, product identity and the
     # channel record bind the plain payload tag, while the archive is attempt-scoped.
@@ -441,20 +443,14 @@ def publish_release(policy: str, env: dict, root: Path) -> dict:
     # canary's names the live canary, whose objects the R2 pruner keeps however old.
     channel = "canary" if policy == "canary-release" else "stable"
     pointer = f"releases/{channel}/release-candidates.json"
-    # A rejected older canary must not replace the pointer protecting the live
-    # canary's archive from pruning. Feed/head monotonicity checks run too late.
-    if policy == "canary-release":
-        live = publisher._read(name)
-        if live is not None and live[0]["head"] is not None:
-            live_build = live[0]["head"]["buildId"]
-            if live_build != request["buildId"]:
-                from hermes_cli.update_channel import published_canary_timestamp
-                previous = published_canary_timestamp(publisher.request(live_build)["releaseTag"])
-                candidate = published_canary_timestamp(payload_tag)
-                if previous is None or candidate is None or candidate <= previous:
-                    raise ChannelError("Refusing a stale canary publication: it cannot overwrite the live retention pointer")
+    # A release the head update would refuse must not advance feeds or overwrite the retention
+    # pointer, so the head's own ordering check runs before the first feed write.
+    publisher.require_protected_successor(request, policy=policy)
     log(f"Promoting the {channel} feeds")
-    promote_stable_feeds(accepted, root, publisher.public_base)
+    if verified_root is not None:
+        promote_stable_feeds(accepted, root, publisher.public_base, verified_root=verified_root)
+    else:
+        promote_stable_feeds(accepted, root, publisher.public_base)
     log(f"Promoting build {request['buildId']} to the {name} head")
     result = publisher.promote_protected(request["buildId"], policy=policy, release_gate=release_gate)
     log(f"Channel {name} head is build {request['buildId']}")
@@ -475,15 +471,21 @@ def publish_release(policy: str, env: dict, root: Path) -> dict:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=("stable", "canary"), help="Protected release policy, not a channel name")
+    parser.add_argument("role", choices=("canary",),
+                        help="Protected release policy, not a channel name. Stable publication runs only "
+                             "through the Stable Release Publication workflow, which holds the "
+                             "stable-release lock and checks the final release receipt")
 
     parser.add_argument("--root", type=Path)
+    parser.add_argument("--verified-root", type=Path,
+                        help="Optional directory of already-materialized candidate files to verify and reuse locally")
     args = parser.parse_args(argv)
+    kwargs = {"verified_root": args.verified_root} if args.verified_root is not None else {}
     if args.root:
-        result = publish_release(args.role + "-release", dict(os.environ), args.root)
+        result = publish_release("canary-release", dict(os.environ), args.root, **kwargs)
     else:
         with tempfile.TemporaryDirectory() as directory:
-            result = publish_release(args.role + "-release", dict(os.environ), Path(directory))
+            result = publish_release("canary-release", dict(os.environ), Path(directory), **kwargs)
     print(json.dumps(result, sort_keys=True))
 
 

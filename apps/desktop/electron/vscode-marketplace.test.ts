@@ -10,8 +10,8 @@ import { __testing, extractThemes, readCentralDirectory } from './vscode-marketp
 // which lets a test build a decompression bomb or a mislabelled method that
 // would still inflate if the reader didn't check it.
 function makeZip(entries) {
-  const locals = []
-  const centrals = []
+  const locals: Buffer[] = []
+  const centrals: Buffer[] = []
   let offset = 0
 
   for (const { name, data, method = 0 } of entries) {

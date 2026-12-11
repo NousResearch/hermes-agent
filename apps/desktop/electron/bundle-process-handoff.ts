@@ -1,0 +1,469 @@
+/**
+ * OS process control, Linux systemd unit refresh, and bundled Python CLI runner
+ * used by Stable bundled Desktop upgrade/migration handoffs (HACORE-860).
+ */
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+import {
+  type ExistingLinuxBundleInfo,
+  type LinuxInstalledStopResult,
+  readChromiumSingletonLockPid
+} from './linux-appimage-guard'
+import type { MacInstalledStopResult } from './mac-applications-guard'
+import { type PayloadInfo, payloadPycacheEnv, payloadPythonPath } from './payload-backend'
+import { isStableBundledStamp, readPayloadInstallStamp } from './stable-bundle-guard'
+
+const execFileAsync = promisify(execFile)
+
+const PROCESS_STOP_POLL_MS = 150
+const PROCESS_STOP_TIMEOUT_MS = 10_000
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) {
+      return true
+    }
+
+    await sleep(PROCESS_STOP_POLL_MS)
+  }
+
+  return !isPidAlive(pid)
+}
+
+function extractLastJsonObject(stdout: string): unknown {
+  const trimmed = stdout.trim()
+
+  if (!trimmed) {
+    return null
+  }
+
+  try {
+    return JSON.parse(trimmed)
+  } catch {
+    // Fallback if a dependency wrote non-JSON lines before the JSON payload.
+  }
+
+  const start = trimmed.lastIndexOf('\n{')
+
+  if (start >= 0) {
+    return JSON.parse(trimmed.slice(start + 1))
+  }
+
+  return null
+}
+
+/**
+ * Execute `python -m hermes_cli.bundle_migration <args>` inside the bundled payload's
+ * own Python runtime (read-only cache safe on macOS code-signed bundles).
+ */
+export async function runBundledSourceMigrationCli(
+  payload: PayloadInfo,
+  args: string[],
+  opts: {
+    hermesHome: string
+    timeoutMs: number
+    env?: NodeJS.ProcessEnv
+    platform?: NodeJS.Platform
+    log: (message: string) => void
+  }
+): Promise<unknown> {
+  const env = opts.env ?? process.env
+  const platform = opts.platform ?? process.platform
+  const childEnv: NodeJS.ProcessEnv = {
+    ...env,
+    HERMES_HOME: opts.hermesHome,
+    HERMES_RUNTIME_DIR: payload.toolsDir,
+    PYTHONPATH: payloadPythonPath(payload),
+    ...payloadPycacheEnv(env, platform)
+  }
+
+  try {
+    const { stdout } = await execFileAsync(payload.storePython, ['-P', '-m', 'hermes_cli.bundle_migration', ...args], {
+      cwd: payload.root,
+      env: childEnv,
+      timeout: opts.timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true
+    })
+
+    return extractLastJsonObject(stdout)
+  } catch (error) {
+    const err = error as { stdout?: string; stderr?: string; message?: string }
+
+    if (typeof err.stdout === 'string' && err.stdout.trim()) {
+      try {
+        const parsed = extractLastJsonObject(err.stdout)
+
+        if (parsed && typeof parsed === 'object') {
+          return parsed
+        }
+      } catch {
+        // Fall through to log + throw.
+      }
+    }
+
+    opts.log(`[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`)
+    throw error
+  }
+}
+
+/**
+ * Parse `/bin/ps -axo pid=,comm=` output (executable path only — never command-line arguments)
+ * and return PIDs whose executable lives inside `destinationBundlePath/Contents/`.
+ */
+export function filterMacBundlePidsFromPsComm(
+  psOutput: string,
+  destinationBundlePath: string,
+  selfPid: number = process.pid
+): number[] {
+  const bundleContentsPrefix = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents', '')
+  const pids: number[] = []
+
+  for (const line of psOutput.split('\n')) {
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+
+    if (!match) {
+      continue
+    }
+
+    const pid = Number(match[1])
+    const comm = (match[2] ?? '').trim()
+
+    if (pid !== selfPid && comm.startsWith(bundleContentsPrefix)) {
+      pids.push(pid)
+    }
+  }
+
+  return pids
+}
+
+/**
+ * Gracefully stop a running older macOS bundle at `/Applications/<bundle>` using Apple Events
+ * (`osascript` quit), waiting for its processes to exit so Electron's mover can replace it cleanly.
+ */
+export async function stopInstalledMacApp(
+  destinationBundlePath: string,
+  appName: string,
+  log: (message: string) => void
+): Promise<MacInstalledStopResult> {
+  const findRunningPids = async (): Promise<number[]> => {
+    try {
+      const { stdout } = await execFileAsync('/bin/ps', ['-axo', 'pid=,comm='], { timeout: 5_000 })
+
+      return filterMacBundlePidsFromPsComm(stdout, destinationBundlePath, process.pid)
+    } catch {
+      return []
+    }
+  }
+
+  const initialPids = await findRunningPids()
+
+  if (initialPids.length === 0) {
+    return { stopped: true }
+  }
+
+  log(`[install] requesting graceful quit of running ${destinationBundlePath} (pids: ${initialPids.join(', ')})`)
+
+  try {
+    await execFileAsync(
+      '/usr/bin/osascript',
+      ['-e', `tell application ${JSON.stringify(destinationBundlePath)} to quit`],
+      { timeout: 5_000 }
+    )
+  } catch {
+    // Re-query executable paths before SIGTERM so recycled PIDs or unrelated processes are never signaled.
+    const verifiedPids = await findRunningPids()
+
+    for (const pid of verifiedPids) {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch {
+        // Already exited.
+      }
+    }
+  }
+
+  const deadline = Date.now() + PROCESS_STOP_TIMEOUT_MS
+
+  while (Date.now() < deadline) {
+    const remaining = await findRunningPids()
+
+    if (remaining.length === 0) {
+      log(`[install] stopped running ${appName} in /Applications`)
+
+      return { stopped: true }
+    }
+
+    await sleep(PROCESS_STOP_POLL_MS)
+  }
+
+  return { stopped: false, error: 'timed out waiting for existing app to quit' }
+}
+
+/**
+ * Gracefully stop a running older Linux AppImage holding SingletonLock so the upgraded
+ * AppImage can take over cleanly.
+ */
+export async function stopInstalledLinuxApp(
+  userDataDir: string,
+  _existing: ExistingLinuxBundleInfo,
+  log: (message: string) => void
+): Promise<LinuxInstalledStopResult> {
+  const lockPid = readChromiumSingletonLockPid(userDataDir)
+
+  if (!lockPid || lockPid === process.pid || !isPidAlive(lockPid)) {
+    return { stopped: true }
+  }
+
+  log(`[install] sending SIGTERM to running older AppImage (pid ${lockPid})`)
+
+  try {
+    process.kill(lockPid, 'SIGTERM')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      return { stopped: true }
+    }
+
+    return { stopped: false, error: error instanceof Error ? error.message : String(error) }
+  }
+
+  const exited = await waitForPidExit(lockPid, PROCESS_STOP_TIMEOUT_MS)
+
+  if (!exited) {
+    return { stopped: false, error: `pid ${lockPid} did not exit in time` }
+  }
+
+  return { stopped: true }
+}
+
+function escapeSystemdDoubleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/%/g, '%%')
+    .replace(/\$/g, () => '$$')
+}
+
+function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string): string {
+  const newQuoted = escapeSystemdDoubleQuoted(newPayloadRoot)
+  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
+
+  return line.replace(/"((?:\\.|[^"\\])*)"/g, (_full, inner: string) => {
+    let updated = inner
+
+    if (updated.includes(prevQuoted)) {
+      updated = updated.split(prevQuoted).join(newQuoted)
+    }
+
+    if (updated.includes(prevTrimmed)) {
+      updated = updated.split(prevTrimmed).join(newQuoted)
+    }
+
+    return `"${updated}"`
+  })
+}
+
+function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string): string {
+  const eqIdx = line.indexOf('=')
+
+  if (eqIdx <= 0) {
+    return line
+  }
+
+  const key = line.slice(0, eqIdx)
+  let value = line.slice(eqIdx + 1)
+
+  if (!value.includes(prevTrimmed)) {
+    return line
+  }
+
+  value = value.split(prevTrimmed).join(newPayloadRoot)
+
+  // If the replacement path introduces spaces into an unquoted ExecStart/Environment line,
+  // quote the affected token so systemd does not split the path on whitespace.
+  if (/\s/.test(newPayloadRoot)) {
+    const trimmedKey = key.trim()
+
+    if (trimmedKey === 'ExecStart' || trimmedKey === 'ExecReload' || trimmedKey === 'ExecStop') {
+      const idx = value.indexOf(newPayloadRoot)
+      const tail = value.slice(idx + newPayloadRoot.length)
+      const suffixMatch = /^([^\s]*)(.*)$/.exec(tail)
+
+      if (idx === 0 && suffixMatch) {
+        const fullExe = `${newPayloadRoot}${suffixMatch[1]}`
+
+        return `${key}="${escapeSystemdDoubleQuoted(fullExe)}"${suffixMatch[2]}`
+      }
+    } else if (trimmedKey === 'Environment' && !value.startsWith('"')) {
+      return `${key}="${escapeSystemdDoubleQuoted(value)}"`
+    }
+  }
+
+  return `${key}=${value}`
+}
+
+function extractReferencedBundlePayloadRoots(unitText: string): string[] {
+  const roots = new Set<string>()
+  const re = /(?:^|(?<=[=:"']))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/gm
+
+  for (const match of unitText.matchAll(re)) {
+    const candidate = match[1]?.replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/\/+$/, '')
+
+    if (candidate) {
+      roots.add(candidate)
+    }
+  }
+
+  return [...roots]
+}
+
+/**
+ * Rewrite bundle payload paths inside a systemd unit file for ONE verified superseded payload
+ * directory, safely handling paths with spaces while never touching unrelated channels (e.g. Canary).
+ */
+export function rewriteSystemdBundlePayloadPaths(
+  unitText: string,
+  newPayloadRoot: string,
+  previousPayloadDir?: string | null
+): string {
+  const normalizedNew = newPayloadRoot.replace(/\/+$/, '')
+  const prevTrimmed = previousPayloadDir ? previousPayloadDir.replace(/\/+$/, '') : null
+
+  if (!prevTrimmed || prevTrimmed === normalizedNew) {
+    return unitText
+  }
+
+  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
+
+  return unitText
+    .split('\n')
+    .map(line => {
+      if (!line.includes(prevTrimmed) && !line.includes(prevQuoted)) {
+        return line
+      }
+
+      if (line.includes('"')) {
+        const quotedPass = replaceQuotedSystemdSegments(line, normalizedNew, prevTrimmed)
+
+        if (quotedPass !== line) {
+          return quotedPass
+        }
+      }
+
+      return replaceUnquotedSystemdLine(line, normalizedNew, prevTrimmed)
+    })
+    .join('\n')
+}
+
+/**
+ * Refresh a user systemd gateway service ONLY if it points at the superseded Stable
+ * unpacked AppImage payload directory (never touching Canary or other channels).
+ */
+export async function refreshLinuxBundledGatewayService(
+  newPayloadRoot: string,
+  opts: {
+    homeDir?: string
+    env?: NodeJS.ProcessEnv
+    previousPayloadDir?: string | null
+    reloadDaemon?: () => Promise<void>
+    log: (message: string) => void
+  }
+): Promise<boolean> {
+  const env = opts.env ?? process.env
+  const homeDir = opts.homeDir ?? os.homedir()
+  const configHome = env.XDG_CONFIG_HOME || path.join(homeDir, '.config')
+  const unitDir = path.join(configHome, 'systemd', 'user')
+
+  let entries: fs.Dirent[]
+
+  try {
+    entries = await fs.promises.readdir(unitDir, { withFileTypes: true })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+
+    if (code === 'ENOENT') {
+      return true
+    }
+
+    opts.log(`[install] could not read systemd user unit dir ${unitDir}: ${String(error)}`)
+
+    return false
+  }
+
+  let updatedAny = false
+  let failedAny = false
+
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.startsWith('hermes-gateway') || !entry.name.endsWith('.service')) {
+      continue
+    }
+
+    const unitPath = path.join(unitDir, entry.name)
+
+    try {
+      const text = await fs.promises.readFile(unitPath, 'utf8')
+      let rewritten = text
+
+      if (opts.previousPayloadDir) {
+        rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
+      } else {
+        for (const candidateRoot of extractReferencedBundlePayloadRoots(text)) {
+          if (path.resolve(candidateRoot) === path.resolve(newPayloadRoot)) {
+            continue
+          }
+
+          if (isStableBundledStamp(readPayloadInstallStamp(candidateRoot))) {
+            rewritten = rewriteSystemdBundlePayloadPaths(rewritten, newPayloadRoot, candidateRoot)
+          }
+        }
+      }
+
+      if (rewritten !== text) {
+        await fs.promises.writeFile(unitPath, rewritten, 'utf8')
+        updatedAny = true
+        opts.log(`[install] updated systemd unit ${entry.name} to ${newPayloadRoot}`)
+      }
+    } catch (error) {
+      failedAny = true
+      opts.log(`[install] could not refresh systemd unit ${entry.name}: ${String(error)}`)
+    }
+  }
+
+  if (updatedAny) {
+    try {
+      if (opts.reloadDaemon) {
+        await opts.reloadDaemon()
+      } else {
+        await execFileAsync('systemctl', ['--user', 'daemon-reload'], { timeout: 5_000 })
+      }
+    } catch {
+      // systemctl may be unavailable in headless containers.
+    }
+  }
+
+  return !failedAny
+}

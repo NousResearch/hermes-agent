@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopCloudAgent } from '@/global'
 import type * as AgentTransfer from '@/lib/agent-transfer'
 import type { TransferOptions } from '@/lib/agent-transfer'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { BackupSettings } from './backup-settings'
 
@@ -17,15 +18,27 @@ const AGENT: DesktopCloudAgent = {
 }
 
 const mocks = vi.hoisted(() => ({
+  backup: vi.fn(),
+  cloudStatus: vi.fn(),
+  configFile: true,
+  pending: false,
   signedIn: true,
   transferAgent: vi.fn(),
   undoTransfer: vi.fn(async () => undefined)
 }))
 
+vi.mock('../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: mocks.configFile, pending: mocks.pending, realBrowserProfile: true })
+}))
+
 vi.mock('@/lib/hermes-cloud-agents', () => ({
-  backup: vi.fn(),
+  backup: mocks.backup,
   cloudLogin: vi.fn(),
-  cloudStatus: async () => ({ portalBaseUrl: '', signedIn: mocks.signedIn }),
+  cloudStatus: async () => {
+    mocks.cloudStatus()
+
+    return { portalBaseUrl: '', signedIn: mocks.signedIn }
+  },
   connectCloudAgent: async () => 'cloud-conn',
   discoverCloudAgents: async () => ({ agents: [AGENT], needsOrgSelection: false, org: null, orgs: [] }),
   PORTAL_AGENTS_URL: 'https://portal.example/agents',
@@ -44,6 +57,11 @@ afterEach(() => {
   mocks.transferAgent.mockReset()
   mocks.undoTransfer.mockClear()
   mocks.signedIn = true
+  mocks.configFile = true
+  mocks.pending = false
+  mocks.cloudStatus.mockReset()
+  mocks.backup.mockReset()
+  $shellChoice.set(null)
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
 })
 
@@ -114,5 +132,68 @@ describe('Transfer to Hermes Cloud', () => {
 
     expect(await screen.findByText(/Settings ▸ Providers/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Open Providers' })).toBeTruthy()
+  })
+})
+
+describe('Back up this agent', () => {
+  it('is off, with the reason, on an agent whose settings live in remote configuration', async () => {
+    mocks.configFile = false
+    renderPage()
+
+    const button = screen.getByRole('button', { name: 'Back up' })
+    expect(button).toHaveProperty('disabled', true)
+    expect(screen.getAllByText(/remote configuration/).length).toBe(2) // backup and transfer
+    fireEvent.click(button)
+    expect(mocks.backup).not.toHaveBeenCalled()
+    // The transfer, whose first step is that same backup, never starts its cloud sign-in flow.
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByRole('button', { name: /Agent One/ })).toBeNull()
+  })
+
+  it('waits for the machine to say what it supports before offering Back up or Transfer', async () => {
+    mocks.pending = true
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Back up' })).toHaveProperty('disabled', true)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(mocks.cloudStatus).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /Agent One/ })).toBeNull()
+  })
+
+  it('stays available on a machine with a config file', () => {
+    renderPage()
+
+    expect(screen.getByRole('button', { name: 'Back up' })).toHaveProperty('disabled', false)
+    expect(screen.queryByText(/remote configuration/)).toBeNull()
+  })
+})
+
+describe('Portal shell layout & functionality', () => {
+  it('renders Backup and Transfer inside Portal settings cards and runs backup + transfer end-to-end', async () => {
+    $shellChoice.set(true)
+    mocks.backup.mockResolvedValueOnce({ archive: '/tmp/backup.tar.gz', saved: true })
+    mocks.transferAgent.mockResolvedValueOnce({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/tmp/undo.tar.gz'
+    })
+
+    const { container } = renderPage()
+
+    expect(container.querySelectorAll('.global-settings-card')).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back up' }))
+    await waitFor(() => expect(mocks.backup).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('Saved.')).toBeTruthy()
+
+    const agentRow = await screen.findByRole('button', { name: /Agent One/ })
+    expect(agentRow.classList.contains('portal-row-bleed-hover')).toBe(true)
+    fireEvent.click(agentRow)
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: /Replace Agent One/ }))
+
+    await waitFor(() => expect(mocks.transferAgent).toHaveBeenCalledTimes(1))
+    expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
   })
 })

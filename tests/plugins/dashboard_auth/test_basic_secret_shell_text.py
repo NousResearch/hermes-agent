@@ -14,6 +14,7 @@ import secrets
 
 import pytest
 
+from plugins.dashboard_auth import _shared as dashboard_auth_shared
 from plugins.dashboard_auth import basic
 
 LITERAL = "$(openssl rand -base64 32)"
@@ -29,6 +30,7 @@ def _clear_basic_env(monkeypatch):
         "HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})
 
 
 @pytest.mark.parametrize("value", [
@@ -41,9 +43,12 @@ def test_env_secret_with_shell_text_is_not_used(monkeypatch, caplog, value):
     with caplog.at_level(logging.ERROR, logger=basic.logger.name):
         first = basic._resolve_secret({})
         second = basic._resolve_secret({})
+        monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})  # as in a new process
+        fresh = basic._resolve_secret({})
     assert first != value.encode("utf-8")
     assert len(first) == 32
-    assert first != second  # freshly random, not derived from the text
+    assert first == second  # one key per process, kept across re-registration
+    assert first != fresh  # freshly random, not derived from the text
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert errors and "unexpanded shell" in errors[0].getMessage()
 

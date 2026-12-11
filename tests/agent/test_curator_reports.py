@@ -353,6 +353,9 @@ def test_approving_consolidation_refuses_changed_base_files(curator_env, monkeyp
 
     newer_text = original.replace("Retain the record.", "Keep the report and its attachments.")
     target.write_text(newer_text, encoding="utf-8")
+    preview = handle_pending_subcommand(approval.SKILLS, ["diff", pending])
+    assert "base files have changed" in preview, preview
+    assert "Verify the source report." not in preview
     refused = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
     assert "base files have changed" in refused, refused
     assert approval.get_pending(approval.SKILLS, pending) is not None
@@ -365,6 +368,32 @@ def test_approving_consolidation_refuses_changed_base_files(curator_env, monkeyp
     assert approval.get_pending(approval.SKILLS, pending) is None
     assert "Verify the source report." in target.read_text(encoding="utf-8")
     assert sibling.exists() is supporting_file
+
+
+def test_curator_diff_renders_verified_full_rewrite_without_disk_fallback(curator_env, monkeypatch):
+    from approval import write_approval as approval
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    name = "report-procedure"
+    skill = _write_managed_skill(curator_env, name)
+    body = skill / "SKILL.md"
+    original = body.read_text(encoding="utf-8") + "\nRetain the original report.\n"
+    body.write_text(original, encoding="utf-8")
+    updated = original.replace("Retain the original report.", "Keep the verified report.")
+    pending = _stage_consolidation_write(curator_env, monkeypatch, {
+        "action": "patch", "name": name, "content": updated, "file_path": "references/unused.md",
+    })
+
+    def unexpected_disk_lookup(_name):
+        pytest.fail("The diff renderer attempted to reread the verified target.")
+
+    monkeypatch.setattr(approval, "_find_skill_path", unexpected_disk_lookup)
+    preview = handle_pending_subcommand(approval.SKILLS, ["diff", pending])
+    assert "--- a/SKILL.md" in preview
+    assert "-Retain the original report." in preview
+    assert "+Keep the verified report." in preview
+    assert approval.get_pending(approval.SKILLS, pending) is not None
+    assert body.read_text(encoding="utf-8") == original
 
 
 def test_approved_consolidation_creates_managed_umbrella(curator_env, monkeypatch):

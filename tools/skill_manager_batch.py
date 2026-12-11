@@ -185,7 +185,7 @@ def edit_targets(payload: dict) -> tuple[EditTarget, ...]:
     return tuple(targets)
 
 
-def _file_hash(path: Path, limit: int) -> str | None:
+def _read_edit_file(path: Path, limit: int) -> bytes | None:
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
@@ -197,15 +197,23 @@ def _file_hash(path: Path, limit: int) -> str | None:
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise PendingBaseError("A consolidation edit target exceeds the skill tool's file size limit.")
-    return hashlib.sha256(data).hexdigest()
+    return data
 
 
-def edit_base_hash(targets: tuple[EditTarget, ...]) -> str:
-    """Bind existing skill bodies, touched files, and intended creation paths."""
+@dataclass(frozen=True)
+class EditBase:
+    digest: str
+    contents: dict[str, dict[str, str]]
+
+
+def capture_edit_base(targets: tuple[EditTarget, ...], *, include_text: bool = False) -> EditBase:
+    """Hash the queued edit's inputs and optionally return text from those same reads."""
     from tools import skill_manager_tool as manager  # health: allow PLC0415 -- reuse the same path resolution that will apply the edit
 
     roots: dict[str, Path] = {}
     files: dict[str, tuple[str, str | None]] = {}
+    texts: dict[str, str] = {}
+    contents: dict[str, dict[str, str]] = {}
     try:
         for target in targets:
             if target.name not in roots:
@@ -221,22 +229,32 @@ def edit_base_hash(targets: tuple[EditTarget, ...]) -> str:
                 else:
                     raise PendingBaseError("A consolidation edit skill could not be resolved.")
             root = roots[target.name]
-            paths = {root / "SKILL.md"}
+            paths = {"SKILL.md": root / "SKILL.md"}
             if target.file_path:
                 path, error = manager._resolve_supporting_file(root, target.file_path)
                 if error is not None:
                     raise PendingBaseError(error["error"])
-                paths.add(path)
-            for path in paths:
+                paths[target.file_path] = path
+            for label, path in paths.items():
                 key = str(path)
                 if key not in files:
                     resolved = path.resolve()
                     if not resolved.is_relative_to(root.resolve()):
                         raise PendingBaseError("A consolidation edit file resolves outside its skill.")
-                    files[key] = (str(resolved), _file_hash(resolved, manager.MAX_SKILL_FILE_BYTES))
+                    data = _read_edit_file(resolved, manager.MAX_SKILL_FILE_BYTES)
+                    checksum = hashlib.sha256(data).hexdigest() if data is not None else None
+                    files[key] = (str(resolved), checksum)
+                    if include_text:
+                        # Same UTF-8 BOM and newline handling as the ordinary diff reader.
+                        with suppress(UnicodeError):
+                            texts[key] = (data or b"").decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+                if include_text:
+                    contents.setdefault(target.name, {})[label] = texts.get(key, "")
     except (OSError, RuntimeError) as exc:
         raise PendingBaseError("Could not read the consolidation edit base files.") from exc
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
+    return EditBase(digest, contents)
+
 
 def _snapshot_skills(names, snap_root, find_skill, create_targets):
     """Copy every touched skill aside. Returns (snapshots, None) or (None, error_text).

@@ -40,8 +40,8 @@ from tools.skill_manager_guards import (
     _containing_skills_root, _curator_consolidation_delete_guard, _curator_write_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
-    PendingBaseError, _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING,
-    _op_shape_error, _skill_manage_batch, edit_base_hash, edit_targets)
+    EditBase, EditTarget, PendingBaseError, _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING,
+    _op_shape_error, _skill_manage_batch, capture_edit_base, edit_targets)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
@@ -820,7 +820,7 @@ def _run_write_gate(build_staging):
             try:
                 targets = edit_targets(payload)
                 with _skill_mutation_locks({target.name for target in targets}):
-                    payload[_CURATOR_CONSOLIDATION_KEY] = edit_base_hash(targets)
+                    payload[_CURATOR_CONSOLIDATION_KEY] = capture_edit_base(targets).digest
             except PendingBaseError as exc:
                 return tool_error(str(exc), success=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=origin)
@@ -855,20 +855,38 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
+def _check_curator_edit_base(
+    payload: dict[str, Any], targets: tuple[EditTarget, ...], *, include_text: bool = False,
+) -> EditBase:
+    expected = payload.get(_CURATOR_CONSOLIDATION_KEY)
+    if not isinstance(expected, str):
+        raise PendingBaseError("This consolidation edit was queued without a file snapshot. Reject it and rerun the curator.")
+    base = capture_edit_base(targets, include_text=include_text)
+    if base.digest != expected:
+        raise PendingBaseError("The queued consolidation edit's base files have changed. Reject it and rerun the curator.")
+    return base
+
+
+def curator_edit_preview(payload: dict[str, Any]) -> tuple[dict[str, dict[str, str]] | None, str | None]:
+    """Return verified base text for a pending consolidation edit, or a refusal."""
+    if _CURATOR_CONSOLIDATION_KEY not in payload or payload.get("action") == "delete":
+        return None, None
+    try:
+        with capture_curator_archives():
+            base = _check_curator_edit_base(payload, edit_targets(payload), include_text=True)
+    except PendingBaseError as exc:
+        return None, str(exc)
+    return base.contents, None
+
+
 def _apply_curator_pending(payload: dict[str, Any], *, archive: bool) -> str:
     with capture_curator_archives():
         if archive:
             return _skill_manage_from(payload)
-        expected = payload[_CURATOR_CONSOLIDATION_KEY]
-        if not isinstance(expected, str):
-            return tool_error("This consolidation edit was queued without a file snapshot. Reject it and rerun the curator.",
-                              success=False)
         try:
             targets = edit_targets(payload)
             with _skill_mutation_locks({target.name for target in targets}):
-                if edit_base_hash(targets) != expected:
-                    return tool_error("The queued consolidation edit's base files have changed. Reject it and rerun the curator.",
-                                      success=False)
+                _check_curator_edit_base(payload, targets)
                 return _skill_manage_from(payload)
         except PendingBaseError as exc:
             return tool_error(str(exc), success=False)

@@ -290,12 +290,17 @@ def _find_skill_path(name: str) -> Optional[Path]:
     return found["path"] if found else None
 
 
-def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[str, str]]]) -> str:
+def _staged_base(
+    name: str, target_label: str, staged: Optional[dict[str, dict[str, str]]],
+    verified: Optional[dict[str, dict[str, str]]],
+) -> str:
     """What an op diffs against: the content earlier ops of the same batch left in this file,
     else the on-disk copy (empty for a file that does not exist yet)."""
     files = (staged or {}).get(name)
     if files and target_label in files:
         return files[target_label]
+    if verified is not None:
+        return verified.get(name, {}).get(target_label, "")
     skill_dir = _find_skill_path(name)
     if not skill_dir:
         return ""
@@ -309,32 +314,47 @@ def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[s
 def skill_pending_diff(
     record: dict[str, Any], staged: Optional[dict[str, dict[str, str]]] = None
 ) -> str:
-    """Full content (create) or unified diff vs. the base file (edit/patch/write_file),
-    rendered by /skills diff <id> on surfaces that can show it. ``staged`` carries the file
-    contents the earlier ops of a batch left behind, so op *i* diffs against ops 1..*i-1* and
-    disk is read only for files no earlier op touched. A staged batch renders each op's diff
-    under its gist header (single-op path below is unchanged)."""
+    """Render the pending skill write, checking a curator edit's queued base first."""
     payload = record.get("payload", {})
     if RECEIPT_KEY in payload:
         return pending_diff(payload)
+    origin = record.get("origin")
+    verified = None
+    if origin == "background_review":
+        from tools.skill_manager_tool import curator_edit_preview  # health: allow PLC0415 -- skill tools are needed only for background skill previews
+
+        verified, refusal = curator_edit_preview(payload)
+        if refusal:
+            return refusal
+    return _skill_operation_diff(payload, origin, staged, verified)
+
+
+def _rewrites_skill_body(action: str, payload: dict[str, Any]) -> bool:
+    return action == "edit" or (action == "patch" and bool(payload.get("content")))
+
+
+def _skill_operation_diff(
+    payload: dict[str, Any], origin: Optional[str], staged: Optional[dict[str, dict[str, str]]],
+    verified: Optional[dict[str, dict[str, str]]],
+) -> str:
     action = payload.get("action", "")
     name = payload.get("name", "")
     if action == "batch":
-        return _batch_pending_diff(payload)
+        return _batch_pending_diff(payload, verified)
     if action == "create":
         return payload.get("content") or ""
-    if action == "delete" and record.get("origin") == "background_review":
+    if action == "delete" and origin == "background_review":
         target = payload.get("absorbed_into")
         return f"archive skill '{name}' into '{target}' (recoverable)" if target else f"archive skill '{name}' (recoverable)"
     if action not in {"edit", "patch", "write_file"}:
         return {"remove_file": f"remove file: {payload.get('file_path')} from skill '{name}'",
                 "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')")
 
-    # patch/write_file target a file inside the skill; edit always targets SKILL.md.
-    target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
-    current = _staged_base(name, target_label, staged)
+    body_rewrite = _rewrites_skill_body(action, payload)
+    target_label = "SKILL.md" if body_rewrite else (payload.get("file_path") or "SKILL.md")
+    current = _staged_base(name, target_label, staged, verified)
 
-    if action == "patch":
+    if action == "patch" and not body_rewrite:
         old_s, new_s = payload.get("old_string") or "", payload.get("new_string") or ""
         if not current:
             new = f"(patch {old_s!r} → {new_s!r})"
@@ -347,7 +367,7 @@ def skill_pending_diff(
                 return f"(patch would fail: {patch_err})"
             new = folded
     else:
-        new = payload.get("content" if action == "edit" else "file_content") or ""
+        new = payload.get("content" if body_rewrite else "file_content") or ""
     diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
                                 fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
     return "".join(diff) or "(no textual change)"
@@ -375,21 +395,21 @@ def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = 
 
 
 def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
-                 op: dict[str, Any]) -> None:
+                 op: dict[str, Any], verified: Optional[dict[str, dict[str, str]]]) -> None:
     """Record what one op leaves in the staged view the next op diffs against."""
     if not name:
         return
     if action == "delete":
         staged.pop(name, None)
         return
-    label = "SKILL.md" if action == "edit" else (op.get("file_path") or "SKILL.md")
+    label = op.get("file_path") or "SKILL.md"
     files = staged.setdefault(name, {})
-    if action in {"create", "edit"}:
+    if action == "create" or _rewrites_skill_body(action, op):
         files["SKILL.md"] = op.get("content") or ""
     elif action == "write_file":
         files[label] = op.get("file_content") or ""
     elif action == "patch":
-        base = _staged_base(name, label, staged)
+        base = _staged_base(name, label, staged, verified)
         folded, patch_err = _fold_patch(base, op.get("old_string") or "",
                                         op.get("new_string") or "", op.get("replace_all"))
         if patch_err is None:
@@ -398,10 +418,10 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
         # at this op, so nothing later in the preview should diff against a folded result
         # that will never be committed.
     elif action == "remove_file":
-        files.pop(label, None)
+        files[label] = ""
 
 
-def _batch_pending_diff(payload: dict[str, Any]) -> str:
+def _batch_pending_diff(payload: dict[str, Any], verified: Optional[dict[str, dict[str, str]]]) -> str:
     """Per-op diffs for a staged ``batch`` payload (skill_manage operations[]). Ops apply in
     order, so each op reuses the single-op path above with the earlier ops' staged content as
     its base (disk only for files no earlier op touched) — a patch to a skill an earlier op
@@ -416,7 +436,7 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
                           new_string=op.get("new_string") or "")
-        diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
+        diff = _skill_operation_diff(op, None, staged, verified)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
-        _fold_staged(staged, op_action, op_name, op)
+        _fold_staged(staged, op_action, op_name, op, verified)
     return "\n\n".join(parts) or "(empty batch)"

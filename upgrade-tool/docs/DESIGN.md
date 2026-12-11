@@ -22,12 +22,30 @@ ends at 1.0.2.
 5. **One migration per consecutive pair of the release chain**, 17 in total, each one atomic. A
    migration that changes nothing still exists. The chain is ordered by data version, not by
    version number (section 2).
-6. **A migration reproduces the real target release.** Migration N → N+1 leaves the installation
-   in the *settled state* of N+1: what is on disk after real Hermes N+1 has finished its update tail
-   on an N installation and every surface (gateway, cron ticker, CLI/TUI session, dashboard backend)
-   has run until no background migration or backfill has work left. This holds for every pair of
-   the chain, including 0.22.2 → 0.22.1, an update nobody performed in that direction: the
-   migration is what the 0.22.1 code does with a 0.22.2 installation.
+6. **A migration holds the conversions its target release introduced.** A *conversion* is a
+   one-time change of the format, layout or location of existing data. Hermes performs conversions
+   in the update tail, at the first open of a store or the first start of a surface, or
+   progressively in the background. The tool performs each one completely, with the behaviour of
+   the real target release, in the migration whose target release introduced it. A conversion is
+   implemented once, never repeated in later migrations. This holds for every pair of the chain,
+   including 0.22.2 → 0.22.1, an update nobody performed in that direction: the migration holds
+   what 0.22.1 introduced relative to 0.22.2.
+   - **Eras are per datum.** In a real installation every store and file advances on its own (a
+     store is converted when some surface first opens it), so one home can hold a `state.db` at
+     the 0.23.4 level beside a `kanban.db` last opened by 0.22.3. A step therefore tests the shape
+     of the datum it changes, never an installation-wide release.
+   - **Progressive conversions** (backfills and repairs Hermes may leave unfinished for many
+     releases) can be pending in a store that is otherwise at a later level. Their step finishes
+     them correctly on every later shape of that store up to 1.0.2, choosing its variant by the
+     store's own schema level.
+   - **Not conversions, left to Hermes:** crash and corruption recovery; reconciliation of
+     in-flight work (deliveries, leases, receipts, interrupted runs); normalisation Hermes repeats
+     on every load whatever the release; retention and pruning; opt-in maintenance; anything that
+     needs the network, plugins or the new release's files (reported as owed); and conversions
+     introduced before 0.22.0, including ones a 0.22-era installation has not finished (`plan`
+     lists the ones it detects).
+   - **Settled state.** After a run to release T, every conversion introduced after 0.22.0 and up
+     to T is complete in every home. That is the state the oracle comparison (section 10) checks.
 7. **Platforms:** Linux, macOS, Windows, Termux (Android). See section 9.
 
 ## 2. Terms
@@ -237,7 +255,9 @@ Rules for steps:
 
 1. **Convergent.** `needed` is true only for data in the shape the step changes. On data already in
    the target shape, or in the shape of any later release up to 1.0.2, `needed` is false and `apply`
-   changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51".
+   changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51". The one
+   exception is a progressive conversion (rule 6): its `needed` stays true on later shapes while
+   work is pending, and its `apply` handles each of them.
 2. **Tolerant of unsettled input.** The source may be any state real release `source` can leave
    behind, including one where its own lazy migrations have not run. A file or store that does not
    exist is normal. The floor is the 0.22.0 level: data in an older shape never reaches a step

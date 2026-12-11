@@ -71,6 +71,8 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** A steer row: it joins the running turn, so it renders inline, never as a prompt. */
+  steer?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

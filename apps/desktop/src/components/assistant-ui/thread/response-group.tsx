@@ -32,7 +32,10 @@ export function responseMessageRole(message: GroupMessage): string {
   const background =
     message.role === 'system'
       ? Boolean(custom?.asyncResult || custom?.asyncResultKind)
-      : message.role === 'user' && PROCESS_NOTIFICATION_RE.test(messageContentText(message.content))
+      : message.role === 'user' &&
+        // A steer is not a prompt: it joins the turn it was typed into, so it keeps
+        // that turn open and renders inline instead of starting a new exchange.
+        (Boolean(custom?.steer) || PROCESS_NOTIFICATION_RE.test(messageContentText(message.content)))
 
   return background ? 'background' : message.role
 }

@@ -100,7 +100,7 @@ Object.assign(window, {
 localStorage.clear()
 $terminals.set([])
 const userId = createTerminal('/work')
-// A tab whose gateway left the registry: the rail shows its host badge.
+// A tab whose gateway left the registry: the Portal rail names its removed host.
 createTerminal('/work', { connectionId: 'retired-gateway' })
 forgetRemovedTerminalGateways(new Set())
 const agentId = ensureAgentTerminal('proc-scaled-1', 'scaled-agent-proc')

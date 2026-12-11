@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
@@ -627,9 +628,7 @@ _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
 _V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
-# Terminal once the one-shot strip recovery has run or declined: resending the same images fails the
-# same way, so a configured fallback is the only thing left that can answer.
-_V_TOO_MANY_IMAGES = _v(_R.too_many_images, **_ABORT_FALLBACK)
+_V_TOO_MANY_IMAGES = _v(_R.too_many_images, **_ABORT_FALLBACK)  # terminal once the one-shot strip ran
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -784,6 +783,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
+    ((IMAGE_COUNT_LIMIT_RE,), _V_TOO_MANY_IMAGES),  # a count: compression cannot lower it
     (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
@@ -1146,8 +1146,6 @@ def _by_message(c: _Ctx) -> Optional[Verdict]:
     head = _first_match(size_text, _MESSAGE_HEAD_RULES)
     if head is not None:
         return head
-    if _is_image_count_limit(c.msg):
-        return _V_TOO_MANY_IMAGES
     if _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
     if any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
@@ -1619,9 +1617,6 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Memory ceiling by code: _by_status runs first, so a 400 whose wording a proxy stripped skips _by_error_code.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
-    # Image-count ceiling before the overflow tail: compression cannot lower an image count.
-    if _is_image_count_limit(msg):
-        return _V_TOO_MANY_IMAGES
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
     verdict = _first_match(size_text, _400_TAIL_RULES)
@@ -1788,43 +1783,6 @@ def _is_server_injected_param_rejection(error_msg: str, provider: str) -> bool:
 
 _CODEX_MASKED_REPLAY_MESSAGE = "request blocked."
 _CODEX_UNSUPPORTED_CONTENT_DETAIL = "unsupported content type"
-
-
-def _is_image_count_limit(error_msg: str) -> bool:
-    """True when a 400 body indicates a per-prompt image *count* limit.
-
-    Distinct from ``_IMAGE_TOO_LARGE_PATTERNS`` (per-image byte/dimension
-    ceiling) and ``_IMAGE_CORRUPT_PATTERNS`` (undecodable bytes): the
-    provider decoded every image fine but rejects the request because it
-    carries more images than its per-prompt limit allows.
-
-    Confirmed local-engine wordings:
-      vLLM:   ``"At most 2 image(s) may be provided in one prompt."``
-      Ollama: contains ``"too many"`` + ``"image"``
-      SGLang: ``"Image count 5 exceeds limit 2 per request."``
-    Confirmed hosted wordings: DeepInfra / OpenAI-compatible gateways ``"Too many images in
-    request: 11 > 8"``, Fireworks ``"Too many images were provided ... to 60"``, DashScope
-    ``"Exceeded limit on max data-uri per request: 250"``.
-
-    ``error_msg`` is lowercased upstream — match accordingly.  The
-    ``"image"`` gate keeps this from firing on non-image count limits
-    (e.g. a max-tool-calls ceiling that happens to use the same phrasing).
-    """
-    if "data-uri per request" in error_msg:  # DashScope counts data-URIs and never says "image"
-        return True
-    if "image" not in error_msg:
-        return False
-    return any(
-        p in error_msg
-        for p in (
-            "at most",
-            "too many",
-            "no more than",
-            "maximum number",
-            "may be provided in one prompt",
-            "exceeds limit",
-        )
-    )
 
 
 def _is_codex_masked_replay_rejection(c: _Ctx) -> bool:

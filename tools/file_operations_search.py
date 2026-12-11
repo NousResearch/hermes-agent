@@ -24,6 +24,16 @@ _MACOS_TCC_PROTECTED_HOME_DIRS = (
     "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
 )
 
+# Extensions that reliably indicate regular files (not directories), so `target="files"`
+# with globs like `*.py` / `*config*.yaml` can skip the redundant `find -type d` tree walk.
+_FILE_ONLY_GLOB_EXTENSIONS = frozenset({
+    "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "rs", "go", "java", "kt",
+    "c", "cc", "cpp", "h", "hpp", "cs", "rb", "php", "swift", "scala", "sh", "bash",
+    "zsh", "sql", "md", "rst", "txt", "json", "jsonl", "yaml", "yml", "toml", "ini",
+    "cfg", "xml", "html", "htm", "css", "scss", "less", "svg", "csv", "tsv", "pdf",
+    "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp", "lock", "env",
+})
+
 
 def _macos_protected_search_exclusions(
     path: str, *, cwd: Optional[str] = None, home: Optional[str] = None, platform: Optional[str] = None,
@@ -702,7 +712,7 @@ class SearchMixin:
         relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
         return "/", (_missing_session_cwd_error(cwd, relative[0]) if relative else None)
 
-    def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
+    def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: float,
                        merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
         ``fetch_limit`` lines — the ``| head -n`` of the shell pipeline without the
@@ -798,7 +808,7 @@ class SearchMixin:
         # left the pipeline at 0 unless rg itself already failed.
         return ExecuteResult(stdout=stdout, exit_code=0 if bounded.is_set() else proc.returncode)
 
-    def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
+    def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: float, *,
                         merge_stderr: bool = False, native_ok: bool = True,
                         shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
@@ -1019,6 +1029,13 @@ class SearchMixin:
                "(or pass a simpler substring)."),
     )
 
+    # Budget for optional diagnostic probes. A full `--hidden --no-ignore` walk
+    # across large monorepos can cost 10x+ the primary search; capping it to
+    # 1.5s and using `--files-with-matches` keeps fast small-tree verification
+    # instant while never stalling large trees.
+    _HIDDEN_PROBE_TIMEOUT_S = 1.5
+    _ZERO_MATCH_PROBE_TIMEOUT_S = 3.0
+
     def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
         """Steering hint for a 0-match content search, or None: a bare zero gives the
         model nothing to act on, so run cheap count-only rg probes (case-insensitive,
@@ -1040,7 +1057,7 @@ class SearchMixin:
                 glob_expr_probe = glob_expr
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
                            "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
-            probe = self._run_rg_bounded(probe_words, 50, timeout=30)
+            probe = self._run_rg_bounded(probe_words, 50, timeout=self._ZERO_MATCH_PROBE_TIMEOUT_S)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
@@ -1054,8 +1071,9 @@ class SearchMixin:
         return None
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
-        """Matching-line count per file with hidden and gitignored files included (heavyweight
-        trees still pruned), from one bounded count-only rg run; None without rg or past the bound.
+        """Matching files with hidden and gitignored files included (heavyweight
+        trees still pruned), from one bounded files-with-matches rg run; None without rg,
+        on timeout, or past the bound.
         A complete result compares it with its own files to say whether the default skip hid
         anything, the question models otherwise answer by re-running the search with grep."""
         rg_executable = self._resolve_command('rg')
@@ -1063,20 +1081,17 @@ class SearchMixin:
             return None
         path = self._expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
-        words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+        # Use --files-with-matches (-l) instead of --count: callers only need the set of
+        # matching file paths, and -l lets rg stop scanning each file at its first match.
+        words = [self._quote_executable(rg_executable), "--hidden --no-ignore --files-with-matches --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
         bound = 1000
-        probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
+        probe = self._run_rg_bounded(words, bound, timeout=self._HIDDEN_PROBE_TIMEOUT_S, shell_prefix="set -o pipefail; ")
         lines = (probe.stdout or "").splitlines()  # no strip: a name may begin with a space
         if probe.exit_code not in (0, 1) or len(lines) >= bound:
             return None
-        counts = {}
-        for line in lines:
-            p, _sep, n = line.rpartition(":")
-            if n.isdigit():
-                counts[p] = int(n)
-        return counts
+        return {line: 1 for line in lines if line}
 
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
@@ -1156,6 +1171,23 @@ class SearchMixin:
         if len(paths) < 2:
             return paths
 
+        # Fast path for local host filesystem: avoid spawning a bash `while read; stat` loop.
+        if self._native_read_enabled():
+            cwd = getattr(self.env, "cwd", None) or self.cwd
+            mtimes: list[float] = []
+            for item in paths:
+                full = item if os.path.isabs(item) else os.path.join(cwd, item)
+                try:
+                    mtimes.append(os.stat(full).st_mtime)
+                except OSError:
+                    mtimes.append(0.0)
+            return [
+                item
+                for _, item in sorted(
+                    zip(mtimes, paths), key=lambda pair: pair[0], reverse=True
+                )
+            ]
+
         script = (
             'while IFS= read -r item || [ -n "$item" ]; do '
             'mtime="$(stat -c%Y "$item" 2>/dev/null '
@@ -1180,6 +1212,19 @@ class SearchMixin:
                 zip(mtimes, paths), key=lambda pair: pair[0], reverse=True
             )
         ]
+
+    @staticmethod
+    def _pattern_can_match_directory(pattern: str) -> bool:
+        """False when a filename glob requires a common source/data file extension (e.g. `*.py`,
+        `*.ts`, `*.md`, `*.json`) that directories do not have, letting `target='files'` skip an
+        entire extra `find` tree walk over large repos."""
+        base = pattern.rsplit("/", 1)[-1].strip()
+        if not base or "*" in base.rsplit(".", 1)[-1] or "?" in base.rsplit(".", 1)[-1]:
+            return True
+        if "." not in base or (base.startswith(".") and base.count(".") == 1):
+            return True
+        ext = base.rsplit(".", 1)[-1].lower()
+        return ext not in _FILE_ONLY_GLOB_EXTENSIONS
 
     def _search_directories_with_find(
         self, pattern: str, path: str, fetch_limit: int
@@ -1433,7 +1478,7 @@ class SearchMixin:
         # when rg already timed out — partial file results must not be presented
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
-        if limit_reason != "search_timeout" and isinstance(path, str):
+        if limit_reason != "search_timeout" and isinstance(path, str) and self._pattern_can_match_directory(glob_pattern):
             dirs, directory_limit_reason = self._search_directories_with_find(glob_pattern, path, fetch_limit)
             if dirs:
                 existing = set(all_files)

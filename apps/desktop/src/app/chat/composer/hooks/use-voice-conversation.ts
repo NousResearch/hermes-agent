@@ -31,6 +31,7 @@ import { useComposerScope } from '../scope'
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
 import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
+import { owedNothing, takeOwedWords, waitsForUnheardAnswer } from './voice-conversation-owed'
 import { boundVoiceResponse, feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
@@ -260,6 +261,7 @@ export function useVoiceConversation({
   }, [])
   // The barge capture tripped while the turn was still running: its words go to that turn.
   const bargedMidTurnRef = useRef(false)
+  const owedRef = useRef(owedNothing())
   // Per-turn latency marks (lib/voice-timing.ts): the listen take's timing
   // becomes the current turn when the take closes and stays open through the
   // spoken reply.
@@ -298,27 +300,15 @@ export function useVoiceConversation({
       })
   })
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    onInterruptRef.current = onInterrupt
-  }, [onInterrupt])
-
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    onSubmitRef.current = onSubmit
-  }, [onSubmit])
-
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    onStopWordRef.current = onStopWord
-  }, [onStopWord])
-
   const beforeMicOpenRef = useRef(beforeMicOpen)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    onInterruptRef.current = onInterrupt
+    onSubmitRef.current = onSubmit
+    onStopWordRef.current = onStopWord
     beforeMicOpenRef.current = beforeMicOpen
-  }, [beforeMicOpen])
+  }, [beforeMicOpen, onInterrupt, onStopWord, onSubmit])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -599,6 +589,7 @@ export function useVoiceConversation({
             return
           }
 
+          owedRef.current.aside = false
           awaitingSpokenResponseRef.current = true
           dropSpeechSession()
           // The reply we just finished playing is stale the moment a new turn
@@ -609,7 +600,8 @@ export function useVoiceConversation({
           // one arrives and barges in.
           consumePendingResponse()
           timing.mark('submit')
-          await onSubmit(transcript)
+          // Words still held behind an answer (OwedVoiceSpeech.held) are never dropped.
+          await onSubmit(takeOwedWords(owedRef.current, transcript))
           submitted = true
 
           if (live()) {
@@ -807,6 +799,23 @@ export function useVoiceConversation({
       // clears pendingStartRef before disabling the loop. While still enabled,
       // always re-arm so the user can speak immediately after cutting TTS.
       speechStartSequenceRef.current = 0
+      const conversation = conversationRef.current
+
+      // Words held behind the answer just said (OwedVoiceSpeech.held) go out as the next turn.
+      if (owedRef.current.held && conversation && !busyRef.current) {
+        owedRef.current.aside = false
+        awaitingSpokenResponseRef.current = true
+        consumePendingResponse()
+        timing.begin()
+        timing.mark('submit')
+        setStatus('thinking')
+        void Promise.resolve(onSubmitRef.current(takeOwedWords(owedRef.current, ''))).then(
+          () => conversationRef.current === conversation && ackGate.arm(!$autoSpeakReplies.get()),
+          error => notifyError(error, voiceCopy.transcriptionFailed)
+        )
+
+        return
+      }
 
       if (enabledRef.current) {
         pendingStartRef.current = true
@@ -814,7 +823,7 @@ export function useVoiceConversation({
 
       setStatus('idle')
     },
-    [ackGate, consumePendingResponse, timing]
+    [ackGate, consumePendingResponse, timing, voiceCopy.transcriptionFailed]
   )
 
   /**
@@ -844,6 +853,30 @@ export function useVoiceConversation({
         return accepted && live()
       }
       const live = () => conversation !== null && conversationRef.current === conversation
+
+      /** The chat ended, or the turn ended while the user talked over it and its answer was never
+       *  heard: the words wait behind that answer (OwedVoiceSpeech.held). True when nothing else may
+       *  use them now. */
+      const endedOrHeld = (transcript: string, trippedMidTurn: boolean) => {
+        const answer = pendingResponse()
+        const awaiting = awaitingSpokenResponseRef.current
+
+        if (!live() || !waitsForUnheardAnswer({ answer, awaiting, busy: busyRef.current, trippedMidTurn })) {
+          return !live()
+        }
+
+        owedRef.current.held = transcript
+        // The trip was over the work, not over this answer: its speech must not settle as barged.
+        bargedRef.current = false
+        takeVoicePlaybackInterrupted()
+
+        // No speech opened for it yet: 'thinking' lets the turn-drive effect open it.
+        if (responseIdRef.current === null) {
+          setStatus('thinking')
+        }
+
+        return true
+      }
 
       bargeEchoTextRef.current = ''
 
@@ -893,7 +926,8 @@ export function useVoiceConversation({
           return
         }
 
-        const midTurn = bargedMidTurnRef.current && busyRef.current
+        const trippedMidTurn = bargedMidTurnRef.current
+        const midTurn = trippedMidTurn && busyRef.current
         bargedMidTurnRef.current = false
         let interrupted = false
 
@@ -928,6 +962,7 @@ export function useVoiceConversation({
         }
 
         if (await intoRunningTurn(transcript, midTurn, live)) {
+          owedRef.current.aside = true
           takeVoicePlaybackInterrupted()
           setStatus('thinking')
           // Heard at once ("Got it."), and the long-task progress lines carry on.
@@ -936,7 +971,7 @@ export function useVoiceConversation({
           return
         }
 
-        if (!live()) {
+        if (endedOrHeld(transcript, trippedMidTurn)) {
           return
         }
 
@@ -963,11 +998,14 @@ export function useVoiceConversation({
           return
         }
 
+        // Words held behind the answer this barge cut go out with the new ones, first.
+        const words = takeOwedWords(owedRef.current, transcript)
+        owedRef.current.aside = false
         awaitingSpokenResponseRef.current = true
         dropSpeechSession()
         consumePendingResponse()
         timing.mark('submit')
-        await onSubmitRef.current(transcript)
+        await onSubmitRef.current(words)
         submitted = true
 
         if (live()) {
@@ -994,6 +1032,7 @@ export function useVoiceConversation({
       focusInput,
       onTranscribeAudio,
       parkText,
+      pendingResponse,
       timing,
       transcribeTake,
       voiceCopy.transcriptionFailed
@@ -1392,6 +1431,7 @@ export function useVoiceConversation({
 
     setMuted(false)
     awaitingSpokenResponseRef.current = false
+    owedRef.current = owedNothing()
     dropSpeechSession()
     consumePendingResponse()
     ackGate.reset()
@@ -1434,6 +1474,7 @@ export function useVoiceConversation({
     releaseCapture()
     turnClosingRef.current = false
     awaitingSpokenResponseRef.current = false
+    owedRef.current = owedNothing()
     dropSpeechSession()
     consumePendingResponse()
     ackGate.reset()
@@ -1554,6 +1595,25 @@ export function useVoiceConversation({
 
     return () => window.clearInterval(timer)
   }, [ackGate, enabled, muted])
+
+  // An aside's follow-up turn (OwedVoiceSpeech.aside) started after the loop settled: await it.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    const settled = status === 'idle' || status === 'listening'
+
+    if (!enabled || muted || !busy || !settled || !owedRef.current.aside || awaitingSpokenResponseRef.current) {
+      return
+    }
+
+    owedRef.current.aside = false
+    // A take opened meanwhile is dropped: the composer refuses a submit while that turn runs.
+    clearTurnTimeout()
+    handle.cancel()
+    takeRef.current?.cancel()
+    takeRef.current = null
+    awaitingSpokenResponseRef.current = true
+    setStatus('thinking')
+  }, [busy, enabled, handle, muted, status])
 
   // Drive the loop: when a voice-submitted reply appears, open a live speech
   // session (which feeds itself from then on). Otherwise start listening when

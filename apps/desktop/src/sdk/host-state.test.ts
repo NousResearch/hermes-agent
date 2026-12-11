@@ -125,6 +125,24 @@ describe('host.state.focusedSessionProfile', () => {
     return { host, profile, session, states }
   }
 
+  it('names the agent a pinned draft sends to while the socket is still on the previous agent', async () => {
+    const { host, profile, session } = await setup()
+
+    // newSessionInProfile / a profile-rail pick: `pinNewChatProfile` clears the draft route and keeps
+    // the destination in the pin until the socket swap lands (or for good, when it fails).
+    session.setConnection({ mode: 'local' } as never)
+    profile.$activeGatewayProfile.set('default')
+    session.$selectedStoredSessionId.set(null)
+    profile.pinNewChatProfile('work')
+
+    expect(host.state.profile.get()).toBe('work')
+    expect(host.state.gatewayProfile.get()).toBe('default')
+
+    profile.$newChatProfile.set(null)
+    expect(host.state.profile.get()).toBe('default')
+    session.setConnection(null)
+  })
+
   it('is a readonly atom that falls back to the gateway profile with no focused session', async () => {
     const { host, profile } = await setup()
 

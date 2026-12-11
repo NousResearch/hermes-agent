@@ -7,8 +7,10 @@ import os
 import time
 import uuid
 from datetime import datetime, timedelta, timezone, UTC
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
+from gateway.session_persistence import _apply_to_held_row, _held_row_entry
+from persistence.conversation.sessions import parse_model_config
 from session_rules.session_ids import new_session_id
 
 if TYPE_CHECKING:
@@ -53,14 +55,17 @@ CHAT_ADOPTED_MARKER = "_chat_adopted"
 
 
 def is_delegate_child_row(row: dict) -> bool:
-    """A delegate subagent's row: never a chat's route or topic-binding target. A row that also carries
-    ``_reset_from`` is a /new continuation of the chat whose config picked up the marker (#109073), and
-    one carrying ``CHAT_ADOPTED_MARKER`` was chosen by the user; both stay routable (same rule as peer
-    recovery's ``_DELEGATE_CHILD_EXCLUSION_SQL``)."""
-    from persistence.conversation.sessions import parse_model_config
+    """A subagent's row no chat owns: never a chat's route or topic-binding target, and an explicit switch
+    onto one adopts it. Marked by ``_delegate_from``, or created by a subagent (``created_source`` survives
+    the peer stamp that relabels ``source``). A ``chat_owned`` row stays routable (peer recovery's
+    ``_DELEGATE_CHILD_EXCLUSION_SQL`` applies the same rule, except to a ``false`` / ``null`` marker)."""
     config = parse_model_config(row.get("model_config"))
-    return (bool(config.get("_delegate_from")) and "_reset_from" not in config
-            and not config.get(CHAT_ADOPTED_MARKER))
+    return (bool(config.get("_delegate_from")) or row.get("created_source") == "subagent") and not chat_owned(config)
+
+
+def chat_owned(config: dict) -> bool:
+    """A /new continuation, or a row the user switched a chat onto: the chat's own conversation."""
+    return "_reset_from" in config or bool(config.get(CHAT_ADOPTED_MARKER))
 
 
 def auto_continue_freshness_window() -> float:
@@ -74,6 +79,22 @@ def auto_continue_freshness_window() -> float:
 
 class SessionLifecycleMixin:
     """SessionStore explicit boundaries and crash-recovery markers."""
+
+    if TYPE_CHECKING:
+        _lock: Any
+        _entries: dict[str, Any]
+        _rows_pending: set[str]
+        def _lazy(self, name: str, factory: Any) -> Any: ...
+        def _ensure_loaded(self) -> None: ...
+        def _ensure_loaded_locked(self) -> None: ...
+        def _save(self) -> None: ...
+        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False, revision: Optional[int] = None) -> bool: ...
+        def _persist_entry_candidate(self, session_key: str, prepare_locked: Any, publish_locked: Any) -> bool: ...
+        def _routing_data_locked(self) -> dict[str, Any]: ...
+        def _next_full_snapshot_generation_locked(self) -> int: ...
+        def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
+        def _drop_routes_locked(self, keys: list[str]) -> None: ...
+        def _has_active_processes_safe(self, session_key: str, *, context: str) -> bool: ...
 
     def _is_session_ended_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
         """True iff state.db says the session is gone: ended (non-null end_reason), hard-deleted
@@ -103,16 +124,30 @@ class SessionLifecycleMixin:
                 # (a /new racing a turn that resolves the route as it finishes): healing it here
                 # would hand the route back to the conversation the user just left.
                 return False
-        store = self._persistence_for_key(session_key) if session_key else self._persistence_for_session_id(session_id)
-        if not store or not session_id:
-            return False
-        try:
-            row = store.sessions.get(session_id)
-        except Exception:
+        answered, row = self._owned_row(session_id, session_key)
+        if not answered:
             return False
         # A delegate subagent's row is never a chat's conversation: a route left naming one (written while
         # the subagent captured the thread, #138210) is stale, so recovery hands the chat back to its owner.
         return row is None or row.end_reason is not None or is_delegate_child_row(row.as_session_row())
+
+    def _is_delegate_child_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
+        """True when *session_id*'s row exists and is a subagent's row no chat owns (``is_delegate_child_row``).
+        No DB, a DB error or a missing row -> False."""
+        answered, row = self._owned_row(session_id, session_key)
+        return answered and row is not None and is_delegate_child_row(row.as_session_row())
+
+    def _owned_row(self, session_id: str, session_key: Optional[str]):
+        """``(True, row)`` once the owning profile's store answered (``row`` None = hard-deleted), else
+        ``(False, None)`` (no store, no id, or a DB error)."""
+        store = self._persistence_for_key(session_key) if session_key else self._persistence_for_session_id(session_id)
+        if not store or not session_id:
+            return False, None
+        try:
+            return True, store.sessions.get(session_id)
+        except Exception:  # never block routing on a failed lookup
+            logger.debug("Route row lookup failed for %s", session_id, exc_info=True)
+            return False, None
 
     def _local_receipt_target(self, entry: Optional[SessionEntry]) -> Optional[str]:
         """The physical target the authority's receipt names for *entry*'s local route, else None
@@ -161,14 +196,43 @@ class SessionLifecycleMixin:
         return "suspended" if entry.suspended else None
 
     def _update_entry(self, session_key: str, mutate) -> bool:
-        """Apply ``mutate(entry)`` under ``_lock`` and full-save; False when the entry is missing
-        or *mutate* returned False (nothing to persist)."""
+        """Apply ``mutate(entry)`` under ``_lock`` and full-save outside ``_lock``; False when the
+        entry is missing or *mutate* returned False (nothing to persist)."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            self._save()
-            return True
+            needs_reconcile = (
+                not getattr(self, "_routing_db_loaded", False)
+                and getattr(self, "_routing_fallback_baseline", None) is not None
+            )
+            data = None if needs_reconcile else self._routing_data_locked()
+            generation = 0 if needs_reconcile else self._next_full_snapshot_generation_locked()
+        if needs_reconcile:
+            # Reconcile recovered state.db off-lock before a full-index write so DB-only routes
+            # are never erased if state.db recovered after startup fallback.
+            self._ensure_loaded()
+            with self._lock:
+                data = self._routing_data_locked()
+                generation = self._next_full_snapshot_generation_locked()
+        assert data is not None
+        self._persist_routing_data(data, generation)
+        return True
+
+    def _update_entry_metadata(self, session_key: str, mutate) -> bool:
+        """``_update_entry`` that saves only the key's current row after releasing ``_lock``, as
+        ``update_session`` does; that row save leaves the sessions.json mirror as it was, while its
+        full-rewrite fallback (no state.db, failed upsert) can refresh it. A failed save raises. If a
+        reset replaced the entry before the save, the replacement's row is saved; if the key is
+        gone, nothing is."""
+        self._ensure_loaded()
+        with self._lock:
+            entry = self._entries.get(session_key)
+            if entry is None or mutate(entry) is False:
+                return False
+        self._save_entry(session_key)
+        return True
 
     def _update_all_entries_locked(self, mutate) -> int:
         """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once if any
@@ -176,6 +240,11 @@ class SessionLifecycleMixin:
         with self._lock:
             self._ensure_loaded_locked()
             changed = sum(1 for entry in self._entries.values() if mutate(entry))
+            held = getattr(self, "_unparsed_routes", None) or {}
+            for key, data in list(held.items()):  # a held row gets the verdict now, on disk too
+                updated = _apply_to_held_row(data, mutate)
+                if updated is not None:
+                    held[key], changed = updated, changed + 1
             if changed:
                 self._save()
         return changed
@@ -187,46 +256,48 @@ class SessionLifecycleMixin:
         """
         return self._update_entry(session_key, lambda e: setattr(e, "suspended", True))
 
-    def _set_turn_marker_locked(self, session_key: str, entry: SessionEntry, token, started_at) -> None:
-        """Persist the active-turn pair BEFORE publishing it in memory, so a failed write can
-        neither leak an unowned token nor drop a live one. Lock held."""
-        candidate = entry.to_dict()
-        candidate["active_turn_token"] = token
-        candidate["active_turn_started_at"] = _iso(started_at)
-        touched = _now() if started_at is not None else None
-        if touched is not None:
-            # Keeps the legacy 120s startup heuristic working for an older binary during a rolling
-            # downgrade/upgrade window.
-            candidate["updated_at"] = touched.isoformat()
-        self._save_entry(session_key, entry_data=candidate, lock_held=True)
-        entry.active_turn_token = token
-        entry.active_turn_started_at = started_at
-        if touched is not None:
-            entry.updated_at = touched
+    def _persist_turn_marker(
+        self, session_key: str, token: Optional[str], started_at: Optional[datetime],
+        *, expected_token: Optional[str] = None,
+    ) -> bool:
+        """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory."""
+        def _prepare(entry: SessionEntry):
+            if expected_token is not None and entry.active_turn_token != expected_token:
+                return ("abort", None, None)
+            candidate = entry.to_dict()
+            candidate["active_turn_token"] = token
+            candidate["active_turn_started_at"] = _iso(started_at)
+            touched = _now() if started_at is not None else None
+            if touched is not None:
+                # Keeps the legacy 120s startup heuristic working for an older binary during a
+                # rolling downgrade/upgrade window.
+                candidate["updated_at"] = touched.isoformat()
+            return ("write", candidate, touched)
+
+        def _publish(current: SessionEntry, touched: Optional[datetime]) -> bool:
+            if expected_token is not None and current.active_turn_token != expected_token:
+                return False
+            current.active_turn_token = token
+            current.active_turn_started_at = started_at
+            if touched is not None:
+                current.updated_at = touched
+            return True
+
+        return self._persist_entry_candidate(session_key, _prepare, _publish)
 
     def mark_turn_active(self, session_key: str) -> Optional[str]:
         """Persist exact ownership of the running agent turn; returns the opaque token for
         :meth:`clear_turn_active`. Re-marking replaces the previous token so a stale asynchronous
         unwind cannot clear a newer turn."""
         token = uuid.uuid4().hex
-        with self._lock:
-            entry = self._entry_locked(session_key)
-            if entry is None:
-                return None
-            # Aware UTC, unlike the local wall clock elsewhere: the next process compares it with
-            # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
-            self._set_turn_marker_locked(session_key, entry, token, datetime.now(UTC))
-        return token
+        # Aware UTC, unlike the local wall clock elsewhere: the next process compares it with
+        # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
+        return token if self._persist_turn_marker(session_key, token, datetime.now(UTC)) else None
 
     def clear_turn_active(self, session_key: str, token: str) -> bool:
         """Compare-and-swap clear an active-turn marker; ``False`` when the entry disappeared or a
         newer turn owns it."""
-        with self._lock:
-            entry = self._entry_locked(session_key)
-            if entry is None or entry.active_turn_token != token:
-                return False
-            self._set_turn_marker_locked(session_key, entry, None, None)
-        return True
+        return self._persist_turn_marker(session_key, None, None, expected_token=token)
 
     def recover_interrupted_turns(self, max_age_seconds: int = 60 * 60) -> int:
         """Promote crash-left turn markers into ``resume_pending`` (unclean startup only).
@@ -299,17 +370,19 @@ class SessionLifecycleMixin:
         if max_age_days is None or max_age_days <= 0:
             return 0
         cutoff = _now() - timedelta(days=max_age_days)
+        def _idle(key: str, entry: SessionEntry) -> bool:
+            # The callback is keyed by session_key, NOT session_id.
+            return (not entry.suspended and entry.updated_at < cutoff
+                    and not self._has_active_processes_safe(key, context="prune"))
+
         with self._lock:
             self._ensure_loaded_locked()
-            removed_keys = [
-                key for key, entry in list(self._entries.items())
-                if not entry.suspended
-                # The callback is keyed by session_key, NOT session_id.
-                and not self._has_active_processes_safe(entry.session_key, context="prune")
-                and entry.updated_at < cutoff
-            ]
-            for key in removed_keys:
-                self._entries.pop(key, None)
+            held = getattr(self, "_unparsed_routes", None) or {}
+            removed_keys = [key for key, entry in list(self._entries.items()) if _idle(entry.session_key, entry)]
+            # A held route (platform not registered yet) expires on the same clock, or it outlives every peer.
+            removed_keys += [key for key, data in held.items()
+                             if key not in self._entries and _idle(key, _held_row_entry(data))]
+            self._drop_routes_locked(removed_keys)
             if removed_keys:
                 self._save()
         if removed_keys:

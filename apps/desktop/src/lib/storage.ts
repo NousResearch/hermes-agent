@@ -183,6 +183,13 @@ export function storedBoolean(key: string, fallback: boolean): boolean {
   return value === null ? fallback : value === 'true'
 }
 
+/** A shared preference as the user chose it. A value this client only ever
+ *  stored as its default (provisional, never picked) reads as the CURRENT
+ *  default, so a changed default reaches clients that wrote the old one. */
+export function chosenBoolean(key: string, fallback: boolean): boolean {
+  return provisionalPreferenceKeys().has(key) ? fallback : storedBoolean(key, fallback)
+}
+
 export function persistBoolean(key: string, value: boolean, options?: WriteOptions) {
   writeKey(key, String(value), options)
 }

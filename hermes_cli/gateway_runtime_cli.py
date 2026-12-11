@@ -20,7 +20,8 @@ def ensure_exit_code(result) -> int:
 def _verdict_payload(result) -> dict:
     payload = asdict(result)
     if result.endpoint:
-        payload["endpoint"]["capabilities"] = sorted(result.endpoint.capabilities)
+        from hermes_cli.gateway_runtime import endpoint_payload
+        payload["endpoint"] = endpoint_payload(result.endpoint)
     # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
     # ``endpoint.code_sha``: a client that sees them differ is attached to a gateway that
     # outlived ``hermes update`` and must restart it rather than re-attach.
@@ -87,3 +88,25 @@ def cmd_gateway_attach(args) -> None:
     url, protocols = gateway_ws_target(attached.receipt.endpoint, attached.ticket)
     _emit({**payload, "url": url, "protocol": GATEWAY_WS_PROTOCOL, "protocols": protocols,
            "ticket": attached.ticket}, 0)
+
+
+def cmd_gateway_service_status(args) -> None:
+    """``gateway service-status --json``: one read-only JSON line; never starts or installs."""
+    from hermes_cli.gateway_setup_service import service_status
+
+    try:
+        with redirect_stdout(sys.stderr):
+            payload, code = service_status(), 0
+    except Exception as exc:  # health: allow BLE001 -- machine boundary: any probe failure is one JSON line
+        print(f"gateway service-status: {exc}", file=sys.stderr)
+        payload = {"available": False, "backend": None, "installed": False, "enabled": False, "choice": None,
+                   "managed": False, "reason": "error"}
+        code = 1
+    _emit(payload, code)
+
+
+def answer_service_status_early(argv: list[str]) -> None:
+    """``hermes gateway service-status [--json]`` answers from ``hermes_cli.main`` right after profile
+    resolution, before startup logging and boot maintenance create anything under HERMES_HOME."""
+    if argv[:2] == ["gateway", "service-status"] and set(argv[2:]) <= {"--json"}:
+        cmd_gateway_service_status(None)

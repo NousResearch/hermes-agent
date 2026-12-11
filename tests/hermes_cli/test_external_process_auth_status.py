@@ -52,10 +52,10 @@ def acme_acp(tmp_path, monkeypatch):
                               base_url_env_var="ACME_ACP_BASE_URL")
     monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
     monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
-    monkeypatch.setattr(auth, "PROVIDER_REGISTRY", dict(auth.PROVIDER_REGISTRY))
-    auth.PROVIDER_REGISTRY[profile.name] = auth.ProviderConfig(
+    # Runtime modules imported here retain this mapping; patch the row, not the registry.
+    monkeypatch.setitem(auth.PROVIDER_REGISTRY, profile.name, auth.ProviderConfig(
         profile.name, profile.name, profile.auth_type, inference_base_url=profile.base_url,
-        base_url_env_var=profile.base_url_env_var)
+        base_url_env_var=profile.base_url_env_var))
     return profile
 
 

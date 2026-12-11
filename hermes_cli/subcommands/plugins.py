@@ -63,6 +63,10 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--install-deps", action="store_true",
         help="Install the plugin's declared Python dependencies (pyproject/python_dependencies) into this "
              "venv before the capability probe, exactly as `plugins install` would — the catalog CI gate")
+    plugins_validate.add_argument(
+        "--catalog-entry", metavar="ENTRY_YAML",
+        help="The plugin-catalog entry being admitted: its maintainer-reviewed scanner findings "
+             "(reviewed_scan_findings) apply when the directory is checked out at the entry's sha")
     add_json_flag(plugins_validate, "Print machine-readable JSON (for CI)")
 
     plugins_update = plugins_subparsers.add_parser(
@@ -213,5 +217,11 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_show = plugins_subparsers.add_parser(
         "show", aliases=["info"], help="Show details for a single plugin (including emits/listens)")
     plugins_show.add_argument("name", help="Plugin name or key to show")
+
+    plugins_config = plugins_subparsers.add_parser(
+        "config", aliases=["configure", "settings"], help="View and edit a plugin's settings",
+        description="Interactive editor for the settings a plugin declares in its manifest "
+            "(config_schema and requires_env). Without a terminal, prints them instead.")
+    plugins_config.add_argument("name", help="Plugin name or key to configure")
 
     plugins_parser.set_defaults(func=cmd_plugins)

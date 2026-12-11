@@ -1,0 +1,18 @@
+name: hermes-avatar
+repo: https://github.com/Efendiminati/hermes-avatar
+sha: 4285f5f01de8eb8174b19edbdfe6aadcccf62788
+title: Hermes Avatar
+description: "Local 3D VRM avatar renderer, Pocket TTS voice sink, and emotion/VFX layer for Hermes Desktop: docked right workspace pane or draggable floating overlay, /avatar settings page, VRM 0.x/1.0 renderer (three + @pixiv/three-vrm) with auto-blink, idle breathing/sway/sleep, headpat/poke, anime VFX, per-model material tinting, .vrma animations, local Pocket TTS with formant-band lip-sync, optional local Ollama emotion/speech classifier, and the avatar_react agent tool. Ships desktop/plugin.js inside the plugin SDK surface, dashboard/plugin_api.py, and __init__.py; no hooks, middleware, or env vars. Disclosure — reads and writes settings, uploaded or downloaded .vrm/.vrma/voice files and a reaction file inside the plugin directory; when TTS is used and a pocket-tts binary is in the plugin's bin/ or on PATH it spawns pocket-tts on 127.0.0.1:8766, which inherits the Hermes process environment; auto-emotion and smart speech are on by default and send assistant reply text to a local Ollama at 127.0.0.1:11434 when one is running; outbound HTTPS happens only when the user downloads a catalog or URL .vrm model, or when Pocket TTS fetches a selected Animama voice from downloads.animama.ai."
+maintainer: Efendiminati
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+version: "0.1.0"
+docs_url: https://github.com/Efendiminati/hermes-avatar
+platforms: []
+capabilities:
+  provides_tools:
+    - avatar_react
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from tools.environments.base import BaseEnvironment
+from terminal_backends.environment import BaseEnvironment
 
 pytestmark = pytest.mark.platforms("linux", "macos")
 
@@ -69,7 +69,7 @@ def test_housekeeping_command_from_root_never_publishes_root_as_the_session_cwd(
 
 @pytest.mark.parametrize("timed_out", [False, True], ids=["exited", "timed-out"])
 def test_cwd_fallback_notice_survives_a_tiny_output_limit(tmp_path, monkeypatch, timed_out):
-    import tools.tool_output_limits as limits
+    import tools.results as limits
     monkeypatch.setattr(limits, "get_max_bytes", lambda: 200)
     doomed = tmp_path / "proj" / "sub"
     doomed.mkdir(parents=True)
@@ -81,3 +81,17 @@ def test_cwd_fallback_notice_survives_a_tiny_output_limit(tmp_path, monkeypatch,
     assert result.get("hermes_timed_out", False) is timed_out, result
     assert result["cwd_fallback"] == {"requested": str(doomed), "used": str(tmp_path.resolve())}, result
     assert env._cwd_fallback_marker not in result["output"]
+
+
+def test_a_fallback_into_a_directory_whose_name_ends_in_a_space_stays_there(tmp_path):
+    """The markers carry the path verbatim: a stripped ``.../parent `` was a different, missing directory."""
+    parent = tmp_path / "parent "
+    (parent / "gone").mkdir(parents=True)
+    env = _BashSandbox(cwd=str(parent / "gone"), timeout=30)
+    shutil.rmtree(parent / "gone")
+
+    first = env.execute("pwd", timeout=30, allow_cwd_fallback=True)
+    assert first["cwd_fallback"]["used"] == str(parent.resolve())
+    assert env.cwd == str(parent.resolve())
+    again = env.execute("pwd", timeout=30, allow_cwd_fallback=True)
+    assert again.get("cwd_fallback") is None and again["output"].rstrip("\n") == str(parent.resolve())

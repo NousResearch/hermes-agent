@@ -18,6 +18,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { FAILSAFE_SCHEMA, load as loadYaml } from 'js-yaml'
+
 import { INSTALL_ORIGIN, PACKAGE_MARKER } from '../../shared/src/desktop-plugin-files'
 
 export { INSTALL_ORIGIN, PACKAGE_MARKER }
@@ -40,6 +42,8 @@ export interface DesktopHalfMarker {
   repo?: string
   sha?: string
   catalogName?: string
+  /** The package's `plugin.yaml` version when copied, so the app can say which version it runs. */
+  version?: string
 }
 
 /** Provenance of an installed agent package: catalog sidecar first, then the
@@ -68,6 +72,36 @@ async function packageOrigin(packageDir: string): Promise<Pick<DesktopHalfMarker
     }
   } catch {
     // Not a git checkout.
+  }
+
+  return {}
+}
+
+/** The manifests a package may carry, in the order the agent inventory reads them. */
+const MANIFEST_FILES = ['plugin.yaml', 'plugin.yml', 'plugin.json'] as const
+
+/** The version the package's first manifest declares, spelled as written: YAML's failsafe schema keeps
+ *  every scalar as text, so `version: 1.10` is `1.10`, as the agent row reads it
+ *  (`declared_version` in `hermes_cli/plugins_manifest.py`). JSON is YAML, so `plugin.json` reads the same. */
+async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
+  for (const name of MANIFEST_FILES) {
+    let text: string
+
+    try {
+      text = await fs.promises.readFile(path.join(packageDir, name), 'utf8')
+    } catch {
+      continue
+    }
+
+    try {
+      const data: unknown = loadYaml(text.replace(/^\uFEFF/, ''), { schema: FAILSAFE_SCHEMA })
+      const version = data && typeof data === 'object' ? (data as { version?: unknown }).version : undefined
+
+      return typeof version === 'string' && version.trim() ? { version: version.trim() } : {}
+    } catch {
+      // A broken manifest declares no version; the inventory reports it.
+      return {}
+    }
   }
 
   return {}
@@ -137,11 +171,25 @@ async function listDirs(dir: string, followLinks = false): Promise<string[]> {
   }
 }
 
-/** Every hermes home the app knows about locally: the default plus each profile. */
-export async function localHomes(hermesHome: string): Promise<string[]> {
-  const profiles = await listDirs(path.join(hermesHome, 'profiles'))
+/** True for a profile whose backend a plugin's launcher runs (a sandbox). Its
+ *  home is writable from inside the sandbox, so nothing in it may become code
+ *  in this app's renderer. */
+export type LaunchedProfilePredicate = (profile: string) => boolean
 
-  return [hermesHome, ...profiles.map(name => path.join(hermesHome, 'profiles', name))]
+const NOT_LAUNCHED: LaunchedProfilePredicate = () => false
+
+/** Every hermes home the app knows about locally: the default plus each
+ *  profile, minus the homes of launched profiles. */
+export async function localHomes(
+  hermesHome: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<string[]> {
+  const profiles = (await listDirs(path.join(hermesHome, 'profiles'))).filter(name => !isLaunched(name.toLowerCase()))
+
+  return [
+    ...(isLaunched('default') ? [] : [hermesHome]),
+    ...profiles.map(name => path.join(hermesHome, 'profiles', name))
+  ]
 }
 
 /** Move every `profiles/<name>/desktop-plugins/<id>` folder into the app-level
@@ -149,14 +197,27 @@ export async function localHomes(hermesHome: string): Promise<string[]> {
  *  id, so a duplicate is the same plugin installed twice); the profile copy is
  *  left in place for the user to delete rather than destroyed. Emptied profile
  *  roots are removed so the migration is a no-op on the next launch. */
-export function migrateProfileScopedDesktopPlugins(hermesHome: string, appRoot: string): Promise<string[]> {
-  return withDesktopPluginsRoot(appRoot, () => migrateProfileScoped(hermesHome, appRoot))
+export function migrateProfileScopedDesktopPlugins(
+  hermesHome: string,
+  appRoot: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<string[]> {
+  return withDesktopPluginsRoot(appRoot, () => migrateProfileScoped(hermesHome, appRoot, isLaunched))
 }
 
-async function migrateProfileScoped(hermesHome: string, appRoot: string): Promise<string[]> {
+async function migrateProfileScoped(
+  hermesHome: string,
+  appRoot: string,
+  isLaunched: LaunchedProfilePredicate
+): Promise<string[]> {
   const moved: string[] = []
 
   for (const profile of await listDirs(path.join(hermesHome, 'profiles'))) {
+    // A sandbox can write its own profile folder; never lift code out of it.
+    if (isLaunched(profile.toLowerCase())) {
+      continue
+    }
+
     const scopedRoot = path.join(hermesHome, 'profiles', profile, DESKTOP_PLUGINS_DIR)
 
     for (const entry of await listDirs(scopedRoot)) {
@@ -347,7 +408,8 @@ export async function materializeDesktopHalf(
     source: sourceDir,
     sourceMtimeMs: stat.mtimeMs,
     ...(linked ? { linked } : {}),
-    ...(await packageOrigin(packageDir))
+    ...(await packageOrigin(packageDir)),
+    ...(await packageVersion(packageDir))
   }
 
   if (fs.existsSync(target)) {
@@ -387,7 +449,14 @@ export async function materializeDesktopHalf(
       Boolean(existing.linked) === linked &&
       (linked ? await sameFile(path.join(target, 'plugin.js'), entry) : existing.sourceMtimeMs >= stat.mtimeMs)
     ) {
-      return null
+      // A copy made before markers named the version learns it in place, so the app can say what it runs.
+      if (existing.version === marker.version) {
+        return null
+      }
+
+      await writeDesktopHalfMarker(target, { ...existing, version: marker.version })
+
+      return target
     }
   }
 
@@ -541,18 +610,101 @@ async function sourceGone(name: string, entry: string): Promise<boolean> {
   }
 }
 
+/** The package each existing app copy was taken from, when that package is still in one of `homes`
+ *  with a desktop half: the copy keeps following it. Only a name with no such copy falls to the
+ *  first-home order, so `adoptDesktopHalf` (the user's "Use vX in the app") is not undone by the
+ *  next pass. A launched profile's home is not in `homes`, so a copy can never follow into one. */
+async function followedPackages(homes: readonly string[], appRoot: string): Promise<Map<string, string>> {
+  const followed = new Map<string, string>()
+
+  for (const name of await listDirs(appRoot)) {
+    const marker = await readMarker(path.join(appRoot, name))
+
+    for (const home of marker ? homes : []) {
+      const packageDir = path.join(home, 'plugins', name)
+      const source = path.resolve(marker!.source)
+
+      if (
+        (source === path.resolve(packageDir) || source === path.resolve(packageDir, 'desktop')) &&
+        desktopHalfSource(packageDir)
+      ) {
+        followed.set(name, packageDir)
+
+        break
+      }
+    }
+  }
+
+  return followed
+}
+
+const PLAIN_NAME = /^[^\\/]+$/
+
+/** Make the app's one copy of package `name` the desktop half from `profile`'s installed package
+ *  (the explicit "Use vX in the app"), through the same copy and marker as every reconcile. Later
+ *  passes keep following it (`followedPackages`). Refuses a profile this app does not know locally,
+ *  including a launched one, whose home a sandbox can write. */
+export function adoptDesktopHalf(
+  hermesHome: string,
+  appRoot: string,
+  profile: string,
+  name: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<DesktopReconcileReport> {
+  return withDesktopPluginsRoot(appRoot, async () => {
+    const home = profile === 'default' ? hermesHome : path.join(hermesHome, 'profiles', profile)
+
+    if (![name, profile].every(part => PLAIN_NAME.test(part) && part !== '.' && part !== '..')) {
+      throw new Error(`Not a plugin package: ${profile}/${name}`)
+    }
+
+    if (!(await localHomes(hermesHome, isLaunched)).includes(home)) {
+      throw new Error(`No local agent named ${profile}`)
+    }
+
+    const packageDir = path.join(home, 'plugins', name)
+
+    if (!desktopHalfSource(packageDir)) {
+      throw new Error(`${profile} has no desktop half of ${name}`)
+    }
+
+    const published = await materializeDesktopHalf(packageDir, appRoot, name)
+
+    return { published: published ? [published] : [], refused: [] }
+  })
+}
+
 /** Walk every local home's `plugins/` root and materialize each package's
- *  desktop half. First home wins for a name that appears in several profiles
- *  (the default home is first). Also drops root copies whose source package
- *  is gone — an uninstalled agent package must not leave a ghost pane. */
-export async function reconcileUnifiedDesktopHalves(hermesHome: string, appRoot: string): Promise<string[]> {
-  return (await reconcileDesktopHalvesReport(hermesHome, appRoot)).published
+ *  desktop half: one copy per name for the whole app. A copy keeps following
+ *  the package it was taken from while that package is installed, and keeps
+ *  its copy when that package's new half is refused (the report names the
+ *  refusal); a name with no copy yet takes the first home that has it (the
+ *  default home is first). Also drops root copies whose source package
+ *  is gone — an uninstalled agent package must not leave a ghost pane.
+ *  Launched profiles' homes are skipped: a sandbox could otherwise write a
+ *  `plugin.js` there and have it copied into this app's renderer. */
+export async function reconcileUnifiedDesktopHalves(
+  hermesHome: string,
+  appRoot: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<string[]> {
+  return (await reconcileDesktopHalvesReport(hermesHome, appRoot, isLaunched)).published
 }
 
 /** A package whose desktop half this pass did not publish, and why (the plain-tree check, an unreadable folder). */
 export interface RefusedDesktopHalf {
   name: string
   reason: string
+  /** The agent whose package was refused (`default` for the default home), so the sheet can withhold
+   *  "Use vX in the app" for that package, which would only be refused again. */
+  profile: string
+}
+
+/** The agent a package under `<home>/plugins/<name>` belongs to. */
+function packageProfile(hermesHome: string, packageDir: string): string {
+  const home = path.dirname(path.dirname(packageDir))
+
+  return path.resolve(home) === path.resolve(hermesHome) ? 'default' : path.basename(home)
 }
 
 /** `published`: the root copies written or pruned. `refused`: packages whose desktop half was not published. */
@@ -563,45 +715,76 @@ export interface DesktopReconcileReport {
 
 /** `reconcileUnifiedDesktopHalves`, also naming each package it refused, so an install that just put one
  *  down can report its desktop half as failed instead of done. */
-export function reconcileDesktopHalvesReport(hermesHome: string, appRoot: string): Promise<DesktopReconcileReport> {
-  return withDesktopPluginsRoot(appRoot, () => reconcilePass(hermesHome, appRoot))
+export function reconcileDesktopHalvesReport(
+  hermesHome: string,
+  appRoot: string,
+  isLaunched: LaunchedProfilePredicate = NOT_LAUNCHED
+): Promise<DesktopReconcileReport> {
+  return withDesktopPluginsRoot(appRoot, () => reconcilePass(hermesHome, appRoot, isLaunched))
 }
 
-async function reconcilePass(hermesHome: string, appRoot: string): Promise<DesktopReconcileReport> {
+async function reconcilePass(
+  hermesHome: string,
+  appRoot: string,
+  isLaunched: LaunchedProfilePredicate
+): Promise<DesktopReconcileReport> {
   const touched: string[] = []
   const refused: RefusedDesktopHalf[] = []
   const seen = new Set<string>()
+  // A followed package whose new half was refused keeps its name: the app keeps that copy and reports
+  // the refusal instead of switching to another home's package by itself.
+  const held = new Set<string>()
+  const homes = await localHomes(hermesHome, isLaunched)
+  const followed = await followedPackages(homes, appRoot)
+  const candidates: [string, string][] = [...followed]
 
-  for (const home of await localHomes(hermesHome)) {
+  for (const home of homes) {
     const pluginsRoot = path.join(home, 'plugins')
 
     for (const name of await listDirs(pluginsRoot, true)) {
-      if (seen.has(name)) {
-        continue
+      candidates.push([name, path.join(pluginsRoot, name)])
+    }
+  }
+
+  const tried = new Set<string>()
+
+  for (const [name, packageDir] of candidates) {
+    // A followed package comes first and again in its home's listing; it is tried once.
+    if (seen.has(name) || held.has(name) || tried.has(packageDir)) {
+      continue
+    }
+
+    tried.add(packageDir)
+
+    let result: null | string
+
+    try {
+      result = await materializeDesktopHalf(packageDir, appRoot, name)
+    } catch (error) {
+      // One package the app cannot read (Windows ACL EPERM on lstat/copy, a
+      // mode-000 folder) must not reject the whole reconcile — the root would
+      // never resolve and EVERY desktop plugin would silently stop loading.
+      // A desktop half refused by the plain-tree check lands here too.
+      console.warn(`[desktop-plugins] skipping package ${name}: ${String(error)}`)
+      refused.push({
+        name,
+        profile: packageProfile(hermesHome, packageDir),
+        reason: error instanceof Error ? error.message : String(error)
+      })
+
+      if (followed.get(name) === packageDir) {
+        held.add(name)
       }
 
-      let result: null | string
+      continue
+    }
 
-      try {
-        result = await materializeDesktopHalf(path.join(pluginsRoot, name), appRoot, name)
-      } catch (error) {
-        // One package the app cannot read (Windows ACL EPERM on lstat/copy, a
-        // mode-000 folder) must not reject the whole reconcile — the root would
-        // never resolve and EVERY desktop plugin would silently stop loading.
-        // A desktop half refused by the plain-tree check lands here too.
-        console.warn(`[desktop-plugins] skipping package ${name}: ${String(error)}`)
-        refused.push({ name, reason: error instanceof Error ? error.message : String(error) })
+    if (result || desktopHalfSource(packageDir)) {
+      seen.add(name)
+    }
 
-        continue
-      }
-
-      if (result || desktopHalfSource(path.join(pluginsRoot, name))) {
-        seen.add(name)
-      }
-
-      if (result) {
-        touched.push(result)
-      }
+    if (result) {
+      touched.push(result)
     }
   }
 

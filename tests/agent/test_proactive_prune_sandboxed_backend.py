@@ -8,8 +8,8 @@ These tests use the real path translation (``to_agent_visible_cache_path`` is no
 
 import pytest
 
-from tools.credential_files import get_cache_directory_mounts
-from tools.tool_result_storage import archive_compaction_drops, write_pruned_original
+from terminal_backends.credential_files import get_cache_directory_mounts
+from tools.results import archive_compaction_drops, write_pruned_original
 
 _BODY = "original body " * 200
 
@@ -53,7 +53,7 @@ def test_backend_that_does_not_publish_the_folder_keeps_results_whole(tmp_path, 
 def test_hosted_scope_keeps_results_whole(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "docker")
-    monkeypatch.setattr("tools.environments.sandbox_scope.hosted_scope", lambda: object())
+    monkeypatch.setattr("terminal_backends.hosted_scope.hosted_scope", lambda: object())
 
     assert write_pruned_original(_BODY, "s1", "read_file", "call_1") is None
 
@@ -74,7 +74,7 @@ def test_read_file_pushes_a_synced_backend_before_opening_an_archive(tmp_path, m
     """An archive written since the last (rate-limited) sync must reach the sandbox before read_file opens it."""
     import json
 
-    import tools.file_tools as ft
+    import tools.builtin.files.tool as ft
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -104,10 +104,10 @@ def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeyp
     import base64
     import json
 
-    import tools.file_tools as ft
-    from tools.file_operations import ShellFileOperations
-    from tools.file_operations_common import ReadResult
-    from tools.tool_output_limits import get_max_line_length
+    import tools.builtin.files.tool as ft
+    from tools.builtin.files.operations import ShellFileOperations
+    from tools.builtin.files.models import ReadResult
+    from tools.results import get_max_line_length
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "daytona")

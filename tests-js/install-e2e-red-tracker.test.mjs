@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { expect, test } from 'vitest'
-import { planTracker } from '../tests/install/e2e-assets/red-tracker.mjs'
+import { listJobs, planTracker } from '../tests/install/e2e-assets/red-tracker.mjs'
 
 const TESTED = '0123456789abcdef0123456789abcdef01234567'
 const MAIN_TIP = 'fedcba9876543210fedcba9876543210fedcba98'
@@ -38,5 +39,69 @@ test('the tracker names the commit under test, never the workflow_run head', () 
   for (const plan of [planTracker(run('failure'), failed, null), planTracker(run('success'), [], { number: 7 })]) {
     expect(plan.body).toContain(TESTED)
     expect(plan.body).not.toContain(MAIN_TIP.slice(0, 10))
+  }
+})
+
+test('non-gating diagnostic Linux failures never block closing or pollute the red list', () => {
+  const diag = leg('Build diagnostic Linux bundle (linux-x64) / bundled linux-x64 (linux-x64)', 'failure', 'Audit bundle architecture')
+  const diagSmoke = leg('Build diagnostic Linux bundle (linux-arm64) / Smoke Linux arm64 AppImage / Linux install and chat', 'failure', 'Install and chat on Linux')
+  const passed = leg('Full CI pipeline / Python tests / unit', 'success')
+  expect(planTracker(run('success'), [passed, diag, diagSmoke], { number: 7 }).action).toBe('close')
+  expect(planTracker(run('success'), [passed, diag, diagSmoke], null).action).toBe('none')
+
+  const realFail = leg('Build signed release candidates (win32-bundle) / Assemble and stage', 'failure', 'Assemble')
+  const opened = planTracker(run('failure'), [diag, diagSmoke, realFail], null)
+  expect(opened.action).toBe('open')
+  expect(opened.title).toContain('(1 job)')
+  expect(opened.body).toContain('win32-bundle')
+  expect(opened.body).not.toContain('Build diagnostic Linux bundle')
+})
+
+test('manual replay of a failed run with only diagnostic Linux failures closes the tracker', () => {
+  const diag = leg('Build diagnostic Linux bundle (linux-x64) / bundled linux-x64 (linux-x64)', 'failure', 'Audit bundle architecture')
+  const passed = leg('Stable release is green', 'success')
+  expect(planTracker(run('failure'), [passed, diag], { number: 7 }).action).toBe('close')
+  expect(planTracker(run('failure'), [passed, diag], null).action).toBe('none')
+  // A failure with no red jobs at all (no diagnostic explanation) still opens/updates fail-closed.
+  expect(planTracker(run('failure'), [passed], null).action).toBe('open')
+  // A cancelled run is never reclassified as green.
+  const diagCancelled = leg('Build diagnostic Linux bundle (linux-x64) / bundled linux-x64 (linux-x64)', 'cancelled', 'Audit')
+  expect(planTracker(run('cancelled'), [passed, diagCancelled], { number: 7 }).action).toBe('update')
+})
+
+test('a replay never counts the run\'s own tracker job as a release failure', () => {
+  // continue-on-error keeps the release going, but the jobs API still reports the failed tracker job.
+  const tracker = leg('Update the install-e2e-red tracker', 'failure', 'Open, update or close the tracker')
+  const passed = leg('Stable release is green', 'success')
+  expect(planTracker(run('success'), [passed, tracker], { number: 7 }).action).toBe('close')
+  expect(planTracker(run('failure'), [passed, tracker], { number: 7 }).action).toBe('close')
+  const realFail = leg('Build signed release candidates (win32-bundle) / Assemble and stage', 'failure', 'Assemble')
+  const opened = planTracker(run('failure'), [tracker, realFail], null)
+  expect(opened.title).toContain('(1 job)')
+  expect(opened.body).not.toContain('Update the install-e2e-red tracker')
+})
+
+// A real execFileSync failure, as gh's own would read: stderr carried in the message.
+const ghFails = (stderr) => () => execFileSync(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(stderr)}); process.exit(1)`], { encoding: 'utf8', stdio: 'pipe' })
+
+test('the job listing reads 50 per page and retries only a transient gh failure', async () => {
+  const job = { name: 'linux / e2e', conclusion: 'failure', html_url: 'https://example.test/job/1', steps: [] }
+  for (const [stderr, retried] of [['gh: Server Error (HTTP 502)\n', true], ['gh: Not Found (HTTP 404)\n', false]]) {
+    const calls = []
+    const waits = []
+    const run = (args) => {
+      calls.push(args)
+      if (calls.length === 1) ghFails(stderr)()
+      return `${JSON.stringify(job)}\n`
+    }
+    const listing = listJobs('o/r', '502', { run, wait: async (ms) => { waits.push(ms) } })
+    if (retried) {
+      expect(await listing).toEqual([job])
+    } else {
+      await expect(listing).rejects.toThrow('HTTP 404')
+    }
+    expect(calls.length).toBe(retried ? 2 : 1)
+    expect(waits.length).toBe(retried ? 1 : 0)
+    expect(calls[0]).toContain('repos/o/r/actions/runs/502/jobs?per_page=50')
   }
 })

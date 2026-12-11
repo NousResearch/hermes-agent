@@ -32,17 +32,17 @@ param(
     [Parameter(Mandatory = $true)][int]$OldProcessId,
     [Parameter(Mandatory = $true)][string]$ProofDir,
     [string]$ResultPath = "",
-    # How long to keep looking for the in-app button (the app may still be
-    # booting its backend when the driver starts).
-    [int]$ButtonTimeoutSec = 300,
+    # How long to keep looking for the in-app button. The OLD chat has already
+    # passed, so the UI is up; healthy legs find it in ~12 s on x64 and arm64.
+    [int]$ButtonTimeoutSec = 90,
     # How long to wait for the App Installer confirmation dialog, if the OS
     # shows one at all.
     [int]$ConfirmTimeoutSec = 120,
     # How long after that click to watch for App Installer's metered-connection warning, which
     # it shows only on a metered network.
     [int]$MeteredWarningTimeoutSec = 20,
-    # How long to wait for the app processes to exit after the click.
-    [int]$ExitTimeoutSec = 600
+    # How long to wait for the app processes to exit after the click (healthy: under 5 s).
+    [int]$ExitTimeoutSec = 180
 )
 
 $ErrorActionPreference = "Stop"

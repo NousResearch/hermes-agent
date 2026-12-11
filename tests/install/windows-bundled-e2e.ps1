@@ -25,18 +25,20 @@ function Run-Node([string[]]$Argv) {
     & $Node @Argv
     if ($LASTEXITCODE -ne 0) { throw "Node failed: $($Argv[0])" }
 }
-Run-Node @((Join-Path $Assets 'bundle-inputs.mjs'), '--manifest-url', $ManifestUrl, '--platform', 'windows', '--arch', $Arch, '--out', $Work)
+$Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
+# Pin the manifest only. OLD is the published bundle: App Installer streams just this
+# architecture's package from the CDN (the path users take) instead of the leg pre-downloading
+# both multi-GB universal bundles. NEW is fresh on the CDN, so it downloads (SHA-256 checked while
+# streaming, ranged with retries) in the background while OLD installs and chats.
 $ManifestPath = Join-Path $Work 'bundle-inputs.json'
+Run-Node @($Helper, 'pin', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--out', $ManifestPath)
 $m = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
-Run-Node @((Join-Path $Assets 'windows-bundled-helpers.mjs'), 'validate-manifest', '--manifest', $ManifestPath, '--arch', $Arch)
 if (Get-AppxPackage -Name $m.old.identity) { throw 'Package identity is already installed; refusing to modify it' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Assert-Bundle($Side) {
-    $artifact = $Side.artifact.path
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $artifact).Hash.ToLowerInvariant() -cne $Side.artifact.sha256) { throw 'Bundle hash mismatch' }
-    $signature = Get-AuthenticodeSignature -LiteralPath $artifact
-    if ($signature.Status -ne 'Valid') { throw "Bundle signature invalid: $($signature.Status)" }
-    $zip = [IO.Compression.ZipFile]::OpenRead($artifact)
+# The download already proved the pinned SHA-256 and Windows enforces the signature at install;
+# this reads only the bundle manifest so a wrong identity fails before App Installer runs.
+function Assert-Bundle($Side, [string]$Artifact) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($Artifact)
     try {
         $entry = $zip.GetEntry('AppxMetadata/AppxBundleManifest.xml')
         if (-not $entry) { throw 'Not an MSIX bundle' }
@@ -46,8 +48,22 @@ function Assert-Bundle($Side) {
         if (-not @($xml.Bundle.Packages.Package | Where-Object { $_.Architecture -eq $Arch }).Count) { throw 'Requested architecture absent from bundle' }
     } finally { $zip.Dispose() }
 }
-Assert-Bundle $m.old
-Assert-Bundle $m.new
+function Start-Download([string]$Slot) {
+    $target = Join-Path $Feed "$Slot.msixbundle"
+    $process = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'download', '--manifest', '"'+$ManifestPath+'"', '--slot', $Slot, '--out', '"'+$target+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof "download-$Slot.log") -RedirectStandardError (Join-Path $Proof "download-$Slot-error.log")
+    # Start-Process returns a process with no open handle; once it exits, ExitCode reads as $null.
+    $null = $process.Handle
+    return @{ process=$process; path=$target; slot=$Slot }
+}
+function Wait-Download($Download, $Side, [int]$Minutes) {
+    if (-not $Download.process.WaitForExit($Minutes * 60000)) {
+        Stop-Process -Id $Download.process.Id -ErrorAction SilentlyContinue
+        throw "$($Download.slot) bundle download did not finish within $Minutes min"
+    }
+    Get-Content -LiteralPath (Join-Path $Proof "download-$($Download.slot)-error.log") -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  [download $($Download.slot)] $_" }
+    if ($Download.process.ExitCode -ne 0) { throw "$($Download.slot) bundle download failed" }
+    Assert-Bundle $Side $Download.path
+}
 
 function Installed($Side) {
     $packages = @(Get-AppxPackage -Name $Side.identity)
@@ -66,10 +82,8 @@ function Installed($Side) {
 }
 $Feed = Join-Path $Work 'feed'
 New-Item -ItemType Directory -Path $Feed | Out-Null
-Copy-Item -LiteralPath $m.old.artifact.path -Destination (Join-Path $Feed 'old.msixbundle')
-Copy-Item -LiteralPath $m.new.artifact.path -Destination (Join-Path $Feed 'new.msixbundle')
+$newDownload = Start-Download 'new'
 $PortFile = Join-Path $Work 'feed-url'
-$Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
 $server = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'serve', '--feed', '"'+$Feed+'"', '--port-file', '"'+$PortFile+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof 'feed.log') -RedirectStandardError (Join-Path $Proof 'feed-error.log')
 $installed = $false
 $old = $null
@@ -86,12 +100,27 @@ try {
         Start-Sleep -Milliseconds 200
     }
     $baseUrl = (Get-Content -Raw $PortFile).Trim()
-    function Descriptor($Side, [string]$File) {
-        Run-Node @($Helper, 'descriptor', '--feed', $Feed, '--base-url', $baseUrl, '--identity', $Side.identity, '--publisher', $Side.publisher, '--version', $Side.version, '--bundle', $File, '--descriptor-filename', 'update.appinstaller')
+    function Descriptor($Side, [string[]]$Artifact) {
+        Run-Node (@($Helper, 'descriptor', '--feed', $Feed, '--base-url', $baseUrl, '--identity', $Side.identity, '--publisher', $Side.publisher, '--version', $Side.version, '--descriptor-filename', 'update.appinstaller') + $Artifact)
     }
-    Descriptor $m.old 'old.msixbundle'
     $descriptor = Join-Path $Feed 'update.appinstaller'
-    Add-AppxPackage -AppInstallerFile $descriptor
+    Descriptor $m.old @('--artifact-url', $m.old.artifact.url)
+    try {
+        # Bounded: a stalled CDN range must reach the fallback, not hold the leg until its timeout.
+        $job = Start-Job -ScriptBlock { param($d) $ErrorActionPreference = 'Stop'; Add-AppxPackage -AppInstallerFile $d } -ArgumentList $descriptor
+        try {
+            if (-not (Wait-Job $job -Timeout 1200)) { throw 'Add-AppxPackage from the CDN did not finish within 20 min' }
+            Receive-Job $job -ErrorAction Stop | Out-Null
+        } finally { Remove-Job $job -Force }
+    } catch {
+        # A CDN/Delivery Optimization failure must not fail the leg: fall back to the proven local
+        # feed with the pinned bytes. Anything else (a wrong package) fails the same way again.
+        Write-Host "::warning::OLD install streamed from the CDN failed ($($_.Exception.Message)); retrying from a verified local copy"
+        if (Get-AppxPackage -Name $m.old.identity) { throw 'A partial OLD install is present; refusing to retry over it' }
+        Wait-Download (Start-Download 'old') $m.old 30
+        Descriptor $m.old @('--bundle', 'old.msixbundle')
+        Add-AppxPackage -AppInstallerFile $descriptor
+    }
     $installed = $true
     $old = Installed $m.old
     # Captured now: once App Installer removes the OLD package, its AppxPackage object reads an empty InstallLocation.
@@ -111,7 +140,10 @@ try {
     # Publish NEW before OLD launches, as a user meets it: v1.0.0 checks for updates passively
     # only at boot and on focus once a day. App Installer's own OnLaunch check is not due yet
     # (HoursBetweenUpdateChecks=12, last checked by the install above).
-    Descriptor $m.new 'new.msixbundle'
+    # NEW has downloaded while OLD installed (started at the top); the descriptor must name it
+    # before OLD launches.
+    Wait-Download $newDownload $m.new 30
+    Descriptor $m.new @('--bundle', 'new.msixbundle')
     # Keep Playwright's actual OLD window alive across chat and the native UIA trigger.
     $oldChatReady = Join-Path $Proof 'old-chat-ready.json'
     $oldDriver = Start-Process -FilePath $Node -ArgumentList @(
@@ -139,7 +171,8 @@ try {
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json
     if (-not $click.ok -or -not $click.exited) { throw 'In-app trigger receipt is not successful' }
     if (-not $oldDriver.WaitForExit(30000) -or $oldDriver.ExitCode -ne 0) { throw 'OLD Playwright ownership did not release after native process close' }
-    $deadline = (Get-Date).AddMinutes(15)
+    # Healthy legs relaunch NEW 1.5 (x64) to 4 (arm64) minutes after the trigger.
+    $deadline = (Get-Date).AddMinutes(10)
     $new = $null; $newRows = @()
     do {
         $pkg = Get-AppxPackage -Name $m.new.identity
@@ -192,6 +225,7 @@ try {
         try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir (Join-Path $Proof 'update-evidence') -Since $LegStart -Identity $m.old.identity -OldInstallLocation $oldLoc }
         catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)" }
     }
+    if (-not $newDownload.process.HasExited) { Stop-Process -Id $newDownload.process.Id -ErrorAction SilentlyContinue }
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue }
     if ($oldDriver -and -not $oldDriver.HasExited) { Stop-Process -Id $oldDriver.Id -ErrorAction SilentlyContinue }
     if (-not $server.HasExited) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue }

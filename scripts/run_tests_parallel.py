@@ -1367,6 +1367,21 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
 
 
+def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
+    """--fail-on-skip and --split-over: what counts as a pass, and how a slow file runs."""
+    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    parser.add_argument(
+        "--split-over",
+        metavar="SECONDS",
+        type=float,
+        default=0.0,
+        help=(
+            "Run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
+            "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
+        ),
+    )
+
+
 def _dispatch_suite_work(
     files: list[Path],
     args: argparse.Namespace,
@@ -1527,19 +1542,9 @@ def main() -> int:
             "the per-argv-element cap; mutually exclusive with --files."
         ),
     )
-    parser.add_argument(
-        "--split-over",
-        metavar="SECONDS",
-        type=float,
-        default=0.0,
-        help=(
-            "Run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
-            "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
-        ),
-    )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
     _add_pooled_arguments(parser)
-    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    _add_run_shape_arguments(parser)
     parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",

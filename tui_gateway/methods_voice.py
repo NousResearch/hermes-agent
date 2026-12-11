@@ -5,6 +5,7 @@ per process). Bodies are rebound onto server.py's globals (method_ctx.bind_modul
 from __future__ import annotations
 
 import contextlib
+import os
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -319,14 +320,45 @@ def _wake_resume_if_owner(owner: Transport, *, retry_seconds: float = 15.0,
     return False
 
 
-def _persist_wake_enabled(enabled: bool) -> bool:
-    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off)."""
+def _persist_wake_enabled(enabled: bool) -> str:
+    """Write ``wake_word.enabled``; only for explicit gestures (ear toggle, /wake on|off).
+    ``""`` on success, else why the write failed (the caller reports it to the user)."""
     try:
-        from cli import save_config_value
-        return bool(save_config_value("wake_word.enabled", enabled))
+        from hermes_cli.config_backend import write_config_key
+        from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+        path = get_hermes_home() / "config.yaml"
+        mkdir_under_hermes_home(path.parent)
+        write_config_key(path, "wake_word.enabled", enabled)
+        with contextlib.suppress(OSError, NotImplementedError):
+            os.chmod(path, 0o600)  # owner-only: config files contain API keys
+        return ""
     except Exception as e:
         logger.warning("wake: failed to persist wake_word.enabled=%s: %s", enabled, e)
-        return False
+        return str(e) or type(e).__name__
+
+
+def _saved_wake_enabled() -> object:
+    """``wake_word.enabled`` as this profile's own config file has it right now (``None``: unset)."""
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+    section = (read_user_config_raw(get_hermes_home() / "config.yaml") or {}).get("wake_word")
+    return section.get("enabled") if isinstance(section, dict) else None
+
+
+def _settle_enabling_gesture(transport, saved: object) -> dict | None:
+    """After a ``persist: true`` start: write ``enabled: true`` only if the file still holds what
+    it held when the gesture began (compare-and-set). If another surface wrote meanwhile, its
+    choice is the latest intent: on stays on (nothing to write); off stops this listener and
+    returns ``None``. Otherwise the reply fields, with ``persist_error`` when the write failed."""
+    from speech.wake_word.phrases import wake_on
+    now = _saved_wake_enabled()
+    if now != saved:
+        if wake_on(now):
+            return {"enabled_persisted": False}
+        _release_wake_for_transport(transport)
+        return None
+    error = _persist_wake_enabled(True)
+    return {"enabled_persisted": not error, "persist_error": error or None}
 
 
 def _owner_result(rid, field: str, ok, **extra) -> dict:
@@ -439,6 +471,7 @@ def _(rid, params: dict) -> dict:
         logger.warning("wake.start(%s): not available — %s", surface, reqs.get("hint"))
         return refused("unavailable", hint=reqs.get("hint") or "", capture=capture_mode)
     enable_on_start = bool(params.get("persist")) and not cfg.get("enabled")
+    saved_enabled = _saved_wake_enabled() if enable_on_start else None
     if enable_on_start:
         cfg = {**cfg, "enabled": True}
     if not wake_surface_enabled(surface, cfg):
@@ -468,13 +501,15 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface
-    enabled_persisted = enable_on_start and _persist_wake_enabled(True)
+    settled = _settle_enabling_gesture(transport, saved_enabled) if enable_on_start else {"enabled_persisted": False}
+    if settled is None:  # another surface turned wake off while this gesture armed
+        return refused("disabled_elsewhere")
     frame = detector_frame_info()
     logger.info("wake.start(%s): listening for %r (%s) capture=%s frame=%s",
                 surface, reqs["phrase"], reqs["provider"], capture_mode, frame.get("frame_length"))
     return _ok(rid, {
         "started": True, "phrase": reqs["phrase"], "provider": reqs["provider"],
-        "owner_surface": surface, "enabled_persisted": enabled_persisted, "capture": capture_mode,
+        "owner_surface": surface, "capture": capture_mode, **settled,
         "unheard": unheard_phrases(), **_frame_fields(frame)})
 
 
@@ -489,7 +524,7 @@ def _(rid, params: dict) -> dict:
             currently_enabled = bool(load_wake_word_config().get("enabled"))
         except Exception:
             currently_enabled = True
-        disabled_persisted = currently_enabled and _persist_wake_enabled(False)
+        disabled_persisted = currently_enabled and not _persist_wake_enabled(False)
     return _owner_result(rid, "stopped", stopped, disabled_persisted=disabled_persisted)
 
 

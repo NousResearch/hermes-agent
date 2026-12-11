@@ -3295,7 +3295,7 @@ export interface WakeStartParams {
   session_id?: string | null
   profile?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard``); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another surface turned wake_word.enabled off while this gesture armed); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -3304,6 +3304,7 @@ export interface WakeStartResult {
   provider?: string | null
   owner_surface?: string | null
   enabled_persisted?: boolean | null
+  persist_error?: string | null
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null

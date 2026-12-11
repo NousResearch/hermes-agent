@@ -286,6 +286,32 @@ describe('applyWakeStartResult', () => {
 })
 
 describe('resumeWakeAfterVoice (post-voice reconcile)', () => {
+  it('keeps an on-for-this-session ear whose enable could not be saved, and retries the save', async () => {
+    // The click armed it but config.yaml stayed off (read-only). After the voice turn the
+    // listener is down and status reads config "off": that is not the user's choice.
+    applyWakeStartResult({ phrase: 'hey hermes', started: true, persist_error: 'read-only file system' })
+    const starts: Record<string, unknown>[] = []
+
+    const request = requester((method, params) => {
+      if (method === 'wake.resume') {
+        return { reason: 'not_owner', resumed: false }
+      }
+
+      if (method === 'wake.status') {
+        return { available: true, enabled: false, listening: false, phrase: 'hey hermes' }
+      }
+
+      starts.push(params ?? {})
+
+      return { enabled_persisted: true, phrase: 'hey hermes', started: true }
+    })
+
+    await resumeWakeAfterVoice(request)
+
+    expect(starts).toEqual([{ client_capture: true, persist: true, surface: 'gui' }])
+    expect($wakeWord.get()).toMatchObject({ listening: true, unsaved: '' })
+  })
+
   it('re-arms when config says enabled but the listener is down', async () => {
     const calls: string[] = []
 

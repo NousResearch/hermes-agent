@@ -181,3 +181,47 @@ def test_a_gesture_that_arms_persists_enabled(monkeypatch):
 
     assert result["started"] is True and result["enabled_persisted"] is True
     assert read_user_config_raw(config_path)["wake_word"]["enabled"] is True
+
+
+def test_an_off_written_elsewhere_while_arming_wins_and_stops_the_listener(monkeypatch):
+    # /wake off from the TUI lands while the GUI click's engine builds: the later intent (off)
+    # wins. The post-start write must not overwrite it, and the listener it armed must stop.
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+
+    def engine_while_tui_turns_it_off(_cfg):
+        from cli import save_config_value
+        save_config_value("wake_word.enabled", False)
+        return _DeafToJose()
+
+    result = _click(monkeypatch, surface="auto", engine=engine_while_tui_turns_it_off)["result"]
+
+    assert result == {"started": False, "reason": "disabled_elsewhere"}
+    assert read_user_config_raw(config_path)["wake_word"]["enabled"] is False
+    assert not wake_word.is_listening()
+
+
+def test_a_listener_that_started_but_could_not_save_says_why(monkeypatch):
+    # Not the same as "already enabled": the reply carries the write error so the switch can say
+    # it is on for now only.
+    import hermes_cli.config_backend as backend
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+
+    def read_only(*_args, **_kwargs):
+        raise PermissionError("read-only file system")
+
+    monkeypatch.setattr(backend, "write_config_key", read_only)
+
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose())["result"]
+
+    assert result["started"] is True
+    assert result["enabled_persisted"] is False
+    assert result["persist_error"] == "read-only file system"
+    assert "enabled" not in read_user_config_raw(config_path)["wake_word"]

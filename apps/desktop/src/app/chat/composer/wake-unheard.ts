@@ -15,8 +15,10 @@ export function titleCasePhrase(phrase: string): string {
  *  phrase is heard. */
 export function useWakeUnheardNotice(): string {
   const { t } = useI18n()
-  const unheard = wakeWordUnheard(useStore($wakeWord))
+  const wake = useStore($wakeWord)
+  const unheard = wakeWordUnheard(wake)
   const c = t.composer
+  const unsaved = wake.listening && wake.unsaved ? [c.wakeWordNotSaved(wake.unsaved)] : []
   const quoted = (phrase: string) => `'${titleCasePhrase(phrase)}'`
 
   const unspelled = unheard
@@ -29,7 +31,7 @@ export function useWakeUnheardNotice(): string {
       c.wakeWordPhraseTaken(quoted(phrase), defaultAgentDisplayName(profile), defaultAgentDisplayName(taken_by ?? ''))
     )
 
-  return [...(unspelled.length ? [c.wakeWordUnspellable(unspelled.join(', '))] : []), ...taken].join(' · ')
+  return [...unsaved, ...(unspelled.length ? [c.wakeWordUnspellable(unspelled.join(', '))] : []), ...taken].join(' · ')
 }
 
 /** A wake switch's notice: which agent phrases it will not answer to, else why it is not listening. */

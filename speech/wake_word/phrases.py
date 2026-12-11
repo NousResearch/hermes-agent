@@ -3,7 +3,7 @@
 Every wake read here goes through ONE reader, :func:`read_wake_agent`: a profile's own config layer
 as ``load_user_config_effective`` reads it (its file + the managed overlay, ``${VAR}`` expanded in
 that profile's scope, no defaults merged, so "set by the agent" is key presence in the same read),
-with on/off decided by one truthiness rule (:func:`_wake_on`).
+with on/off decided by one truthiness rule (:func:`wake_on`).
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def wake_display_key(phrase: str) -> str:
     return wake_phrase_key(phrase).upper().replace(" ", "_")
 
 
-def _wake_on(value: Any) -> bool:
+def wake_on(value: Any) -> bool:
     """The one on/off rule for ``wake_word.enabled``: booleans as they are, numbers by non-zero,
     strings only for 1/true/yes/on (an unexpanded or junk value is off)."""
     if isinstance(value, bool):
@@ -127,7 +127,7 @@ def read_wake_agent(name: str, home: Path) -> WakeAgent | None:
         logger.debug("wake word: profile %s at %s not readable", name, home, exc_info=True)
         return None
     phrase = str(own.get("phrase") or "").strip()
-    enabled = _wake_on(own.get("enabled"))  # unset is off, as in the config defaults
+    enabled = wake_on(own.get("enabled"))  # unset is off, as in the config defaults
     return WakeAgent(name=name, phrase=phrase or _default_phrase(name), enabled=enabled,
                      opted_out="enabled" in own and not enabled, phrase_set=bool(phrase))
 

@@ -51,14 +51,10 @@ export function toggleStatusbarVisible() {
 // and the bar stays quiet mid-turn.
 export const STATUSBAR_HIDDEN_BY_DEFAULT: readonly string[] = [
   'agents',
-  'cache-hit-rate',
-  'context-usage',
   'cron',
   'running-timer',
   'session-timer',
-  'system-resources',
   'terminal',
-  'tokens-per-second',
   'webhooks'
 ]
 

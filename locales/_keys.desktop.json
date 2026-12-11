@@ -5049,6 +5049,8 @@
     "settings.fieldLabels.stt.elevenlabs.modelId",
     "settings.fieldLabels.stt.elevenlabs.tagAudioEvents",
     "settings.fieldLabels.stt.enabled",
+    "settings.fieldLabels.stt.gemini.mode",
+    "settings.fieldLabels.stt.gemini.model",
     "settings.fieldLabels.stt.groq.model",
     "settings.fieldLabels.stt.language",
     "settings.fieldLabels.stt.local.language",

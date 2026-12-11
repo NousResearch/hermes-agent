@@ -9,6 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -164,10 +165,13 @@ function PortalProjectMenuItems({
       <kit.Separator />
       {project.path ? (
         <>
-          <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
-            <Codicon aria-hidden name="folder-opened" size="0.875rem" />
-            {p.reveal}
-          </kit.Item>
+          {/* A browser tab has no file manager: its folders are on the gateway serving it. */}
+          {hostHas('nativeHostFiles') && (
+            <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
+              <Codicon aria-hidden name="folder-opened" size="0.875rem" />
+              {p.reveal}
+            </kit.Item>
+          )}
           <kit.Item onSelect={() => void onCopyPath()}>
             <Codicon aria-hidden name="copy" size="0.875rem" />
             {p.copyPath}

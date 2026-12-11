@@ -447,7 +447,15 @@ export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profile
 
 /** First-class Hermes projects, for scoping a board's default workspace. */
 /** Every agent's projects, each tagged with its owning agent (boards are shared by all agents). */
-export const fetchAgentProjects = () => call<{ projects: KanbanAgentProject[] }>('/projects?all_agents=1')
+export async function fetchAgentProjects(): Promise<{ projects: KanbanAgentProject[] }> {
+  const { projects } = await call<{ projects: Array<Omit<KanbanAgentProject, 'profile'> & { profile?: string }> }>(
+    '/projects?all_agents=1'
+  )
+
+  // An older gateway ignores `all_agents` and lists the requesting agent's projects untagged:
+  // '' = that agent (no owner is recorded, as before).
+  return { projects: projects.map(project => ({ ...project, profile: project.profile ?? '' })) }
+}
 
 export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestration')
 
@@ -518,10 +526,16 @@ export interface BoardProjectChoice {
   profile: string
 }
 
+/** A board write's project fields: the owner only when known ('' = the requesting agent's). */
+export const projectFields = (project: BoardProjectChoice) => ({
+  project_id: project.id,
+  ...(project.id && project.profile ? { project_profile: project.profile } : {})
+})
+
 export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) =>
   call<{ board: { slug: string } }>('/boards', {
     method: 'POST',
-    body: { slug, name, ...(project?.id ? { project_id: project.id, project_profile: project.profile } : {}) }
+    body: { slug, name, ...(project?.id ? projectFields(project) : {}) }
   })
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a

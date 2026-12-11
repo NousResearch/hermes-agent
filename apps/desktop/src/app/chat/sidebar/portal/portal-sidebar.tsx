@@ -744,27 +744,30 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 sessions.filter(row => !row.provisional).map(row => [row.id, row])
               )
               const loadedByProject = new Map<string, typeof ordered>()
+              const draftsByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []
 
               if (showArchived) {
                 looseSessions.push(...ordered)
               } else {
-                // A draft tab's provisional row is never filed into a project:
-                // it has no stored session and must not move a project count.
-                looseSessions.push(...ordered.filter(row => row.provisional))
+                for (const row of ordered) {
+                  const projectId =
+                    row.provisional && (searching || statusOrArchivedFiltering)
+                      ? null
+                      : !row.provisional && resolvedMap?.has(row.id)
+                        ? (resolvedMap.get(row.id) ?? null)
+                        : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
+                            backendSupportsProjectId,
+                            optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
+                          })
 
-                for (const row of ordered.filter(candidate => !candidate.provisional)) {
-                  const projectId = resolvedMap?.has(row.id)
-                    ? (resolvedMap.get(row.id) ?? null)
-                    : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
-                        backendSupportsProjectId,
-                        optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
-                      })
+                  // An unsent draft renders inside the project its first send files it
+                  // into, so the row never changes parent; it has no stored session, so
+                  // it stays out of the project's view and count.
+                  const bucket = projectId ? (row.provisional ? draftsByProject : loadedByProject) : null
 
-                  if (projectId) {
-                    const list = loadedByProject.get(projectId) ?? []
-                    list.push(row)
-                    loadedByProject.set(projectId, list)
+                  if (bucket && projectId) {
+                    bucket.set(projectId, [...(bucket.get(projectId) ?? []), row])
                   } else {
                     looseSessions.push(row)
                   }
@@ -805,7 +808,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     searching
                   })
                   const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
-                  sessionsByProject.set(project.id, sortedProjectSessions)
+                  sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
                   projectCounts.set(project.id, view.count)
                   projectHasMore.set(project.id, view.hasMore)
                   projectHydrated.set(project.id, view.hydrated)

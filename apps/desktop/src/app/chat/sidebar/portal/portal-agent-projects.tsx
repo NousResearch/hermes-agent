@@ -439,9 +439,13 @@ function ProjectChats({
     return null
   }
 
+  // The armed draft's own row already renders here once its folder files it into
+  // this project; the placeholder only stands in until then.
+  const showDraftPlaceholder = hasDraftHere && !sessions.some(session => session.provisional)
+
   return (
     <div className="portal-project-chats">
-      {hasDraftHere && (
+      {showDraftPlaceholder && (
         <div className="portal-session-item">
           <div
             aria-current="page"

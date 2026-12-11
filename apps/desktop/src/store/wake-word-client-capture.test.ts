@@ -20,11 +20,11 @@ vi.mock('@/lib/wake-client-capture', () => ({
 }))
 
 // `onScreen` is the socket the agent on screen routes to right now; `release` drops a route hold.
-const sockets = vi.hoisted(() => ({ onScreen: null as unknown, release: vi.fn() }))
+const sockets = vi.hoisted(() => ({ connectionId: null as null | string, onScreen: null as unknown, release: vi.fn() }))
 
 vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => sockets.onScreen },
-  activeGatewayRoute: () => ({ connectionId: null, profile: 'work' }),
+  activeGatewayRoute: () => ({ connectionId: sockets.connectionId, profile: 'work' }),
   ensureActiveGatewayOpen: async () => sockets.onScreen,
   retainGatewayForAgent: vi.fn(async () => sockets.release)
 }))
@@ -36,9 +36,11 @@ import {
   applyWakeStartResult,
   armWakeWord,
   pauseWakeWord,
+  releaseWakeForConnectionSwitch,
   resetWakeWordState,
   stopClientCapture,
-  toggleWakeWord
+  toggleWakeWord,
+  wakeListenerConnectionId
 } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -96,7 +98,10 @@ describe('one socket per arm', () => {
 
   const methods = (socket: ReturnType<typeof fakeSocket>) => socket.request.mock.calls.map(([method]) => method)
 
-  beforeEach(() => sockets.release.mockClear())
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.release.mockClear()
+  })
 
   it('feeds, pauses and stops over the socket that armed it after the agent on screen moves', async () => {
     // The backend leases the listener to the transport that sent wake.start and refuses the
@@ -150,6 +155,49 @@ describe('one socket per arm', () => {
     expect(sockets.release).toHaveBeenCalledTimes(1)
     expect(methods(unarmed)).toEqual(['wake.status'])
     expect(methods(next)).toEqual(['wake.start'])
+  })
+})
+
+describe('connection switch', () => {
+  it("stops the outgoing backend's ear and re-homes the next arm on the new connection", async () => {
+    // A primary-connection switch kept the old backend listening: its "hey hermes" then opened
+    // the new connection's same-named agent.
+    const ask = (socket: { request: ReturnType<typeof vi.fn> }) => socket.request.mock.calls.map(([m, p]) => [m, p])
+
+    const socket = () => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : { capture: 'local', phrase: 'hey hermes', started: true, stopped: true }
+      )
+    })
+
+    const outgoing = socket()
+    const incoming = socket()
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    sockets.release.mockClear()
+
+    await armWakeWord()
+    expect(wakeListenerConnectionId()).toBe('conn-a')
+
+    releaseWakeForConnectionSwitch()
+    await flush()
+
+    // Stopped without persisting "off", hold released, nothing armed until the new connection.
+    expect(ask(outgoing).at(-1)).toEqual(['wake.stop', {}])
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get()).toMatchObject({ enabled: true, listening: false })
+    expect(wakeListenerConnectionId()).toBeNull()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = incoming
+    await armWakeWord()
+
+    expect(ask(incoming).map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
+    expect(wakeListenerConnectionId()).toBe('conn-b')
   })
 })
 

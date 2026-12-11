@@ -80,7 +80,6 @@ import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
-import { armWakeWord } from '@/store/wake-word'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -198,7 +197,7 @@ import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
 import { TerminalHostSurface } from './terminal-host'
 import type { WiringActions, WiringApi } from './types'
-import { routeWakeDetection, type WakeDetectedPayload } from './wake-routing'
+import { routeWakeEvent, useWakeWordAutoArm } from './wake-routing'
 import {
   useCreditsNoticeDemo,
   useFreshSessionSync,
@@ -785,6 +784,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   )
 
   useFirstRunOnboarding(requestGateway, adoptSessionRoute, gatewayState === 'open')
+  useWakeWordAutoArm(gatewayState)
 
   useNewProjectSessionRequest(openNewSessionTile)
 
@@ -934,9 +934,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     (event: Parameters<typeof handleDesktopGatewayEvent>[0]) => {
       emitGatewayEvent(event)
 
-      if (event.type === 'wake.detected') {
-        routeWakeDetection(event.payload as undefined | WakeDetectedPayload, startFreshSessionDraft)
-
+      if (routeWakeEvent(event, startFreshSessionDraft)) {
         return
       }
 
@@ -964,14 +962,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     refreshHermesConfig,
     refreshSessions
   })
-
-  useEffect(() => {
-    if (gatewayState === 'open') {
-      // Status-then-arm, syncing $wakeWord so the composer toggle reflects the
-      // same listener this auto-arm claims.
-      void armWakeWord()
-    }
-  }, [gatewayState])
 
   useEffect(() => {
     if (gatewayState !== 'open' || isAuxiliaryWindow()) {

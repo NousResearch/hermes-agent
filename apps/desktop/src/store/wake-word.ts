@@ -200,6 +200,8 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
  *  once no chat there is open, and its close drops the lease), and its reconnect re-arms. A home
  *  lives while the listener is armed; a stop or a refused start gives it up. */
 interface WakeHome {
+  /** The registry connection of the backend whose listener this is (null: local / unknown). */
+  connectionId: null | string
   leave: () => void
   request: WakeRequester
 }
@@ -213,11 +215,32 @@ function leaveWakeHome(): void {
   home = null
 }
 
+/** The connection whose backend holds the armed listener: a detection belongs to it. */
+export function wakeListenerConnectionId(): null | string {
+  return home?.connectionId ?? null
+}
+
+/** A connection apply swaps the backend under this window. The old backend's ear must not open
+ *  chats on the new one: stop it (config stays on) and give the home up; the gateway-open re-arm
+ *  after the switch takes the new connection's agent as home. */
+export function releaseWakeForConnectionSwitch(): void {
+  const request = home?.request
+
+  stopClientCapture()
+  leaveWakeHome()
+
+  if (request) {
+    void request('wake.stop', {}).catch(() => undefined)
+  }
+
+  $wakeWord.set({ ...$wakeWord.get(), listening: false, pending: false })
+}
+
 /** The armed listener's home, else a new one: `socket` (an explicit requester) or the agent on screen. */
 async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   if (socket) {
     leaveWakeHome()
-    home = { leave: () => undefined, request: socket }
+    home = { connectionId: null, leave: () => undefined, request: socket }
 
     return socket
   }
@@ -257,6 +280,7 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   })
 
   home = {
+    connectionId: route.connectionId,
     leave: () => {
       unwatch()
       release()

@@ -23,6 +23,15 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
+// Self-chat rejects happen before content and media processing. Keep their
+// diagnostic useful without persisting third-party routing identifiers.
+export function createSelfChatRejectionEvent() {
+  return {
+    event: 'ignored',
+    reason: 'self_chat_mode_rejects_non_self',
+  };
+}
+
 // Wrappers around an ordinary message, outermost first when one message carries several.
 // View-once voice notes (viewOnceMessageV2Extension) are left out on purpose: peeling one saves
 // a recording meant to disappear.

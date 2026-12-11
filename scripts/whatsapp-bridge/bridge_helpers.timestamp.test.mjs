@@ -13,7 +13,12 @@
 
 import { strict as assert } from 'node:assert';
 
-import { formatLogStamp, installConsoleStamps, writeJsonLine } from './bridge_helpers.js';
+import {
+  createSelfChatRejectionEvent,
+  formatLogStamp,
+  installConsoleStamps,
+  writeJsonLine,
+} from './bridge_helpers.js';
 
 const LOCAL_STAMP_PREFIX_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} /;
 
@@ -85,6 +90,17 @@ withStampedConsole(() => {
 
   assert.deepEqual(out, ['{"ts":1790000000000,"event":"qr","qr":"abc"}\n']);
 });
+
+// Self-chat rejection remains observable without retaining an identifier.
+{
+  const event = createSelfChatRejectionEvent();
+  assert.deepEqual(event, {
+    event: 'ignored',
+    reason: 'self_chat_mode_rejects_non_self',
+  });
+  assert.equal('chatId' in event, false);
+  assert.equal('senderId' in event, false);
+}
 
 // An empty console.log() stays a bare newline rather than a lone stamp.
 withStampedConsole(() => {

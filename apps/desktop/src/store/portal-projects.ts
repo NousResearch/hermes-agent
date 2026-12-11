@@ -1844,21 +1844,18 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
 }
 
 /** The user just moved the chat on screen from folder `from` to `to`: open the project `to`
- *  files it under, as a move through the project menu does. A collapsed project renders none
- *  of its chats, so the moved chat would otherwise have no row. Only a move into another
- *  project opens one: a folder change inside the same project, or a folder restored at boot
- *  (which never runs this), leaves a project the user collapsed as it is. Every agent's match
- *  opens: the expand state is keyed by project id alone, and the moved chat's row sits in
- *  one of them. */
-export function openPortalProjectsForFolderMove(from: string, to: string): void {
-  for (const entry of Object.values($portalAgentProjects.get())) {
-    const projects = activePortalProjects(entry.projects)
-    const projectId = matchActiveFolderPortalProject(projects, [to])
-    const movedIn = projectId !== matchActiveFolderPortalProject(projects, [from])
+ *  files it under in `owner`'s block, as a move through the project menu does. A collapsed
+ *  project renders none of its chats, so the moved chat would otherwise have no row. Only a
+ *  move into another project opens one: a folder change inside the same project, or a folder
+ *  restored at boot (which never runs this), leaves a project the user collapsed as it is.
+ *  Another agent's project on the same folder holds none of this chat's rows, so it stays. */
+export function openPortalProjectForFolderMove(owner: AgentSidebarOwner, from: string, to: string): void {
+  const projects = activePortalProjects(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects)
+  const projectId = matchActiveFolderPortalProject(projects, [to])
+  const movedIn = projectId !== matchActiveFolderPortalProject(projects, [from])
 
-    if (projectId && movedIn && !$portalProjectExpanded.get()[projectId]) {
-      setPortalProjectExpanded(projectId, true)
-    }
+  if (projectId && movedIn && !$portalProjectExpanded.get()[projectId]) {
+    setPortalProjectExpanded(projectId, true)
   }
 }
 

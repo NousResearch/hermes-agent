@@ -184,10 +184,13 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
   })
 
-  it('a wake word that could not arm reads off and says why', async () => {
-    // Config has it on, but the microphone refused: nothing listens, so the switch must not
-    // claim it does, and the reason replaces the "say the phrase" hint.
-    $wakeWord.set({ ...WAKE, enabled: true, listening: false, notice: 'Requested device not found' })
+  it.each([
+    ['config has it on', true],
+    ['a first enable', false]
+  ])('a wake word that could not arm (%s) reads off and says why', async (_case, enabled) => {
+    // The microphone refused: nothing listens, so the switch must not claim it does, and the
+    // reason replaces the "say the phrase" hint. A first enable fails before config flips on.
+    $wakeWord.set({ ...WAKE, enabled, listening: false, notice: 'Requested device not found' })
     wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))

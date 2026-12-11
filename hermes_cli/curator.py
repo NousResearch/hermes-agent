@@ -164,17 +164,13 @@ def _cmd_run(args) -> int:
     dry = bool(getattr(args, "dry_run", False))
     background = bool(getattr(args, "background", False))
     synchronous = bool(getattr(args, "synchronous", False)) or not background
-    # --consolidate forces the LLM umbrella pass on; absent => None so run_curator_review reads
-    # curator.consolidate from config.
+    # --consolidate enables library inspection for this run. Otherwise use the profile setting.
     consolidate = True if getattr(args, "consolidate", False) else None
     print(
         "curator: running DRY-RUN (report only, no mutations)..." if dry
         else "curator: running review pass...")
-    if consolidate is None and not curator.get_consolidate():
-        print(
-            "curator: consolidation is off — running prune-only "
-            "(deterministic stale/archive). Pass --consolidate or set "
-            "`curator.consolidate: true` to enable the LLM merge pass.")
+    if not dry and consolidate is None and not curator.get_consolidate():
+        print("curator: library review is off. Individual skill revisions can still run.")
     result = curator.run_curator_review(
         on_summary=print, synchronous=synchronous, dry_run=dry, consolidate=consolidate)
     auto = result.get("auto_transitions", {})
@@ -687,9 +683,8 @@ _SUBCOMMANDS = (
              help="Report only — no state changes, no archives, no consolidation "
                   "(use this to preview what curator would do)"),
         _arg("--consolidate", dest="consolidate", **_STORE_TRUE,
-             help="Force the LLM umbrella-building consolidation pass on for this "
-                  "run, overriding the config default (off). Without this flag the "
-                  "run is prune-only unless `curator.consolidate: true` is set.")),
+             help="Inspect the library for consolidation opportunities and review one eligible skill. "
+                  "Overrides the profile's curator.consolidate setting for this run.")),
     ("pause", "Pause the curator until resumed", _cmd_pause),
     ("resume", "Resume a paused curator", _cmd_resume),
     ("pin", "Pin a skill so the curator never auto-transitions it", _cmd_pin, _SKILL),

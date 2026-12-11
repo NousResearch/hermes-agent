@@ -509,6 +509,7 @@ function ConfigSettingsInner({
         version: 0,
         savedVersion: 0,
         removals: [],
+        backendWrites: [],
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -615,7 +616,7 @@ function ConfigSettingsInner({
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
-          hermesConfigCacheWriter(pending.writeScope)(snapshot)
+          hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
           const savedScope = pending.writeScope
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
@@ -885,6 +886,8 @@ function ConfigSettingsInner({
     const run = pending.queue.then(async () => {
       await write()
       await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+      // A save whose snapshot was taken while this write was in flight is queued behind it.
+      pending.backendWrites.push({ path: key.split('.'), value, version: pending.version })
       pending.baseline = setNested(pending.baseline, key, value)
       pending.config = setNested(pending.config, key, value)
       hermesConfigCacheWriter(pending.writeScope)(pending.baseline)

@@ -464,7 +464,7 @@ import { previewHttpUrlTarget } from './preview-url-target'
 import { FirstRunSetupResetError, runPrimaryBackendStartup } from './primary-backend-startup'
 import { joinPrimaryBoot, primaryBootRequest, primaryDialClaimKey, primaryProfileRestorable } from './primary-boot-join'
 import { rehomePrimaryConnection } from './primary-connection-rehome'
-import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
+import { PrimaryProfilePin, resolveStartLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
 import { invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
@@ -11098,16 +11098,21 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
   // the --profile argv and the child env all derive from the same read, so a
   // hermes:profile:remember landing mid-startup becomes the NEXT boot's
   // preference instead of splitting routing identity from the launch
-  // argument. An explicit profile-scoped caller names both.
-  const launch = requestedProfile
-    ? { argvProfile: requestedProfile, routingProfile: requestedProfile }
-    : resolveLaunchProfile(readActiveDesktopProfile)
+  // argument. An explicit profile-scoped caller names both — unless a primary
+  // is already pinned. Forgetting the canonical endpoint clears the connection
+  // promise without clearing that pin. Adopting the caller's profile here
+  // re-homes the process out from under the window socket.
+  const launch = resolveStartLaunchProfile(primaryProfilePin.booted, requestedProfile, readActiveDesktopProfile)
 
   const activeProfile = launch.argvProfile
   let primaryProfile = launch.routingProfile
 
   // Keep routing and native paths on this attempt's effective launch profile.
-  primaryProfilePin.pin(primaryProfile)
+  // A live pin already names it; pinning again would hide a re-home.
+  if (primaryProfilePin.booted !== primaryProfile) {
+    primaryProfilePin.pin(primaryProfile)
+  }
+
   setActiveGatewayProfile(primaryProfile)
 
   // Classify this boot BEFORE the throwing resolve/mint runs: a remote failure

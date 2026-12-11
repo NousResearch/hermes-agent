@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
+import { PrimaryProfilePin, resolveLaunchProfile, resolveStartLaunchProfile } from './primary-profile-pin'
 
 test('a live primary keeps answering for its booted profile after the preference moves', () => {
   const pin = new PrimaryProfilePin()
@@ -62,4 +62,35 @@ test('one launch decision feeds routing, argv, and env from the same read', () =
 
   assert.equal(blank.routingProfile, 'default')
   assert.equal(blank.argvProfile, null)
+})
+
+// A forgotten canonical endpoint clears the connection promise and startHermes
+// runs again. The window primary is still the profile it booted as. Adopting
+// the profile that triggered the re-ensure (or the preference that profile
+// switch wrote) re-homes the process, the descriptor comes back without
+// sharedPrimary, and the renderer opens a second socket to that same process.
+test('a live pin keeps the booted profile when another profile re-ensures the gateway', () => {
+  const launch = resolveStartLaunchProfile('dev', 'psyche', () => 'psyche')
+
+  assert.equal(launch.routingProfile, 'dev')
+  assert.equal(launch.argvProfile, 'dev')
+})
+
+test('a cleared pin follows an explicit restart profile, then the preference', () => {
+  const requested = resolveStartLaunchProfile(null, 'psyche', () => 'default')
+
+  assert.equal(requested.routingProfile, 'psyche')
+  assert.equal(requested.argvProfile, 'psyche')
+
+  const preference = resolveStartLaunchProfile(null, undefined, () => 'psyche')
+
+  assert.equal(preference.routingProfile, 'psyche')
+  assert.equal(preference.argvProfile, 'psyche')
+})
+
+test('a flag-less default pin stays flag-less across a re-ensure', () => {
+  const launch = resolveStartLaunchProfile('default', 'psyche', () => 'psyche')
+
+  assert.equal(launch.routingProfile, 'default')
+  assert.equal(launch.argvProfile, null)
 })

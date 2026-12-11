@@ -4,10 +4,40 @@ import { atom } from 'nanostores'
 export interface PrimaryGatewayRoute {
   /** Registry source the primary socket serves, when known. */
   connectionId: null | string
+  /** `baseUrl` of the primary descriptor, when the socket published one. */
+  baseUrl?: null | string
   /** Resolved mode of the primary's descriptor: a `local` primary is ONE
    *  `hermes serve --profile <primary>` child and can never stand in for a
    *  pooled profile's own backend. */
   mode: 'local' | 'remote' | null
+  /** Listen port of the primary descriptor, when the socket published one. */
+  port?: null | number
+}
+
+/** True when `conn` is the local primary's own process.
+ *
+ *  A re-ensure can hand back that process without `sharedPrimary` (main now
+ *  thinks the caller's profile IS the primary). A second socket to it joins
+ *  the same fan-out and, on this desktop, overflows the renderer stack.
+ *  A pooled profile on another port or URL still needs its own socket. An
+ *  unknown primary endpoint fails closed: guessing would mint on the wrong
+ *  owner. */
+export function sameLocalPrimaryEndpoint(
+  primary: PrimaryGatewayRoute,
+  conn: { baseUrl?: string; mode?: string; port?: number } | null | undefined
+): boolean {
+  if (primary.mode !== 'local' || conn?.mode !== 'local') {
+    return false
+  }
+
+  const primaryUrl = String(primary.baseUrl ?? '').trim()
+  const connUrl = String(conn.baseUrl ?? '').trim()
+
+  if (primaryUrl && connUrl) {
+    return primaryUrl === connUrl
+  }
+
+  return typeof primary.port === 'number' && typeof conn.port === 'number' && primary.port === conn.port
 }
 
 const ROUTE_KEY = Symbol.for('hermes.desktop.primaryGatewayRoute')

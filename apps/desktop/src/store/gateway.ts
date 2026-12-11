@@ -27,6 +27,7 @@ import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
+  isCallStackOverflow,
   isMissingConnectionError,
   isMissingProfileError,
   isStalledDialError,
@@ -36,7 +37,7 @@ import {
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $primaryGatewayRoute, sameLocalPrimaryEndpoint } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { publishRequestConnection } from '@/store/gateway-request-scope'
@@ -215,7 +216,8 @@ export function setPrimaryGateway(gateway: HermesGateway | null, profile = 'defa
 export function setPrimaryGatewayConnectionId(
   connectionId: null | string | undefined,
   mode: 'local' | 'remote' | null | undefined = undefined,
-  profile?: string
+  profile?: string,
+  endpoint?: { baseUrl?: string; port?: number } | null
 ): void {
   // Every caller publishes the window's OWN primary socket (boot, reconnect,
   // connection apply, HMR survivor), so record it even while a secondary is
@@ -226,7 +228,9 @@ export function setPrimaryGatewayConnectionId(
   // the primary is in front.
   const id = (connectionId ?? '').trim() || null
   const primaryMode = mode === 'local' || mode === 'remote' ? mode : null
-  $primaryGatewayRoute.set({ connectionId: id, mode: primaryMode })
+  const baseUrl = String(endpoint?.baseUrl ?? '').trim() || null
+  const port = typeof endpoint?.port === 'number' ? endpoint.port : null
+  $primaryGatewayRoute.set({ baseUrl, connectionId: id, mode: primaryMode, port })
 
   // A re-home names the profile the primary will serve on its new machine;
   // pairing the new connection with the OLD machine's primary profile let a
@@ -258,9 +262,12 @@ export function dialedGatewayModeFor(connectionId: null | string, profile: strin
 }
 
 /** Publish the registry source owned by the window primary socket: the connection it now dials for. */
-export function setPrimaryGatewayConnection(connection: GatewayDialTarget | null, profile?: string): void {
+export function setPrimaryGatewayConnection(
+  connection: (GatewayDialTarget & { baseUrl?: string; port?: number }) | null,
+  profile?: string
+): void {
   g.primaryDialTarget = connection
-  setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile)
+  setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile, connection)
 }
 
 function traceAgentRoute(scope: string, via: string): void {
@@ -310,7 +317,7 @@ async function ridesPrimaryBackend(connectionId: null | string, profile: string)
       `Timed out resolving the backend route for "${key}"`
     )
 
-    return conn?.sharedRemote === true || conn?.sharedPrimary === true
+    return conn?.sharedRemote === true || conn?.sharedPrimary === true || sameLocalPrimaryEndpoint($primaryGatewayRoute.get(), conn)
   } catch (error) {
     // A failed remote probe rides primary to avoid a ghost socket (#96493).
     // A local probe must fail closed: guessing primary can mint a session on the
@@ -663,6 +670,13 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     await pending
     noteSecondaryCloudOutcome(entry, null)
   } catch (error) {
+    // setState('error') already scheduled a redial. A stack overflow is the
+    // dial itself recursing, so that timer would overflow again on every tick.
+    if (isCallStackOverflow(error)) {
+      entry.wantOpen = false
+      clearTimer(entry)
+    }
+
     if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false

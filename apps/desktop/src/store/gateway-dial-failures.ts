@@ -27,6 +27,16 @@ export function isMissingProfileError(error: unknown): boolean {
   return message.includes('no longer exists') || message.includes('is being deleted')
 }
 
+// A synchronous stack overflow inside gateway.connect. Retrying it on the
+// reconnect ladder opens the same socket again every few seconds and keeps
+// the renderer overflowing. The entry stays; an explicit open can try once
+// the route that dialed it has been repaired.
+export function isCallStackOverflow(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return error instanceof RangeError && message.includes('Maximum call stack size exceeded')
+}
+
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial
 // timeout, never a fast transport error) before a secondary parks. A
 // tile-pinned scope stays wantOpen for the tile's lifetime, so an owner

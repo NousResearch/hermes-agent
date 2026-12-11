@@ -1,0 +1,270 @@
+# Catalogue: state-schema
+
+## 1. Data in this area
+
+`state.db`, **each-home**, present before 0.20.0 through 1.0.2. Enumerate `ctx.homes` (root and each named profile), test `store_exists('state.db')` individually. Not a recursive search for backups, snapshots, arbitrary SQLite files or SQLite files named in source code. `v2026.8.3:hermes_state.py:244–268`; `v1.0.2:persistence/sqlite/_holder.py:545–582`. `state.db-wal`, `state.db-shm`, `state.db-journal` are parts of the same store, not independent data or era markers; the permission routine touches the first two, not the rollback journal. Stage and checkpoint as one store (DESIGN §4.2). No absent store is created just to run these conversions.
+
+## 2. Floor
+
+- Read `SELECT version FROM schema_version LIMIT 1`, **not** `PRAGMA user_version`, `application_id`, `schema_version` pragma or the FTS layout. 25 is the floor; 26–35 supported higher levels; a numeric stamp below 25 is below floor even if the table declarations look new. Above 35: refuse. A feature-only database can lack a version table/row; absence is not zero. Require independent evidence identifying it; an unrelated or ambiguous unstamped file is not an empty Hermes store. `v2026.8.3:hermes_state_schema.py:649–667,924–933`; `v2026.8.3:tools/async_delegation.py:137–179`.
+- Floor authority: `v2026.8.3:hermes_state_common.py:155,185–360,367–380`. `schema_version(version INTEGER NOT NULL)` has no singleton constraint. `system_prompts(hash,prompt)`, `sessions` (from `id,source` through `archived,pinned`, parent and prompt hash FKs), `messages` (integer autoincrement ID through `display_metadata`), `session_model_usage` (six-column PK ending in `task`), `state_meta(key TEXT PRIMARY KEY,value TEXT)`, `async_delegations`; also `gateway_routing` and `compression_locks`. Exact columns/types/defaults/FKs for each in declaration order: lines 186–188,190–193,195–250,252–276,278–298,300–303,321–339,305–311,313–318 respectively. Extra old columns, ALTER-appended column order, older inline FTS, missing optional feature tables, NULL prompt hashes, missing provenance, missing title index or pending PK heal do not disprove 25. `0.20.0__0.20.1.stores.md:L182,L194–202`; non-store companion `0.20.0__0.20.1.files.md:L166,L172` distinguishes session index and profile root.
+- **Below floor**, not scheduled even with force: `<10` trigram and `<11` inline FTS gates are already unreachable; `<16` delegate tags, `<18` gateway fields from sessions JSON, `<20` accounting seed, `<22` usage-PK rung, `<23` FTS optimization offer, **`<25`** prompt deduplication. Gate lines `v2026.8.3:hermes_state_schema.py:667,695,705,731,744,788,854,886`. The last selects non-NULL inline prompts, stores content-addressed prompt, sets the hash and clears the old column per session (`v2026.8.3:hermes_state_schema.py:39–58`; `v2026.8.3:hermes_state.py:89–91,1877–1891`); from `v2026.8.18:hermes_state_schema.py:88–127` mid-loop OperationalError returns rather than failing the open. It is not a request to deduplicate a stamp-25 store. All older stamps remain unconverted/reported when forced. No `<26`, `<27`, `<28`, `<29`, `<31` or `<32` block at any of the 33 tags; do not turn comments or intermediate development versions into extra migration steps. Stamp-only advances and the single `<30` gate below cover those numbers.
+
+## 3. Routines
+
+Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger** writable store open; **last carried** 1.0.2; **order** §4. `needed` presupposes recognized, present datum, supported level, not past this target. Markers are positive lower bounds for this file, not completion of every step. No locks, leases, liveness probes, clock, randomness, environment dependencies or owed work unless the entry says otherwise. Do not copy startup watchdogs, logging, connection caches or IPC. **Verification method for all entries:** in `hermes_upgrade.RELEASES` order read `git show $(git_tag R):path`; compare AST bodies/IF tests and all SQL declarations, then inspect changed statements with `git diff A B -- <owners>`. For the table deltas compare SCHEMA_SQL, DEFERRED_INDEX_SQL, SESSIONS_LIST_REVISION_SQL, their interpolations and out-of-script CREATEs, not just version constants. Source abbreviations below: `D` = `hermes_state_common.py`, `S` = `hermes_state_schema.py`, `H` = `hermes_state.py`, `W` = `hermes_state_wal.py`; from 0.23.3 `D` = `persistence/sqlite/_schema_ddl.py`, `S` = `persistence/sqlite/_schema.py`, `H` = `persistence/sqlite/_holder.py`. Every abbreviated pointer expands using its own tag. Fixtures are expected logical results, not byte comparisons.
+
+### state-file-mode
+
+- Introduced 0.21.3. Needed: POSIX regular main, `-wal` or `-shm` with permission bits not exactly `0600`; link admission is a separate preflight, not a reason to chmod its target. Marker: those regular files private, **not** release evidence.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.21.3|0.23.1|Skip symlinks in chmod loop.|`v2026.9.14:H:218–274`|
+|0.23.2|1.0.2|Narrow link acceptance: reject symlinks with ELOOP except operator-owned main link to existing target also owned by effective user; preserve target's mode. Pin inode for chmod.|`v0.23.2:H:250–315`; `v0.23.2:hermes_state_dbfile.py:87–99,116–145`|
+
+1. Windows: no ACL operation. On POSIX writable open Hermes exclusively creates a new main with 0600; for existing data lstat main, WAL, SHM before connect and again after WAL setup. Ignore missing/nonregular; apply variant's link rule; change regular files to 0600. Never close a second ordinary fd on an inode locked by SQLite. Stage only, never tighten the original before commit. No rollback-journal chmod. `v1.0.2:H:137–202,559–582`.
+2. Fixture: 0644 main, 0660 WAL, 0600 SHM → three 0600s, then no work; same inputs Windows unchanged; main link fixture as above; sidecar link skipped early/rejected late. Sidecars disappear at commit, not part of final-file mode assertions. Absorbs `0.21.2__0.21.3.md:L44`.
+
+### state-journal-mode
+
+- Introduced before 0.20.0. Needed: observed persistent main-header mode differs from the *attainable* result of the following decision for this file; never use immutable connection's reported mode as evidence of its original header. Completion: that header, not sidecars or a config stamp. No dating marker. Lock-free offline store only.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.20.0|0.20.0|WAL default with explicit delete, reset-bug gate, WAL-preserving probe and refusal fallback.|`v2026.8.3:H:517–529,547–570,587–750`|
+|0.20.1|0.21.1|Unverified mode cannot authorize explicit DELETE; no-wait DELETE and guarded fallback. 0.21.0 warnings do not change header.|`v2026.8.13:H:946–1123`; `v2026.8.31:H:1378–1581`|
+|0.21.2|0.21.2|Unknown mode on WAL request: leave unchanged; on failed WAL and incompatible DELETE fallback read back rather than force a mode.|`v2026.9.11:W:182–236`; `git diff v2026.9.7 v2026.9.11 -- hermes_state_wal.py`|
+|0.21.3|0.23.1|Non-WAL on cross-VM virtiofs/9p stays DELETE. Subsequent 0.21.4 warning for inherited WAL and 0.22.1 contended config-lock branch do not change a stopped installation.|`v2026.9.14:W:251–314`; `v0.22.1:W:283–340`|
+|0.23.2|1.0.2|Also keep rollback on known network FS when operator did not explicitly configure a string; failed raw config read counts as explicit.|`v0.23.2:W:210–231,317–409`|
+
+1. Resolve this home's `database.journal_mode`, strip/lower string `wal` or `delete`, otherwise default WAL. Retain already-WAL even with requested DELETE. On vulnerable SQLite do not newly enable WAL: exact exception ranges `v1.0.2:hermes_cli/sqlite_runtime.py:23–30`. On supported SQLite honor explicit DELETE and verify returned row; test cross-VM/network policy for a non-WAL DB before attempting WAL. Apply only the persistent pragma, not busy timeouts, memory sizing or sync tuning.
+2. For WAL, trust actual pragma result, not success of execute. On recognized incompatibility re-probe before fallback; retry disk I/O twice for transient errors; never downgrade observed WAL. Final implementation `v1.0.2:sqlite_support.py:165–175,345–437` and `_enable_wal` immediately following. Preserve/report undetermined cases (`ctx.owe`); original runtime/FS classification and explicit configuration cannot be inferred from a staged DB filename or the tool interpreter. No retry of a live holder.
+3. Fixtures: inherited WAL + configured DELETE stays WAL; rollback + configured DELETE stays rollback; supported local WAL-capable runtime + default switches rollback to WAL; vulnerable runtime stays rollback; cross-VM/network cases above distinguish variants. Verify actual post-checkpoint header, not transient checkpoint size. Absorbs `0.20.0__0.20.1.stores.md:L130` (header only), `0.21.2__0.21.3.md:L44` (separate from permissions).
+
+### state-declared-schema
+
+- Introduced before 0.20.0. Needed: missing target ordinary table, named column, ordinary index, or absent/obsolete managed trigger body. Compare catalog/`PRAGMA table_info` to **this target**, not latest schema or column ordinals. Completed when declared names and managed trigger bodies are present. Same-name incompatible ordinary indexes/column declarations aren't automatically rebuilt; report unsupported drift rather than drop user data. No implicit data initialization beyond declared defaults and trigger installation. PK repair and unique-title conflict repair below; gateway-owned objects indicated for composition only (do not duplicate gateway routines). No core CHECK-only rebuild found: checks introduced on NEW tables are not an ALTER on old tables.
+
+|first|last|objects added or replaced (cumulative; no other drops)|exact declaration sources|
+|---|---|---|---|
+|0.20.0|0.20.0|Tables/columns in §2. Base indexes `idx_sessions_source,idx_sessions_source_id,idx_sessions_parent,idx_sessions_started,idx_messages_session,idx_messages_session_id,idx_messages_assistant_calls_by_session,idx_compression_locks_expires,idx_session_model_usage_session,idx_session_model_usage_model,idx_async_delegations_delivery`. Deferred `idx_messages_platform_msg_id,idx_messages_session_active,idx_messages_active_null,idx_sessions_session_key,idx_sessions_gateway_peer,idx_sessions_handoff_state,idx_sessions_system_prompt_hash`; post-ladder `idx_sessions_title_unique` below. No ordinary triggers.|`v2026.8.3:D:185–360,367–380`; `v2026.8.3:S:613–619,939–966`|
+|0.20.1|0.20.1|`sessions.title_source TEXT,last_read_at REAL`, both nullable.|`v2026.8.13:D:249–426,433–446`|
+|0.20.2|0.20.5|`sessions.git_metadata_generation,hidden` INTEGER NOT NULL DEFAULT 0. Gateway owns `gateway_hygiene_state,session_turn_leases,idx_session_turn_leases_expires`.|`v2026.8.16:D:249–441,448–461`|
+|0.20.6|0.20.6|`messages._compressed_summary INTEGER NOT NULL DEFAULT 0`.|`v2026.8.27:D:359–552,559–572`|
+|0.21.0|0.21.0|Only gateway-owned `gateway_heartbeats` table; no core column/index changed.|`v2026.8.31:D:385–595,602–615`|
+|0.21.1|0.21.1|`sessions.compression_recovery_deadline REAL,tool_names TEXT`; `conversation_generations(source,session_key,generation)` PK first two; `idx_sessions_effective_activity` expression index.|`v2026.9.7:D:269–510,513–531`|
+|0.21.2|0.21.3|`messages.display_identity BLOB,display_order INTEGER`; `async_delegations.origin_session_id TEXT NOT NULL DEFAULT ''` (may already exist nullable from raw opener). Indexes `idx_messages_display_page,idx_messages_display_backfill,idx_messages_display_identity`; triggers `messages_display_order_insert,messages_display_visibility_update,messages_display_identity_update,messages_display_identity_delete`.|`v2026.9.11:D:298–550,553–639`|
+|0.21.4|0.21.4|`sessions.transport_profile TEXT`; replace `messages_display_identity_update`: no `display_metadata` in UPDATE OF; null-safe WHEN only actual changes to role,content,timestamp,tool_call_id,tool_calls,tool_name,display_kind invalidate.|`v2026.9.21:D:328–581,584–677`|
+|0.21.5|0.21.5|Add `idx_sessions_tool_names`.|`v2026.9.24:D:584–679`|
+|0.21.6|0.22.2|`sessions.created_source TEXT,compression_overload_streak INTEGER NOT NULL DEFAULT 0,auto_archived INTEGER NOT NULL DEFAULT 0`; `messages.message_uid,absorbed_message_uids,tool_call_uids,tool_call_uid` nullable TEXT. `messages_message_uid_insert` (NULL insert → lower(hex(randomblob(16)))); partial `idx_messages_session_uid`.|`v0.21.6:D:372–632,635–742`|
+|0.22.1|0.22.1|`sessions.runtime_revision,runtime_generation` INTEGER NOT NULL DEFAULT 0; `async_delegations.owner_execution_id TEXT`; tables `runtime_epoch,session_admissions,worker_executions,worker_receipts`, indexes `session_admissions_pending,idx_worker_executions_session_status`, trigger `sessions_runtime_ledger_delete_guard`. Preserve all DDL CHECKs, RESTRICT FKs, UNIQUE constraints. Do not seed runtime rows.|`v0.22.1:D:372–682,690–805`|
+|0.22.3|0.23.0|`sessions.transcript_revision INTEGER NOT NULL DEFAULT 0`; `idx_session_admissions_cron_request,idx_sessions_local_created_started`; trigger `messages_transcript_revision_update`.|`v0.22.3:D:451–770,778–910`|
+|0.23.1|0.23.1|Trigger `messages_display_revision_update` bumps transcript revision on updates of four additional fields.|`v0.23.1:D:784–925`|
+|0.23.2|0.23.5|`sessions.prompt_cache_clock TEXT`; `resumable_subagents(subagent_id,state,pinned,stop_cause,owner_pid,owner_started_at,record_json,created_at,updated_at,expires_at)`. 0.23.3 source move, not another schema.|`v0.23.2:D:458–793,801–942`; `v0.23.3:D:116–451,459–600`|
+|0.23.6|0.23.6|Partial expression index `idx_sessions_model_config_key_live`; `sessions_list_revision_insert,sessions_list_revision_delete,sessions_list_revision_update` bump `state_meta.sessions_list_revision` on actual projected change/insert/delete, no eager seed.|`v0.23.6:D:466–493,501–653`; `v0.23.6:persistence/housekeeping/maintenance.py:85–90`|
+|1.0.0|1.0.2|`sessions.project_id TEXT` nullable; `idx_sessions_project_id` partial; replace `sessions_list_revision_update` to add project_id to UPDATE OF and WHEN. After reconcile add three **indexes**, not keys: `idx_state_meta_local_lineage,idx_state_meta_local_policy_target,idx_state_meta_local_target` (ordered; guarded JSON and partial predicates as declared).|`v1.0.0:D:166–178,179–515,517–578,586–741`; `v1.0.0:persistence/housekeeping/maintenance.py:85–90`|
+
+1. Apply base CREATE IF NOT EXISTS; from 0.23.1 remove retired CJK objects (state-fts) before any table rename. Parse base schema **in memory**, introspect reference/live `PRAGMA table_info`. Add missing names only, using declared type + NOT NULL if not PK + DEFAULT when present (keep SQL spelling); don't copy PK/FK/UNIQUE/CHECK into ALTER, don't compare existing types, retain extras. Skip absent live tables in parser. Duplicate ADD race benign; on unsupported ALTER report remaining drift, no destructive retry. `v1.0.2:S:796–875,1084–1101`. For raw additive-only connections that might lack columns used by base indexes, reconcile first, execute declared SQL transactionally, reconcile/deferred as the tagged helper specifies; **not** a version stamp, PK repair or backfill. `v1.0.2:S:1974–1998`.
+2. Interleave PK heals (gateway routing then usage) and any unconditional reset-marker heal; **then** state_meta value indexes, partial platform-message index, DEFERRED_INDEX_SQL, list-revision triggers. Trigger bodies are part of the schema: compare sqlite_schema.sql to actual expanded SQL; replace stale bodies, do not churn equivalent DROP/CREATE pairs on settled data. Historical releases could drop/create on every open; that is not work on settled data. `v1.0.2:S:360–406,1094–1123`. `idx_sessions_title_unique` installed separately after ladder, not here. Never pre-install later triggers: past row UPDATEs may have materially different effects with them active.
+3. Fixtures **per variant**: build previous row's cumulative declarations, insert session `(id='s',source='cli',started_at=1)` and message `(session_id='s',role='user',timestamp=1)`; missing table created empty, missing fields NULL unless NOT NULL/default as above; existing `origin_session_id` or `project_id=''` kept, no inferred repo/project. Remove one deferred object on an otherwise current DB: only that object repaired. Check each delta by name and body/PRAGMA, including two distinct local-target indexes; UPDATE just `display_metadata` at 0.21.2 invalidates identity, at 0.21.4 does not; UPDATE just project_id at 1.0.0 bumps list revision. Fixture for UID trigger: new NULL UID becomes 32 lowercase hex chars, existing non-NULL retained; installation alone doesn't mint old UIDs. Markers: newly introduced named objects/columns/body deltas in table; not `origin_session_id` in isolation (preexisting lazy writer), not SQLite's schema cookie. `0.20.0__0.20.1.stores.md:L56,L73,L77,L78`; `0.21.0__0.21.1.state.md:L50`; `0.21.1__0.21.2.md:L45`; `0.21.4__0.21.5.md:L34`; `0.21.5__0.21.6.stores.md:L36`; `0.22.2__0.22.1.stores.md:L30`; `0.22.1__0.22.3.stores.md:L35`; `0.23.5__0.23.6.stores.md:L29,L37`; `0.23.6__1.0.0.stores.md:L34,L42`.
+
+### state-usage-primary-key
+
+- Introduced before 0.20.0. Needed: table exists and **`task` is not a PK member** (`pragma_table_info.pk > 0`); not merely missing task column, not exact equality to canonical six names. Completion canonical PK on rebuilt table; task membership alone suffices to bypass a pre-existing nonstandard key. No new release marker.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.20.0|0.21.3|Individual rebuild statements; caught OperationalError can leave partial work.|`v2026.8.3:S:452–570`; `v2026.9.7:S:686–694,727–781`|
+|0.21.4|1.0.2|Reuse existing transaction or BEGIN IMMEDIATE; roll back rename/copy/drop on exception.|`v2026.9.21:S:793–814`; `v1.0.2:S:877–922,955–1010`|
+
+1. Reconcile columns first. Outside active transaction switch FK off. Rename `session_model_usage` to `session_model_usage_legacy_pk`; CREATE canonical table; INSERT OR IGNORE explicit projection of all 18 columns. Coalesce only `billing_provider,billing_base_url,billing_mode,task` to `''`; keep all counters, costs, timestamps; do not join sessions or synthesize rows from aggregates. Collision after normalization: first encountered row wins, no explicit order. Drop legacy, recreate `idx_session_model_usage_session` and `idx_session_model_usage_model`, restore FK setting. Do not overwrite preexisting stranded legacy table; surface incomplete repair. Preserve orphans, compare FK violations to baseline. Never create an in-progress half-rebuild on purpose.
+2. Fixture: 5-part key plus reconciled task column, orphan session row with NULL task and input_tokens=7 → same row and counter, `task=''`, six-part key and both indexes; upsert can distinguish different tasks. Existing six-key table unchanged. Absorbs `0.20.0__0.20.1.stores.md:L76`.
+
+### state-fresh-version
+
+- Introduced before 0.20.0. Needed: recognized existing store, **no row** after table creation, not merely absent provenance/done keys. Empty-version branch is not subject to FTS5 veto. It bypasses the numbered data ladder. A missing file or an unauthenticated fragment alone is not consent to mint a store. Completion a row with TO constant; optional keys only as below. No retroactive provenance on already stamped stores.
+
+|first|last|insert version; extra INSERT OR IGNORE keys (cumulative)|source|
+|---|---|---|---|
+|0.20.0|0.20.1|25; none|`v2026.8.3:S:649–663`|
+|0.20.2|0.20.6|26|`v2026.8.16:D:219`; `v2026.8.16:S:883–891`|
+|0.21.0|0.21.0|26; add `store_instance_id=str(uuid4())`, `store_created_at_utc=now(UTC).isoformat()`|`v2026.8.31:S:1053–1067`|
+|0.21.1|0.21.5|30|`v2026.9.7:S:847–855`|
+|0.21.6|0.22.1|31; add `message_uid_backfill='1'`|`v0.21.6:S:989–998`|
+|0.22.3|0.23.0|32|`v0.22.3:D:289`; `git grep -n 'INSERT INTO schema_version' v0.22.3 -- hermes_state_schema.py`|
+|0.23.1|0.23.5|33; add `legacy_refusal_repair='1'`|`v0.23.1:S:972–985`|
+|0.23.6|0.23.6|34|`v0.23.6:D:87`; `git grep -n 'INSERT INTO schema_version' v0.23.6 -- persistence/sqlite/_schema.py`|
+|1.0.0|1.0.2|35|`v1.0.0:S:1147–1160`|
+
+1. Read first row without ORDER BY. If none INSERT version, then INSERT OR IGNORE indicated keys; keep existing values even if empty. Don't fill absent keys on a later open if a version row already exists. UID/refusal markers describe the **fresh branch**, not evidence that every external writer has supplied complete rows.
+2. Fixtures per row: empty version table on independently recognized store, preexisting one sentinel value → exactly one version row and listed keys, sentinel unchanged; repeat with a preexisting integer stamp and no keys → no provenance. Compare new instance UUID by format and UTC time by interval, not byte identity. Absorbs `0.20.0__0.20.1.stores.md:L80`; `0.21.0__0.21.1.state.md:L51`.
+
+### state-rung-33
+
+- Introduced 0.23.1. Needed for supported stamped `25 <= v < 33` when a qualifying row exists; with zero matches the shared final stamp still has work. Completion = qualified JSON changes and conditional final stamp, not a per-rung key. Once v≥33 never reapply on row appearance.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.23.1|0.23.5|Suppress OperationalError in UPDATE.|`v0.23.1:S:1075–1092,1124–1125`|
+|0.23.6|1.0.2|Re-raise lock error on stamp-capable open; otherwise suppress like previous release.|`v0.23.6:S:1193–1204,1260–1277`|
+
+1. UPDATE `sessions` with source exactly `'subagent'`, non-NULL `parent_session_id`, valid `COALESCE(model_config,'{}')`, SQL NULL extracted `$._delegate_from` (JSON null counts), **not** EXISTS parent with `source='subagent' AND end_reason='compression'`. Set `model_config=json_set(COALESCE(model_config,'{}'),'$._delegate_from',parent_session_id)`. No parent existence requirement; no created_source filter; keep other JSON, skip invalid. Use tagged SQL, not Python truthiness (existing empty-string marker stays). Preserve/report valid non-object roots that json_set cannot change. Shared `state-version-advance` publishes only after all applicable work, not 33 here.
+2. Fixture: missing parent ID `p` referenced by subagent with NULL config → `{"_delegate_from":"p"}`; identical child of compression-ended subagent, malformed JSON, existing marker or ordinary source unchanged. Stamp may advance with zero eligible rows. Absorbs `0.23.0__0.23.1.stores.md` §3 (see crosswalk below).
+
+### state-rung-34
+
+- Introduced 0.23.6. Needed: `25 <= v < 34` and eligible row as below. Completion/marker shared final stamp ≥34 on success, not a receipt for individual rows.
+
+|first|last|behaviour|source|
+|---|---|---|---|
+|0.23.6|1.0.2|Adopt explicit markerless subagent handoffs, including requests that did not complete.|`v0.23.6:S:1278–1303,1335–1336`; `v0.23.6:D:34–42`|
+
+1. Set `$._chat_adopted` via `json_set(COALESCE(model_config,'{}'),…,json('true'))` (JSON boolean, not string). Require `handoff_state IN ('pending','running','completed','failed')`, `created_source='subagent'`, valid COALESCE JSON, empty/null delegate marker, adopted marker SQL NULL. Exclude row if `COALESCE(end_reason,'')='compression'` and there exists child of it with source not tool and none of child branch/delegate/reset markers naming *that parent*. Markers referring to another ID are not exclusions for this child search. Do not adopt a continuation by inference, or require route lookup. Same exception handling and delayed stamp as rung 33's newest variant.
+2. Fixture: failed handoff with NULL config → JSON true; already false stays false, nonempty delegate stays, compressed with real continuation unchanged; compressed with only tool child qualifies. No route change here. Absorbs `0.23.5__0.23.6.stores.md:L45`.
+
+### state-rung-35
+
+- Introduced 1.0.0. Needed: `25 <= v < 35` and proof below. Completion/marker shared final stamp ≥35, no private done key.
+
+|first|last|behaviour|source|
+|---|---|---|---|
+|1.0.0|1.0.2|Rebind provably wrong first worker segment, not all mismatching parent IDs.|`v1.0.0:D:24–42,80–114`; `v1.0.0:S:1308–1316,1347–1348`|
+
+1. Snapshot `(s.id,s.parent_session_id,named,own,parent_own)` by LEFT JOIN parent; `named=$._delegate_from`, `own,parent_own=$._subagent_id` from each config using guarded JSON. Require non-NULL parent and nonempty named different from parent. No source/created_source filter. Accept if both worker IDs are nonempty strings and differ, OR recursive UNION from named reaches parent via compression-ended parent edges whose child is not tool and has no branch/delegate/reset marker naming the immediate parent. UNION, not UNION ALL. For accepted pairs only set `json_set(model_config,'$._delegate_from',?) WHERE id=?` with actual parent, never alter ancestry/other fields. Use best-effort handling of rung 33, then advance only via shared publisher.
+2. Fixture: P and S different named workers, S names ancestor A → set S marker to P; same/missing worker IDs without segment proof → unchanged. Named later compression segment of P qualifies independently; invalid JSON doesn't prove anything. Absorbs `0.23.6__1.0.0.stores.md:L50`.
+
+### state-rung-30
+
+- Introduced 0.21.1. Single combined 29/30 rung, **after** the newer JSON rungs and independent bounded UID pass. Needed for existing supported v<30 with FTS5 and external current projection trigram present; inline/old tool_calls projection or absent trigram = no rebuild, but permit stamp. If present but unreadable/ensure fails do not claim stamp. Completion: body succeeds or recognized skip, then `state-version-advance`; no independent marker. The FTS catalogue owns tagged view/trigger DDL and rebuild implementation; invoke once, not as two independently committing steps.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.21.1|0.21.1|Filtered external trigram uses unguarded json_extract(COALESCE(model_config,'{}'),…).|`v2026.9.7:S:327–353,920–924,957–961`; `v2026.9.7:D:648–731`|
+|0.21.2|1.0.2|Guard malformed model_config during eligibility test (malformed behaves as no marker); same gate/skip/stamp.|`git diff v2026.9.7 v2026.9.11 -- hermes_state_common.py` (`fts_trigram_session_sql`); `v1.0.2:S:494–523,1318–1323`|
+
+1. Test inline or trigram tool_calls projection before probing. Absent → normal FTS bootstrap later. On eligible external index drop only its three sync triggers and `messages_fts_trigram_src`, reinstall TO view/triggers; always `INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')`, even if source view already looked new (interrupted before stamp). Non-tool rows joined to sessions excluding sources cron/subagent and any non-NULL delegate marker. No change to canonical messages or word index. Stopped: admission has no live holder; no PID probe. Refuse missing required FTS capability in preflight, not by manufacturing stamp.
+2. Fixture: v26, one external trigram row per ordinary/cron/marked/tool message → only eligible ordinary row remains searchable; all messages remain. Inline fixture keeps content and can advance; inaccessible existing trigram holds old stamp. Malformed eligible session distinguishes versioned predicate above. Absorbs `0.21.0__0.21.1.state.md:L30,L51`.
+
+### state-version-advance
+
+- Introduced before 0.20.0. This is the **one shared stamp advance of all the numbered rungs above** and the entire body of the stamp-only bumps. No intermediate commits/versions, including 27–29. Needed: established `25 <= first_version < TO constant`, FTS5 available and applicable `<30` rung permits stamping. Verify stamp even when every row body matched zero rows; body predicates are independent of whether the final stamp can advance. Do not confuse `fts_storage_version` settlement with permission to stamp. Marker: persisted integer ≥ N proves at least the first release shipping N (but not DDL completeness).
+
+|first|last|target N; change|source|
+|---|---|---|---|
+|0.20.0|0.20.1|25; no supported older stamped input|`v2026.8.3:S:924–933`|
+|0.20.2|0.21.0|26, no numbered data body|`v2026.8.16:S:1155–1163`|
+|0.21.1|0.21.5|30, conditional on single <30 result|`v2026.9.7:S:920–924,957–961`|
+|0.21.6|0.22.1|31; no <31 block; UID pass independent|`v0.21.6:S:1110–1111`|
+|0.22.3|0.23.0|32; record previously unversioned runtime ledger DDL, no <32 block|`v0.22.3:S:1136–1137`|
+|0.23.1|0.23.5|33 after applicable retag|`v0.23.1:S:1124–1125`|
+|0.23.6|0.23.6|34 after applicable adoption|`v0.23.6:S:1335–1336`|
+|1.0.0|1.0.2|35 after applicable rebind|`v1.0.0:S:1341–1348`|
+
+1. Branch on same saved current_version from the existing row. `fts_migrations_complete=True` unless applicable rung 30 returns false. If newer target, complete, FTS5, `UPDATE schema_version SET version=?` TO constant (whole table; normal DB has one row). Otherwise no UPDATE, no downgrade. FTS5 gate applies at floor already, **not** to no-row INSERT. Don't require opt-in optimize or completion of external-layout promotion. Multiple disagreeing rows have no reliable era: do not normalize/unconditionally overwrite a newer value; report ambiguity. 
+2. Fixture for every row: prior supported stamp, no matching row work → N; repeat → no UPDATE. Absent FTS5 with existing stamp leaves it unchanged; same empty version table takes fresh branch. Inline-FTS skip does *not* hold main stamp. `v1.0.2:S:1147–1165,1316–1348`. Absorbs `0.20.1__0.20.2.stores.md:L50`; `0.21.0__0.21.1.state.md:L51`; `0.22.1__0.22.3.stores.md:L35`.
+
+### state-title-unique
+
+- Introduced before 0.20.0. Needed: missing `idx_sessions_title_unique`, irrespective of duplicates or stamp. Completion `CREATE UNIQUE INDEX … ON sessions(title) WHERE title IS NOT NULL`. A missing index with duplicate titles is a supported state, not permission to clear them all. No release marker from a particular resulting title.
+
+|first|last|behaviour delta|source|
+|---|---|---|---|
+|0.20.0|0.21.5|On constraint failure clear duplicates with a greater same-title rowid; greatest rowid keeps base; retry.|`v2026.8.3:S:939–966`; `v2026.9.7:S:996–1018`|
+|0.21.6|1.0.2|Source-ranked conflict repair with numbered title lineage and savepoint.|`v0.21.6:S:1172–1215`; `v1.0.2:S:75–89,1417–1461,1913–1918`|
+
+1. Try index first. On IntegrityError use SAVEPOINT, group only duplicate non-NULL titles. Sort descending by source rank, started_at, rowid. NULL/user rank 2, llm 1, derived/other 0. For user rows oldest keeps base; later users in chronological then rowid order get next available lineage suffix: strip terminal recognized ` #N`, escape LIKE wildcards in base, take max existing numbered title (unnumbered counts as 1), add one. Without users newest highest-ranked keeps base. Clear other nonusers' **title only**. Retry index; release or rollback to savepoint/release on sqlite error, report unfinished. Don't replay ordinary rename UX.
+2. Fixture: duplicate X (older NULL-source, newer user, newest llm), existing X #3 → 0.21.6+: X, X #4, NULL; early variant: NULL,NULL,X. Multiple NULLs legal. Absorbs `0.20.0__0.20.1.stores.md:L84`.
+
+### state-file-generation
+
+- Introduced 0.21.1. Needed: no `db_file_generation` key **or** PRAGMA application_id=0, not a mismatch between two nonzero values. Completion: row exists and persistent application_id nonzero. Presence of Hermes key (not arbitrary nonzero application_id) is a 0.21.1+ marker. Not store_instance_id; also applies to previously stamped stores.
+
+|first|last|behaviour|source|
+|---|---|---|---|
+|0.21.1|1.0.2|Mint once per physical DB, first writer wins. 0.21.2 read-first optimization yields same data.|`v2026.9.7:H:906–937`; `v2026.9.11:H:959–999`; `v1.0.2:H:1113–1154`|
+
+1. Candidate `uuid4().hex`; `INSERT OR IGNORE` key, reread. If persisted value truthy, take `str(value)` as token; existing empty/NULL key is **not replaced**, candidate remains for deriving header. If header zero set `(int(token[:8],16) & 0x7fffffff) or 1`; otherwise retain even mismatching nonzero header. Invalid nonempty nonhex plus zero has no valid derivation; don't guess/overwrite. Hermes catches sqlite errors not ValueError; report rather than silently stamping successful. Passive checkpoint best effort; strip lock/holder accounting and let engine checkpoint.
+2. Fixtures: token `80000000abcdef` and zero → 1, same token; nonzero 17 retained even when new token minted. Compare format/derivation for minted tokens, not random value; no old token replacement on repeat. Absorbs `0.21.0__0.21.1.state.md:L42`.
+
+**Spec crosswalk (additional absorbs).** The following are the state-open entries for all migration targets, in data order; within combined entries map CREATE/reconcile/deferred objects to `state-declared-schema`, task PK to `state-usage-primary-key`, fresh-row keys to `state-fresh-version`, the named JSON/FTS rungs to their corresponding `state-rung-*`, final integer to `state-version-advance`, titles to `state-title-unique`, file token to `state-file-generation`. Only the structural, not gateway/FTS-recovery/independent-backfill, portions are absorbed.
+
+|spec|entries|
+|---|---|
+|`0.20.0__0.20.1.stores.md`|L56,L73–84,L182,L194–201|
+|`0.20.1__0.20.2.stores.md`|L30,L50,L60,L91–92|
+|`0.20.2__0.20.3.md`|L45,L114|
+|`0.20.3__0.20.4.md`|L43,L80 (below floor),L117–128|
+|`0.20.4__0.20.5.md`|L17,L92|
+|`0.20.5__0.20.6.stores.md`|L66,L93|
+|`0.20.6__0.21.0.stores.md`|L47,L69–71,L95–98|
+|`0.21.0__0.21.1.state.md`|L30,L42,L50–51,L68–84|
+|`0.21.1__0.21.2.md`|L45,L88,L142–149|
+|`0.21.2__0.21.3.md`|L18,L44,L130|
+|`0.21.3__0.21.4.stores.md`|L71,L96–99,L107,L112|
+|`0.21.4__0.21.5.md`|L34,L122–123|
+|`0.21.5__0.21.6.stores.md`|L32,L36,L70–71,L90–94|
+|`0.21.6__0.21.7.md`|L89–97|
+|`0.21.7__0.22.0.md`|L106–114|
+|`0.22.0__0.22.2.md`|L72–82|
+|`0.22.2__0.22.1.stores.md`|L30–39|
+|`0.22.1__0.22.3.stores.md`|L35–45|
+|`0.22.3__0.22.4.md`|L84–90|
+|`0.22.4__0.22.5.md`|L78–88|
+|`0.22.5__0.22.6.stores.md`|L26–34|
+|`0.22.6__0.22.7.md`|L19|
+|`0.22.7__0.23.0.md`|L20|
+|`0.23.0__0.23.1.stores.md`|L53 (display revision trigger),L61 (rung 33)|
+|`0.23.1__0.23.2.stores.md`|L42,L49,L75|
+|`0.23.2__0.23.3.stores.md`|L15,L71|
+|`0.23.3__0.23.4.md`|L19|
+|`0.23.4__0.23.5.md`|L19,L101–114|
+|`0.23.5__0.23.6.stores.md`|L29,L37,L45,L80–82|
+|`0.23.6__1.0.0.stores.md`|L34–35,L42,L50,L81|
+|`1.0.0__1.0.1.stores.md`|L15,L74–87,L155|
+|`1.0.1__1.0.2.md`|L158–171,L183–184|
+
+Independent SQL check: extracted `SCHEMA_SQL` and `DEFERRED_INDEX_SQL` as AST string expressions from `git show TAG:DDL_PATH` at all 33 tags; substituted only the literal `CRON_PRINCIPAL_ID='cron-owner'` where interpolated, executed the two strings on a fresh SQLite `:memory:` connection per tag, and compared `SELECT type,name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name`. The 16 change points match the declared variants above. Out-of-script indexes, generated list-revision triggers, row bodies and file metadata were checked separately against source; no Hermes process or installation was used.
+
+## 4. Order within the area
+
+Writable open, 1.0.2: **state-file-mode → state-journal-mode** (repeat permission check for visible sidecars) → **state-declared-schema** base → state-fts retired CJK cleanup → reconcile columns → gateway routing PK → **state-usage-primary-key** → state-backfills reset/delegate repair → finish **state-declared-schema** deferred indexes/triggers → state-backfills NULL-active repair → FTS probe/detach check → **state-fresh-version** OR existing row: **state-rung-33 → state-rung-34 → state-rung-35** → state-backfills UID pass → **state-rung-30 → state-version-advance** → **state-title-unique** → state-fts init/layout settlement → commit, refusal repair → **state-file-generation**. `v1.0.2:H:450–471,545–582`; `v1.0.2:S:1084–1169,1211–1348`. Earlier releases omit routines not yet introduced. Before separate post-init FTS settlement the FTS layout check is *before* existing-version publication (`v2026.9.7:S:926–961`); no implied dependence on successful inline optimization. Raw declared-schema-only consumers do not stamp, repair PKs or mint identities. Row-trigger installation before the ladder matters for revision counters. The declared routine has two phases; see §7 for atomic step composition.
+
+## 5. Membership table
+
+|routine|0.20.1|0.20.2|0.20.3|0.20.4|0.20.5|0.20.6|0.21.0|0.21.1|0.21.2|0.21.3|0.21.4|0.21.5|0.21.6|0.21.7|0.22.0|0.22.2|0.22.1|0.22.3|0.22.4|0.22.5|0.22.6|0.22.7|0.23.0|0.23.1|0.23.2|0.23.3|0.23.4|0.23.5|0.23.6|1.0.0|1.0.1|1.0.2|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|state-file-mode||||||||||0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|
+|state-journal-mode|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.21.2|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|
+|state-declared-schema|0.20.1|0.20.2|0.20.2|0.20.2|0.20.2|0.20.6|0.21.0|0.21.1|0.21.2|0.21.2|0.21.4|0.21.5|0.21.6|0.21.6|0.21.6|0.21.6|0.22.1|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.23.1|0.23.2|0.23.2|0.23.2|0.23.2|0.23.6|1.0.0|1.0.0|1.0.0|
+|state-usage-primary-key|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|
+|state-fresh-version|0.20.0|0.20.2|0.20.2|0.20.2|0.20.2|0.20.2|0.21.0|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.23.1|0.23.1|0.23.1|0.23.1|0.23.1|0.23.6|1.0.0|1.0.0|1.0.0|
+|state-rung-33||||||||||||||||||||||||0.23.1|0.23.1|0.23.1|0.23.1|0.23.1|0.23.6|0.23.6|0.23.6|0.23.6|
+|state-rung-34|||||||||||||||||||||||||||||0.23.6|0.23.6|0.23.6|0.23.6|
+|state-rung-35||||||||||||||||||||||||||||||1.0.0|1.0.0|1.0.0|
+|state-rung-30||||||||0.21.1|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|
+|state-version-advance|0.20.0|0.20.2|0.20.2|0.20.2|0.20.2|0.20.2|0.20.2|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.22.3|0.23.1|0.23.1|0.23.1|0.23.1|0.23.1|0.23.6|1.0.0|1.0.0|1.0.0|
+|state-title-unique|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+|state-file-generation||||||||0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
+
+## 6. Left to Hermes
+
+|routine/class|still exists and accepts oldest output at 1.0.2?|impact if omitted / verdict|
+|---|---|---|
+|Damaged schema quarantine, backup, salvage/reopen — recovery|Yes, writable open still catches malformed-schema errors and attempts guarded repair (`v1.0.2:H:450–469`); trigger is damage, not old DDL.|Healthy upgraded DB needs none. Damaged input fails integrity preflight, never stamp it as repaired. **leave**|
+|Connection-time lock/backoff, read pools, pragma tuning, close/checkpoint — runtime|Yes; works with either journal mode, not a versioned row format (`v1.0.2:H:545–610`; `git grep -n wal_checkpoint v1.0.2 -- persistence/sqlite/_holder.py`).|No required persisted conversion lost. Engine checkpoints staged DB per DESIGN; no live-pool simulation. **leave**|
+|Parsed reference schema JSON cache / read probe — derived|Yes, cache missing/stale/corrupt recomputes from canonical DDL (`v1.0.2:S:220–258,796–842`).|Neither cache nor a probe result proves conversion; no schema or surface needs prebuilt cache. **leave**|
+|Actual admissions/worker execution transitions, generation increments — runtime/in-flight|Yes; tables and constraints present even empty (`v1.0.2:D:311–366,397–405`; `git grep -n 'INSERT INTO runtime_epoch\|INSERT INTO conversation_generations' v1.0.2 -- persistence`).|Missing live work is normal; don't seed an epoch, replay a worker, increment a generation or manufacture a receipt. **leave**|
+
+No retention, opt-in optimizer or FTS fail-open work is implied by a main-schema stamp; state-fts owns their classification. Gateway owns leases/routing/hygiene/heartbeats/delivery and optional hosted/topic schema. State-backfills owns unconditional NULL-active/reset corrections, display ordering, refusal and background UID filling. No CHECK rewrite on a lazy gateway table belongs in the core declaration routine.
+
+## 7. Capabilities and engine gaps
+
+- SQLite: introspection, transactional DDL, partial/expression indexes, UPSERT, recursive CTE, JSON functions including json_valid/json_set/json_extract/json_array_length; FTS5 and trigram for supported stamp path; writable_schema only for separate retired-FTS cleanup before rename. Runtime cannot infer unavailable FTS means a healthy existing DB may be stamped; DESIGN §7 preflight rather than fake success. No extension loading.
+- `HomeView` (`engine/api.py:28–112`) lacks lstat, mode/ownership/link target facts, secure store-mode setter, original filesystem kind and header-mode reader. `writable()` is not a portable way to mutate a store's permission metadata or discover original FS. Preserve the mode of a permitted main symlink target; ELOOP refusal rules differ from ordinary overlay symlink-following. Commit/checkpoint must retain the selected journal mode and tightened POSIX mode, remove original sidecars atomically and retain original mode in baseline. A read-only probe's mode may not match the main header.
+- `Step` has one apply call (`engine/api.py:180–191`), no inter-step result channel: coordinate phased declared reconciliation with external gateway/FTS/PK work, and communicate the `<30` boolean to the one final publisher via shared orchestration or revalidated result. Do not duplicate success in a new state_meta key. Detection/plan on pre-step data cannot treat a currently missing prerequisite table as definitive no-work for downstream steps. For malformed or unrepairable inputs use owed/error semantics (DESIGN §5 rule 7), not invented intermediate stamps.
+
+## 8. Unknowns
+
+- UNKNOWN original deployment SQLite build, filesystem WAL suitability and external/config overrides when not evidenced by installation. Identical rollback headers can require different target modes. Keep unresolved state and report `journal-mode: original SQLite/filesystem policy not established` rather than guessing from the upgrade host.
+- UNKNOWN origin/release of feature-only unstamped fragments, malformed or contradictory multirow versions, same-name custom DDL; no reliable chronology for identical declarations. Do not treat lack of optional data as older-than-floor evidence. No inference of real session events from a table's presence.

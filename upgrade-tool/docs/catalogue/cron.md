@@ -1,0 +1,401 @@
+# Catalogue: cron
+
+## 1. Data in this area
+
+All paths below are **each-home**, relative to the owning home, not to the scheduler process's launch home. Iterate root and named profiles separately. Do not copy root jobs into profiles. `J`, `E`, `I`, `D`, `N`, `B`, `S` in tagged pointers mean `cron/jobs.py`, `cron/executions.py`, `cron/incidents.py`, `cron/delivery_queue.py`, `cron/notepad.py`, `cron/bot_chat_legacy.py`, `cron/suggestions.py`. First release means first **in this chain**. Through 1.0.2 unless an end is specified. Sources for enumeration: `git ls-tree -r --name-only TAG cron`; `git grep -nE 'cron_dir /|/ ["\x27]cron["\x27]|_write_marker\(|_FILE =|_FileLock\(' TAG -- cron` (also inspect `CronStore`, `_root`, `_connect`, `queue_path`, `_marker_path`).
+
+|Home-relative path|First|Enumeration and use|
+|---|---|---|
+|`cron/jobs.json`|0.20.0|Single unversioned document; never glob for `jobs*.json`. Current-store resolution `v1.0.2:J:125-172`.|
+|`cron/executions.db`|0.20.0|One SQLite image; `cron_incidents` shares it from 0.20.6, via an **independent** opener. `v2026.8.3:E:20-62`, `v2026.8.27:I:61-110`.|
+|`cron/notepad.db`|0.20.1|One lazy per-home job/key store, not one DB per job. `v2026.8.13:N:34-75`.|
+|`cron/deliveries.db`|0.21.1|One queue + tombstones, not gateway delivery obligations. `v2026.9.7:D:81-124`. For each DB include exact main file's SQLite `-wal`, `-shm`, `-journal` via engine, never as independent members.|
+|`cron/suggestions.json`|0.20.0|One list of pending/decided suggestions, not scheduled work. `v2026.8.3:S:49,76-105`.|
+|`cron/output/<job-id>/*.md`|0.20.0|One directory per job, including jobs no longer present; enumerate actual directories/files, not just live IDs. Time-named run output and one-shot diagnostic history. `v2026.8.3:J:2525-2636`, `v1.0.2:J:3323-3367`. User executable scripts live at **`scripts/`**, not a second cron store.|
+|`cron/.jobs.lock`, `cron/.tick.lock`, `cron/ticker_heartbeat`, `cron/ticker_last_success`, `cron/ticker_last_error`, `cron/catch_up_occurrences`|0.20.0|Advisory lock files, epoch/error diagnostics, integer counter. `v2026.8.3:J:267,844-999`, `v2026.8.3:cron/scheduler.py:588`. `.fire-<uuid5>.lock` per fire lock key from 0.20.2 (`git grep -nF '.fire-' TAG -- cron`); no lock-content migrations.|
+|`cron/usage_audit.jsonl`, `cron/inflight_forced_releases.jsonl`, `cron/persisted_error_recoveries.jsonl`, `cron/timezone_migration_catchups.jsonl`|0.20.1, 0.20.2, 0.20.3, 0.21.1 respectively|Independent append-only histories, not queues. `v1.0.2:cron/scheduler.py:934,1228`, `v1.0.2:J:1078-1102,1172-1188`. Never backfill from job statuses.|
+|`cron/external-workers/<execution-id>.{json,ready,stderr}`|0.21.1 (`.json`, `.ready`); 0.21.4 (`.stderr`)|Handoff payload, acknowledgement, diagnostic for actual detached worker; `v2026.9.7:cron/scheduler.py:3143-3147`, `v2026.9.21:cron/scheduler.py:3418-3422`, `v1.0.2:cron/scheduler.py:3463-3472`. Enumerate actual members, not stale DB claims.|
+|`cron/bot_chat_pending/*.json`|0.21.4|Only direct `*.json`; `.lock` (producer), `.drain.lock` (consumer) used through **0.22.2**, no longer used at 0.22.1. `v2026.9.21:cron/bot_chat_delivery.py:23-52,65-116`; replacement `v0.22.1:B:23-49,103-122`. Non-JSON files ignored.|
+|`cron/admissions/*.json`|0.22.1|Actual request journals, keyed by admission identity; no derivation from jobs. `v1.0.2:cron/scheduler_authority.py:36,88,214`.|
+|`cron/cancels/<execution-id>.cancel`, `cron/dispatch_held.json`|0.22.6|Actual cancellation markers and hold interval, not scheduling configuration. `v0.22.6:cron/cancellation.py` (`_marker_path`), `v1.0.2:cron/cancellation.py:34-54`, `v1.0.2:cron/dispatch_hold.py:25-71`.|
+
+**Persisted job record by era** (cumulative, unspecified releases inherit; no universal column fill). For exact writer compare `git show TAG:cron/jobs.py` function `create_job`, including optional tail, *not* `list_jobs`'s display projection. Start with §2. 0.20.1 adds `monitor_script`, `monitor_url`, `monitor_state:null`; 0.20.3 adds `failure_streak:0`; 0.20.5 optional `reasoning_effort`; 0.21.1 `last_delivery_unverified:null` and optional `failure_deliver`; 0.21.4 stops writing creation snapshots, can explicitly pin current provider/model instead; 0.21.6 `last_failure:null`, optional `interpreter`; 0.22.6 optional `timezone`, `grace_minutes`, `catch_up`; 0.23.2 optional `wrap_response`. `v1.0.2:J:1803-1824,1867-1920`. Operational stamps are sparse and event-dependent (e.g. `manual_run_at`, `run_claim`, `fire_claim`, `pending_slot`, `last_dispatch`, `last_fire_error`, quota/retry markers, delivery outcomes); absence is normal. No per-record schema number. Permissions, merge/reread, and whether an explicit edit sets a new field are not instructions to wholesale reserialize every job.
+
+## 2. Floor
+
+* `cron/jobs.json`: missing = no jobs; normal object `{jobs:[...],updated_at:<ISO>}`. 0.20.0 can leave bare list (empty never wrapped by this loader), missing `jobs`, partial records, old `job_id`, naive timestamps, contradictory flags, absent snapshot or explicit null. No positive older-than-floor test. Writer fields: `id,name,prompt,skills,skill,model,provider,provider_snapshot,model_snapshot,base_url,script,no_agent,context_from,schedule,schedule_display,repeat:{times,completed},enabled,state,paused_at,paused_reason,created_at,next_run_at,last_run_at,last_status,last_error,last_delivery_error,deliver,origin,enabled_toolsets,workdir`, optional `attach_to_session`. `times:null` means unlimited; `schedule.kind` = `once` (`run_at`), `interval` (`minutes`), or `cron` (`expr`); don't require every field on each row. `v2026.8.3:J:708-837,1013-1098,1392-1436,2174-2285`. A broken document is not a date marker.
+* `cron/executions.db`: unstamped `executions(id TEXT PRIMARY KEY, job_id TEXT NOT NULL, source TEXT NOT NULL, process_id TEXT NOT NULL, pid INTEGER NOT NULL, process_started_at INTEGER, status TEXT NOT NULL CHECK(status IN ('claimed','running','completed','failed','unknown')), claimed_at TEXT NOT NULL, started_at TEXT, finished_at TEXT, error TEXT)` and `idx_executions_job_claimed`, `idx_executions_status_claimed`, both with descending time/id (see §3). It may be absent. No independently provable pre-floor version. `v2026.8.3:E:20-62`. No deliveries, notepad or incident schema at floor: `git ls-tree -r --name-only v2026.8.3 cron`; their absence does not predate the floor. No one-off repair of ledger status merely because it says `running`.
+* Suggestions: dict with list `suggestions`, timestamp on write; bare array accepted. Output files/markers/locks may be present or absent; no older-shape discriminator (`v2026.8.3:S:76-105`, `v2026.8.3:J:844-999,2525-2636`). For later families not present at floor there is no below-floor shape to test. No cron datum alone distinguishes all supported releases. Direct floor specs: `0.20.0__0.20.1.files.md:L155,L163-L164`, `0.20.0__0.20.1.stores.md:L23-L24,L187,L206`.
+
+## 3. Routines
+
+**Reading the cards.** Each heading is one step ID. In each table, first/last are inclusive in DATA order. The first row is the introduction (where marked F = variant 0.20.0, introduced **before 0.20.0**); the last row is the last carried. Z = **1.0.2**. All scope = **each-home**. Completion is the specified output and `needed` false on re-read, never an added migration stamp. A missing file/store is false for every predicate. For SQLite use `store_reader` + `sqlite_schema`/`PRAGMA table_info`; do not manufacture a dormant feature file, issue CRUD, or change values outside the named schema. Index/column probes are by **name**, as in Hermes, not a reason to drop extra objects. Verification: check declared schema and unchanged legacy column values, counts, PKs, and new-column defaults, then engine integrity/FK checks.
+
+**Shared fields for every card:** order = §4; verified = read-only all-tag scan described below and cited first-tag source/diffs; absorbs = cited entry and that datum's corresponding carried rows in the concordance after §5. Unless overridden: stopped-means-stale = none; never-guess = no external input; non-determinism = none; markers = no new release evidence (a completion predicate is not a release marker). DB table/column introductions positively identify **at least** that era in a recognized store, not whether all rows have been through every step. Independent effects in the same JSON save use the same raw rows, retaining order and unrelated keys; do not copy `_normalize_job_record`/`_apply_skill_fields` on a due-scan projection back into raw records.
+
+**Job writer W**, shared by all `J` cards: only on an effective mutation, write exactly `{"jobs":rows,"updated_at":now.isoformat()}`, indent 2, no extra LF, UTF-8. Default ASCII escaping at F, `ensure_ascii=False` from 0.20.1 (`v2026.8.3:J:1064-1098`, `v2026.8.13:J:1286-1302`, `v1.0.2:J:1565-1617`). Newer envelope proven by marker: defer to matching variant rather than downgrading. Keep file metadata via overlay; omit temp files, multiwriter retries, logging and notifications. Earlier merge guards are concurrency protection, not deletion authorization. No need to acquire `.jobs.lock` after preflight. Compare save timestamps by frozen clock or parsed ISO/offset, separate from scan time. When the original zone cannot be established, **do not substitute the research host's zone** (see §7). Preserve originals and report failed, unpersistable or unrepresentable repairs; no replacement with an empty store on parse failure.
+
+### executions-widen-status
+
+`cron/executions.db`, open of executions. Needed: existing recognized `executions` whose creation SQL lacks literal `'missed'`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.22.6|Z|Widen pre-cancellation CHECK atomically. `v0.22.6:E:62-136`.|
+
+1. On staged DB read SQL; if absent/already contains quoted token, stop. Commit, `BEGIN IMMEDIATE`, reread, collect **all actual** column names from `PRAGMA table_info(executions)` in order. Rename to `executions_pre_widen`, execute saved old SQL replacing **first** `"'unknown')"` with `"'unknown','cancelled','missed')"`; insert named columns into new table selecting identical columns from old, then drop old. Commit; rollback on any exception (`v1.0.2:E:115-140`). Declared indexes must be recreated **after** drop. Never remove handoff/outcome/progress values or change row status. Unknown nonstandard CHECK/extension objects: do not claim a no-op text replacement succeeded or silently destroy user DDL; report blocker.
+2. Fixture: floor DDL + running row, optional existing handoff value. All old fields byte-for-byte unchanged; SQL admits `cancelled` and `missed` as well as all five old states; no `_pre_widen`. Marker: `'missed'` in status CHECK. Absorbs `0.22.5__0.22.6.stores.md:L137`, `1.0.1__1.0.2.md:L226`.
+
+### executions-declared-schema
+
+`cron/executions.db`, open of executions and **separate** open of incidents. Needed: existing identified store missing a target table/index, or `cron_incidents.alerted_at` absent when declared; on a newly created table finish its target columns/indices. For already-existing execution tables the alterations below have their own predicates; don't run two row migrations. No fresh historical incidents, outcomes or receipts.
+
+|First|Last|Declared objects, cumulative delta / first source|
+|---|---|---|
+|F|0.20.5|Floor table, `idx_executions_job_claimed(job_id,claimed_at DESC,id DESC)` and `idx_executions_status_claimed(status,claimed_at DESC,id DESC)`. `v2026.8.3:E:40-62`.|
+|0.20.6|0.21.0|Also `cron_incidents(id,job_id,error_sig,state,failure_type,first_seen_at,last_seen_at,acked_at,closed_at,error,output_file)`; `idx_cron_incidents_job(job_id)` and `idx_cron_incidents_state(state)` on that table. Exact types/null/defaults `v2026.8.27:I:81-111`.|
+|0.21.1|0.21.1|Fresh executions now embeds `handoff_pending`, `handoff_started_at` between status and claimed_at; open also ensures `scheduled_instant` and nonunique `idx_executions_occurrence(job_id,scheduled_instant) WHERE status='completed'`. `v2026.9.7:E:40-81`.|
+|0.21.2|0.21.3|Also `delivery_outcome TEXT` before the scheduled-instant ALTER. `v2026.9.11:E:77-83`. **Not in deliveries.db**.|
+|0.21.4|0.21.5|Incidents fresh DDL inserts `alerted_at TEXT` before `closed_at`; ALTER existing table only if missing (NULL for historic incidents). `v2026.9.21:I:70-99`.|
+|0.21.6|0.22.5|Also `progress_at TEXT`, after scheduled instant, before occurrence index. `v0.21.6:E:92-98`.|
+|0.22.6|Z|Fresh executions status also admits `cancelled,missed`; existing rebuild separate above. `v0.22.6:E:40,62-106`.|
+
+1. For a missing executions table use target's own CREATE. For an existing table widen first when applicable; ensure handoff cols, job/status indexes, outcome, scheduled instant, progress, occurrence index in that physical initializer order. Independent incident transaction: create if absent, add `alerted_at` when declared, ensure its two indexes. Exact newest DDL `v1.0.2:E:69-112; v1.0.2:I:74-105`. Never rebuild purely to reorder appended columns. No PRAGMA user_version ladder.
+2. Fixtures per row: prior row's DDL in existing DB, one legacy execution and (where present) one open incident. Expect only listed delta, empty newly introduced table, unchanged timestamps, nullable additions NULL, handoff pending 0. Incident-only or execution-only DB gains the missing domain on its respective simulated open; absent whole DB stays absent. Index-only holes also repair. Markers = introduced objects above; base indexes not unique to a release. Absorbs `0.20.0__0.20.1.stores.md:L106`, `0.20.5__0.20.6.stores.md:L37`, `0.21.3__0.21.4.stores.md:L77`, `1.0.1__1.0.2.md:L225,L227-L228`.
+
+### executions-handoff-columns
+
+`cron/executions.db`, execution open; needed: `executions` exists and either handoff column absent.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.1|Z|Add tracking without assigning owners. `v2026.9.7:E:60-68`.|
+
+1. Add missing `handoff_pending INTEGER NOT NULL DEFAULT 0`, then `handoff_started_at REAL`. No owner/liveness test, no UPDATE. 2. Fixture: floor claimed row → `(0,NULL)`; pending=1 already present survives if only second column was missing. Marker: both names. Absorbs `0.21.0__0.21.1.otherstores.md:L53`.
+
+### executions-delivery-outcome
+
+`cron/executions.db`, execution open; needed: existing `executions` lacks `delivery_outcome`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.2|Z|`ALTER TABLE executions ADD COLUMN delivery_outcome TEXT`. `v2026.9.11:E:77`.|
+
+1. Add when absent. 2. Fixture: completed execution with an old error → exact original row plus NULL; do not infer sent/failed from status, job output or tombstones. Marker: column. Absorbs `0.21.1__0.21.2.md:L61`.
+
+### executions-occurrence-column
+
+`cron/executions.db`, execution open; needed: existing executions lacks `scheduled_instant` or occurrence index missing.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.1|Z|Add `scheduled_instant TEXT`; exact completed-only index. `v2026.9.7:E:77-81`.|
+
+1. Add missing column (NULL) and ensure the partial index from declared schema; on newest release progress addition can precede index creation. 2. Fixture: completed row with known claimed time and running sibling → both NULL; index exists, nonunique, predicate exactly `status='completed'`. Persist no guess at the scheduled occurrence, and no inferred UTC time. Marker: column/index. Absorbs `0.21.0__0.21.1.otherstores.md:L60`.
+
+### executions-progress-column
+
+`cron/executions.db`, execution open; needed: existing executions lacks `progress_at`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.6|Z|Add `progress_at TEXT`, no backfill. `v0.21.6:E:92-98,178-185`.|
+
+1. Add missing column. 2. Fixture: `running` row with claimed/started timestamps → progress NULL, not a fresh heartbeat; stale-claim reader falls back to claim age. Marker: column. Absorbs `0.21.5__0.21.6.stores.md:L53`.
+
+### deliveries-widen-status
+
+`cron/deliveries.db`, queue open. Needed: `deliveries` exists and its stored CREATE SQL lacks literal `'suppressed'`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.4|Z|Per-table savepoint rebuild; `v2026.9.21:D:87-106`.|
+
+1. For this table only: `SAVEPOINT notification_disposition`; rename to `deliveries_old`; execute original SQL with **all** `"'unknown'"` → `"'unknown','suppressed'"`; `INSERT INTO deliveries SELECT * FROM deliveries_old`; drop old; release. On error `ROLLBACK TO` and `RELEASE`, rethrow. No stale-owner processing. See `v1.0.2:D:89-107`. 2. Fixture: first-queue DDL, one `delivering` row with owner and content → identical row, widened CHECK; marker quoted new disposition. Protect unknown extra schema as for execution rebuild. Absorbs `0.21.3__0.21.4.stores.md:L55`.
+
+### delivery-tombstones-widen-status
+
+`cron/deliveries.db`, queue open, immediately after preceding rebuild. Needed independently on existing `delivery_tombstones` lacking `'suppressed'` in SQL.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.4|Z|Same savepoint algorithm with `delivery_tombstones_old`; `v2026.9.21:D:87-106`.|
+
+1. Apply preceding routine's exact rename/replace/copy/drop to `delivery_tombstones`; the constrained field is `terminal_status`. 2. Fixture: widened deliveries + old tombstone (`'x','unknown',NULL`) → only tombstone rebuilt, same three values; SQL accepts `'suppressed'`. Marker applies to this table, not a proxy for its sibling. Absorbs `0.21.3__0.21.4.stores.md:L55`, `1.0.1__1.0.2.md:L229`.
+
+### deliveries-declared-schema
+
+`cron/deliveries.db`, queue open. Needed: existing queue DB missing either table or `deliveries.for_failure`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.1|0.21.3|Create deliveries + tombstones and ensure failure bit. `v2026.9.7:D:97-124`.|
+|0.21.4|Z|Both CREATE CHECKs include `'suppressed'`; earlier CHECKs have their own rebuilds. `v2026.9.21:D:87-136`.|
+
+1. After any rebuilds create missing `deliveries(execution_id TEXT PRIMARY KEY,job_json TEXT NOT NULL,content TEXT NOT NULL,for_failure INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL CHECK(...),owner_process_id TEXT,owner_pid INTEGER,owner_started_at INTEGER,created_at TEXT NOT NULL,finished_at TEXT,error TEXT)` then `delivery_tombstones(execution_id TEXT PRIMARY KEY,terminal_status TEXT NOT NULL CHECK(...),finished_at TEXT)`. `status IN ('pending','delivering','delivered','failed','unknown'[, 'suppressed'])`; tombstone excludes pending/delivering. Add missing `for_failure INTEGER NOT NULL DEFAULT 0` separately. No secondary indexes, triggers, outcome column, or queued payload conversion (`v1.0.2:D:109-136`).
+2. Fixture: empty recognized file → both empty tables, exact target CHECK; existing deliveries without failure bit → old rows 0, existing bit 1 unchanged. Never enqueue to bootstrap. Markers: recognized queue ≥0.21.1, new CHECK ≥0.21.4. Absorbs `0.21.0__0.21.1.otherstores.md:L67`, `1.0.1__1.0.2.md:L230`.
+
+### notepad-declared-schema
+
+`cron/notepad.db`, open of notepad; needed: existing DB lacks `cron_notepad`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.20.1|Z|Create only on notepad operation. `v2026.8.13:N:46-61`.|
+
+1. `CREATE TABLE IF NOT EXISTS cron_notepad(job_id TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(job_id,key))`. 2. Fixture: existing empty DB → empty table with this composite PK; existing note text and timestamp unchanged; missing DB → nothing. Marker: table/PK. Absorbs `0.20.0__0.20.1.stores.md:L23,L148`, `1.0.1__1.0.2.md:L231`.
+
+### cron-mail-disposition
+
+`cron/bot_chat_pending/*.json`, start of cron ticker, before due scan. Needed: a queued, readable record with a **locally decidable** disposition below. Do not visit arbitrary absolute paths from record contents. No dependence on host PID/lease: `claimed` means uncertain external effects even when every process is stopped.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.4|0.21.5|Old deferred lane: for an existing valid queued failure notice, recheck **target** home's warning policy for `tui`, locally suppress before any claim. UTF-8, direct children, sort by required `sequence`; no structural invalid-target/malformed terminalization. `v2026.9.21:cron/bot_chat_delivery.py:38-57,96-124`.|
+|0.21.6|0.22.2|Also accepts UTF-8 BOM. `v0.21.6:cron/bot_chat_delivery.py:38-54,96-124`.|
+|0.22.1|0.23.6|Retired CLI lane: first mark malformed queued records ambiguous, then missing known target DB ambiguous, then suppression; valid remainder requires a live owner. `v0.22.1:B:35-100,103-122`.|
+|1.0.0|Z|After a durably suppressed record (or real transfer) with job execution ID attempt outcome settlement, best effort; never invent a terminal receipt. `v1.0.0:B:138-162`, `v1.0.0:cron/delivery_outcome.py` (`settle_quietly`, `_terminal`, `_settle_job_record`).|
+
+1. Enumerate direct children sorted `(record.get('sequence',0),filename)` among objects with status exactly `queued`. Unreadable/nonobject: preserve evidence. Incomparable sequence types: report; don't silently reorder claims. All other statuses, including `claimed`, `settled`, `ambiguous`, `transferred`, ignored.
+2. In key order `id,home,content` require nonempty strings (no strip). If missing, set `status:'ambiguous', error:'malformed legacy bot-chat record (missing '+', '.join(missing)+'); not delivered'`. Else if `record.get('job') or {}` is not a dict, ambiguous with `malformed legacy bot-chat record (job is not an object); not delivered`. Preserve all unrelated keys. For a known resolved home without a file `state.db`, ambiguous with `bot-chat delivery target no longer exists: <resolved-home>`. Never infer that a moved/external home was deleted. If truthy `for_failure` and effective warning notifications disabled for `tui`, set `status:'suppressed',error:null` (`v1.0.2:B:87-115`, `v1.0.2:gateway/warning_notifications.py:95ff`). Otherwise do not write. An absent owner, discovery error or failed send leaves queued, **not** ambiguous. Successful real send alone creates `transferred,error:null,receipt_status:<receipt.status or null>`; never synthesize that branch.
+3. Persist per record atomically (0600, `atomic_json_write`; no removal). Newest: only use terminal evidence already on disk for downstream settlement; no success or `delivered` inferred merely from suppressing a message. If not reproducible leave the reconciliation to Hermes and report affected execution ID. Fixtures: queued `{content:'x'}` → ambiguous with `missing id, home`; valid failure at suppressed known target → suppressed, error null; BOM copy eligible starting 0.21.6; queued with vanished known target is ambiguous only from 0.22.1; claimed unchanged for all variants. Cross-home/external path and unknown effective policy → owe, no write. Marker: determinable records no longer queued, not an era marker. Absorbs `0.22.2__0.22.1.files.md:L87,L127,L153`.
+
+### jobs-container
+
+`cron/jobs.json`, every load. Needed: target parser flags a repair and target would save its resulting list. No rewrite merely for formatting, BOM or omitted `jobs`. Whole-file damage is recovery, not authority to empty it.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|0.20.0|Strict then non-strict JSON; dict returns `.get('jobs',[])`; save a nonempty bare list or nonempty jobs on strict retry. ASCII-escaped W. `v2026.8.3:J:1013-1098`.|
+|0.20.1|0.20.5|Same shapes, non-ASCII W; stopped overlay does not need stamp/merge retries. `v2026.8.13:J:1078-1122,1286-1302`.|
+|0.20.6|0.21.5|Additionally flatten an ID-keyed **nested** `jobs` map, only save nonempty result. `v2026.8.27:J:1356-1436`.|
+|0.21.6|Z|Invalid nested scalar → [], remove junk list members, save even empty repair; re-read under lock then replace unmergeable shapes. `v0.21.6:J:1356-1450`.|
+
+1. Read UTF-8-sig; if strict JSON fails retry `strict=False` (literal control chars). Missing file → no write; failed retry or top-level scalar/null → stops load, preserve/report. Dict missing `jobs` reads `[]` without marking a repair by itself. A bare list is its own payload. A nested map at supported tags becomes `[{**v,'id':v.get('id') or key} for key,v in insertion order if isinstance(v,dict)]`; a *top-level* id map is **not** such a map. Latest: other nested non-list → []; in a list remove each non-dict regardless of truthiness. Apply sibling repeat conversion to survivors. W if flagged. Under old `if jobs and repair`, empty/all-junk-map stays as-is on disk; do not smuggle the newer empty fix into old targets. On latest all-junk input produces canonical empty jobs. If write fails Hermes can return repaired in-memory jobs and retry; no durable completion claim.
+2. Fixtures: `[{"id":"a"}]` → envelope, `[]` stays through 0.21.5 then wraps; `{"jobs":{"a":{},"b":{"id":"i"},"c":0}}` → IDs `a,i` starting 0.20.6; `{"jobs":null}` → canonical empty only from 0.21.6; `{}` untouched; literal newline in a JSON string escapes on repair. UTF-8 non-ASCII string distinguishes W's first variants. Absorbs `0.20.0__0.20.1.files.md:L54,L103`, `0.20.5__0.20.6.files.md:L98`, `0.21.5__0.21.6.files.md:L69,L80`, `1.0.1__1.0.2.md:L277`.
+
+### jobs-repeat-completed
+
+`cron/jobs.json`, every load, after flatten/filter. Needed: dict `repeat` contains `completed` whose **exact type** is not int or whose integer is negative. Not introduced in 0.21.1 or 0.21.2 despite carried-order wording in some specs: `git diff v2026.9.24 v0.21.6 -- cron/jobs.py`, `load_jobs`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.21.6|Z|Nonnegative integer normalization and W. `v0.21.6:J:1412-1448`.|
+
+1. Set `completed=max(int(value),0)`; on TypeError, ValueError or OverflowError set 0. Do not set missing `completed`, make `repeat` into a dict or change `times`. 2. Fixture values `null,"2",true,1.9,-2,Infinity,{},0` → `0,2,1,1,0,0,0,0`; other keys identical. Need not resave valid 0. Absorbs `0.21.5__0.21.6.files.md:L69`, `0.21.1__0.21.2.md:L194` (corrected boundary).
+
+### jobs-legacy-id
+
+`cron/jobs.json`, start of ticker before eligibility, including disabled/terminal rows. Needed: surviving raw object with falsey `id`.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|Z|Recover old key or assign UUID4 prefix. `v2026.8.3:J:2174-2193`, `v1.0.2:J:2915-2932`.|
+
+1. `row['id']=row.pop('job_id',None) or uuid.uuid4().hex[:12]`; preserve even non-string truthy legacy value, don't deduplicate IDs; if `id` truthy leave even a redundant `job_id`. W. 2. Fixture `{job_id:'a'}` → `{id:'a'}`; missing both → `[0-9a-f]{12}` stable on rerun; compare pattern not fixed random value. Absorbs `0.20.5__0.20.6.files.md:L99`, `1.0.1__1.0.2.md:L278`.
+
+### jobs-schedule-object
+
+`cron/jobs.json`, ticker pre-scan. Needed: missing or non-object `schedule` in raw object.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|Z|Replace with empty map, not parse-on-create. `v2026.8.3:J:2196-2213`, `v1.0.2:J:2924-2926`.|
+
+1. Set `schedule={}` and W, irrespective of active state. 2. Fixture `schedule:'every hour'` → `{}`, *not* interval; valid empty map untouched; no model/session defaults. Absorbs `0.20.5__0.20.6.files.md:L100`.
+
+### jobs-invalid-run-times
+
+`cron/jobs.json`, ticker pre-scan. Needed: either of `next_run_at`, `last_run_at` non-null and rejected by the target parser; test both independently.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|0.21.0|Test string type and `datetime.fromisoformat`; remove on exception. `v2026.8.3:J:2214-2268`.|
+|0.21.1|Z|Test `_parse_aware`, which also requires conversion to target aware zone not to raise (edge: representable local date but UTC conversion overflows). `v2026.9.7:J:807-824,2650-2667`.|
+
+1. Iterate next then last, pop only invalid non-null value. Do not convert a valid naive timestamp to ISO UTC. W. Fixture: `next_run_at:7,last_run_at:'?'` → both absent; `next_run_at:null` stays null, naive ISO stays unchanged if convertible. Host-dependent overflow edge: don't delete unless target zone established. Missing next is subsequently eligible for its own routine. Absorbs `0.20.5__0.20.6.files.md:L101`, `1.0.1__1.0.2.md:L278`.
+
+### jobs-honor-pause
+
+`cron/jobs.json`, ticker before any dispatch. Needed: eligible enabled raw record with `_coerce_job_text(state).strip()=='paused'` or truthy `paused_at`. `enabled` defaults true; `state` test here is not the normalized display state.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.20.1|0.20.5|All enabled rows. `v2026.8.13:J:2756-2786`.|
+|0.20.6|0.20.6|Skip exact `completed` and `error` before half-pause. `v2026.8.27:J:3451-3480`.|
+|0.21.0|Z|Permit recurring (`cron`,`interval`) `state=='error'` through that gate again. `v2026.8.31:J:3793-3827`.|
+
+1. Find first raw row of same ID. Set `enabled=false,state='paused'`; only if prior falsey set `paused_at=scan.now.isoformat()` and/or `paused_reason='auto-disabled: enabled+paused contradiction'`. Continue without claiming. No need for host time to decide if timestamp already present; W still needs a save timestamp. 2. Fixture enabled with `paused_at:'t',paused_reason:'owner'` → both retained, disabled/paused. Enabled terminal error with a pause marker changes before 0.20.6, not at 0.20.6, and only if recurring from 0.21.0. Disabled half-record never repaired this way. Absorbs `0.20.0__0.20.1.files.md:L30,L107`, `0.20.5__0.20.6.files.md:L60`.
+
+**Shared schedule evaluator for next three cards.** Evaluate against one `scan.now` in this home; use original string for manual-run identity and `run_at` emission. Before 0.20.6 only enabled gate (from 0.20.1 honor pause); from 0.20.6 exclude `completed,error`; from 0.21.0 allow recurring `error`. Stopped means no live one-shot claim or active worker; don't delete or manufacture claims. IDs are first-match in raw store. From 0.21.1 skip conversion of a slot already accounted for by `completed_occurrence` (read E; naive or NULL is not identity). From 0.21.4 ignore impossible positively identified early completions, not those with malformed finish timestamps (`v2026.9.7:cron/occurrences.py:20ff`, `v2026.9.21:cron/occurrences.py:21-45`). From 0.21.3 check for outstanding unclaimed `pending_slot` *before* normally using `next_run_at`; if such a receipt determines the active slot, don't overwrite it or pretend its dispatch reconciled. These are execution guards, not bulk historical backfills (`v1.0.2:J:3157-3225`, `v1.0.2:cron/occurrences.py:9-50,98-124`).
+
+**Compute C(schedule, scan.now)**: before 0.21.3, interval `base+timedelta(minutes=minutes)` and cron `croniter(expr,aware_base).get_next(datetime).isoformat()`. From 0.21.3, add interval elapsed minutes in UTC then convert back to base tz. Cron chooses valid per-job IANA pin (only from 0.22.6), then configured IANA zone, then base tz; convert base to that wall clock, strip tz, iterate croniter; for up to two wall candidates test folds 0,1, return first candidate whose timestamp is strictly after base. If neither candidate works, return next wall candidate with zone attached (`v2026.8.3:J:772-837`, `v2026.9.14:J:1100-1157`, `v1.0.2:J:1198-1264`). Missing minutes/expr/croniter → None; bad expression or arithmetic may throw; outer scan skips malformed job. Only persist a usable computed value; do not rebuild all future slots. Legacy naive *next/last* are interpreted with **current system-local tzinfo** before converting to the target zone, not with the configured zone directly. Config absent/invalid → Hermes uses host-local time (`v1.0.2:J:865-876`, `v1.0.2:hermes_time.py:91-127,150-174`); that is not always UTC. Explicit `timezone` invalid → read as inherit, **no stored replacement** (`v0.22.6:cron/jobs_time.py:113-132`). If no authoritative host zone/effective profile setting, no croniter semantics or no trustworthy mapping of an external home, leave dependent fields as-is and report `cron-context`. Do not infer zone from a past offset. For JSON saves with no recoverable timestamp offset see §7.
+
+### jobs-missing-next-slot
+
+`cron/jobs.json`, ticker. Needed: eligible enabled nonpaused row with falsey/missing next slot, no preceding receipt branch, a computable result under TO's rules. No scan of live work to generate missed executions.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|0.20.0|Recover original eligible one-shot or compute recurring. `v2026.8.3:J:708-736,2315-2354`.|
+|0.20.1|0.20.5|Skip half-pauses first. `v2026.8.13:J:2756-2786,2809-2852`.|
+|0.20.6|0.20.6|Terminal exclusion. `v2026.8.27:J:3451-3455,3506-3549`.|
+|0.21.0|0.21.2|Recurring-error exception; write next, not state. `v2026.8.31:J:3793-3798,3850-3887`.|
+|0.21.3|0.21.4|Pending-slot precedence, new C. `v2026.9.14:J:1100-1157,2869-2889,3135-3140`.|
+|0.21.5|0.21.5|Once grace test uses elapsed UTC seconds, not same-zone wall subtraction. `v2026.9.24:J:858-919,2870-2890`.|
+|0.21.6|0.22.5|On successful missing-slot recovery of recurring `state:error`, also persist `state:'scheduled'`. `v0.21.6:J:2966-2995`.|
+|0.22.6|Z|Pin-aware C; offsetless one-shot `run_at` interpreted in its valid pin, otherwise system local; return original string. `v0.22.6:J:2952-2981`, `v0.22.6:cron/jobs_time.py:163-178`.|
+
+1. For `once` require no truthy `last_run_at`, truthy parseable `schedule.run_at`, and `now-run_at ≤ 120s` (future qualifies; latest UTC elapsed). Return original value unchanged, including offset spelling. Else only `interval`/`cron` use C(schedule, **scan.now**, not last_run_at). Write selected `next_run_at` to first matching raw row, with state change only in the specified span. If impossible, no next key is written by this branch, no `state:error` synthesized; owe unavailable context. 2. Freeze UTC at 12:00: interval 5 → 12:05+00:00; `once` at 11:58 qualifies, 11:57:59 doesn't; nonempty `last_run_at` blocks even future once. Exercise terminal and paused controls, 0.21.3 DST arithmetic, 0.21.5 fold, 0.21.6 state, 0.22.6 pin. Absorbs `0.21.2__0.21.3.md:L68`, `0.21.4__0.21.5.md:L76,L178`, `0.22.5__0.22.6.files.md:L69`.
+
+### jobs-offset-reanchor
+
+`cron/jobs.json`, ticker after missing-slot repair. Needed: eligible `cron` row, absolute stored instant reached, **aware** stored offset differs from `now` offset, and original naive wall date+time still *greater* than `now`'s wall clock. Extra guards below. Requires successful C.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|0.20.0|Recompute from current time if due instant but future wall time. `v2026.8.3:J:2355-2400`.|
+|0.20.1|0.20.5|Pause authority first. `v2026.8.13:J:2756-2786,2850-2891`.|
+|0.20.6|0.20.6|Terminal gate. `v2026.8.27:J:3451,3550-3587`.|
+|0.21.0|0.21.0|Admit recurring error; skip manual where `manual_run_at==next_run_at` **as stored strings**. `v2026.8.31:J:3891-3936`.|
+|0.21.1|0.21.2|Exact completed-occurrence branch before offset test. `v2026.9.7:J:2932-2946`.|
+|0.21.3|0.21.3|New C and pending-slot precedence. `v2026.9.14:J:2919-2941,3135-3156`.|
+|0.21.4|0.21.4|Impossible early completion no longer shadows repair. `v2026.9.21:cron/occurrences.py:21-45`.|
+|0.21.5|0.22.5|Compare UTC instants (fold-safe); wall test remains naive. `v2026.9.24:J:2920-2942`.|
+|0.22.6|Z|Skip jobs with valid pinned zone entirely. `v0.22.6:J:3009-3032,3198-3224`.|
+
+1. Apply shared gates; compare source raw `utcoffset()` and walls, not normalized wall time for the future test. On nonempty recomputation save `next_run_at` and skip that tick. Legitimate DST boundary can satisfy these guards and skip a slot; copy TO rather than invent a catch-up. 2. On same calendar day now `14:00+02:00`, stored `21:00+10:00`, expr `0 21 * * *`, authoritative current zone fixed at +02 → `21:00+02:00`; equal offsets/no future wall/naive source/manual exact match in protected releases/pinned after 0.22.6 → unchanged. No timezone-migration log for this repair. Absorbs `0.20.0__0.20.1.files.md:L108`, `0.21.4__0.21.5.md:L76,L179`, `1.0.1__1.0.2.md:L279`.
+
+### jobs-expression-reanchor
+
+`cron/jobs.json`, ticker **after** offset repair. Needed: eligible due `cron` instant no longer on current expression, not an authorized exception, with computable C. Never use on a settled future slot.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.20.6|0.20.6|All mismatches of normalized due instant, except terminal jobs. `v2026.8.27:J:1069-1102,3645-3679`.|
+|0.21.0|0.21.0|Exempt string-exact manual run; allow recurring error. `v2026.8.31:J:3891-3900,4003-4022`.|
+|0.21.1|0.21.2|Differentiate offset migration from edit; completed-occurrence branch first. `v2026.9.7:J:2801-2837,2932-2960`.|
+|0.21.3|0.21.3|New C/pending-slot precedence. `v2026.9.14:J:2980-3008,3135-3165`.|
+|0.21.4|0.21.4|Ignore impossible completion as above. `v2026.9.21:cron/occurrences.py:21-45`.|
+|0.21.5|0.21.5|UTC due comparison. `v2026.9.24:J:3157-3168`.|
+|0.21.6|0.22.5|Do not reanchor intentionally parked quota recovery or unreachable retry at exact slot + same expr. `v0.21.6:J:3084-3123`.|
+|0.22.6|Z|Normalize into job's pinned zone where valid, new croniter pin. `v0.22.6:J:3073-3114,3190-3235`.|
+
+1. Determine lattice match by `prev=croniter(str(expr),dt+1s).get_prev(datetime)`, `abs((prev-dt).total_seconds())<1`; can't check (missing expr/croniter, exception) → **match**, no rewrite. Normalized matches → leave. If normalization shifted naive wall time **and raw time itself matches**, leave for one live catch-up from 0.21.1; do not append `timezone_migration_catchups.jsonl`. Otherwise if quota/retry guards apply, leave parked even though off-lattice (`quota_hold_until==next_run` and `quota_hold_cron_expr==expr`, or `unreachable_retry.at==next_run` and `.expr==expr`; `v1.0.2:J:1108-1164,3076-3112`, `v1.0.2:cron/quota_hold.py:is_recovery_fire`, `v1.0.2:cron/unreachable_retry.py:is_retry_fire`). Else recompute C, set first raw row's `next_run_at` iff nonempty. No synthetic fire/claims.
+2. Fixture at 11:00 UTC, expr `0 9 * * *`, stored today 10:00 UTC → tomorrow 09:00 UTC; matching manual string blocks from 0.21.0. Expr `0 4 * * *`, stock `04:00+00`, current Brussels (06:00 local), now later: old guard skips to tomorrow, new classifier leaves current slot; matching quota/retry fingerprint survives from 0.21.6, edited expression does not inherit exemption. Absorbs `0.20.6__0.21.0.files.md:L47,L53`, `0.21.0__0.21.1.files.md:L54,L63`, `0.21.2__0.21.3.md:L68`.
+
+### jobs-pause-legacy-bot-routines
+
+`cron/jobs.json`, Desktop Bot Mode Routines list/poll (not ticker, not a user pressing Pause). Needed: resolvable local row matching the actual **list projection**, enabled !== false and effective state !== `paused`, which TO's backend can pause.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.20.3|0.20.5|Bot-tag + old prompt, pause via ordinary update. `v2026.8.16.2:apps/desktop/src/plugins/hermes-bots/plugin.js:5225-5291`, `v2026.8.16.2:J:2196-2209`.|
+|0.20.6|0.20.6|Backend terminal-activation guard rejects rewriting `completed/error` to paused. `v2026.8.27:J:2270-2278`.|
+|0.21.0|0.21.2|Recurring-error exception; JS moved to TSX. `v2026.8.31:J:2584-2596`, `v2026.8.31:apps/desktop/src/plugins/hermes-bots/cron.tsx` (`loadRoutines`).|
+|0.21.3|Z|Pause also clears `pending_slot` via lifecycle update; genuine terminal pause still refused (explicitly at 1.0.0). `v2026.9.14:J` (`update_job`, search `updated.pop("pending_slot"`), `v1.0.2:J:2135-2145,2148-2172`.|
+
+1. List including disabled for owning home. Name matches JS `/^\[bot:([a-z0-9][a-z0-9_-]*)\]\s*/i`; list response's string `prompt_preview` else `prompt` starts exactly `You are running the scheduled routine "`. No leading space. Do not prefer an untrusted on-disk display preview or filter by approximate name. JS boolean test is not `0 == false`. Project raw state through TO (`v2026.8.16.2:J:479-561,585-603,2054-2064`, `v2026.8.16.2:tools/cronjob_tools.py:620-647,1329-1352`; final UI `v1.0.2:apps/desktop/src/plugins/hermes-bots/cron.tsx:75-148`). Resolve ID as TO; unresolvable/ambiguous, remote owner or no authoritative home → owe, not global matching.
+2. Merge only `enabled:false,state:'paused',paused_at:now.isoformat(),paused_reason:null` and backend's skill normalization: if `skills is None`, use truthy `skill` singleton else []; strings singleton, otherwise iterable; trim `str(item or '')`, drop empty and later duplicates, set `skills` list and `skill` to first or null. Preserve schedule/prompt/other state except documented pending-slot removal. W. Never write optimistic UI state for a rejected pause. Fixture matched `[bot:qa] Audit`, old prompt prefix, `skills:[' a ','a']` → paused, skills `['a']`, skill `'a'`; ordinary name, `[bot-mode:routine:v2]` prompt or already disabled → unchanged. Terminal and pending-slot fixtures separate variants. Absorbs `0.20.2__0.20.3.md:L60,L162`.
+
+### jobs-scrub-retained-errors
+
+`cron/jobs.json`, progressive, on a run-outcome save (not every generic save). Needed: existing object `last_failure` or `last_fire_error` with truthy `detail` for which TO's bounded, forced sanitizer returns a different stored value. Include **idle sibling rows**. Do not run any job or mint an error to reach the trigger.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|0.23.2|0.23.5|Both retained stamps across all jobs; forced secret and URL-credential redaction, 2,000 chars. `v0.23.2:J:2522-2525`, `v0.23.2:cron/jobs_error_text.py:9-40`, `v0.23.2:agent/redact.py:1528ff`.|
+|0.23.6|0.23.6|Same caller, changed reachable redactor: field dumps, segmented tokens, CLI flag contexts and credential-reference exceptions. `v0.23.6:agent/redact.py:1459ff`; `git diff v0.23.5 v0.23.6 -- agent/redact.py agent/redaction`.|
+|1.0.0|Z|Also numeric credential fields/diagnostics and generic sk- context rules. `v1.0.0:agent/redact.py:1483ff`; `git diff v0.23.6 v1.0.0 -- agent/redact.py agent/redaction`.|
+
+1. In order for both stamps, if dict and truthy detail, convert to string; call target equivalent of `redact_sensitive_text(text,force=True,redact_url_credentials=True)`; return first 2000 characters. If redactor actually raises, fixed `[REDACTED - redaction failed]`; absence of offline external context is **not** an exception in Hermes and does not authorize that substitution. W if changed. This does not scrub every historical `last_error`, notebook, output, or executions DB error; new error-write sanitation is not a retroactive UPDATE. No raw detail in reports.
+2. Fixtures: idle record with `{detail:'x' repeated 2001}` → 2000 x, time and status untouched; falsey `0`/empty string untouched; truthy integer `7` → string `'7'`; authentic URL password removed according to tag policy. Compare against exact target redactor, not a regex masking whole messages. No restoration of text already redacted. Known home-provided rules may be applied offline; unresolved plugin/secret patterns: leave dependent row and owe, never read ambient secrets. Absorbs `0.23.4__0.23.5.md:L165`, `1.0.1__1.0.2.md:L280`.
+
+### suggestions-list-envelope
+
+`cron/suggestions.json`, progressive (save following feature mutation, **not** eager on list). Needed: parseable top-level list. Until a save, the reader just returns `{'suggestions':data}` in memory. Catalogue only the container rewrite, not a fabricated accept/dismiss/create.
+
+|First|Last|Behaviour / first source|
+|---|---|---|
+|F|0.21.2|UTF-8 reader; `json.dump(...,indent=2)` default ASCII. `v2026.8.3:S:76-105`.|
+|0.21.3|0.21.5|Use `atomic_json_write`, UTF-8 unescaped except surrogate fallback. `v2026.9.14:S` (`_save_raw`), `v2026.9.14:utils.py:282-314`.|
+|0.21.6|Z|Reader accepts leading BOM. `v0.21.6:S` (`_load_raw`); `v1.0.2:S:55-77`.|
+
+1. If array, preserve every item and order, write `{suggestions:array,updated_at:now.isoformat()}`. Dict with list already canonical; missing, malformed, or other shape reads as empty, **not** permission to discard unreadable material. 2. Fixture `[{'title':'é'}]` → object, including nonempty original array; `[]` → object with empty list. BOM array not read on earliest spans. No classification of items, expiry or accepted job creation. Clock as W; no stronger era marker. Absorbs: not indexed; `v1.0.2:S:55-82,128,156,201`.
+
+## 4. Order within the area
+
+One topological order (independent surfaces have no universal wall-clock ordering):
+
+1. **Open E:** `executions-widen-status` (on existing only), `executions-declared-schema` (base CREATE and indexes/independent I as described), `executions-handoff-columns`, `executions-delivery-outcome`, `executions-occurrence-column`, `executions-progress-column`. Internally do not issue occurrence index CREATE before its column exists; execute the declarative initializer's prerequisites on a new table, and delegate its column/partial-index tail to named steps on existing tables. On a missing base table CREATE inherently precedes widen's no-op. On an existing table rebuild destroys old indexes: declared-index creation must follow it. Incident initializer doesn't call E initializer or vice versa. Latest statement order is `v1.0.2:E:72-112`, `v1.0.2:I:74-105`.
+2. **Open D and N:** `deliveries-widen-status`, `delivery-tombstones-widen-status`, `deliveries-declared-schema`, `notepad-declared-schema`. See `v1.0.2:D:89-136`, `v1.0.2:N:45-61`. Older targets omit not-yet-introduced pieces.
+3. **Ticker housekeeping** `cron-mail-disposition`, **every jobs load** `jobs-container`, `jobs-repeat-completed`; **ticker pre-scan** `jobs-legacy-id`, `jobs-schedule-object`, `jobs-invalid-run-times`; **per eligible job** `jobs-honor-pause`, `jobs-missing-next-slot`, `jobs-offset-reanchor`, `jobs-expression-reanchor`. Earlier scan normalized some fields on a deep copy and raw list separately; same stored result. A previous branch returning early excludes all later branches. `v1.0.2:cron/scheduler_tick.py:83-97`, `v1.0.2:J:3180-3236,3273-3310`.
+4. **Desktop list** `jobs-pause-legacy-bot-routines`; **progressive writes** `jobs-scrub-retained-errors`, `suggestions-list-envelope`. Reuse normalized input, not another live scan. The table order does not imply a plugin, notifier, model or scheduler should be started.
+
+## 5. Membership table
+
+|Routine|0.20.1|0.20.2|0.20.3|0.20.4|0.20.5|0.20.6|0.21.0|0.21.1|0.21.2|0.21.3|0.21.4|0.21.5|0.21.6|0.21.7|0.22.0|0.22.2|0.22.1|0.22.3|0.22.4|0.22.5|0.22.6|0.22.7|0.23.0|0.23.1|0.23.2|0.23.3|0.23.4|0.23.5|0.23.6|1.0.0|1.0.1|1.0.2|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|executions-widen-status|||||||||||||||||||||0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|executions-declared-schema|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.6|0.20.6|0.21.1|0.21.2|0.21.2|0.21.4|0.21.4|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|executions-handoff-columns||||||||0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
+|executions-delivery-outcome|||||||||0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|
+|executions-occurrence-column||||||||0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
+|executions-progress-column|||||||||||||0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+|deliveries-widen-status|||||||||||0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|
+|delivery-tombstones-widen-status|||||||||||0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|
+|deliveries-declared-schema||||||||0.21.1|0.21.1|0.21.1|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|0.21.4|
+|notepad-declared-schema|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|
+|cron-mail-disposition|||||||||||0.21.4|0.21.4|0.21.6|0.21.6|0.21.6|0.21.6|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|1.0.0|1.0.0|1.0.0|
+|jobs-container|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+|jobs-repeat-completed|||||||||||||0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+|jobs-legacy-id|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
+|jobs-schedule-object|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
+|jobs-invalid-run-times|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
+|jobs-honor-pause|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.6|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|0.21.0|
+|jobs-missing-next-slot|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.6|0.21.0|0.21.0|0.21.0|0.21.3|0.21.3|0.21.5|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|jobs-offset-reanchor|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.6|0.21.0|0.21.1|0.21.1|0.21.3|0.21.4|0.21.5|0.21.5|0.21.5|0.21.5|0.21.5|0.21.5|0.21.5|0.21.5|0.21.5|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|jobs-expression-reanchor||||||0.20.6|0.21.0|0.21.1|0.21.1|0.21.3|0.21.4|0.21.5|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|jobs-pause-legacy-bot-routines|||0.20.3|0.20.3|0.20.3|0.20.6|0.21.0|0.21.0|0.21.0|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|
+|jobs-scrub-retained-errors|||||||||||||||||||||||||0.23.2|0.23.2|0.23.2|0.23.2|0.23.6|1.0.0|1.0.0|1.0.0|
+|suggestions-list-envelope|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.21.3|0.21.3|0.21.3|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+
+**Carried-spec concordance.** These are additional `absorbs` references for the like-named DB/loader/ticker cards (ranges include independent adjacent steps, not incorporation of those other areas):
+
+* `0.20.0__0.20.1.files.md:L103-L108`; `0.20.0__0.20.1.stores.md:L106`; `0.20.1__0.20.2.files.md:L96-L101`; `0.20.1__0.20.2.stores.md:L113-L114`; `0.20.2__0.20.3.md:L139-L140,L153-L162`; `0.20.3__0.20.4.md:L146-L147,L160-L165`; `0.20.4__0.20.5.md:L110-L111,L124-L129`.
+* `0.20.5__0.20.6.files.md:L60,L98-L102`; `0.20.5__0.20.6.stores.md:L111-L113`; `0.20.6__0.21.0.files.md:L94-L95`; `0.20.6__0.21.0.stores.md:L159-L161`; `0.21.0__0.21.1.otherstores.md:L117-L123`; `0.21.0__0.21.1.files.md:L54,L63`; `0.21.1__0.21.2.md:L101,L171-L174,L194-L195`; `0.21.2__0.21.3.md:L152-L155,L171-L172`; `0.21.3__0.21.4.files.md:L52,L102-L103`; `0.21.3__0.21.4.stores.md:L55,L77`.
+* `0.21.4__0.21.5.md:L155-L158,L176-L179`; `0.21.5__0.21.6.files.md:L135-L136`; `0.21.5__0.21.6.stores.md:L137-L142`; `0.21.6__0.21.7.md:L116-L119,L135-L136`; `0.21.7__0.22.0.md:L133-L136,L153-L154`; `0.22.0__0.22.2.md:L141`; `0.22.2__0.22.1.files.md:L87,L95,L127`; `0.22.2__0.22.1.stores.md:L126,L133`; `0.22.1__0.22.3.files.md:L70`; `0.22.1__0.22.3.stores.md:L135`; `0.22.3__0.22.4.md:L186`; `0.22.4__0.22.5.md:L150`; `0.22.5__0.22.6.files.md:L69`; `0.22.5__0.22.6.stores.md:L137`.
+* `0.23.4__0.23.5.md:L144-L147,L162-L165`; `0.23.5__0.23.6.files.md:L128-L131`; `0.23.5__0.23.6.stores.md:L151-L154`; `0.23.6__1.0.0.files.md:L113-L115`; `0.23.6__1.0.0.stores.md:L164-L168`; `1.0.0__1.0.1.files.md:L122-L123`; `1.0.1__1.0.2.md:L225-L231,L277-L280`. A spec's omission is not a gap in the membership table.
+
+## 6. Left to Hermes
+
+Acceptance column is for the oldest shape that can reach 1.0.2 after §3, and whether deferral blocks conversion or ordinary startup. A live action being delayed is not a schema failure.
+
+|Verdict|Class, work and last-release evidence|Acceptance / consequence|
+|---|---|---|
+|leave|In-flight scheduling: tick/admission/claim, renew, heartbeat, dispatch, retry, fast-forward, rearm stale `last_status=error` to an earlier legal cron slot/now for interval. `v1.0.2:J:989-1032,3037-3073,3179-3272`; stale-error recovery introduced 0.20.3 (`v2026.8.16.2:J`, `_job_is_stale_error_recurring`).|Yes; optional stamps and empty claims accepted. No change until real scheduling. Don't misclassify this live retry as repair of missing **representation**.|
+|leave|Missed slots/catch-up: count/coalesce, record missed execution/provisionally advance, preserve late dispatch, emit `catch_up_occurrences`, `persisted_error_recoveries.jsonl`, `timezone_migration_catchups.jsonl`, release/cancel/hold diagnostics. `v1.0.2:cron/missed_runs.py:25-41,78-159`, `v1.0.2:J:1073-1104,1172-1188,3250-3272`.|Yes. No per-job migration fills `catch_up`, `grace_minutes` or `timezone`. Non-bool catch-up falls through to once=false, valid explicit grace=skip beyond grace, else global flag (default true unless literally false). Read fallback writes **no** key. On an explicit schedule knob edit only, blank/inherited zone and null grace can be dropped, zero grace retained; create omits unset keys, `catch_up:null` in update may remain null. `v1.0.2:J:1908-1920,2008-2015,2115-2135`, `cron/jobs_time.py:148-161`, `cron/jobs_tristate.py:8-14`. Never increment counters offline.|
+|leave|In-flight reconciliation: `pending_slot` restoration / completed occurrence dedup, dead worker adoption, one-shot dispatch budget, ambiguous executions, admissions, external-worker files and delivery queue recovery. `v1.0.2:cron/occurrences.py:20-52,98-124`, `v1.0.2:J:3114-3219`, `v1.0.2:E:168-225`, `v1.0.2:D:154-162`, `v1.0.2:cron/scheduler_tick.py:83-97`.|Yes: old NULL scheduled identity is not proof of completion; NULL progress falls back to claim age. No surface needs a fake claim, PID check, handoff ACK or run before schema conversion.|
+|leave|Retention/live outcome: trim terminal executions/deliveries, create tombstones, incident open/ack/alert/close, prune terminal jobs, save/prune outputs; notepad CRUD. `v1.0.2:D:55-74,165-199`, `v1.0.2:E:33-41`, `v1.0.2:I:74-105`, `v1.0.2:N:45ff`, `v1.0.2:J:3278-3287,3323-3367`.|Yes; first-open schemas supplied. Nullable incident alert time is not a command to notify. Leave notes, receipt statuses and output history alone.|
+|leave|Derived data/operator opt-in: monitor hashes/probe output, scripts and provider preflight, suggestion acceptance/expiry, backup/restore with routines paused, edit/resume/pin, user-defined schedule updates; no blanket conversion of projected `skill`, `skills`, display, nullable fields. `v1.0.2:J:460-466,1985-2011,2027-2146`, `v1.0.2:S:83-156`, `v1.0.2:hermes_cli/backup_keep_host.py:750-792`, `v2026.8.3:J:438-454`.|Yes; old shapes can be read without fabricated user actions. No real script, subprocess, network monitor or backup restoration. Unknown current projection doesn't authorize writing defaults.|
+|leave|Retired live bookkeeping: drift-guard alert dedup. In 0.20.1–0.21.1 set `drift_alerted` on actual guard skip, pop on successful run. `git diff v2026.9.7 v2026.9.11 -- cron/jobs.py cron/scheduler.py`. At 0.21.2 the mark/clear and guard are retired, **no sweep**. `preflight_alerted` is independent.|No former guard at 1.0.2, but existing unknown `drift_alerted` is harmless and preserved by W. No outstanding alert action to reproduce; removing it retroactively would differ from Hermes. Config key retirement belongs to config.|
+|notice|Routing behaviour change, not stored conversion. Floor: for each unpinned axis capture resolved model/provider at **creation** (null on failure, pinned axis or no-agent); at fire drift guard compares live route if enabled, missing snapshot supplies no evidence (`v2026.8.3:J:1138-1233`, `v2026.8.3:cron/scheduler.py:3390-3428`). 0.21.2–0.21.3 route by explicit job > fleet override > creation snapshot > default; explicit resnapshot can rewrite keys, even null when resolution fails. At 0.21.4 snapshot routing/resnap removed; new unpinned jobs follow current defaults, prior snapshots neither deleted nor promoted. `v2026.9.14:cron/scheduler.py:1356ff`, `v2026.9.14:J:2042-2111`, `v2026.9.21:cron/scheduler.py:1561ff`; `0.21.3__0.21.4.files.md:L52`.|1.0.2 accepts old fields, ignores them. No conversion breaks, but real future route can differ. `cron-route-changed`: “This unpinned routine has a creation snapshot no longer used for routing. Review its model/provider before resuming.” Never insert an explicit pin, synthesize old defaults or run opt-in resnapshot on the user's behalf.|
+|pull in|Old CLI Bot Chat lane retired; keep deterministic disposition as **`cron-mail-disposition`**. `v0.22.2:cron/bot_chat_delivery.py:98-145` → `v0.22.1:B:35-100`; final `v1.0.2:B:87-162`.|Yes for queued and claimed legacy records; old CLI turn must not replay. Leaving malformed or provably suppressed mail queued would misstate durable status even with owner stopped.|
+|notice|Live owner/network: hand off valid queued mail exactly once by original delivery ID, settle from real receipt. `v1.0.2:B:116-135,138-162`, `v1.0.2:cron/delivery_outcome.py:260-284`.|Yes: absent/discovery-uncertain owner → still queued, uncertain claimed never resent. No schema blocker. `cron-live-delivery`: “Queued Bot Chat output requires its target owner; no delivery was attempted.” No invented transferred status, model turn or error.|
+|notice|Unknown installation context for otherwise locally convertible jobs: clock/zone, managed warning policy, remote target, external redaction patterns, malformed data Hermes retries. `v1.0.2:J:865-876,1235-1264,1458-1475`, `v1.0.2:B:98-121`, `v1.0.2:cron/jobs_error_text.py:12-29`.|The final reader still makes the same decisions given real inputs. An unrepairable jobs file can block that home's scheduler; preserve and identify, don't silently certify. `cron-context`: “Cron conversion needs the original home/zone/policy or a readable record; affected rows were left untouched.” No raw error detail in notices.|
+
+## 7. Capabilities and engine gaps
+
+* SQLite needs ordinary ALTER ADD COLUMN, transactional table rename/copy/drop, SAVEPOINT, `sqlite_schema`, table_info, partial descending indexes; **no** JSON1, FTS5, trigram, `writable_schema` or per-store version ladder here. Initialize/checkpoint staged copies using engine; select target WAL/rollback journal policy (FULL sync on execution/incident/queue; notepad uses regular default). `v1.0.2:E:56-69`, `v1.0.2:D:139-151`, `v1.0.2:N:36-46`, `v1.0.2:hermes_cli/sqlite_util.py:18-89`. No queue write side effects during probes.
+* `HomeView` handles globbing, bytes/text and per-home DB staging. API has no supported mapping from an absolute `record.home` (including symlinks, relocation, different host drive) to a HomeView **or back to the exact resolved path required in the missing-target error**. Need coordinator-provided mapping or owe; do not probe arbitrary filesystem paths. `Step.datum` is one fixed path, not per-file levels in a glob nor atomic cross-datum receipt settlement. For families use home enumeration, per-file checks; expose family evidence/multi-datum reconciliation if needed. `engine/api.py:28-76,136-190`.
+* Need target-equivalent croniter (6.0.0 through 0.22.5; 6.2.4 from 0.22.6 for Python 3.14; `git show TAG:pyproject.toml` croniter line), IANA tzdata on all supported platforms, injectable clock, and a way to identify authoritative original host-local offset/effective profile zone. No such input in StepContext. Ordinary write timestamps too are emitted by Hermes in configured/local time; distinguish an equivalent aware instant allowed by coordinator from a guessed wall clock used for scheduling. No new history that implies a job ran. Test numeric folds/UTC instant, raw manual string comparisons, occurrence identity and independent save timestamps, not today's timezone.
+* `needed` must be read-only; `ctx.owe` only on apply. Owed-only unresolved rows need `Notice.applies` even if *no* determinate row makes a step needed. For duplicate job IDs scan persistence targets first matching raw row: ambiguous rows may never converge; report rather than generate different IDs. Unknown CHECK text/auxiliary schema should stop before a destructive rebuild. Compare staged JSON in terms of intended serializable values and engine metadata preservation (BOM/newlines vs historical fresh writer). Source: `v1.0.2:J:2895-2905`, `engine/api.py:164-166,181-207`, DESIGN §§4–6.
+* Independent forced redaction must reproduce released reachable patterns, without importing Hermes or invoking plugin code. Owe affected rows if external pattern registrations, live env-only secrets, managed config or effective policy cannot be reconstructed. Do not copy entire agent/desktop runtime.
+
+## 8. Unknowns
+
+* UNKNOWN: original host timezone/offset for legacy naive dates and unpinned schedules when absent from installation, environment precedence and external managed overlays, worker/plugin redaction inputs, and mapping of moved/external Bot Chat targets. Output in each missing-input branch and owed treatment are specified above; none can be inferred from `updated_at` or hostname.
+* UNKNOWN: intent/version of externally edited unversioned documents, duplicate-ID ownership, nonstandard extension tables/indexes/constraints, malformed mixed sequence types. No safe per-job version discriminator or below-floor proof from absence of fields. Never convert a guessed shape.
+* UNKNOWN: exhaustive release-specific effective routing/redaction for installations with custom providers/plugins, and a universal relative total order between independent user surfaces. These are not reasons to stamp every job or synthesize execution history.
+
+**Verification commands.** Data-order tag list from `upgrade-tool/src/hermes_upgrade/__init__.py`; for each of the 33 tags `git ls-tree -r --name-only TAG cron`, `git show TAG:cron/jobs.py` (AST compare `create_job` keys, optional fields, `load_jobs`, `_get_due_jobs_locked`, `compute_next_run`, `_ensure_aware`, `_recoverable_oneshot_run_at`, `_evaluate_due_job` and extracted helpers), compare SQL literals in `_initialize_schema`/older inline `_connect`/`_transaction`, `git grep -nE 'CREATE (TABLE|INDEX)|add_column_if_missing|ALTER TABLE|scheduled_instant|progress_at' TAG -- cron`, `git grep -l LEGACY_DELEGATED_ROUTINE_PREFIX TAG -- apps/desktop/src/plugins`, `git log --oneline v2026.8.3..v1.0.2 -- cron/jobs.py`, `git diff PREV TAG -- cron agent/redact.py agent/redaction apps/desktop/src/plugins/hermes-bots`. Pre-floor evidence: `git show v2026.7.30:cron/jobs.py` (load, pre-scan and timezone/missing-slot branches), `git grep 'CREATE TABLE IF NOT EXISTS executions' v2026.7.30 -- cron`. No Hermes execution, network, or real-home observations.

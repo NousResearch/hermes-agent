@@ -1,8 +1,9 @@
-"""Primary rate-limit cooldown arming and per-session model rejection markers, shared by the
-fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runtime_helpers)."""
+"""Primary rate-limit cooldown arming, candidate gating, and per-session model rejection markers,
+shared by the fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runtime_helpers)."""
 import logging
 import math
 import time
+from typing import Any
 import hermes_time
 
 from agent.error_classifier import FailoverReason
@@ -175,3 +176,88 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+    """True when every credential the candidate would use sits in an exhaustion cooldown longer
+    than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
+    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
+    pool = getattr(agent, "_credential_pool", None)
+    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
+        try:
+            from agent.credential_pool import load_pool
+            pool = load_pool(fb_provider)
+        except Exception:
+            return False
+    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
+        return False
+    until = pool.next_available_at(model=fb_model)
+    return until is None or until - time.time() > 600
+
+
+def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set) -> bool:
+    """True when the entry is already unavailable, malformed, locally unusable, or resolves
+    to the backend that just failed (falling back to it would loop the failure)."""
+    if fb_key in unavailable:
+        logger.debug("Fallback skip: %s previously marked unavailable", fb_key)
+        return True
+    if not fb_provider or not fb_model:
+        return True
+    if _is_entitlement_rejected(agent, fb_provider, fb_model):
+        logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
+        return True
+    if _candidate_pool_exhausted(agent, fb_provider, fb_model):
+        logger.warning("Fallback skip: %s/%s credential pool is exhausted (every entry in cooldown)", fb_provider, fb_model)
+        return True
+    import agent.chat_completion_helpers as _cch
+    local_skip_reason = _cch._fallback_entry_unavailable_without_network(agent, fb)
+    if local_skip_reason:
+        unavailable.add(fb_key)
+        logger.warning("Fallback skip: %s/%s is not locally usable (%s); suppressing for this session", fb_provider, fb_model, local_skip_reason)
+        return True
+    # Identity semantics (axes, shim aliases, credential surfaces, multi-endpoint pools)
+    # are owned by agent.backend_identity — do not re-implement comparisons here.
+    # Skip entries that resolve to the same backend that just failed — falling back to it loops the failure.
+    # See #22548, #62984, #70893.
+    from agent.backend_identity import BackendIdentity, should_skip_candidate
+    current_ident = BackendIdentity.build(provider=getattr(agent, "provider", ""),
+        model=getattr(agent, "model", ""), base_url=str(getattr(agent, "base_url", "") or ""))
+    fb_ident = BackendIdentity.build(provider=fb_provider, model=fb_model, base_url=(fb.get("base_url") or ""))
+    if should_skip_candidate(fb_ident, current_ident):
+        logger.warning(
+            "Fallback skip: chain entry %s/%s resolves to the same backend as the current one (%s)",
+            fb_provider, fb_model, current_ident.base_url or current_ident.provider)
+        return True
+    return False
+
+
+def _fallback_context_allows_request(agent, fallback: dict[str, Any]) -> bool:
+    """Reject only a fallback proven too small for the assembled wire request."""
+    request_tokens = getattr(agent, "_active_request_tokens", None)
+    if not isinstance(request_tokens, int) or isinstance(request_tokens, bool) or request_tokens <= 0:
+        return True
+    model = str(fallback.get("model") or "").strip()
+    provider = str(fallback.get("provider") or "").strip()
+    if not model or not provider:
+        return True
+    try:
+        from agent.model_metadata import get_model_context_length
+
+        context_length = get_model_context_length(
+            model,
+            base_url=str(fallback.get("base_url") or ""),
+            provider=provider,
+            custom_providers=getattr(agent, "_custom_providers", None),
+        )
+    except Exception:
+        logger.debug("Fallback %s context lookup failed; leaving it eligible", model, exc_info=True)
+        return True
+    if not isinstance(context_length, int) or isinstance(context_length, bool) or context_length <= 0:
+        return True
+    if request_tokens < context_length:
+        return True
+    logger.warning(
+        "Skipping fallback %s (%s): current request is %d tokens, context is %d",
+        model, provider, request_tokens, context_length,
+    )
+    return False

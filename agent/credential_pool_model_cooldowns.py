@@ -328,11 +328,11 @@ class CredentialPoolModelCooldownMixin:
         somewhere ELSE to go for *model*?". Three things distinguish the two: the failed entry
         itself (and every row sharing its key — a duplicate seat is the same quota) is not a
         target; the question is scoped to the model that was rate-limited, since Anthropic
-        benches per (credential, model); and a cooldown a PEER process persisted for that model
-        counts, because this pool only learns about sibling benches on its own 429
-        (``_persist`` deliberately never adopts peer cooldown state). Read-only: nothing is
-        cleared, adopted or persisted. A store that cannot be read falls open to the
-        in-memory verdict.
+        benches per (credential, model); and a bench a PEER process persisted counts — a
+        cooldown for that model or a credential-wide status — because this pool only learns
+        about sibling benches on its own 429 (``_persist`` deliberately never adopts peer
+        cooldown state). Read-only: nothing is cleared, adopted or persisted. A store that
+        cannot be read falls open to the in-memory verdict.
         """
         with self._lock:
             available, _pending = self._available_entries(model=model)
@@ -341,15 +341,16 @@ class CredentialPoolModelCooldownMixin:
                 if entry.id != exclude_id
                 and not (exclude_key and entry.runtime_api_key == exclude_key)
             ]
-            if not targets or not model:
-                return bool(targets)
-            persisted = self._persisted_model_cooldowns()
+            if not targets:
+                return False
+            persisted = self._persisted_rows()
+            sole_credential = self._is_sole_credential()
             return any(
-                _cooldown_active(persisted.get(entry.id, {}).get(model)) is False for entry in targets
+                not self._benched_on_disk(persisted.get(entry.id), model, sole_credential) for entry in targets
             )
 
-    def _persisted_model_cooldowns(self) -> dict[str, dict[str, Any]]:
-        """``{entry_id: model_cooldowns}`` as the auth store has them right now (peer writers included)."""
+    def _persisted_rows(self) -> dict[str, dict[str, Any]]:
+        """``{entry_id: row}`` as the auth store has them right now (peer writers included)."""
         from hermes_cli.auth import read_credential_pool
 
         try:
@@ -360,10 +361,28 @@ class CredentialPoolModelCooldownMixin:
             logger.debug("credential pool: could not read persisted cooldowns for %s: %s", self.provider, exc)
             return {}
         return {
-            row["id"]: row.get("model_cooldowns") or {}
+            row["id"]: row
             for row in (rows if isinstance(rows, list) else [])
             if isinstance(row, dict) and isinstance(row.get("id"), str)
         }
+
+    def _benched_on_disk(self, row: Optional[dict[str, Any]], model: Optional[str], sole_credential: bool) -> bool:
+        """Whether the persisted *row* is benched right now: a cooldown for *model*, or the
+        credential-wide status a model-less failure writes (``mark_exhausted_and_rotate(model=None)``,
+        the auxiliary path). Sized like ``_available_entries`` sizes an in-memory bench, so an
+        elapsed window or a ``hermes auth reset`` reads as usable again."""
+        from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, PooledCredential, _exhausted_until
+
+        if not row:
+            return False
+        if model and _cooldown_active((row.get("model_cooldowns") or {}).get(model)):
+            return True
+        if row.get("last_status") == STATUS_DEAD:
+            return True
+        if row.get("last_status") != STATUS_EXHAUSTED:
+            return False
+        until = _exhausted_until(PooledCredential.from_dict(self.provider, row), sole_credential=sole_credential)
+        return until is not None and until > time.time()
 
 
 def _cooldown_active(until: Any) -> bool:

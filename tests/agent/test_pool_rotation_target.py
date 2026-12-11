@@ -85,6 +85,56 @@ def test_lapsed_peer_bench_does_not_block(auth_store):
         pool, model=MODEL_X, failed_key=KEY_A, failed_entry_id="seat-a") is True
 
 
+def _peer_benches_seat_b_credential_wide(reset_at: float) -> None:
+    """A model-less 429 in another process (the auxiliary path): seat-b is benched as a whole."""
+    _load().mark_exhausted_and_rotate(
+        status_code=429, error_context={"reset_at": reset_at}, api_key_hint=KEY_B,
+        failure_reason="rate_limit", model=None)
+
+
+def test_peer_credential_wide_bench_ends_the_wait(auth_store):
+    _write_pool(auth_store, [_entry("seat-a", KEY_A, 0), _entry("seat-b", KEY_B, 1)])
+    session_pool = _load()  # loaded before the peer's 429
+    _peer_benches_seat_b_credential_wide(time.time() + 3600)
+
+    rows = json.loads(auth_store.read_text())["credential_pool"]["anthropic"]
+    assert rows[1]["last_status"] == "exhausted" and not rows[1].get("model_cooldowns")
+    # Stale by design: the session's seat-b is still usable in memory, for every model.
+    assert session_pool.has_available(model=MODEL_X) is True
+    # seat-a just 429'd; the only other seat is benched on disk for ALL models -> fall back now.
+    for model in (MODEL_X, MODEL_Y, None):
+        assert _pool_may_recover_from_rate_limit(
+            session_pool, model=model, failed_key=KEY_A, failed_entry_id="seat-a") is False
+    # Read-only probe: the peer's status was not adopted into the session pool.
+    assert session_pool.entries()[1].last_status != "exhausted"
+
+
+def test_peer_credential_wide_bench_stops_counting_once_elapsed_or_reset(auth_store):
+    _write_pool(auth_store, [_entry("seat-a", KEY_A, 0), _entry("seat-b", KEY_B, 1)])
+    session_pool = _load()
+    _peer_benches_seat_b_credential_wide(time.time() + 3600)
+    assert _pool_may_recover_from_rate_limit(
+        session_pool, model=MODEL_X, failed_key=KEY_A, failed_entry_id="seat-a") is False
+
+    # The window the peer recorded has elapsed: seat-b is a target again.
+    store = json.loads(auth_store.read_text())
+    store["credential_pool"]["anthropic"][1]["last_error_reset_at"] = time.time() - 5
+    auth_store.write_text(json.dumps(store))
+    assert _pool_may_recover_from_rate_limit(
+        session_pool, model=MODEL_X, failed_key=KEY_A, failed_entry_id="seat-a") is True
+
+    # A reset from another process (``hermes auth reset``) clears the status on disk.
+    _peer_benches_seat_b_credential_wide(time.time() + 3600)
+    assert _pool_may_recover_from_rate_limit(
+        session_pool, model=MODEL_X, failed_key=KEY_A, failed_entry_id="seat-a") is False
+    store = json.loads(auth_store.read_text())
+    for field in ("last_status", "last_status_at", "last_error_code", "last_error_reset_at"):
+        store["credential_pool"]["anthropic"][1].pop(field, None)
+    auth_store.write_text(json.dumps(store))
+    assert _pool_may_recover_from_rate_limit(
+        session_pool, model=MODEL_X, failed_key=KEY_A, failed_entry_id="seat-a") is True
+
+
 def test_failed_credential_and_its_duplicate_seat_are_not_targets(auth_store):
     _write_pool(auth_store, [_entry("seat-a", KEY_A, 0), _entry("seat-a-dup", KEY_A, 1)])
     pool = _load()

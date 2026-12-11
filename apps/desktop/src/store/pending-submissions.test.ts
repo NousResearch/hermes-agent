@@ -6,9 +6,10 @@ import { handleSessionInfoEvent } from '@/app/session/hooks/use-message-stream/g
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import { applyRuntimeInfo } from '@/app/session/hooks/use-session-actions/utils'
 import { isSteerableEntry } from '@/store/composer-queue'
+import { pageStorage } from '@/test/page-storage'
 import type { SessionInfo } from '@/types/hermes'
 
-import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
+import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, isQueueParked, migrateQueuedPrompts } from './composer-queue'
 import { readPendingSubmissions, reconcilePendingSubmissions, trackPendingSubmission } from './pending-submissions'
 import { $sessions } from './session'
 
@@ -102,6 +103,120 @@ it('recovers remote pending text into the queue and journal without a local subm
 
   for (const receipt of snapshot) {
     expect(journal[receipt.admission_id].text).toBe(receipt.user)
+  }
+})
+
+/** Every write to the page's storage fails as a full origin quota does, until restored. */
+function fillStorage(): () => void {
+  const write = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage is full', 'QuotaExceededError')
+  })
+
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+  return () => {
+    write.mockRestore()
+    warn.mockRestore()
+  }
+}
+
+it('projects the queue and its hold while storage is full, and journals the snapshot once it has room (#165403)', () => {
+  const snapshot = [{ admission_id: 'remote', status: 'queued', user: 'queued elsewhere' }]
+  const restore = fillStorage()
+
+  try {
+    reconcilePendingSubmissions('chat', snapshot, undefined, true)
+    expect(getQueuedPrompts('chat')).toMatchObject([{ id: 'remote', text: 'queued elsewhere', serverStatus: 'queued' }])
+    expect(isQueueParked('chat')).toBe(true)
+  } finally {
+    restore()
+  }
+
+  reconcilePendingSubmissions('chat', snapshot, undefined, false)
+  expect(readPendingSubmissions('chat').remote).toMatchObject({ text: 'queued elsewhere', status: 'queued' })
+  expect(isQueueParked('chat')).toBe(false)
+})
+
+it('tracking a pending submission does not throw while storage is full, and journals it once it has room (#165403)', () => {
+  const restore = fillStorage()
+
+  try {
+    expect(() => trackPendingSubmission('chat', { id: 'sent', text: 'hello' })).not.toThrow()
+    expect(() => trackPendingSubmission('chat', { id: 'sent', text: 'hello', status: 'queued' })).not.toThrow()
+  } finally {
+    restore()
+  }
+
+  trackPendingSubmission('chat', { id: 'sent', text: 'hello', status: 'queued' })
+  expect(readPendingSubmissions('chat').sent).toMatchObject({ text: 'hello', status: 'queued' })
+})
+
+// A failed write must not hand the next reconciliation the older record storage still holds: its
+// fence and its retirement are what keep a delayed snapshot from rewriting the queue (#165403).
+it('a newer listing that could not be journaled still fences off a delayed empty snapshot (#165403)', () => {
+  const listed = [{ admission_id: 'x', status: 'queued', user: 'waiting' }]
+  reconcilePendingSubmissions('full', listed, { epoch: 'e', sequence: 5 })
+  const restore = fillStorage()
+
+  try {
+    reconcilePendingSubmissions('full', listed, { epoch: 'e', sequence: 10 })
+  } finally {
+    restore()
+  }
+
+  reconcilePendingSubmissions('full', [], { epoch: 'e', sequence: 7 })
+  expect(getQueuedPrompts('full').map(entry => [entry.id, entry.serverStatus])).toEqual([['x', 'queued']])
+  expect(readPendingSubmissions('full').x).toMatchObject({ status: 'queued', seen: { epoch: 'e', sequence: 10 } })
+})
+
+it('a retirement that could not be journaled is not resurrected by a delayed listing (#165403)', () => {
+  const listed = [{ admission_id: 'x', status: 'queued', user: 'withdrawn' }]
+  reconcilePendingSubmissions('full', listed, { epoch: 'e', sequence: 5 })
+  const restore = fillStorage()
+
+  try {
+    reconcilePendingSubmissions('full', [], { epoch: 'e', sequence: 10 })
+    expect(getQueuedPrompts('full')).toEqual([])
+  } finally {
+    restore()
+  }
+
+  reconcilePendingSubmissions('full', listed, { epoch: 'e', sequence: 7 })
+  expect(getQueuedPrompts('full')).toEqual([])
+  expect(readPendingSubmissions('full').x?.status).toBe('retired')
+})
+
+it('a tip journal that could not be adopted still guards the root card (#165403)', () => {
+  const listed = [{ admission_id: 'x', status: 'queued', user: 'waiting' }]
+
+  try {
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
+    reconcilePendingSubmissions('tip', listed, { epoch: 'e', sequence: 5 })
+    expect(getQueuedPrompts('root').map(entry => entry.id)).toEqual(['x'])
+
+    // A window that had not loaded the lineage row journaled a newer listing under the tip.
+    $sessions.set([])
+    reconcilePendingSubmissions('tip', listed, { epoch: 'e', sequence: 10 })
+    expect(readPendingSubmissions('tip').x?.seen?.sequence).toBe(10)
+
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as SessionInfo])
+    const restore = fillStorage()
+
+    try {
+      reconcilePendingSubmissions('tip', [], { epoch: 'e', sequence: 7 })
+      expect(getQueuedPrompts('root').map(entry => [entry.id, entry.serverStatus])).toEqual([['x', 'queued']])
+    } finally {
+      restore()
+    }
+
+    expect(readPendingSubmissions('tip').x?.seen?.sequence).toBe(10)
+
+    // Once storage has room the adoption completes, and a current empty snapshot still retires it.
+    reconcilePendingSubmissions('tip', [], { epoch: 'e', sequence: 12 })
+    expect(getQueuedPrompts('root')).toEqual([])
+    expect(readPendingSubmissions('tip')).toEqual({})
+  } finally {
+    $sessions.set([])
   }
 })
 

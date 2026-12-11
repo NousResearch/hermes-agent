@@ -472,7 +472,8 @@ def discover(repository: str, run=output, *, read_log=None) -> list[dict]:
                 raise ValueError(f"{claim_tag} draft state is invalid")
             matching_runs = [row for row in workflow_runs if is_claim_run(
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
-                head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
+                head_sha=row.get("head_sha"), event=row.get("event"), path=row.get("path"),
+                created_at=row.get("created_at"), claim_tag=claim_tag, commit=commit)]
             verdict = _run_verdict(repository, matching_runs, claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
                                    has_draft=release is not None, waivers=waivers, run=run, read_log=read_log)
             state, retry, auto_waived, pending, run_url, why = verdict

@@ -73,9 +73,10 @@ def ask_session_client(session_id, params, *, timeout):
 
     Asked of ONE viewer at a time, in attach order, each alone (``ask_transport``): the plugin's
     handler may change something (edit a document), so two windows showing the chat must never both
-    run it. A viewer that declines (not showing the chat, the plugin's desktop half off, a terminal)
-    or disconnects passes it to the next; the deadline is shared. Never replayed to a reconnecting
-    viewer, for the same reason."""
+    run it. Only a viewer that declines (not showing the chat, the plugin's desktop half off, a
+    terminal) or was already gone passes it to the next; the deadline is shared. One that disconnects
+    after receiving it may still be running it, so that ends the call unanswered. Never replayed to a
+    reconnecting viewer, for the same reason."""
     import time
 
     from gateway.session_server_requests import _DECLINE_CODES, ask_transport
@@ -89,14 +90,16 @@ def ask_session_client(session_id, params, *, timeout):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or is_interrupted():
             return None
+        if getattr(transport, "closed", False):
+            continue  # gone before it was asked: never received it
         result, error = ask_transport(live.event_stream, key, "plugin.request", params, target=transport,
                                       cancelled=is_interrupted, timeout=remaining)
         if result is not None:
             return result
         if error is not None and error.get("code") not in _DECLINE_CODES:
             return {"ok": False, "error": str(error.get("message") or "the window refused the request")}
-        if error is None and not getattr(transport, "closed", False):
-            return None  # stopped or out of time with this viewer still holding it
+        if error is None:
+            return None  # stopped, out of time, or disconnected while it may still be acting
     return None
 
 

@@ -15,7 +15,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
-import { runPluginRequest } from '@/contrib/plugin-requests'
+import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
 import { hostHas } from '@/lib/host-capabilities'
@@ -24,7 +24,6 @@ import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
@@ -840,13 +839,13 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
   }
 
   // windowHostsSession's rule (the primary view or an open session tile), and only for a chat of the
-  // (connection, profile) this window's requests go to: the handler's `ctx.rest` talks to that one, so a
-  // background profile's chat with a same-id tile must never act on the foreground profile's data.
+  // (connection, profile) this window's REST calls go to ($apiRequestScope, which follows the active
+  // gateway): the handler's `ctx.rest` talks to that one, so a background profile's chat with a same-id
+  // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
-
-  const inWindowScope =
-    (request.connectionId ?? null) === ($primaryGatewayRoute.get().connectionId ?? null) &&
-    profile === normalizeProfileKey($apiRequestScope.get().profile)
+  const owner = `${request.connectionId ?? ''}|${profile}`
+  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
     inWindowScope &&
@@ -862,7 +861,19 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
     windowShowsSession
   })
 
+  // The scope is checked once, here: a window that switches profile or gateway while the handler
+  // works aborts it, so a late `ctx.rest` write never lands on the newly selected owner.
+  const stopWatchingOwner = inWindowScope
+    ? $apiRequestScope.listen(scope => {
+        if (restOwner(scope) !== owner) {
+          abortPluginRequest(request.id)
+        }
+      })
+    : () => {}
+
   void outcome.then(outcome => {
+    stopWatchingOwner()
+
     if (outcome.kind === 'decline') {
       declineNotShown(request)
     } else {

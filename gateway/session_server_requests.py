@@ -94,8 +94,11 @@ def _is_decline(frame) -> bool:
 
 
 def _all_declined(pending) -> bool:
-    """Every viewer the request was written to has declined it or disconnected (call under ``_lock``)."""
-    return all(t in pending.declined or getattr(t, "closed", False) for t in pending.recipients)
+    """Every viewer the request was written to has declined it, or disconnected (call under
+    ``_lock``). A disconnect counts only for a request no reconnecting viewer gets again: a replayable
+    prompt (sudo, secret, clarify) survives a reload of its only window, whose replay answers it."""
+    return all(t in pending.declined or (not pending.replay and getattr(t, "closed", False))
+               for t in pending.recipients)
 
 
 def is_response_frame(frame) -> bool:

@@ -68,6 +68,44 @@ _REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required
                        "_reasoning_effort_levels")
 
 
+VOICE_TURN_NOTE = (
+    "[Voice: the user is talking with you by voice and your reply is read aloud. Talk the way you "
+    "would in conversation: one to three short sentences unless they ask for detail; no markdown, "
+    "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
+    "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
+    "give the gist and say the details are in the chat. Before your first tool call, say one short "
+    "sentence (eight words or fewer) of what you are about to do, then call the tool; finish with a "
+    "brief spoken answer, not a written report.]"
+)
+
+
+def voice_instructions(voice: Any) -> str:
+    """``voice.instructions``: the user's own words for every voice conversation (language, tone,
+    pace), on chained spoken turns and the GPT-Live persona alike; ``""`` when unset."""
+    return str(voice.get("instructions") or "").strip() if isinstance(voice, dict) else ""
+
+
+def voice_turn_note(agent: Any) -> str:
+    """Pop the spoken-reply marker (``agent._spoken_reply_pending``, set by the surface that will speak
+    the reply) and return the note for it: the brief-reply guidance unless ``voice.concise_responses``
+    is off, then the user's ``voice.instructions``; ``""`` when unmarked or both are off.
+    Rides the user message, so the system prompt stays byte-stable."""
+    if getattr(agent, "_spoken_reply_pending", False) is not True:
+        return ""
+    agent._spoken_reply_pending = False
+    try:
+        from hermes_cli.config import load_config_readonly
+        voice = load_config_readonly().get("voice")
+    except ImportError:
+        return VOICE_TURN_NOTE
+    from utils import is_truthy_value
+    enabled = voice.get("concise_responses", True) if isinstance(voice, dict) else True
+    extra = voice_instructions(voice)
+    parts = (VOICE_TURN_NOTE if is_truthy_value(enabled, default=True) else "",
+             f"[Voice instructions from the user: {extra}]" if extra else "")
+    return "\n".join(part for part in parts if part)
+
+
 def _route_target(agent: Any, cfg: dict[str, Any]) -> Optional[dict[str, Any]]:
     """The entry to bind, or None when the slot follows the main model (``auto`` + no model)."""
     provider = str(cfg.get("provider") or "").strip().lower()

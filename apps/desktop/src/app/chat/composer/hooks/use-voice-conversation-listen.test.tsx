@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SharedMic } from '@/lib/voice-shared-mic'
 import { recentVoiceTurnTimings } from '@/lib/voice-timing'
+import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import type { MicRecorderOptions } from './use-mic-recorder'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -67,7 +68,11 @@ vi.mock('@/lib/stt-lease', () => ({ syncSttLease: async () => undefined, VOICE_I
 vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => () => undefined }))
 vi.mock('@/lib/voice-playback', () => ({
   markVoicePlaybackInterrupted: vi.fn(),
-  playSpeechText: vi.fn(async () => true),
+  playSpeechText: vi.fn(async (_text: string, options?: { onFirstAudio?: () => void }) => {
+    options?.onFirstAudio?.()
+
+    return true
+  }),
   startSpeechStream: vi.fn(async () => null),
   stopVoicePlayback: vi.fn(),
   takeVoicePlaybackInterrupted: vi.fn(() => true)
@@ -171,6 +176,60 @@ describe('useVoiceConversation listening', () => {
     expect(live.sessions[0].purpose).toBe('conversation')
     expect(live.sessions[0].chunks.map(chunk => Array.from(new Int16Array(chunk)))).toEqual([[7], [1, 2]])
     expect(recentVoiceTurnTimings().at(-1)).toMatchObject({ stt: 'stream' })
+  })
+
+  it('logs one timing line per turn carrying both the listening and the speaking stages', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    $autoSpeakReplies.set(true)
+
+    const hook = renderHook(() =>
+      useVoiceConversation({
+        busy: false,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onSubmit: () => {
+          reply = { id: 'reply-1', pending: false, text: 'It is noon in Tokyo.' }
+        },
+        onTranscribeAudio: async () => 'from the clip',
+        pendingResponse: () => reply
+      })
+    )
+
+    try {
+      await act(async () => {
+        await hook.result.current.start()
+      })
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      await speakTurn('what time is it in')
+      // The reply played and the loop listens again.
+      await waitFor(() => expect(micHandle.start).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        await hook.result.current.end()
+      })
+
+      const lines = warn.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith('[voice-timing] '))
+
+      expect(lines).toHaveLength(1)
+
+      for (const field of [
+        'stt=stream',
+        'hold=',
+        'speech_end=0ms',
+        'stt_final=',
+        'submit=',
+        'first_text_delta=',
+        'first_audio_play=',
+        'playback_end='
+      ]) {
+        expect(lines[0]).toContain(field)
+      }
+    } finally {
+      $autoSpeakReplies.set(false)
+      warn.mockRestore()
+    }
   })
 
   it('exposes the partial transcript while the user speaks and adapts the hold to it', async () => {

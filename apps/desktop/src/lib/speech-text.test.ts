@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { cutSentences, IncrementalSpeechSentenceBuffer, sanitizeTextForSpeech } from './speech-text'
+import { cutSentences, cutSpeechChunks, IncrementalSpeechSentenceBuffer, sanitizeTextForSpeech } from './speech-text'
 
 describe('sanitizeTextForSpeech', () => {
   it('does not speak placeholders for fenced code blocks', () => {
@@ -282,5 +282,21 @@ describe('IncrementalSpeechSentenceBuffer', () => {
       'Then the answer follows here in prose.'
     ])
     expect(buffer.flush()).toEqual(['And a tail'])
+  })
+})
+
+describe('cutSpeechChunks', () => {
+  it('ends only a first chunk of four words and 20 characters at a clause', () => {
+    expect(cutSpeechChunks('Okay, so the forecast for Lisbon', false, 20, true)).toEqual({
+      rest: 'Okay, so the forecast for Lisbon',
+      sentences: []
+    })
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, true)).toEqual({
+      rest: 'it is about',
+      sentences: ['Right now in Lisbon,']
+    })
+    // Not later chunks, and never inside a number.
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, false).sentences).toEqual([])
+    expect(cutSpeechChunks('About 1,000 people live in that town', false, 20, true).sentences).toEqual([])
   })
 })

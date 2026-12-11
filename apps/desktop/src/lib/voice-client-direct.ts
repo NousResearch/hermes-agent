@@ -398,57 +398,128 @@ export async function directTtsConfig(owner?: OwnerScope): Promise<DirectTtsConf
   return config?.tts && config.tts.mode === 'direct' ? config.tts : null
 }
 
-/** Synthesize one text segment to audio bytes (mp3). Throws on provider rejection. */
-export async function synthesizeSpeechClientDirect(tts: DirectTtsConfig, text: string): Promise<ArrayBuffer> {
-  if (tts.wire === 'openai-speech') {
-    const body: Record<string, unknown> = {
+/** A provider's refusal of a synthesis request; `status` tells a rejected key (401/403) apart. */
+export class TtsProviderError extends Error {
+  readonly provider: string
+  readonly status: number
+
+  constructor(provider: string, status: number, detail: string) {
+    super(`${provider} TTS error (HTTP ${status}): ${detail}`)
+    this.name = 'TtsProviderError'
+    this.provider = provider
+    this.status = status
+  }
+}
+
+/** Raw PCM from a streaming wire: 24 kHz, mono, signed 16-bit little-endian. */
+export const DIRECT_PCM_SAMPLE_RATE = 24_000
+
+type TtsFormat = 'mp3' | 'pcm'
+
+interface TtsRequest {
+  body: Record<string, unknown>
+  headers: Record<string, string>
+  url: string
+}
+
+const TTS_REQUESTS: Record<
+  DirectTtsConfig['wire'],
+  (tts: DirectTtsConfig, text: string, format: TtsFormat) => TtsRequest
+> = {
+  'openai-speech': (tts, text, format) => ({
+    body: {
       ...(tts.extra_body ?? {}),
       model: tts.model,
       voice: tts.voice,
       input: text,
-      response_format: 'mp3'
-    }
+      response_format: format,
+      ...(tts.speed && tts.speed !== 1 ? { speed: tts.speed } : {})
+    },
+    headers: { Authorization: `Bearer ${tts.api_key}`, 'Content-Type': 'application/json' },
+    url: `${tts.base_url.replace(/\/+$/, '')}/audio/speech`
+  }),
+  'elevenlabs-tts': (tts, text, format) => ({
+    body: { text, model_id: tts.model },
+    headers: {
+      'xi-api-key': tts.api_key,
+      'Content-Type': 'application/json',
+      Accept: format === 'pcm' ? 'audio/pcm' : 'audio/mpeg'
+    },
+    url:
+      `${tts.base_url.replace(/\/+$/, '')}/text-to-speech/${encodeURIComponent(tts.voice || '')}` +
+      (format === 'pcm' ? `/stream?output_format=pcm_${DIRECT_PCM_SAMPLE_RATE}` : '')
+  })
+}
 
-    if (tts.speed && tts.speed !== 1) {
-      body.speed = tts.speed
-    }
+/** Wires that stream raw PCM as it is synthesized. OpenAI's own endpoint does;
+ *  other OpenAI-compatible hosts (DeepInfra) are only known to return whole files. */
+export function directTtsStreamsPcm(tts: DirectTtsConfig): boolean {
+  return tts.wire === 'elevenlabs-tts' || (tts.wire === 'openai-speech' && tts.provider === 'openai')
+}
 
-    const response = await fetch(`${tts.base_url.replace(/\/+$/, '')}/audio/speech`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tts.api_key}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    })
+async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, signal?: AbortSignal) {
+  const build = TTS_REQUESTS[tts.wire]
 
-    if (!response.ok) {
-      throw new Error(`${tts.provider} TTS error (HTTP ${response.status}): ${await providerErrorText(response)}`)
-    }
-
-    return response.arrayBuffer()
+  if (!build) {
+    throw new Error(`Unknown TTS wire: ${(tts as { wire?: string }).wire}`)
   }
 
-  if (tts.wire === 'elevenlabs-tts') {
-    const response = await fetch(
-      `${tts.base_url.replace(/\/+$/, '')}/text-to-speech/${encodeURIComponent(tts.voice || '')}`,
-      {
-        method: 'POST',
-        headers: {
-          'xi-api-key': tts.api_key,
-          'Content-Type': 'application/json',
-          Accept: 'audio/mpeg'
-        },
-        body: JSON.stringify({ text, model_id: tts.model })
+  const request = build(tts, text, format)
+
+  const response = await fetch(request.url, {
+    method: 'POST',
+    headers: request.headers,
+    body: JSON.stringify(request.body),
+    signal
+  })
+
+  if (!response.ok) {
+    const provider = tts.wire === 'elevenlabs-tts' ? 'ElevenLabs' : tts.provider
+    throw new TtsProviderError(provider, response.status, await providerErrorText(response))
+  }
+
+  return response
+}
+
+/** Synthesize one text segment to audio bytes (mp3). Throws on provider rejection. */
+export async function synthesizeSpeechClientDirect(
+  tts: DirectTtsConfig,
+  text: string,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  return (await ttsFetch(tts, text, 'mp3', signal)).arrayBuffer()
+}
+
+/** Synthesize one segment as a PCM byte stream (DIRECT_PCM_SAMPLE_RATE); chunks arrive as
+ *  the provider produces them, so playback can start on the first one. */
+export async function* streamSpeechClientDirect(
+  tts: DirectTtsConfig,
+  text: string,
+  signal?: AbortSignal
+): AsyncGenerator<Uint8Array> {
+  const response = await ttsFetch(tts, text, 'pcm', signal)
+
+  if (!response.body) {
+    yield new Uint8Array(await response.arrayBuffer())
+
+    return
+  }
+
+  const reader = response.body.getReader()
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+
+      if (done) {
+        return
       }
-    )
 
-    if (!response.ok) {
-      throw new Error(`ElevenLabs TTS error (HTTP ${response.status}): ${await providerErrorText(response)}`)
+      if (value?.length) {
+        yield value
+      }
     }
-
-    return response.arrayBuffer()
+  } finally {
+    reader.releaseLock()
   }
-
-  throw new Error(`Unknown TTS wire: ${(tts as { wire?: string }).wire}`)
 }

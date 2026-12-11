@@ -687,6 +687,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
     stop = threading.Event()
     produced_audio = False
     synthesis_failed = False
+    synthesis_error = ""
     text_q: queue.Queue = queue.Queue()  # str deltas; None = end-of-text
     chunks: asyncio.Queue = asyncio.Queue()  # PCM out; None = synthesis done
 
@@ -698,7 +699,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
             _synthesize()
 
     def _synthesize():
-        nonlocal produced_audio, synthesis_failed
+        nonlocal produced_audio, synthesis_failed, synthesis_error
         from speech.synthesis.streaming import SentenceChunker
         from speech.synthesis.text_normalize import _strip_markdown_for_tts
 
@@ -746,6 +747,7 @@ async def speak_stream_ws(ws: WebSocket) -> None:
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True
+            synthesis_error = client_error(exc)
         finally:
             loop.call_soon_threadsafe(chunks.put_nowait, None)
 
@@ -780,7 +782,8 @@ async def speak_stream_ws(ws: WebSocket) -> None:
             # Fallback is the last resort: sentence synthesis was asked for and
             # produced nothing. A normal edge reply has already streamed PCM.
             if synthesis_failed and not produced_audio:
-                await ws.send_json({"type": "fallback"})
+                # The reason lets the client say why replies are unspoken (a rejected key).
+                await ws.send_json({"type": "fallback", "error": synthesis_error})
             else:
                 await _send_start()
                 await ws.send_json({"type": "end"})

@@ -223,3 +223,20 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     assert reply not in calls
 
 
+class _RejectingStreamer(_FakeStreamer):
+    def stream(self, text):
+        raise RuntimeError("ElevenLabs HTTP 401: invalid_api_key")
+        yield b""  # pragma: no cover - makes this a generator
+
+
+def test_failed_synthesis_fallback_says_why(stream_client, monkeypatch):
+    """A rejected key ends the stream with ``fallback`` AND the reason, so Desktop can tell the
+    user why replies are unspoken instead of going silent."""
+    _patch_provider(monkeypatch, _RejectingStreamer([]))
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Hello there, this is a reply.", "done": True}))
+        frame = conn.receive_json()
+
+    assert frame["type"] == "fallback"
+    assert "invalid_api_key" in frame["error"] and "401" in frame["error"]

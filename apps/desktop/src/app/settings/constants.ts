@@ -482,6 +482,8 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
+    instructions: 'Voice Instructions',
+    conciseResponses: 'Short Spoken Replies',
     gptLive: {
       voice: 'GPT-Live Voice',
       instructions: 'GPT-Live Persona'
@@ -672,6 +674,10 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
       'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — any model you have selected answers with the full toolset. Needs an OpenAI API key; the voice layer bills $0.05 per minute.',
+    instructions:
+      'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the GPT-Live persona; typed messages never see them.',
+    conciseResponses:
+      'Ask for a few short, speakable sentences (no tables or code blocks) when the reply will be read aloud. Turn off to treat dictation like typed input.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
       instructions:
@@ -795,6 +801,8 @@ export const SECTIONS: DesktopConfigSection[] = [
     icon: Mic,
     keys: [
       'voice.voice_chat_mode',
+      'voice.instructions',
+      'voice.concise_responses',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
       'tts.provider',

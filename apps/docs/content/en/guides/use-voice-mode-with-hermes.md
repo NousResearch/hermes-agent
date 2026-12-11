@@ -180,6 +180,7 @@ voice:
   max_recording_seconds: 120
   auto_tts: false
   auto_tts_mode: "all"  # all (legacy default) | voice_only
+  concise_responses: true
   beep_enabled: true
   silence_threshold: 200
   silence_duration: 3.0

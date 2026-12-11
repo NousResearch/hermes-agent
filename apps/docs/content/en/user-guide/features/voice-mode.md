@@ -157,6 +157,35 @@ This loop continues until you press **Ctrl+B** during recording (exits continuou
 The record key is configurable via `voice.record_key` in `~/.hermes/config.yaml` (default: `ctrl+b`).
 :::
 
+### Response guidance
+
+When your reply will be heard rather than read, Hermes adds a short note to that one message telling the model to answer the way it would out loud: one to three short sentences, no markdown, lists, tables or code blocks, each number said once in one unit system, no URLs read aloud ("the details are in the chat" for long content), one short sentence of what it is about to do before its first tool call, and a brief spoken answer at the end. It applies to:
+
+- a spoken turn in the CLI, the TUI or a Desktop voice conversation;
+- a messaging chat whose reply goes out as audio (`/voice tts`, `/voice on` for a voice message, or `voice.auto_tts` when the chat has no `/voice` mode).
+
+Typed turns and text-only chats are unchanged. The note rides the user message, never the system prompt, so the prompt cache is unaffected. To make dictation behave like typed input, turn the note off:
+
+```yaml
+voice:
+  concise_responses: false
+```
+
+This does not change speech recognition, language hints, editable transcription, TTS, tool use, the `auxiliary.voice_chat` model route, or conversation history.
+
+In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 1.2 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. It does this at most once per turn and never after the model has started talking. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
+
+### Voice instructions
+
+Tell Hermes how to talk with you in every voice conversation, in your own words. They go with each spoken turn (after the response guidance above, so they win where they differ) and are added to the GPT-Live persona in `gpt-live` mode. Typed messages never see them.
+
+```yaml
+voice:
+  instructions: "I speak English, sometimes Indonesian. Always reply in English."
+```
+
+Use them for the language to answer in, how much detail you want read aloud, or how to pronounce names. `voice.instructions` still applies with `concise_responses: false`. `voice.gpt_live.instructions` stays as the GPT-Live-only addition. In the Desktop app both settings are under **Settings → Voice → Conversation**.
+
 ### Silence Detection
 
 Two-stage algorithm detects when you've finished speaking:
@@ -500,6 +529,8 @@ voice:
   max_recording_seconds: 120       # Maximum recording length
   auto_tts: false                  # Enable automatic spoken replies in gateway chats
   auto_tts_mode: "all"             # "all" (legacy default) | "voice_only"
+  concise_responses: true          # Brief, speakable replies when the reply is heard (CLI, TUI, Desktop, messaging)
+  instructions: ""                 # Your own words for every voice conversation (spoken turns + GPT-Live)
   beep_enabled: true               # Play record start/stop beeps
   silence_threshold: 200           # RMS level (0-32767) below which counts as silence
   silence_duration: 3.0            # Seconds of silence before auto-stop

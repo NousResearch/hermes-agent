@@ -373,6 +373,11 @@ def test_auto_waive_never_empties_a_platforms_update_coverage():
     windows = {name: "failure" for name in _source_legs("") if "/ windows:" in name}
     windows[LEG] = "failure"
     green = {name: "success" for name in _source_legs("") if "/ windows:" not in name}
-    assert "install-e2e" in waiver.auto_waive({**green, **windows})[1]
+    blocking = waiver.auto_waive({**green, **windows})[1]
+    assert "rerun its failed legs" in blocking["install-e2e"] and "release.py waive" not in blocking["install-e2e"]
+    # ...and its advice is the only way out: its source gate refuses a manual waiver of every Windows leg too.
+    red_gate = [{"name": name, "conclusion": result} for name, result in {**green, **windows, GATE: "failure"}.items()]
+    with pytest.raises(ValueError, match="no windows source leg passed"):
+        waiver.plan(red_gate, list(windows))
     assert waiver.auto_waive({**green, **windows, LEG: "success"})[0]["install-e2e"].legs == tuple(
         name for name in windows if name != LEG)

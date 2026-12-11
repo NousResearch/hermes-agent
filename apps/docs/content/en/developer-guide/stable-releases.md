@@ -287,8 +287,10 @@ combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
 never ran. Auto-waiving never empties a platform's update coverage
 (`waiver.emptied`): when every leg of one platform's update path failed (both
 `Windows signed-package acceptance` legs, or every Windows leg of `Install and
-update E2E`), the caller is BLOCKING however green the rest is, and only a
-person's `release.py waive --job ... --reason ...` passes it. One passing leg of
+update E2E`), the caller is BLOCKING however green the rest is. A person's
+`release.py waive --job ... --reason ...` passes the signed-package caller; it
+refuses install-e2e, whose source gate needs a passed leg on every OS, so rerun
+that platform's failed legs instead. One passing leg of
 that platform frees the others to auto-waive. When no leg of an OS ran at all,
 the report says `COVERAGE LOST` instead.
 

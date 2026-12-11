@@ -9,7 +9,8 @@ report and refuses without ``--accept-waived``, and the sequencer never autopubl
 flushes an attempt that has auto-waived legs (sequencer.plan). Auto-waiving never empties a
 platform's update coverage (``emptied``): while every leg of one platform's update path
 failed (every Windows signed-package leg, or every install-e2e Windows leg), the caller is
-BLOCKING and only a person's ``release.py waive`` passes it. A group with no leg that ran at
+BLOCKING. A person's ``release.py waive`` passes a signed-package caller; install-e2e's source
+gate needs a passed leg per OS, so its emptied platform passes only by rerunning the legs. A group with no leg that ran at
 all is named in the report instead (``lost_coverage``).
 
 The manual record below predates auto-waiving and is still read: a leg a manual waiver names
@@ -229,15 +230,18 @@ def auto_waive(jobs: dict[str, str | None]) -> tuple[dict[str, Auto], dict[str, 
     never ran, not that one failed. So does a platform whose every update leg failed (``emptied``).
     """
     excused, blocking = {}, {}
-    for caller in WAIVABLE:
+    for caller, shape in WAIVABLE.items():
         if not any(result in FAILED and workflow_jobs.owns(caller, name) for name, result in jobs.items()):
             continue
         legs = failed_legs(caller, jobs)
         reason = excuse(caller, jobs, set(legs), coverage=False)
         gone = emptied(caller, jobs) if reason is None else ()
         if gone:
-            reason = (f"every {', '.join(gone)} leg failed, so no {', '.join(gone)} update path passed; "
-                      "auto-waive never empties a platform: fix it, or waive it by name (release.py waive)")
+            reason = f"every {', '.join(gone)} leg failed, so no {', '.join(gone)} update path passed; " + (
+                # Its aggregator needs a passed leg per group, so a manual waiver is refused too (``excuse``).
+                "nothing waives an emptied platform here: rerun its failed legs"
+                if shape.coverage is not None else
+                "auto-waive never empties a platform: fix it, or waive it by name (release.py waive)")
         if reason is None:
             excused[caller] = Auto(caller, legs, lost_coverage(caller, jobs))
         else:

@@ -4,9 +4,14 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { getAudioContext } from '@/lib/audio-context'
-import { playCompletionSound, previewCompletionSound } from '@/lib/completion-sound'
+import { completionSoundMasterGain, playCompletionSound, previewCompletionSound } from '@/lib/completion-sound'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
 import { playWakeSound } from '@/lib/wake-sound'
+import {
+  $completionSoundVolume,
+  DEFAULT_COMPLETION_SOUND_VOLUME,
+  setCompletionSoundVolume
+} from '@/store/completion-sound'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 
 import { NotificationsSettings } from './notifications-settings'
@@ -29,6 +34,7 @@ vi.mock('@/store/native-notifications', async () => {
 beforeEach(() => {
   vi.useFakeTimers()
   setHapticsMuted(false)
+  setCompletionSoundVolume(DEFAULT_COMPLETION_SOUND_VOLUME)
   vi.clearAllMocks()
 })
 
@@ -36,6 +42,7 @@ afterEach(() => {
   cleanup()
   stopThinkingSound()
   setHapticsMuted(false)
+  setCompletionSoundVolume(DEFAULT_COMPLETION_SOUND_VOLUME)
   vi.useRealTimers()
 })
 
@@ -102,4 +109,29 @@ it('silences cues in this window when a peer window saves mute', () => {
   localStorage.removeItem('hermes.desktop.hapticsMuted')
   window.dispatchEvent(new StorageEvent('storage', { key: 'hermes.desktop.hapticsMuted' }))
   expect($hapticsMuted.get()).toBe(false)
+})
+
+it('persists completion sound volume, maps gain cleanly, and silences playback at 0%', () => {
+  render(
+    <MemoryRouter>
+      <NotificationsSettings subpage="sounds" />
+    </MemoryRouter>
+  )
+
+  const slider = screen.getByRole('slider', { name: 'Completion sound volume' })
+  expect(slider).toHaveProperty('value', String(DEFAULT_COMPLETION_SOUND_VOLUME))
+  expect(completionSoundMasterGain(0)).toBe(0)
+  expect(completionSoundMasterGain(50)).toBeCloseTo(0.48, 5)
+  expect(completionSoundMasterGain(100)).toBeCloseTo(0.96, 5)
+
+  fireEvent.change(slider, { target: { value: '100' } })
+  expect($completionSoundVolume.get()).toBe(100)
+  expect(localStorage.getItem('hermes.desktop.completionSoundVolume')).toBe('100')
+
+  fireEvent.change(slider, { target: { value: '0' } })
+  expect($completionSoundVolume.get()).toBe(0)
+  vi.mocked(getAudioContext).mockClear()
+  playCompletionSound()
+  previewCompletionSound()
+  expect(getAudioContext).not.toHaveBeenCalled()
 })

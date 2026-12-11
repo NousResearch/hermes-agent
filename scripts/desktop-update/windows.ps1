@@ -1173,7 +1173,7 @@ function Invoke-HermesStep([string]$Exe, [string[]]$HermesArgs, [string]$Tag) {
     # this script dies first), so no update work can run before the delegate
     # line is published under the marker lock -- and none runs when it can't be.
     if ($Tag -eq 'update') {
-        $delegate = Add-MarkerDelegate @($proc.Id)
+        $delegate = Add-MarkerDelegate @($proc.Id) -StartedProcess $proc
         if ($delegate -notin @('published', 'kept')) {
             [void][HermesUpdateJob]::TerminateAndWait($started.Job, 1, 5000)
             [HermesUpdateJob]::Close($started.Job)

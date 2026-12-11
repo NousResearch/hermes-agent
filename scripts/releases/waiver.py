@@ -100,7 +100,7 @@ JOBS_PAGE_SIZE = 50
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
 FAILED = frozenset({"failure", "timed_out", "cancelled"})
 _PASSED = frozenset({"success", "skipped", "neutral"})
-_REF = re.compile(r"waived-(?P<attempt>rc\.[1-9][0-9]*-v[^/]+)-(?P<index>[1-9][0-9]*)")
+_REF = re.compile(r"waived-(?P<attempt>abrc\.[1-9][0-9]*-v[^/]+)-(?P<index>[1-9][0-9]*)")
 _KEYS = {"schema", "version", "attempt", "attemptRef", "runId", "runAttempt", "jobs", "reason", "waivedBy"}
 
 

@@ -37,6 +37,7 @@ env:
 
 jobs:
   validate:
+    if: false  # AB HARNESS
     name: Verify publication claim custody
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
@@ -69,6 +70,7 @@ jobs:
           echo "archive-tag=$RELEASE_CLAIM_TAG" >> "$GITHUB_OUTPUT"
 
   stable-publish:
+    if: false  # AB HARNESS
     name: Verify published candidate files
     needs: validate
     runs-on: blacksmith-32vcpu-ubuntu-2404
@@ -102,7 +104,7 @@ jobs:
     # draft no customer sees, never a live build.
     needs: [validate]
     # Never a canary or commit claim: only stable submits a Store package.
-    if: inputs.skip-store != true && !startsWith(inputs.tag, 'canary.') && !startsWith(inputs.tag, 'commit.')
+    if: false  # AB HARNESS
     # The Store is not a release gate: a failed submission leaves the release publishable
     # and the summary names the Store package for a manual Partner Center upload.
     continue-on-error: true

@@ -25,7 +25,7 @@ from scripts.releases.versioning import (
 
 WORKFLOW = "stable-release.yml"
 # A fetch refspec may hold one ``*``; the parsers filter what the globs over-match.
-_ATTEMPT_GLOBS = ("rc.*", "abandoned-rc.*")
+_ATTEMPT_GLOBS = ("abrc.*", "abandoned-abrc.*")
 # Local namespace for the remote's release-line branches, kept apart from the user's own remotes.
 _RELEASE_LINE_PREFIX = "hermes-release"
 
@@ -170,7 +170,7 @@ def _require_ancestry(repo: Path, commit: str, published_commit: str | None) -> 
 
 def _next_claim_epoch(repo: Path, claims: list[str]) -> int:
     """One past the newest claim epoch; ``claims`` are fetched, so their objects are local."""
-    epochs = _git(repo, "for-each-ref", "refs/tags/rc.*", "--format=%(refname:strip=2) %(taggerdate:unix)")
+    epochs = _git(repo, "for-each-ref", "refs/tags/abrc.*", "--format=%(refname:strip=2) %(taggerdate:unix)")
     previous = [int(stamp) for ref, _, stamp in (line.partition(" ") for line in epochs.splitlines())
                 if ref in claims and parse_attempt_ref(ref) and stamp.isdigit()]
     return max(int(time.time()), max(previous, default=0) + 1)

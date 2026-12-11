@@ -123,7 +123,7 @@ def tag_record(raw: str) -> Any:
 
 
 # The ref grammar only anchors; ``version_from_tag`` owns the version shape.
-_ATTEMPT_REF_RE = re.compile(r"rc\.(?P<attempt>[1-9][0-9]*)-(?P<tag>v[^/]+)")
+_ATTEMPT_REF_RE = re.compile(r"abrc\.(?P<attempt>[1-9][0-9]*)-(?P<tag>v[^/]+)")
 _MARKER_PREFIX = "abandoned-"
 
 
@@ -148,7 +148,7 @@ def parse_marker_ref(ref: str) -> tuple[str, int] | None:
 
 
 def attempt_ref(version: str, attempt: int) -> str:
-    ref = f"rc.{attempt}-v{version}"
+    ref = f"abrc.{attempt}-v{version}"
     if parse_attempt_ref(ref) != (version, attempt):
         raise ValueError(f"invalid attempt ref: {version!r} attempt {attempt!r}")
     return ref

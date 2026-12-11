@@ -251,7 +251,7 @@ def _remote_tags(run=output) -> dict[str, dict[str, str]]:
     refs: dict[str, dict[str, str]] = {}
     for line in run([
         "git", "ls-remote", "--tags", "origin",
-        "refs/tags/v*", "refs/tags/rc.*", "refs/tags/abandoned-rc.*", "refs/tags/waived-rc.*",
+        "refs/tags/v*", "refs/tags/abrc.*", "refs/tags/abandoned-abrc.*", "refs/tags/waived-abrc.*",
     ]).splitlines():
         sha, ref = line.split()
         peeled = ref.endswith("^{}")
@@ -385,9 +385,9 @@ def discover(repository: str, run=output, *, read_log=None) -> list[dict]:
     log("Fetching stable receipt tags, attempt refs and abandon markers from origin")
     run([
         "git", "fetch", "origin", "+refs/tags/v*:refs/tags/v*",
-        "+refs/tags/rc.*:refs/tags/rc.*",
-        "+refs/tags/abandoned-rc.*:refs/tags/abandoned-rc.*",
-        "+refs/tags/waived-rc.*:refs/tags/waived-rc.*",
+        "+refs/tags/abrc.*:refs/tags/abrc.*",
+        "+refs/tags/abandoned-abrc.*:refs/tags/abandoned-abrc.*",
+        "+refs/tags/waived-abrc.*:refs/tags/waived-abrc.*",
     ])
     refs = _remote_tags(run)
     attempts = sorted(tag for tag in refs if parse_attempt_ref(tag))

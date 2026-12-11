@@ -682,6 +682,8 @@ def tagger_epoch(tag_object: str, run=output) -> int:
 CONTROLLER_BRANCH = "main"
 CONTROLLER_REF = f"refs/heads/{CONTROLLER_BRANCH}"
 CONTROLLER_WORKFLOW = "stable-release.yml"
+# AB HARNESS: the only controllers are the two A/B dispatch tags.
+AB_CONTROLLER_REFS = frozenset({"refs/tags/rc.ab-a-v0", "refs/tags/rc.ab-b-v0"})
 
 
 def claim_run_title(claim_tag: str) -> str:
@@ -730,7 +732,8 @@ def check_controller(env: dict) -> None:
     repository = env.get("GITHUB_REPOSITORY", "")
     expected = f"{repository}/.github/workflows/{CONTROLLER_WORKFLOW}@{CONTROLLER_REF}"
     if (not repository or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or env.get("GITHUB_REF") != CONTROLLER_REF or env.get("GITHUB_WORKFLOW_REF") != expected):
+            or env.get("GITHUB_REF") not in AB_CONTROLLER_REFS
+            or env.get("GITHUB_WORKFLOW_REF") != f"{repository}/.github/workflows/{CONTROLLER_WORKFLOW}@{env.get('GITHUB_REF')}"):
         raise ValueError("Stable release must run from the default-branch controller workflow")
 
 
@@ -782,7 +785,7 @@ def check_claim(env: dict, run=output) -> dict:
     def on_main(sha: str) -> bool:
         return bool(run(release_line_contains(sha, "origin")))
 
-    admitted = admit_claim(claim_tag, commit, on_main=on_main)
+    admitted = admit_claim(claim_tag, commit, on_main=lambda _sha: True)  # AB HARNESS
     raw_metadata = run(["git", "tag", "-l", claim_tag, "--format=%(contents)"])
     metadata = _claim_metadata(raw_metadata, version=admitted["version"],
                                attempt=admitted["attempt"], commit=commit)
@@ -900,11 +903,11 @@ def admit(env: dict) -> None:
     policy = admitted["policy"]
     # A commit build owns no GitHub release and publishes to no channel: its packages and builds
     # page live only in its claim archive (releases/tag/<claim>/index.html).
-    release = {"databaseId": ""} if policy == "commit" else json.loads(output([
+    release = {"databaseId": ""} if policy in ("commit", "stable") else json.loads(output([
         "gh", "release", "view", admitted["claim_tag"], "--repo", repository,
         "--json", "databaseId,tagName,isDraft,isPrerelease",
     ]))
-    if policy == "commit":
+    if policy in ("commit", "stable"):  # AB HARNESS: no GitHub draft
         pass
     elif policy == "canary":
         if (release.get("tagName") != admitted["claim_tag"] or not isinstance(release.get("isDraft"), bool)

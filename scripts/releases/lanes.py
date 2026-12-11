@@ -132,11 +132,11 @@ CANDIDATE_CALLS = tuple(job for job in JOB_LANES
 # claim archive, touching no channel, feed, Docker tag, APT repository or Store.
 POLICIES = ("stable", "canary", "commit")
 POLICY_JOBS: dict[str, frozenset[str]] = {
-    "publish-bundles": frozenset({"stable"}),
+    "publish-bundles": frozenset(),  # AB HARNESS
     "publishable": frozenset({"stable"}),
-    "publish-canary": frozenset({"canary"}),
-    "publish-commit": frozenset({"commit"}),
-    "publish-docker": frozenset({"stable", "canary"}),
+    "publish-canary": frozenset(),  # AB HARNESS
+    "publish-commit": frozenset(),  # AB HARNESS
+    "publish-docker": frozenset(),  # AB HARNESS
 }
 # The lane set a claim of each policy starts from, and the lanes it can never run: a canary is its
 # own app identity, so no signed package of it can upgrade anything (see CANARY); a commit build

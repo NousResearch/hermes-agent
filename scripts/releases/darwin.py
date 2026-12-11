@@ -59,7 +59,7 @@ def parse_mac_feed(text: str) -> dict[str, Any]:
 _MAC_URL_PATTERN = re.compile(
     # Attempt refs (rc.N-vX.Y.Z) key the stable archive, canary tags
     # (canary.<stamp>-vX.Y.Z) a canary's, plain vX.Y.Z tags the rest.
-    r"^/releases/tag/(?:v|rc\.[1-9]\d*-v|canary\.20\d{6}T\d{6}Z-v)[0-9A-Za-z.+-]+/[0-9A-Za-z._+-]+\.(zip|dmg)$"
+    r"^/releases/tag/(?:v|abrc\.[1-9]\d*-v|canary\.20\d{6}T\d{6}Z-v)[0-9A-Za-z.+-]+/[0-9A-Za-z._+-]+\.(zip|dmg)$"
 )
 
 

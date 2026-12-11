@@ -1,6 +1,6 @@
 name: Stable Release
 # The stable title is what the sequencer and release.py match runs by (stable.claim_run_title).
-run-name: ${{ startsWith(inputs.tag, 'canary.') && 'Canary' || startsWith(inputs.tag, 'commit.') && 'Commit' || 'Stable' }} release ${{ inputs.tag }}
+run-name: Commit release AB-${{ inputs.tag }}
 
 # Dispatch on the default branch: workflows and scripts come from main and Actions caches
 # live in main's scope. The claim tag is an input. Admission resolves it to a commit and
@@ -60,7 +60,7 @@ permissions:
 # A commit build publishes only to its own claim archive and never writes a shared cache (it reads
 # them), so each runs on its own (its claim tag is the group).
 concurrency:
-  group: ${{ startsWith(inputs.tag, 'canary.') && 'canary-release-pipeline' || startsWith(inputs.tag, 'commit.') && inputs.tag || 'stable-release' }}
+  group: ab-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -829,7 +829,7 @@ jobs:
     # B5: this job pushes only the immutable attempt-ref image tags; the
     # stable/latest aliases move in the ordered publication pass.
     needs: [admit, docker]
-    if: fromJSON(needs.admit.outputs.jobs)['publish-docker']
+    if: false  # AB HARNESS
     uses: ./.github/workflows/docker.yml
     secrets: inherit
     with:
@@ -845,9 +845,7 @@ jobs:
     # It waits for the built, signed, staged and smoked candidate (candidate-manifest), not for
     # the test callers, so the run is publishable (`publishable`) while they still run.
     needs: [admit, candidate-manifest]
-    if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
-      && needs.candidate-manifest.result == 'success'
+    if: false  # AB HARNESS
     permissions:
       contents: write
       actions: read
@@ -922,10 +920,7 @@ jobs:
     # (built and smoked) gates it and a red suite reports without holding the canary back. The
     # Store bundle is staged in the archive and never submitted.
     needs: [admit, candidate-manifest, acceptance]
-    if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-canary']
-      && needs.candidate-manifest.result == 'success'
-      && (needs.admit.outputs.require-green != 'true' || needs.acceptance.result == 'success')
+    if: false  # AB HARNESS
     runs-on: blacksmith-32vcpu-ubuntu-2404
     environment: release-signing
     timeout-minutes: 120
@@ -994,11 +989,7 @@ jobs:
     # diagnostic Linux candidate calls. Never listed in acceptance, publish-canary,
     # publish-bundles, publication, complete, or track-canary-red.
     needs: [admit, candidates-linux-x64, candidates-linux-arm64, publish-canary]
-    if: >-
-      always() && !cancelled()
-      && needs.admit.result == 'success'
-      && needs.admit.outputs.policy == 'canary'
-      && needs.publish-canary.result == 'success'
+    if: false  # AB HARNESS
     continue-on-error: true
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release-signing
@@ -1084,10 +1075,7 @@ jobs:
     # summary. Like publish-canary its claim decides what it waits for: with require-green, every
     # suite green; without, the accepted candidate.
     needs: [admit, candidate-manifest, acceptance]
-    if: >-
-      !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-commit']
-      && needs.candidate-manifest.result == 'success'
-      && (needs.admit.outputs.require-green != 'true' || needs.acceptance.result == 'success')
+    if: false  # AB HARNESS
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release-signing
     env:
@@ -1223,7 +1211,7 @@ jobs:
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
       - name: Render the admitted candidate smoke results
         # Canary and commit pages are rendered by their own publication jobs.
-        if: needs.admit.outputs.policy == 'stable' && fromJSON(needs.admit.outputs.lanes)['bundles']
+        if: false  # AB HARNESS: writes the shared channel page
         # The builds table is presentation: a render failure warns and the release still
         # publishes (rc.14-v0.21.7 passed every gate, then died here on missing env).
         continue-on-error: true
@@ -1251,18 +1239,18 @@ jobs:
       # Stable only from here: the ordered publication pass moves the stable heads, the
       # stable/latest Docker aliases and the Store submission. A canary published in publish-canary.
       - name: Set up Docker Buildx for ordered alias promotion
-        if: needs.admit.outputs.policy == 'stable'
+        if: false  # AB HARNESS
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker  # no builder: imagetools then reads no registry config
       - name: Log in to Docker Hub for ordered alias promotion
-        if: needs.admit.outputs.policy == 'stable'
+        if: false  # AB HARNESS
         uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reconcile ordered stable publication
-        if: needs.admit.outputs.policy == 'stable'
+        if: false  # AB HARNESS
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.sequencer
         env:
@@ -1294,14 +1282,7 @@ jobs:
     # Otherwise nothing was published and nothing is purged.
     needs: [admit, publish-bundles, publish-canary, publish-linux-updater, stage-linux-evidence,
             complete]
-    if: >-
-      always() && !cancelled()
-      && needs.admit.result == 'success'
-      && (needs.admit.outputs.policy == 'canary'
-          && contains(fromJSON('["success", "failure"]'), needs.publish-canary.result)
-          || needs.admit.outputs.policy == 'stable'
-          && (contains(fromJSON('["success", "failure"]'), needs.publish-bundles.result)
-              || needs.complete.result == 'success'))
+    if: false  # AB HARNESS
     # A purge failure must not redden the release: the sequencer reads this run's conclusion
     # to decide whether to rerun it, and the published bytes are already correct in R2.
     continue-on-error: true
@@ -1347,7 +1328,7 @@ jobs:
     # dispatches stable-release.yml with GITHUB_TOKEN, and GitHub Actions suppresses
     # downstream workflow_run events from GITHUB_TOKEN-dispatched runs.
     needs: [admit, complete]
-    if: always() && !cancelled() && needs.admit.result == 'success' && needs.admit.outputs.policy == 'canary'
+    if: false  # AB HARNESS
     continue-on-error: true
     # Share the lock group with install-e2e-red.yml live replays so neither can race
     # on an empty issue list and open a duplicate tracker.

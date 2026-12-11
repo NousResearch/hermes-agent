@@ -112,6 +112,7 @@ source "$ASSETS/source-update-command.sh"
 source "$(dirname "$0")/e2e-assets/installer-common.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 log_group() {
   printf '::group::%s\n' "$1"
   cat "$2"
@@ -221,7 +222,10 @@ phase_install() {
   ok "bootstrap script is unmodified scripts/install.sh from $OLD_REF ($OLD_SHA)"
 
   local dmg="$WORK_ROOT/Hermes-Setup.dmg"
-  [ -f "$dmg" ] || curl -fsSL -o "$dmg" "$DMG_URL"
+  # Bounded: a runner whose network went away fails this in minutes, not at the job timeout.
+  # The workflow passes a file:// URL to the dmg its prepare job fetched once for the run.
+  [ -f "$dmg" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+    --max-time 300 -o "$dmg" "$DMG_URL"
   [ "$(stat -f%z "$dmg")" -gt 1000000 ] || fail "dmg download too small: $(stat -f%z "$dmg") bytes"
   # curl'd files carry no quarantine attr, but belt and braces on a runner.
   xattr -dr com.apple.quarantine "$dmg" 2>/dev/null || true

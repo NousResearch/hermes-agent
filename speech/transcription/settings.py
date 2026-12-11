@@ -62,8 +62,27 @@ RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
-BUILTIN_STT_PROVIDERS = frozenset({
-    "local", "local_command", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"})
+# Each built-in STT provider and the one name users see for it: the Speech-to-Text picker rows
+# (``hermes tools``, the desktop Voice settings) and every transcription error, on the relay and the
+# desktop's client-direct path (``speech.voice.client_config`` ships the label), use it.
+BUILTIN_STT_LABELS = {
+    "local": "Local Whisper", "local_command": "Local command", "groq": "Groq", "openai": "OpenAI",
+    "mistral": "Mistral Voxtral", "xai": "xAI", "elevenlabs": "ElevenLabs Scribe", "deepinfra": "DeepInfra"}
+BUILTIN_STT_PROVIDERS = frozenset(BUILTIN_STT_LABELS)
+
+
+def stt_provider_label(provider: str) -> str:
+    """The name users see for an STT provider: a built-in's label, a plugin's registered
+    ``display_name``, else the configured name as written."""
+    key = str(provider or "").strip().lower()
+    if key in BUILTIN_STT_LABELS:
+        return BUILTIN_STT_LABELS[key]
+    # get_provider is exported into the registry module at import (ProviderRegistry.export).
+    from agent.transcription_registry import get_provider  # ty: ignore[missing-module-member]  # health: allow PLC0415 -- the registry imports this module
+    registered = get_provider(key) if key else None
+    return str(getattr(registered, "display_name", "") or provider)
+
+
 # Built-in providers that upload audio to a remote API.
 CLOUD_STT_PROVIDERS = frozenset(BUILTIN_STT_PROVIDERS - {"local", "local_command"})
 

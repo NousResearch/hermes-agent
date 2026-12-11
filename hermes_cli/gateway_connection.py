@@ -11,6 +11,7 @@ the loop thread itself is a deadlock and raises.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import queue
 import threading
@@ -418,6 +419,8 @@ class GatewayConnection:
             params = frame.get("params") if isinstance(frame, dict) else None
             if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
+            if await self._decline_window_request(client, frame):
+                continue
             if isinstance(params, dict):
                 sid = params.get("session_id")
                 if sid in self.states:
@@ -426,6 +429,23 @@ class GatewayConnection:
                     except Exception:  # pragma: no cover - a cache update must never stop the pump
                         logger.debug("session state update failed", exc_info=True)
             self.events.put(frame)
+
+    async def _decline_window_request(self, client, frame) -> bool:
+        """Answer at once a server request no terminal can (a preview read, a plugin's desktop half):
+        method-not-found, so the gateway passes it to a window or tells the agent none answered. On the
+        pump, so an idle prompt declines too; the prompts the CLI does answer stay queued for its turn."""
+        if not (isinstance(frame, dict) and isinstance(frame.get("method"), str) and "id" in frame):
+            return False
+        from hermes_cli.gateway_agent import terminal_answers
+        if terminal_answers(frame["method"]):
+            return False
+        reply = {"jsonrpc": "2.0", "id": frame["id"],
+                 "error": {"code": -32601, "message": f"a terminal does not answer {frame['method']}"}}
+        try:
+            await client.websocket.send(json.dumps(reply))
+        except Exception as exc:  # health: allow BLE001 -- the gateway's own wait bounds a lost decline
+            logger.debug("declining %s failed: %s", frame["method"], exc)
+        return True
 
     def _take_side(self, params):
         from hermes_cli.gateway_side import SIDE_EVENTS

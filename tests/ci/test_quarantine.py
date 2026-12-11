@@ -331,6 +331,7 @@ def _build_mini_runner_repo(tmp_path: Path) -> Path:
         "run_tests_pooled.py",
     ):
         shutil.copy2(real / name, root / "scripts" / name)
+    shutil.copytree(real / "run_tests", root / "scripts/run_tests", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("list_os_marked_tests.py", "test_quarantine.py", "junit_collector.py"):
         shutil.copy2(real / "ci" / name, root / "scripts" / "ci" / name)
     (root / "scripts" / "__init__.py").write_text("", encoding="utf-8")
@@ -366,9 +367,15 @@ def _build_mini_runner_repo(tmp_path: Path) -> Path:
 @pytest.mark.parametrize("pooled", [False, True])
 def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path, pooled):
     root = _build_mini_runner_repo(tmp_path)
+    # Exercise the per-chunk collector as well as the pooled path.
+    (root / "scripts/run_tests_slice_weights.json").write_text(
+        json.dumps({"tests/test_mixed.py": 512}), encoding="utf-8",
+    )
     (root / "tests" / "test_mixed.py").write_text(
         "def test_healthy_sibling():\n"
         "    assert 1 + 1 == 2\n\n"
+        "def test_second_sibling():\n"
+        "    assert True\n\n"
         "def test_known_flaky():\n"
         "    assert False, 'known flaky failure'\n",
         encoding="utf-8",
@@ -401,10 +408,10 @@ def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path,
         if not k.startswith("HERMES_TEST_")
     }
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    pooled_flag = ["--pooled"] if pooled else ["--no-pooled"]
+    pooled_flag = ["--pooled"] if pooled else ["--no-pooled", "--split-over", "300"]
 
     # 1. Blocking pass (--quarantine-mode exclude): deselects test_known_flaky,
-    #    keeps test_healthy_sibling + test_other_healthy blocking -> green!
+    #    keeps every healthy sibling blocking.
     blocking_junit = tmp_path / f"blocking-{pooled}.xml"
     blocking = subprocess.run(
         [
@@ -415,10 +422,12 @@ def test_python_runner_splits_blocking_and_quarantine_and_writes_junit(tmp_path,
         cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
     )
     assert blocking.returncode == 0, blocking.stdout + blocking.stderr
-    assert "2 tests passed, 0 failed" in blocking.stdout
+    if not pooled:
+        assert "runs as 2 parallel chunks" in blocking.stdout
+    assert "3 tests passed, 0 failed" in blocking.stdout
     xml_root = SafeET.fromstring(blocking_junit.read_text(encoding="utf-8"))
-    case_names = {el.attrib["name"] for el in xml_root.iter("testcase")}
-    assert case_names == {"test_healthy_sibling", "test_other_healthy"}
+    case_names = sorted(el.attrib["name"] for el in xml_root.iter("testcase"))
+    assert case_names == ["test_healthy_sibling", "test_other_healthy", "test_second_sibling"]
 
     # 2. Quarantine pass (--quarantine-mode only): runs ONLY test_known_flaky -> fails as expected,
     #    and writes JUnit XML with only that test without writing test_durations.json.
@@ -620,14 +629,15 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
         s for s in job["steps"] if s.get("name") == "Run quarantined Desktop core E2E tests (non-blocking)"
     )
     assert quarantine_step.get("continue-on-error") is True
-    assert gha.condition(
-        quarantine_step["if"],
-        {"matrix": {"shard": 1}, "__status__": {"always": True, "success": True, "failure": False, "cancelled": False}},
-    )
-    assert not gha.condition(
-        quarantine_step["if"],
-        {"matrix": {"shard": 2}, "__status__": {"always": True, "success": True, "failure": False, "cancelled": False}},
-    )
+    spec = "e2e/core/packaged-smoke.spec.ts"
+    ctx = {
+        "matrix": {"shard": 1}, "inputs": {"specs": ""},
+        "steps": {blocking_step["id"]: {"outcome": "success"}, "specs": {"outputs": {"list": spec}}},
+        "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
+    }
+    assert gha.condition(quarantine_step["if"], ctx)
+    assert not gha.condition(quarantine_step["if"], {**ctx, "matrix": {"shard": 2}})
+    assert not gha.condition(quarantine_step["if"], {**ctx, "inputs": {"specs": spec}})
 
     # Set up a mini repo tree so we can replay with both an empty and populated manifest.
     fake_repo = tmp_path / "repo"
@@ -638,7 +648,6 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
     manifest = fake_repo / tq.DEFAULT_MANIFEST
 
     bash = locate_command("bash").command[0]
-    ctx = {"matrix": {"shard": 1}, "strategy": {"job-total": 6}}
 
     def _run_step(step: dict, tag: str) -> list[list[str]]:
         calls_file = tmp_path / f"{tag}-calls.jsonl"
@@ -650,6 +659,7 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
             "HOME": str(tmp_path),
             "REPLAY_PYTHON": sys.executable,
             "REPLAY_CALLS": str(calls_file),
+            **{k: gha.to_string(gha.render(v, ctx)) for k, v in step["env"].items()},
         }
         proc = subprocess.run(
             [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script_file)],
@@ -687,6 +697,7 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
     )
     b_pop = _run_step(blocking_step, "blocking-pop")
     assert len(b_pop) == 1 and "--grep-invert" in b_pop[0]
+    assert spec in b_pop[0]
     inv_pat = b_pop[0][b_pop[0].index("--grep-invert") + 1]
     assert "packaged-smoke\\.spec\\.ts" in inv_pat
 
@@ -695,6 +706,9 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
     assert "--grep" in q_pop[0]
     assert q_pop[0][q_pop[0].index("--grep") + 1] == inv_pat
     assert "e2e/core/packaged-smoke.spec.ts" in q_pop[0]
+
+    ctx["inputs"]["specs"] = spec
+    assert _run_step(blocking_step, "explicit-spec") == b_empty
 
 
 def test_repo_guards_and_watchdog_workflows_are_wired():
@@ -752,6 +766,27 @@ def test_quarantine_pass_runs_only_when_the_blocking_suite_ran():
         assert runs("success", job_failed=False), label
         assert runs("failure", job_failed=True), label
         assert not runs("skipped", job_failed=True), f"{label}: runs after setup failed and skipped the suite"
+
+
+def test_sliced_e2e_observes_once_and_keeps_each_slices_telemetry():
+    job = YAML(typ="safe").load(TESTS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["e2e"]
+    steps = job["steps"]
+    blocking = next(s for s in steps if (s.get("env") or {}).get("HERMES_TEST_QUARANTINE_MODE") == "exclude")
+    observe = next(s for s in steps if "--quarantine-mode only" in s.get("run", ""))
+    upload = next(s for s in steps if str(s.get("with", {}).get("name", "")).startswith("flake-report-"))
+    slices = job["strategy"]["matrix"]["slice"]
+    names = set()
+    observers = []
+    for index in slices:
+        ctx = {
+            "matrix": {"slice": index}, "inputs": {"commit": ""}, "github": {"sha": "a" * 40},
+            "steps": {blocking["id"]: {"outcome": "success"}}, "__status__": {"cancelled": False},
+        }
+        names.add(gha.render(upload["with"]["name"], ctx))
+        if gha.condition(observe["if"], ctx):
+            observers.append(index)
+    assert len(names) == len(slices)
+    assert observers == [1]
 
 
 def test_no_blocking_step_runs_after_a_quarantine_pass():

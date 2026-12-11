@@ -1,15 +1,15 @@
 name: omnidim
 title: OmniDimension
 repo: https://github.com/Omnidim/skills
-sha: 9841728355a6fc5e04497dd60472c61c715c2141
+sha: 820e6ea13618a2c0386e7faef3b0a731319924e6
 description: "Make and take real phone calls from Hermes in the US, India and beyond. Build voice agents that answer your business line or call your leads, run call campaigns, send WhatsApp messages, automate what happens after each call, and read every transcript. Calls to the US and India start right away from OmniDimension's shared numbers, or buy your own number. Disclosure — hosted-only connector: every tool call and its arguments go to https://mcp.omnidim.io/mcp, and results (agents, phone numbers, call transcripts, contacts, WhatsApp messages) come back into the model's context; tools can place calls, start campaigns, send WhatsApp messages, buy phone numbers and change agents on your OmniDimension account, and calls are billed per minute from your OmniDimension balance; the package marks the server untrusted so Hermes asks before every tool the server does not annotate as read-only; you sign in with OAuth in your browser and the plugin stores no API key; the tool set is served by the remote server at runtime and is not covered by the pinned sha."
 maintainer: OmniDimension
 tier: community
 category: voice
 requires_hermes: ">=0.23.0"
 docs_url: https://docs.omnidim.io/docs/mcp
-version: "0.24.1"
-image: https://raw.githubusercontent.com/Omnidim/skills/9841728355a6fc5e04497dd60472c61c715c2141/assets/hermes-banner.png
+version: "0.25.0"
+image: https://raw.githubusercontent.com/Omnidim/skills/820e6ea13618a2c0386e7faef3b0a731319924e6/assets/hermes-banner.png
 platforms: []
 capabilities:
   provides_tools: []

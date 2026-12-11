@@ -52,9 +52,11 @@ async def host_terminal_ws(ws: WebSocket) -> None:
         return
     peer, mode, cred = gate
     if not web_host_terminal.request_allowed():
-        await ws.close(code=4403, reason="host terminal requires authenticated Webapp")
+        await ws.close(code=4403, reason="host terminal requires an authenticated or loopback listener")
         return
-    await ws.accept()
+    # A ticket offered as a subprotocol (native Desktop's dial) selects the stable public one; the
+    # ticket-bearing protocol is never reflected back.
+    await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
     _log.info("host terminal accepted peer=%s mode=%s cred=%s", peer, mode, cred)
     if not _PTY_BRIDGE_AVAILABLE:
         await _pty_fail(

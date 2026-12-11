@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -22,6 +23,7 @@ import {
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
+  requestSessionResume,
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
@@ -774,6 +776,263 @@ describe('useDesktopIntegrations', () => {
 
       // And no navigation should happen (the per-profile keys were empty).
       expect(navigate).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the last chat on screen, whichever agent owns it (#167578)', () => {
+    const workChat = () => session({ connection_id: 'local', id: 'work-chat', profile: 'work' })
+    const defaultChat = () => session({ connection_id: 'local', id: 'default-chat', profile: 'default' })
+    const focusedKey = () => `hermes.desktop.lastFocusedChat${activeConnectionScopeSuffix()}`
+
+    it("reopens another agent's chat through that agent's route after a relaunch", () => {
+      const sessions = [defaultChat(), workChat()]
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The window runs on default and shows a chat the work agent owns.
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/work-chat',
+        profileReady: true,
+        routedSessionId: 'work-chat',
+        sessions
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions })
+
+      expect(navigate).toHaveBeenCalledWith('/work-chat', { replace: true })
+      expect(getSessionOwnerHint('work-chat')).toMatchObject({ connectionId: 'local', profile: 'work' })
+    })
+
+    it.each([
+      ['the chat was deleted', { id: 'gone-chat', owner: { connectionId: 'local', profile: 'work' } }],
+      ['its agent no longer exists', { id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } }],
+      ['the entry names the wrong owner', { id: 'work-chat', owner: { connectionId: 'local', profile: 'default' } }],
+      ['the entry is an ownerless id', 'work-chat']
+    ])("falls back to the startup agent's own chat when %s", (_case, stored) => {
+      vi.useFakeTimers()
+      window.localStorage.setItem(focusedKey(), JSON.stringify(stored))
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+      // An owner that never lists (the gone agent) is given up on after the bounded wait.
+      act(() => {
+        vi.advanceTimersByTime(10_000)
+      })
+      vi.useRealTimers()
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      expect(window.localStorage.getItem(focusedKey())).toBeNull()
+    })
+
+    it("waits for a slower owner's chats instead of treating its chat as deleted", () => {
+      const remoteChat = session({ connection_id: 'remote-1', id: 'remote-chat', profile: 'work' })
+      window.localStorage.setItem(
+        focusedKey(),
+        JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The startup agent's list answers first.
+      const view = render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      view.rerender({
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [defaultChat(), remoteChat]
+      })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/remote-chat', { replace: true })
+      expect(getSessionOwnerHint('remote-chat')).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
+    })
+
+    describe('user input ends every pending restore', () => {
+      it("keeps the user's fresh chat when they type while the remembered owner is awaited", () => {
+        vi.useFakeTimers()
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }))
+        })
+        act(() => {
+          vi.advanceTimersByTime(10_000)
+        })
+        vi.useRealTimers()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not restore once the user clicked before the session list answered', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('counts input made while the backend was still connecting', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: false, sessions: [] })
+
+        // The composer is already on screen while boot connects; the user clicks into it.
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('still restores after a bare modifier press', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta' }))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      })
+    })
+
+    it("restores only its own agent's chats in a window launched with ?profile=", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+        // Another window's last chat stays remembered for that window.
+        expect(window.localStorage.getItem(focusedKey())).toContain('work-chat')
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it("does not hold a ?profile= window's own restore for another agent's unlisted chat", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        // No timers advanced: the restore must not wait on the other agent's owner.
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it('skips a same-named agent on another connection in a window launched for one connection', () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default&connectionId=remote-a')
+
+      try {
+        const otherConnectionChat = session({ connection_id: 'remote-b', id: 'remote-b-chat', profile: 'default' })
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-b-chat', owner: { connectionId: 'remote-b', profile: 'default' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), otherConnectionChat] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it('remembers which of two same-id chats was opened last', () => {
+      const twins = [
+        session({ connection_id: 'local', id: 'twin', profile: 'default' }),
+        session({ connection_id: 'local', id: 'twin', profile: 'work' })
+      ]
+      // Both twins were opened this run, so both carry a hint; the work one was opened last.
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })
+      requestSessionResume('twin', { connectionId: 'local', profile: 'work' })
+
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/twin',
+        profileReady: true,
+        routedSessionId: 'twin',
+        sessions: twins
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions: twins })
+
+      expect(navigate).toHaveBeenCalledWith('/twin', { replace: true })
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })).toBeDefined()
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })).toBeUndefined()
     })
   })
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from scripts.releases.resume import OVERLAY_CALLERS, TESTED_COMMIT_CALLERS
 from tests.ci.workflow_steps import is_checkout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,13 +107,22 @@ def test_every_checkout_follows_the_commit_input():
                 assert f"inputs.{key}" in ref, f"{name}:{job_name}[{index}] checks out {ref or 'the default sha'}"
 
 
+OVERLAY = "${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}"
+
+
 def test_stable_release_calls_pass_the_admitted_commit():
     jobs = load("stable-release.yml")["jobs"]
     for job_name, job, called in local_calls({"jobs": jobs}):
         if called in CLAIM_ADMITTING:
             continue
         value = job["with"][commit_input(called)]
-        assert value == "${{ needs.admit.outputs.commit }}", f"{job_name}: {value}"
+        # A retry's test overlay (release.py retry --test-ref) reaches only the source test
+        # callers; every build and package-bound test keeps the admitted release commit.
+        expected = (OVERLAY if job_name in OVERLAY_CALLERS else "${{ needs.admit.outputs.commit }}")
+        assert value == expected, f"{job_name}: {value}"
+        # Package-bound callers keep `commit` and take the overlay's test code separately.
+        tested = job["with"].get("tested-commit")
+        assert (tested == "${{ needs.admit.outputs.test-commit }}") == (job_name in TESTED_COMMIT_CALLERS), job_name
         needs = job.get("needs", [])
         assert "admit" in ([needs] if isinstance(needs, str) else needs), f"{job_name} reads admit without needing it"
 
@@ -169,3 +179,24 @@ def test_no_lane_uses_the_controller_commit_as_the_commit_under_test():
                 continue
             assert any(allowed in text for allowed, _reason in CONTROLLER_REFERENCES), \
                 f"{name}:{number} uses the triggering ref or SHA: {text}"
+
+
+TESTED_COMMIT_WORKFLOWS = ("install-e2e.yml", "install-e2e-windows-bundled.yml", "install-e2e-macos-bundled.yml",
+                           "install-e2e-run.yml", "install-e2e-windows-run.yml", "install-e2e-macos-run.yml")
+
+
+def test_a_test_overlay_reaches_every_install_e2e_checkout_but_never_the_package_identity():
+    """`tested-commit` (release.py retry --test-ref) replaces the test code every install-e2e
+    and signed-package job checks out; HERMES_TESTED_COMMIT, which the packaged legs compare
+    with the packages' commit, stays the release commit."""
+    for name in TESTED_COMMIT_WORKFLOWS:
+        doc = load(name)
+        assert "tested-commit" in doc["on"]["workflow_call"]["inputs"], name
+        env = str((doc.get("env") or {}).get("HERMES_TESTED_COMMIT", "inputs.commit"))
+        assert "tested-commit" not in env, name
+        for job_name, job in (doc.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                if is_checkout(step) and "inputs.commit" in str((step.get("with") or {}).get("ref", "")):
+                    assert "inputs.tested-commit ||" in step["with"]["ref"], f"{name}:{job_name}"
+            if str(job.get("uses", "")).startswith("./.github/workflows/install-e2e"):
+                assert job["with"]["tested-commit"] == "${{ inputs.tested-commit }}", f"{name}:{job_name}"

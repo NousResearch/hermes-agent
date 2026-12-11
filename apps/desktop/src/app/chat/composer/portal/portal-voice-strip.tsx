@@ -123,6 +123,25 @@ export function PortalVoiceGlow({
   )
 }
 
+type VoiceStripCopy = Pick<
+  ReturnType<typeof useI18n>['t']['composer'],
+  'hermesListening' | 'hermesTalking' | 'thinking' | 'transcribing'
+>
+
+/** The spoken state after the mic: the reply plays, your words are transcribed, or the agent
+ *  works on its answer (the same states the classic conversation pill names). */
+const VOICE_STRIP_LABEL: Record<ConversationStatus, (agent: string, c: VoiceStripCopy) => string> = {
+  idle: (agent, c) => c.hermesListening(agent),
+  listening: (agent, c) => c.hermesListening(agent),
+  speaking: (agent, c) => c.hermesTalking(agent),
+  thinking: (_agent, c) => c.thinking,
+  transcribing: (_agent, c) => c.transcribing
+}
+
+function voiceStripLabel(status: ConversationStatus, agent: string, c: VoiceStripCopy): string {
+  return VOICE_STRIP_LABEL[status](agent, c)
+}
+
 interface PortalVoiceStripProps {
   connectionId?: null | string
   conversation: PortalConversation
@@ -136,11 +155,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
   const c = t.composer
   const agent = useAgentName(profile, connectionId)
   const speaking = conversation.status === 'speaking'
-  const label = conversation.muted
-    ? c.hermesMuted(agent)
-    : speaking
-      ? c.hermesTalking(agent)
-      : c.hermesListening(agent)
+  const label = conversation.muted ? c.hermesMuted(agent) : voiceStripLabel(conversation.status, agent, c)
 
   return (
     <div
@@ -150,7 +165,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
       data-speaking={speaking ? '' : undefined}
     >
       <span className="portal-voice-avatar">
-        <AgentOrb profile={profile || undefined} size={32} />
+        <AgentOrb connectionId={connectionId} profile={profile || undefined} size={32} />
       </span>
       <span className="portal-voice-status" data-slot="portal-voice-status">
         {label}

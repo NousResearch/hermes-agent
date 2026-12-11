@@ -65,6 +65,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests.node_ids import translate_node_id_selectors
+from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
 
@@ -561,7 +563,13 @@ def _clean_pass_durations(
     known-good entry instead.
     """
     excluded = {f for f, _o, _s in failures} | {f for f, _o in flaky}
-    return [(f, t) for f, t in file_times if f not in excluded]
+    # A file split into -k chunks (--split-over) records one wall per chunk;
+    # its duration is their sum, the cost of running it whole.
+    summed: dict[Path, float] = {}
+    for f, t in file_times:
+        if f not in excluded:
+            summed[f] = summed.get(f, 0.0) + t
+    return list(summed.items())
 
 
 def _junit_flag_present(pytest_args: list[str]) -> bool:
@@ -651,6 +659,10 @@ def _run_one_file(
             )
             with _flaky_lock:
                 _FLAKY_RESULTS.append((file, output))
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                # The run stays green; the annotation keeps the flake on the run page.
+                print(f"::warning title=FLAKY test file::{_format_file(file, repo_root)} failed once and "
+                      "passed on its in-job retry; the first attempt's output is in the job log", flush=True)
     if junit_collector is not None and attempt_junits:
         rel_file = _format_file(file, repo_root).replace("\\", "/")
         if healed_on_retry and len(attempt_junits) >= 2:
@@ -1054,12 +1066,17 @@ def _slice_weights_from_logs(logs: list[str]) -> dict[str, float]:
     kept when it reaches the floor and rounded to the nearest power of two."""
     walls: dict[str, list[float]] = {}
     for text in logs:
+        per_log: dict[str, list[float]] = {}
         for match in map(_PROGRESS_LINE.search, text.splitlines()):
             if match:
                 path = match[1]
                 if path.startswith("tests\\"):
                     path = path.replace("\\", "/")
-                walls.setdefault(path, []).append(float(match[2]))
+                per_log.setdefault(path, []).append(float(match[2]))
+        # A file split into -k chunks (--split-over) prints one line per chunk:
+        # its weight is the whole file's, so sum the chunks within one log.
+        for path, times in per_log.items():
+            walls.setdefault(path, []).append(sum(times))
     medians = {path: statistics.median(times) for path, times in sorted(walls.items())}
     return {path: 2 ** round(math.log2(wall)) for path, wall in medians.items()
             if wall >= _SLICE_WEIGHT_FLOOR_SECONDS}
@@ -1076,10 +1093,24 @@ def _slice_durations(
     return {str(rel): weights[rel.as_posix()] for rel in rels if rel.as_posix() in weights}
 
 
+def _is_windows_log(text: str) -> bool:
+    """A Windows runner's log: its progress lines name files with backslashes."""
+    match = next(filter(None, map(_PROGRESS_LINE.search, text.splitlines())), None)
+    return match is not None and "\\" in match[1]
+
+
 def _write_slice_weights(log_paths: list[str], repo_root: Path) -> int:
-    """--write-slice-weights: regenerate the committed weights from runner logs."""
+    """--write-slice-weights: regenerate the committed weights from runner logs.
+
+    Only POSIX runners' logs count: --slice partitions the Linux lanes, and a Windows-only
+    file (an install journey: 900 s on its runner, skipped in ~1.5 s on Linux) would weigh
+    its Windows wall in a Linux slice. Windows logs are skipped and counted.
+    """
     logs = [Path(p).read_text(encoding="utf-8-sig", errors="replace") for p in log_paths]
-    weights = _slice_weights_from_logs(logs)
+    windows = sum(map(_is_windows_log, logs))
+    if windows:
+        print(f"skipped {windows} Windows runner log(s): their walls are not Linux slice weights")
+    weights = _slice_weights_from_logs([text for text in logs if not _is_windows_log(text)])
     if not weights:
         print("error: no per-file progress lines found in the given logs", file=sys.stderr)
         return 1
@@ -1489,6 +1520,21 @@ def _print_time_distribution(
         print(f"    {t:>6.2f}s  {_format_file(f, repo_root)}")
 
 
+def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
+    """--fail-on-skip and --split-over: what counts as a pass, and how a slow file runs."""
+    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    parser.add_argument(
+        "--split-over",
+        metavar="SECONDS",
+        type=float,
+        default=0.0,
+        help=(
+            "Run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
+            "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
+        ),
+    )
+
+
 def _dispatch_suite_work(
     files: list[Path],
     args: argparse.Namespace,
@@ -1511,54 +1557,33 @@ def _dispatch_suite_work(
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
         for file in _longest_first(files, timeout_durations, repo_root):
-            t0 = time.monotonic()
-            fut = pool.submit(
-                _run_one_file, file, pytest_passthrough, repo_root,
-                _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations),
-                args.file_retries,
-                junit_collector=junit_collector,
-            )
-            fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
-            futures.append(fut)
+            timeout = _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations)
+            for unit_args in _file_units(file, args.split_over, pytest_passthrough, repo_root):
+                t0 = time.monotonic()
+                fut = pool.submit(
+                    _run_one_file, file, unit_args, repo_root, timeout, args.file_retries,
+                    junit_collector=junit_collector,
+                )
+                fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+                futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
 
 
-def _translate_node_id_selectors(
-    args: argparse.Namespace,
-    bare_passthrough: list[str],
-    explicit_passthrough: list[str],
-) -> list[str]:
-    """Translate ``file.py::test_x`` positional node-id selectors into ``file.py`` + ``-k``."""
-    if not args.paths_positional:
-        return bare_passthrough
-    node_id_selectors: list[tuple[str, str]] = []
-    translated: list[str] = []
-    for raw in args.paths_positional:
-        if "::" not in raw:
-            translated.append(raw)
-            continue
-        file_part, _, selector = raw.partition("::")
-        leaf = selector.rsplit("::", 1)[-1].split("[", 1)[0]
-        node_id_selectors.append((raw, leaf))
-        translated.append(file_part)
-    if not node_id_selectors:
-        return bare_passthrough
-    args.paths_positional = translated
-    keys = [leaf for _, leaf in node_id_selectors]
-    expr = " or ".join(dict.fromkeys(keys))
-    for raw, leaf in node_id_selectors:
-        print(
-            f"note: '{raw}' is a pytest node id; this runner is "
-            f"file-granular. Running the file with -k {leaf!r}.",
-            file=sys.stderr,
-        )
-    if not any(
-        t == "-k" or t.startswith("-k=") or (t.startswith("-k") and len(t) > 2)
-        for t in bare_passthrough + explicit_passthrough
-    ):
-        return bare_passthrough + ["-k", expr]
-    return bare_passthrough
+def _file_units(file: Path, split_over: float, pytest_passthrough: list[str], repo_root: Path) -> list[list[str]]:
+    """The pytest args of each process *file* runs in: one, or one per ``-k`` chunk.
+
+    --split-over splits a file whose committed slice weight exceeds it
+    (scripts/run_tests/split.py). A caller's own ``-k`` wins: the file runs whole.
+    """
+    if split_over <= 0 or any(t == "-k" or t.startswith("-k") for t in pytest_passthrough):
+        return [pytest_passthrough]
+    weight = _load_slice_weights(repo_root).get(PurePath(_format_file(file, repo_root)).as_posix(), 0.0)
+    chunks = plan_chunks(file.read_text(encoding="utf-8-sig"), weight, split_over)
+    if chunks:
+        print(f"note: {_format_file(file, repo_root)} (weight {weight:.0f}s) runs as "
+              f"{len(chunks)} parallel chunks: " + "; ".join(c.label for c in chunks), flush=True)
+    return [pytest_passthrough + ["-k", c.keyword] for c in chunks] or [pytest_passthrough]
 
 
 def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
@@ -1677,12 +1702,12 @@ def main() -> int:
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
     _add_pooled_arguments(parser)
     _add_quarantine_and_junit_arguments(parser)
-    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    _add_run_shape_arguments(parser)
     parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
-        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled",
+        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled", "--split-over",
         "--batch-size", "--shuffle", "--strict-pooled",
         "--quarantine-mode", "--quarantine-manifest", "--junit-xml",
     }
@@ -1745,7 +1770,7 @@ def main() -> int:
             parser.error(flag_error)
 
     # ── Node-id selectors → file + ``-k`` filter ────────────────────────────
-    bare_passthrough = _translate_node_id_selectors(args, bare_passthrough, explicit_passthrough)
+    bare_passthrough = translate_node_id_selectors(args, bare_passthrough, explicit_passthrough)
 
     # Bare flags run before any explicit ``--`` passthrough so ordering is
     # intuitive (``run_tests.sh tests/foo.py -q -- --tb=long`` → ``-q --tb=long``).

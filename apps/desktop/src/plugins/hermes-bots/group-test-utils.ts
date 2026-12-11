@@ -451,6 +451,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     state: {
       connectionId: { get: () => 'local', listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
+      gatewayProfile: { get: () => 'default', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
     }
   }

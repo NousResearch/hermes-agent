@@ -29,7 +29,7 @@
 /* Gives the terminal a proper monospace font even on systems where    */
 /* the user doesn't have one installed locally; xterm.js picks it up   */
 /* via ChatPage's `fontFamily` option.                                 */
-/* Apache-2.0.                                                         */
+/* SIL OFL 1.1; licence text beside it: public/fonts-terminal/.       */
 /* ------------------------------------------------------------------ */
 
 @font-face {

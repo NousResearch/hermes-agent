@@ -615,7 +615,7 @@ function PackageRow({
           profile={scope}
         />
 
-        <DesktopHalfRefusalNotice desktop={desktop} />
+        <DesktopHalfRefusalNotice agent={agent} desktop={desktop} />
 
         {restartNotice}
 

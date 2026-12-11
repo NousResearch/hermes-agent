@@ -1,0 +1,32 @@
+name: agent-model
+repo: https://github.com/yaoyzz/agent-model
+sha: 633c8f2b542ef59a013efeb17ee07274381e9cbf
+version: "0.6.0"
+title: Agent Model
+description: "Define model rules once and assign them to your agents (Hermes profiles) by drag and drop, instead of setting each agent's model by hand. A rule is a default model plus an ordered fallback chain of any length, which Hermes tries in order when a model fails. Drag an agent from Unassigned onto a rule to apply it, or onto empty space to create a rule (New rule 0, New rule 1, ...) copied from its current models. Editing a rule updates every agent on it. Warning signs flag retired, deprecated, unknown-provider and no-longer-offered models, and agents whose config drifted from their rule can be re-synced in one click. Provider and model pickers list your signed-in providers first and the newest models first. Adds an Agent Model page to Hermes Desktop (sidebar and command palette) and a tab to the web dashboard, served by its own dashboard routes under /api/plugins/agent-model/. Disclosure — it reads every profile's config.yaml and, for agents assigned to a rule, rewrites that profile's `model:` and `fallback_model:` blocks (other keys and comments are kept; endpoint keys such as base_url, api_mode, api_key and key_env are dropped when the provider changes, as `hermes model` does). Before each rewrite the previous blocks are appended to plugin-data/agent-model/backups/<profile>.jsonl; rules are stored in plugin-data/agent-model/rules.json under the default Hermes home, shared by all profiles. It makes no network calls of its own: model lists come from Hermes' provider_model_ids (Hermes fetches provider catalogs with its own stored credentials; when that fails, Hermes' curated list and models.dev data are shown instead), deprecation data from Hermes' models.dev cache, retirements from Hermes' retirement table, and signed-in state from hermes_cli.auth.get_auth_status (status fields only; it never reads tokens or auth.json). It runs no shell commands and no background processes beyond a small thread pool for those catalog lookups inside the dashboard backend, and has no telemetry. It uses undocumented core modules (hermes_cli.profiles, hermes_cli.config, hermes_cli.models, hermes_cli.model_retirement, hermes_cli.auth, agent.models_dev, providers), which `hermes plugins validate` reports as warnings. Renamed from bot-model: on first start it copies plugin-data/bot-model/ to plugin-data/agent-model/ and leaves the original in place."
+maintainer: yaoyzz
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/yaoyzz/agent-model/blob/633c8f2b542ef59a013efeb17ee07274381e9cbf/README.md
+image: https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/main.png
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/main.png
+  - https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/editor.png
+  - https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/providers.png
+  - https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/models.png
+  - https://raw.githubusercontent.com/yaoyzz/agent-model/633c8f2b542ef59a013efeb17ee07274381e9cbf/docs/screenshots/drag.png
+known_issues:
+  - "After installing or updating, restart the gateway / dashboard (or quit and reopen Hermes Desktop): the backend is loaded once per process. Until then the page shows a \"Restart needed\" banner and some actions fail."
+  - "The Desktop page is opt-in: turn on agent-model under Capabilities → Plugins."
+  - "Assigning an agent rewrites its model settings; sessions that are already running keep their model, and new sessions and turns use the new one. Moving an agent back to Unassigned or deleting a rule leaves its config as it is."
+  - "Upgrading from bot-model: remove the old plugin (`hermes plugins remove bot-model`) so the two do not both manage the same agents' models."
+  - "Models on custom endpoints, local servers and relays (a non-standard base_url) cannot be checked, so they never show a warning sign."
+  - "Model lists, deprecation and retirement data come from Hermes internals that are not a public plugin API, so a Hermes release can change them; the page then shows fewer warnings rather than failing."
+  - "Tested on Windows with Hermes 1.0.0 and 1.0.2. It is plain Python and JavaScript with no OS-specific code, but it has not been run on Linux or macOS yet."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

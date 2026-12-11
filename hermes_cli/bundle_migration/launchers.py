@@ -210,7 +210,14 @@ def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> 
     if managed.exists() or managed.is_symlink():
         return False
     root, dangling = _source_root_from_shim(shim, hermes_home)
-    return bool(dangling and root is not None and _norm_path_key(root) == _norm_path_key(managed))
+    if not (dangling and root is not None and _norm_path_key(root) == _norm_path_key(managed)):
+        return False
+    if platform != "win32" and not shim.is_symlink():
+        # A POSIX wrapper must actually launch the managed checkout; a mere mention (a comment) is no evidence.
+        from hermes_cli._launchers import _owns_launcher
+
+        return _owns_launcher(shim, managed)
+    return True
 
 
 try:

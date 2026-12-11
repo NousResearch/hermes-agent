@@ -42,7 +42,7 @@ def message_agent_tool_schema() -> dict:
                 "ack at once (status queued + delivery_id: a hand-off, not a receipt). It never returns the "
                 "reply: finish your turn; the completion notification wakes you with the outcome (its "
                 "`outcome` line says who answered or why not) — unless the ack says reply_delivery=\"poll\": "
-                "then follow its process(action=\"wait\") instruction first. COMPOSE the message yourself "
+                "then follow its process_manage(action=\"wait\") instruction first. COMPOSE the message yourself "
                 "(lead with the point and the concrete ask); never paste the user's words verbatim or share "
                 "private 1:1 content. Targets: a roster name ('researcher'), '<peer>/<agent>' or '<peer>' for "
                 "a peer gateway, '<handle>@<connection>' when a handle exists on several machines."

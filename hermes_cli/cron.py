@@ -782,8 +782,12 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
 
 def _delivery_queue_issue() -> Optional[str]:
     """Report output that is queued but that no drain has ever claimed."""
-    from cron.delivery_queue import stalled_pending
-    stalled = stalled_pending()
+    from cron.delivery_queue import QueueUnreadable, stalled_pending
+    try:
+        stalled = stalled_pending()
+    except QueueUnreadable as exc:
+        return (f"the delivery queue could not be inspected ({exc}); its health is unknown, "
+                "not healthy. Check the queue file permissions and integrity.")
     if not stalled:
         return None
     return (f"{len(stalled)} delivery(ies) have been queued and unclaimed since "

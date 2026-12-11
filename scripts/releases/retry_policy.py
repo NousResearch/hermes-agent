@@ -193,23 +193,17 @@ def _drop_passing_groups(lines: list[str]) -> list[str]:
 def transient_log_signature(log: str, *, steps: Sequence[Mapping[str, object]] | None = None) -> str | None:
     """Last line of the failing step(s) naming a transient network/service or runner fault.
 
-    When step timestamps are present and the log lines carry GitHub Actions timestamps,
-    only lines emitted during failing step(s) are judged so an earlier succeeded setup
-    step's recovered warning cannot mask a deterministic test failure. Passing check
+    Only lines a failing step printed are judged, placed by their GitHub Actions timestamps
+    against the steps' timings, so an earlier succeeded setup step's recovered warning cannot
+    mask a deterministic test failure. A log that cannot be placed (no line timestamps, no
+    step timings) or a failing step that printed nothing gives no evidence. Passing check
     groups (``##[group]PASS ...``) and lines announcing retries are ignored.
     """
-    raw_lines = re.split(r"\r?\n", log)
     windows = _failed_step_windows(steps)
-    parsed = [_strip_line(line) for line in raw_lines]
-    if windows and any(epoch is not None for epoch, _body in parsed):
-        # A failing step that logged nothing leaves no lines to judge: another step's
-        # lines are no evidence about it.
-        candidate_lines = [
-            body for epoch, body in parsed
-            if epoch is not None and any(start <= epoch and (end is None or epoch < end) for start, end in windows)
-        ]
-    else:
-        candidate_lines = [body for _, body in parsed]
+    candidate_lines = [
+        body for epoch, body in map(_strip_line, re.split(r"\r?\n", log))
+        if epoch is not None and any(start <= epoch and (end is None or epoch < end) for start, end in windows)
+    ]
     judged = _drop_passing_groups(candidate_lines)[-_JUDGED_LINES:]
     patterns = _transient_patterns()
     hits = [

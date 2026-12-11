@@ -215,12 +215,23 @@ def test_failed_step_that_logged_nothing_gets_no_transient_evidence_from_other_s
     assert not decision.retryable
     assert decision.non_retryable[0].kind is retry_policy.FailureKind.DETERMINISTIC
 
-    # A log without timestamps cannot be scoped to a step, so the whole of it is still judged.
-    unscoped = retry_policy.classify_attempt(
-        [_failed_job(js_name, job_id=81), *_summary_gates_failed()],
-        read_log=lambda _id: "Warning: 502 Bad Gateway while restoring cache\n",
+    # A log that cannot be scoped to the failed step (no line timestamps, or no step timings)
+    # shows nothing about that step either.
+    untimed_steps = [{"name": "Run checks", "status": "completed", "conclusion": "failure"}]
+    for job, log in (
+        (_failed_job(js_name, job_id=81), "Warning: 502 Bad Gateway while restoring cache\n"),
+        (_failed_job(js_name, job_id=82, steps=untimed_steps), setup_502),
+    ):
+        unscoped = retry_policy.classify_attempt([job, *_summary_gates_failed()], read_log=lambda _id, text=log: text)
+        assert not unscoped.retryable
+        assert unscoped.non_retryable[0].kind is retry_policy.FailureKind.DETERMINISTIC
+
+    # The failing step's own transient line is still evidence.
+    in_step = retry_policy.classify_attempt(
+        [_failed_job(js_name, job_id=83), *_summary_gates_failed()],
+        read_log=lambda _id: setup_502 + "2026-10-21T10:02:00.0000000Z Error: 502 Bad Gateway fetching registry\n",
     )
-    assert unscoped.retryable and unscoped.failures[0].kind is retry_policy.FailureKind.TRANSIENT_LOG
+    assert in_step.retryable and in_step.failures[0].kind is retry_policy.FailureKind.TRANSIENT_LOG
 
 
 def test_mixed_flaky_and_deterministic_failures_burn_immediately_while_advisory_jobs_do_not():

@@ -314,6 +314,7 @@ export const zhOverrides = {
       playbackFailed: '语音播放失败',
       ackCode: '正在处理。',
       ackDefault: '请稍等。',
+      ackSteer: '好的。',
       ackWeb: '我这就查一下。',
       promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
       promptChoices: list => `选项：${list}。`,

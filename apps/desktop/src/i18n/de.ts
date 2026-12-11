@@ -525,6 +525,7 @@ export const deOverrides = {
       playbackFailed: 'Sprachwiedergabe fehlgeschlagen',
       ackCode: 'Ich bin dran.',
       ackDefault: 'Einen Moment.',
+      ackSteer: 'Alles klar.',
       ackWeb: 'Ich sehe gleich nach.',
       promptApproval: what => `Hermes möchte ${what}. Soll es weitermachen? Sag ja oder nein.`,
       promptChoices: list => `Deine Optionen: ${list}.`,

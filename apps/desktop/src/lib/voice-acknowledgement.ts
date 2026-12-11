@@ -8,8 +8,11 @@
  *
  * After a spoken acknowledgement, a tool that keeps running gets a progress
  * line for its kind ("Searching the web.", lib/voice-progress.ts) once it has
- * run VOICE_PROGRESS_TOOL_MS, at most one per VOICE_PROGRESS_EVERY_MS, until
- * reply text arrives or the user barges.
+ * run VOICE_PROGRESS_TOOL_MS, and a turn that stays quiet VOICE_PROGRESS_QUIET_MS
+ * (short tools with the model thinking between them) gets one for the newest
+ * tool, at most one line per VOICE_PROGRESS_EVERY_MS, until reply text arrives.
+ * A barge stops the watch; words that join the running turn (`steered`) get a
+ * short "Got it." and resume it.
  */
 
 import { type VoiceProgressKind, voiceProgressKind } from './voice-progress'
@@ -26,6 +29,8 @@ const VOICE_ACK_POLL_MS = 100
 export const VOICE_PROGRESS_TOOL_MS = 4_000
 /** At most one progress line per this interval. */
 export const VOICE_PROGRESS_EVERY_MS = 10_000
+/** A turn this long without a spoken line (and no reply text) gets one, whatever its tools did. */
+export const VOICE_PROGRESS_QUIET_MS = 12_000
 
 // First match wins: local file and shell tools before the generic search/fetch words.
 const TOOL_ACK_KINDS: ReadonlyArray<readonly [RegExp, VoiceAckKind]> = [
@@ -53,6 +58,8 @@ export interface VoiceAckGateOptions {
   speak: (kind: VoiceAckKind) => Promise<unknown>
   /** Speak a progress line, same contract as `speak`. */
   speakProgress: (kind: VoiceProgressKind) => Promise<unknown>
+  /** Speak the short line that confirms words joined the running turn ("Got it."). */
+  speakSteer: () => Promise<unknown>
 }
 
 export interface VoiceAckGate {
@@ -60,8 +67,10 @@ export interface VoiceAckGate {
    *  aloud) decides at once, without speaking. */
   arm: (silent?: boolean) => void
   /** Reply text arrived or the user barged: decide now, without speaking (a playing ack finishes);
-   *  no more progress lines this turn. */
+   *  no more progress lines until `steered`. */
   stopWatching: () => void
+  /** The user's words joined the running turn: confirm them aloud and watch for progress again. */
+  steered: () => void
   /** The turn is over (settled, ended): forget it. */
   reset: () => void
   phase: () => VoiceAckPhase
@@ -74,7 +83,8 @@ export function createVoiceAckGate({
   hasReplyText,
   onPhase,
   speak,
-  speakProgress
+  speakProgress,
+  speakSteer
 }: VoiceAckGateOptions): VoiceAckGate {
   let phase: VoiceAckPhase = 'idle'
   let timer: null | number = null
@@ -85,7 +95,11 @@ export function createVoiceAckGate({
   let progressTool: null | string = null
   let toolSince = 0
   let lastProgressAt = 0
+  // When the last line (ack, progress, steer) was said, and the newest tool seen this turn.
+  let lastLineAt = 0
+  let lastTool: null | string = null
   let progressPlaying = false
+  let silent = false
 
   const setPhase = (next: VoiceAckPhase) => {
     if (phase !== next) {
@@ -118,9 +132,11 @@ export function createVoiceAckGate({
     )
   }
 
-  const fireProgress = (kind: VoiceProgressKind) => {
+  /** A line after the acknowledgement: queued behind whatever is playing, never overlapping it. */
+  const fireLine = (say: () => Promise<unknown>) => {
     progressPlaying = true
-    const line = speakProgress(kind).then(
+    lastLineAt = performance.now()
+    const line = say().then(
       () => undefined,
       () => undefined
     )
@@ -141,19 +157,23 @@ export function createVoiceAckGate({
       toolSince = now
     }
 
+    lastTool = tool ?? lastTool
+
     if (hasReplyText()) {
       return false
     }
 
+    const longTool = tool !== null && now - toolSince >= VOICE_PROGRESS_TOOL_MS
+    const longQuiet = now - lastLineAt >= VOICE_PROGRESS_QUIET_MS
+
     if (
       phase === 'played' &&
-      tool &&
       !progressPlaying &&
-      now - toolSince >= VOICE_PROGRESS_TOOL_MS &&
+      (longTool || longQuiet) &&
       (lastProgressAt === 0 || now - lastProgressAt >= VOICE_PROGRESS_EVERY_MS)
     ) {
       lastProgressAt = now
-      fireProgress(voiceProgressKind(tool))
+      fireLine(() => speakProgress(voiceProgressKind(tool ?? lastTool)))
     }
 
     return true
@@ -183,6 +203,7 @@ export function createVoiceAckGate({
     const tool = activeTool()
 
     if (tool || performance.now() - armedAt >= VOICE_ACK_DELAY_MS) {
+      lastLineAt = performance.now()
       fire(voiceAckKind(tool))
     }
 
@@ -190,15 +211,17 @@ export function createVoiceAckGate({
   }
 
   return {
-    arm: (silent = false) => {
+    arm: (quiet = false) => {
       clearTimer()
       generation += 1
       armedAt = performance.now()
       progressTool = null
+      lastTool = null
       lastProgressAt = 0
-      setPhase(silent ? 'skipped' : 'armed')
+      silent = quiet
+      setPhase(quiet ? 'skipped' : 'armed')
 
-      if (!silent) {
+      if (!quiet) {
         timer = window.setTimeout(check, VOICE_ACK_POLL_MS)
       }
     },
@@ -208,6 +231,17 @@ export function createVoiceAckGate({
       if (phase === 'armed') {
         setPhase('skipped')
       }
+    },
+    steered: () => {
+      if (silent || phase === 'idle') {
+        return
+      }
+
+      clearTimer()
+      generation += 1
+      fireLine(speakSteer)
+      setPhase('played')
+      timer = window.setTimeout(check, VOICE_ACK_POLL_MS)
     },
     reset: () => {
       clearTimer()

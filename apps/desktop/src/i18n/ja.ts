@@ -225,6 +225,7 @@ export const jaOverrides = {
       playbackFailed: '音声再生に失敗しました',
       ackCode: '対応中です。',
       ackDefault: '少々お待ちください。',
+      ackSteer: '了解です。',
       ackWeb: '今確認します。',
       promptApproval: what => `Hermesが次を実行しようとしています: ${what}。進めてよいですか？「はい」か「いいえ」で答えてください。`,
       promptChoices: list => `選択肢: ${list}。`,

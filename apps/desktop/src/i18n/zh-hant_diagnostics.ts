@@ -68,6 +68,7 @@ export const zhHantDiagnostics = {
       playbackFailed: '語音播放失敗',
       ackCode: '正在處理。',
       ackDefault: '請稍等。',
+      ackSteer: '好的。',
       ackWeb: '我這就查一下。',
       promptApproval: what => `Hermes 想要${what}。要繼續嗎？請說是或否。`,
       promptChoices: list => `選項：${list}。`,

@@ -15,6 +15,8 @@ interface VoiceAcknowledgementOptions {
   hasReplyText: () => boolean
   /** The progress lines said while a long tool runs, by kind. */
   progressCopy: () => Record<VoiceProgressKind, string>
+  /** The line confirming words that joined the running turn ("Got it."). */
+  steerCopy: () => string
   speak: (text: string) => Promise<unknown>
 }
 
@@ -40,7 +42,8 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
       hasReplyText: () => optionsRef.current.hasReplyText(),
       onPhase: phase => $phase.set(phase),
       speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind]),
-      speakProgress: kind => optionsRef.current.speak(optionsRef.current.progressCopy()[kind])
+      speakProgress: kind => optionsRef.current.speak(optionsRef.current.progressCopy()[kind]),
+      speakSteer: () => optionsRef.current.speak(optionsRef.current.steerCopy())
     })
 
     ackRef.current = { $phase, gate }

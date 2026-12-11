@@ -210,6 +210,7 @@ export const ruOverrides = {
       playbackFailed: 'Не удалось воспроизвести голос',
       ackCode: 'Уже работаю.',
       ackDefault: 'Секунду.',
+      ackSteer: 'Понял.',
       ackWeb: 'Сейчас проверю.',
       promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
       promptChoices: list => `Варианты: ${list}.`,

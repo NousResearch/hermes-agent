@@ -41,6 +41,7 @@ vi.mock('@/i18n', () => ({
         voice: {
           ackCode: 'Working on it.',
           ackDefault: 'One moment.',
+          ackSteer: 'Got it.',
           ackWeb: 'Checking that now.',
           progressCode: 'Running a command.',
           progressDefault: 'Still working on it.',
@@ -117,7 +118,7 @@ afterEach(() => {
 })
 
 describe('chained Voice Chat: speech while a turn runs', () => {
-  it('a side question joins the running turn instead of interrupting it, with no new acknowledgement', async () => {
+  it('a side question joins the running turn instead of interrupting it, confirmed with a short "Got it."', async () => {
     const { acks, hook, onAside, onInterrupt, onSubmit } = await runningTurn(
       "While you're on that, what's twelve squared?"
     )
@@ -129,7 +130,9 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 1_000))
     })
-    expect(mocks.playSpeechText.mock.calls.slice(acks).map(([text]) => text)).not.toContain('One moment.')
+    const said = mocks.playSpeechText.mock.calls.slice(acks).map(([text]) => text)
+    expect(said).not.toContain('One moment.')
+    expect(said).toEqual(['Got it.'])
   })
 
   it('"cancel that" still interrupts the running turn', async () => {

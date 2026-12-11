@@ -487,6 +487,7 @@ export const en: Translations = {
       playbackFailed: 'Voice playback failed',
       ackCode: 'Working on it.',
       ackDefault: 'One moment.',
+      ackSteer: 'Got it.',
       ackWeb: 'Checking that now.',
       promptApproval: what => `Hermes wants to ${what}. Should it go ahead? Say yes or no.`,
       promptChoices: list => `Your options: ${list}.`,

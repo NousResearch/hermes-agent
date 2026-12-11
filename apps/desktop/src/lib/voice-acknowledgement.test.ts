@@ -5,6 +5,7 @@ import {
   createVoiceAckGate,
   VOICE_ACK_DELAY_MS,
   VOICE_PROGRESS_EVERY_MS,
+  VOICE_PROGRESS_QUIET_MS,
   VOICE_PROGRESS_TOOL_MS,
   type VoiceAckKind,
   voiceAckKind
@@ -15,9 +16,10 @@ let tool: null | string
 let replyText: boolean
 let speak: ReturnType<typeof vi.fn<(kind: VoiceAckKind) => Promise<unknown>>>
 let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind) => Promise<unknown>>>
+let speakSteer: ReturnType<typeof vi.fn<() => Promise<unknown>>>
 
 function gate() {
-  return createVoiceAckGate({ activeTool: () => tool, hasReplyText: () => replyText, speak, speakProgress })
+  return createVoiceAckGate({ activeTool: () => tool, hasReplyText: () => replyText, speak, speakProgress, speakSteer })
 }
 
 beforeEach(() => {
@@ -26,6 +28,7 @@ beforeEach(() => {
   replyText = false
   speak = vi.fn(async (_kind: VoiceAckKind) => true)
   speakProgress = vi.fn(async (_kind: VoiceProgressKind) => true)
+  speakSteer = vi.fn(async () => true)
 })
 
 afterEach(() => {
@@ -113,6 +116,54 @@ describe('voice acknowledgement', () => {
     tool = 'terminal'
     await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_EVERY_MS * 2)
     expect(speakProgress).toHaveBeenCalledTimes(2)
+  })
+
+  it('short tools with the model thinking between them still get a progress line once the turn stays quiet', async () => {
+    // The live e-bike run: batches of web searches of 1.5-4 s, 4-7 s of model time between them.
+    const ack = gate()
+    ack.arm()
+    await vi.advanceTimersByTimeAsync(VOICE_ACK_DELAY_MS + 100)
+    expect(speak).toHaveBeenCalledOnce()
+
+    for (let batch = 0; batch < 3; batch++) {
+      tool = 'web_search'
+      await vi.advanceTimersByTimeAsync(3_000)
+      tool = null
+      await vi.advanceTimersByTimeAsync(2_000)
+    }
+
+    // 15 s in, no single tool ran 4 s: the quiet alone earns the line, for the newest tool.
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search')
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_QUIET_MS - 4_000)
+    expect(speakProgress).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(4_200)
+    expect(speakProgress).toHaveBeenCalledTimes(2)
+  })
+
+  it('words that join the running turn get "Got it." at once, and progress lines resume after the barge', async () => {
+    const ack = gate()
+    ack.arm()
+    tool = 'web_extract'
+    await vi.advanceTimersByTimeAsync(200)
+    expect(speak).toHaveBeenCalledOnce()
+
+    // The user barges in ("make sure it says whether each has a throttle"); the turn takes the words.
+    ack.stopWatching()
+    ack.steered()
+    expect(speakSteer).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS + 200)
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('read')
+  })
+
+  it('a steer in a conversation that does not read replies aloud stays silent', async () => {
+    const ack = gate()
+    ack.arm(true)
+    ack.steered()
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_QUIET_MS * 2)
+
+    expect(speakSteer).not.toHaveBeenCalled()
+    expect(speakProgress).not.toHaveBeenCalled()
   })
 
   it('maps tools to acknowledgement kinds', () => {

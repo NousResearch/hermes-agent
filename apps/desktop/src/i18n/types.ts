@@ -520,6 +520,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       playbackFailed: string
       ackCode: string
       ackDefault: string
+      /** Said when words spoken mid-task join the running turn. */
+      ackSteer: string
       ackWeb: string
       promptApproval: (what: string) => string
       promptChoices: (list: string) => string

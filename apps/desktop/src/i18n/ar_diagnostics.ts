@@ -88,6 +88,7 @@ export const arDiagnostics = {
       playbackFailed: 'فشل تشغيل الصوت',
       ackCode: 'أعمل على ذلك.',
       ackDefault: 'لحظة واحدة.',
+      ackSteer: 'حسنًا.',
       ackWeb: 'سأتحقق من ذلك الآن.',
       promptApproval: what => `يريد Hermes ${what}. هل يتابع؟ قل نعم أو لا.`,
       promptChoices: list => `خياراتك: ${list}.`,

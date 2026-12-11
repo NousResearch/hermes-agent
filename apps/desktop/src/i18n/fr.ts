@@ -525,6 +525,7 @@ export const frOverrides = {
       playbackFailed: 'Échec de la lecture vocale',
       ackCode: 'Je m\'en occupe.',
       ackDefault: 'Un instant.',
+      ackSteer: "C'est noté.",
       ackWeb: 'Je vérifie tout de suite.',
       promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
       promptChoices: list => `Vos options : ${list}.`,

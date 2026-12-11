@@ -2515,6 +2515,7 @@
     "notifications.updateReadyTitle",
     "notifications.voice.ackCode",
     "notifications.voice.ackDefault",
+    "notifications.voice.ackSteer",
     "notifications.voice.ackWeb",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",

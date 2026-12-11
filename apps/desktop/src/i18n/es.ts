@@ -528,6 +528,7 @@ export const esOverrides = {
       playbackFailed: 'Falló la reproducción de voz',
       ackCode: 'Estoy en ello.',
       ackDefault: 'Un momento.',
+      ackSteer: 'Entendido.',
       ackWeb: 'Lo compruebo ahora.',
       promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
       promptChoices: list => `Tus opciones: ${list}.`,

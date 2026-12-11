@@ -279,13 +279,14 @@ export function useVoiceConversation({
     search: voiceCopy.progressSearch
   })
 
-  // Every cached line: the acknowledgements and the long-tool progress lines.
-  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy())]
+  // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
+  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()), voiceCopy.ackSteer]
 
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
     copy: ackCopy,
     progressCopy,
+    steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
     speak: text =>
       playSpeechText(text, {
@@ -928,6 +929,8 @@ export function useVoiceConversation({
         if (await intoRunningTurn(transcript, midTurn, live)) {
           takeVoicePlaybackInterrupted()
           setStatus('thinking')
+          // Heard at once ("Got it."), and the long-task progress lines carry on.
+          ackGate.steered()
 
           return
         }

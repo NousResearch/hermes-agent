@@ -15,8 +15,7 @@ interface PortalAnnouncementsOptions {
   conversationActive: boolean
   conversationMuted: boolean
   conversationStatus: ConversationStatus
-  draftText?: string
-  getDraftLength?: () => number
+  getDraftLength: () => number
   voiceStatus: VoiceStatus
 }
 
@@ -33,27 +32,25 @@ export function usePortalAnnouncements({
   conversationActive,
   conversationMuted,
   conversationStatus,
-  draftText,
   getDraftLength,
   voiceStatus
 }: PortalAnnouncementsOptions) {
   const { t } = useI18n()
   const c = t.composer
-  const currentDraftLength = getDraftLength ? getDraftLength() : (draftText?.length ?? 0)
   const previous = useRef({
     attachments: attachments.length,
     busy,
     conversationActive,
     conversationMuted,
     conversationStatus,
-    draftLength: currentDraftLength,
+    draftLength: getDraftLength(),
     voiceStatus
   })
 
   useEffect(() => {
     const before = previous.current.voiceStatus
     const beforeLength = previous.current.draftLength
-    const nextLength = getDraftLength ? getDraftLength() : (draftText?.length ?? 0)
+    const nextLength = getDraftLength()
     previous.current.voiceStatus = voiceStatus
     previous.current.draftLength = nextLength
 
@@ -66,7 +63,7 @@ export function usePortalAnnouncements({
     if (voiceStatus === 'idle' && before === 'transcribing' && nextLength > beforeLength) {
       announce(c.dictationAdded)
     }
-  }, [announce, c.dictationAdded, c.dictationStarted, draftText, getDraftLength, voiceStatus])
+  }, [announce, c.dictationAdded, c.dictationStarted, getDraftLength, voiceStatus])
   useEffect(() => {
     const wasBusy = previous.current.busy
     previous.current.busy = busy

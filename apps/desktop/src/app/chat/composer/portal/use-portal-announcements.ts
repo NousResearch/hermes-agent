@@ -15,7 +15,8 @@ interface PortalAnnouncementsOptions {
   conversationActive: boolean
   conversationMuted: boolean
   conversationStatus: ConversationStatus
-  draftText: string
+  draftText?: string
+  getDraftLength?: () => number
   voiceStatus: VoiceStatus
 }
 
@@ -33,25 +34,28 @@ export function usePortalAnnouncements({
   conversationMuted,
   conversationStatus,
   draftText,
+  getDraftLength,
   voiceStatus
 }: PortalAnnouncementsOptions) {
   const { t } = useI18n()
   const c = t.composer
+  const currentDraftLength = getDraftLength ? getDraftLength() : (draftText?.length ?? 0)
   const previous = useRef({
     attachments: attachments.length,
     busy,
     conversationActive,
     conversationMuted,
     conversationStatus,
-    draftText,
+    draftLength: currentDraftLength,
     voiceStatus
   })
 
   useEffect(() => {
     const before = previous.current.voiceStatus
-    const beforeText = previous.current.draftText
+    const beforeLength = previous.current.draftLength
+    const nextLength = getDraftLength ? getDraftLength() : (draftText?.length ?? 0)
     previous.current.voiceStatus = voiceStatus
-    previous.current.draftText = draftText
+    previous.current.draftLength = nextLength
 
     if (voiceStatus === 'recording' && before === 'idle') {
       announce(c.dictationStarted)
@@ -59,11 +63,10 @@ export function usePortalAnnouncements({
 
     // A silent, failed or canceled take leaves the draft untouched: only a transcript that actually
     // landed in the message earns "Dictation added".
-    if (voiceStatus === 'idle' && before === 'transcribing' && draftText.length > beforeText.length) {
+    if (voiceStatus === 'idle' && before === 'transcribing' && nextLength > beforeLength) {
       announce(c.dictationAdded)
     }
-  }, [announce, c.dictationAdded, c.dictationStarted, draftText, voiceStatus])
-
+  }, [announce, c.dictationAdded, c.dictationStarted, draftText, getDraftLength, voiceStatus])
   useEffect(() => {
     const wasBusy = previous.current.busy
     previous.current.busy = busy

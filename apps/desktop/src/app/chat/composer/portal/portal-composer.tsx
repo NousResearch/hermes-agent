@@ -1,6 +1,6 @@
-import { useAuiState } from '@assistant-ui/react'
+import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
@@ -100,10 +100,13 @@ export function PortalComposer(props: PortalComposerProps) {
   const advanced = useStore($interfaceMode) === 'advanced'
   const scope = useComposerScope()
   const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
-  const text = useAuiState(selector => selector.composer.text)
+  const aui = useAui()
+  // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
+  // characters 2..N never re-renders the entire Portal composer card chrome.
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.
-  const empty = text.trim().length === 0
+  const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
+  const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
   const grown = usePortalComposerGrown(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
@@ -131,7 +134,7 @@ export function PortalComposer(props: PortalComposerProps) {
     conversationActive: conversation.active,
     conversationMuted: conversation.muted,
     conversationStatus: conversation.status,
-    draftText: text,
+    getDraftLength,
     voiceStatus: dictation.status
   })
 

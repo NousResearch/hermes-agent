@@ -101,13 +101,26 @@ def _launchctl_domain_unsupported(returncode: int) -> bool:
 _LAUNCHCTL_BOOTSTRAP_EIO = 5
 
 
-def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 30) -> None:
+def _launchctl_remaining_timeout(deadline: float, timeout: float) -> float:
+    """Cap one launchctl operation by the shared monotonic deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired("launchctl", timeout)
+    return min(timeout, remaining)
+
+
+def _launchctl_bootstrap(
+    domain: str, plist_path, label: str, *, timeout: float = 30,
+    deadline: float | None = None,
+) -> None:
     """Bootstrap a launchd job, recovering from a stale still-registered label (EIO 5). Without the
     bootout + retry that case is misread as an unmanageable domain and degrades to detached, silently
-    losing auto-start and crash-restart."""
+    losing auto-start and crash-restart. Every launchctl call shares one monotonic ``deadline``."""
+    if deadline is None:
+        deadline = time.monotonic() + timeout
     bootstrap = ["launchctl", "bootstrap", domain, str(plist_path)]
     try:
-        subprocess.run(bootstrap, check=True, timeout=timeout)
+        subprocess.run(bootstrap, check=True, timeout=_launchctl_remaining_timeout(deadline, timeout))
     except subprocess.CalledProcessError as exc:
         if exc.returncode != _LAUNCHCTL_BOOTSTRAP_EIO:
             raise
@@ -116,8 +129,8 @@ def _launchctl_bootstrap(domain: str, plist_path, label: str, *, timeout: int = 
         # unloaded), so its expected 3/113/125 stderr must not leak to the terminal.
         subprocess.run(
             ["launchctl", "bootout", f"{domain}/{label}"],
-            check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
-        subprocess.run(bootstrap, check=True, timeout=timeout)
+            check=False, timeout=_launchctl_remaining_timeout(deadline, timeout), **_gw()._CAPTURE_TEXT)
+        subprocess.run(bootstrap, check=True, timeout=_launchctl_remaining_timeout(deadline, timeout))
 
 
 def _launchd_reload_log_path() -> Path:
@@ -144,13 +157,13 @@ def _launchd_reload_budget() -> float:
     return max(30.0, _gw()._get_restart_drain_timeout())
 
 
-def _launchctl_supervised_pid(label: str) -> int | None:
+def _launchctl_supervised_pid(label: str, *, timeout: float = 10) -> int | None:
     """PID launchd currently runs for ``label``, or None when it runs none. ``launchctl list`` exits 0 for
     a mere registered definition (``state = not running`` on macOS 26+), so a PID — not the exit code — is
     the answer. Domain-agnostic on purpose: ``launchctl print`` domain probes fail on macOS-26 per-user
     domains, which is why the invoking profile verifies through this and not ``_launchd_print_service_pid``."""
     try:
-        result = subprocess.run(["launchctl", "list", label], check=False, timeout=10, **_gw()._CAPTURE_TEXT)
+        result = subprocess.run(["launchctl", "list", label], check=False, timeout=timeout, **_gw()._CAPTURE_TEXT)
     except (subprocess.TimeoutExpired, OSError):
         return None
     if result.returncode != 0:
@@ -167,13 +180,18 @@ def _retry_launchctl_bootstrap_until_registered(
     domain: str, plist_path, label: str, *, deadline: float
 ) -> bool:
     """Retry ``_launchctl_bootstrap`` until the label supervises a process or ``deadline`` passes. Under
-    load bootstrap can fail even after bootout, during a drain (default 180s) — ~10s is too short."""
+    load bootstrap can fail even after bootout, during a drain (default 180s) — ~10s is too short.
+    Each bootstrap, its EIO recovery and the supervision probe are capped by the same ``deadline``."""
     attempt = 0
     while True:
+        if time.monotonic() >= deadline:
+            return False
         attempt += 1
         try:
-            _gw()._launchctl_bootstrap(domain, plist_path, label, timeout=30)
-            if _gw()._launchctl_label_supervising_process(label):
+            _gw()._launchctl_bootstrap(domain, plist_path, label, timeout=30, deadline=deadline)
+            if _gw()._launchctl_supervised_pid(
+                label, timeout=_launchctl_remaining_timeout(deadline, 10),
+            ) is not None:
                 return True
             outcome = f"exited 0 but {domain}/{label} has no supervised process (launchctl list)"
         except subprocess.CalledProcessError as exc:
@@ -181,9 +199,10 @@ def _retry_launchctl_bootstrap_until_registered(
         except subprocess.TimeoutExpired:
             outcome = f"timed out for {domain}/{label}"
         _gw()._append_launchd_reload_log(f"bootstrap attempt {attempt} {outcome} — retrying")
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(2)
+        time.sleep(min(2, remaining))
 
 
 # launchd-unsupported marker: written when the domain can't be managed (exit 5/125, macOS 26+) so
@@ -801,10 +820,16 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
 def launchd_uninstall():
     gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
     plist_path = _gw().get_launchd_plist_path()
-    # Captured: uninstalling an already-unloaded job is fine — don't print Boot-out failed: 3.
-    subprocess.run(
-        ["launchctl", "bootout", f"{_launchd_domain()}/{get_launchd_label()}"],
-        check=False, timeout=90, **_gw()._CAPTURE_TEXT)
+    # Only the job's own process is marked, awaited and force-stopped. With no job loaded, an idle job or
+    # a gateway outside its process tree, the gateway.pid process is a manually run gateway (or a detached
+    # fallback `hermes gateway stop` reaps) and is left alone.
+    target = f"{_gw()._launchd_domain()}/{_gw().get_launchd_label()}"
+    owned = _launchd_owned_gateway_identity(target)
+    if owned is not None:
+        _gw()._mark_planned_stop(owned[0])
+    _launchd_bootout(target)
+    if owned is not None and not _gw()._wait_for_gateway_exit(timeout=10.0, force_after=5.0, identity=owned):
+        raise LaunchdStopError("Gateway did not stop; preserving the launchd plist")
     if plist_path.exists():
         plist_path.unlink()
         print(f"✓ Removed {plist_path}")
@@ -863,10 +888,94 @@ def _launchd_ok(message: str) -> None:
     _gw()._clear_launchd_unsupported_marker()
 
 
-def launchd_stop():
-    gateway_service_owner.refuse_foreign_launchd_plist("stop")
-    target = f"{_launchd_domain()}/{get_launchd_label()}"
-    _gw()._mark_planned_stop()
+class LaunchdStopError(RuntimeError):
+    """The launchd gateway could not be confirmed stopped."""
+
+
+def _wait_for_gateway_exit(
+    timeout: float = 10.0, force_after: float | None = 5.0, identity: tuple[int | None, int | None] | None = None,
+) -> bool:
+    """Wait up to ``timeout`` s for the gateway (by gateway.pid, not launchd labels, so multiple
+    HERMES_HOMEs work) to exit; SIGKILL it after ``force_after`` s of graceful waiting. Only the
+    original ``(pid, start_time)`` is ever signalled: a replacement or unverifiable identity is False.
+    ``identity`` pins that original, including absence or an unknown start, instead of discovering it now."""
+    from gateway.status import get_process_start_time, get_running_pid
+    if identity is not None:
+        original_pid, original_start = identity
+    elif (original_pid := get_running_pid()) is None:
+        return True
+    elif (original_start := get_process_start_time(original_pid)) is None:
+        return get_running_pid() is None
+    if original_pid is None or original_start is None:
+        return get_running_pid() is None
+    deadline = time.monotonic() + timeout
+    force_deadline = (time.monotonic() + force_after) if force_after is not None else None
+    force_sent = False
+
+    while time.monotonic() < deadline:
+        pid = get_running_pid()
+        if pid is None:
+            return True  # Process exited cleanly.
+
+        if pid != original_pid or get_process_start_time(pid) != original_start:
+            return False  # Never signal a replacement or an unverified identity.
+
+        if force_deadline is not None and not force_sent and time.monotonic() >= force_deadline:
+            # Grace period expired — force-kill the original identity only.
+            try:
+                _gw().terminate_pid(original_pid, force=True, expected_start_time=original_start)
+                print(f"⚠ Gateway PID {pid} did not exit gracefully; sent SIGKILL")
+            except (ProcessLookupError, PermissionError, OSError):
+                return get_running_pid() is None
+            force_sent = True
+
+        time.sleep(0.3)
+
+    # Timed out even after force-kill.
+    remaining_pid = get_running_pid()
+    if remaining_pid is not None:
+        print(f"⚠ Gateway PID {remaining_pid} still running after {timeout}s — restart may fail")
+        return False
+    return True
+
+
+def _launchd_owned_gateway_identity(target: str) -> tuple[int, int] | None:
+    """``(pid, start_time)`` of the gateway.pid process when this profile's launchd job runs it: the job's
+    PID is that process or an ancestor (the osascript wrapper spawns it). None for an unloaded or idle job
+    and for a gateway outside the job's process tree, such as a manual ``hermes gateway run``.
+    Probe the exact bootout target: ``launchctl list`` instead uses the caller's session."""
+    from gateway.status import get_process_start_time, get_running_pid
+    pid = get_running_pid()
+    if pid is None:
+        return None
+    try:
+        result = subprocess.run(["launchctl", "print", target], check=False, timeout=5, **_gw()._CAPTURE_TEXT)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise LaunchdStopError("Cannot verify the launchd gateway; preserving the launchd plist") from exc
+    # Unsupported domains and probe failures are not evidence that the job is absent.
+    if result.returncode in (3, 113):
+        return None
+    if result.returncode != 0:
+        raise LaunchdStopError("Cannot verify the launchd gateway; preserving the launchd plist")
+    job_pid = _gw()._parse_launchd_pid_from_print_output(result.stdout)
+    if job_pid is None:
+        return None
+    start = get_process_start_time(pid)
+    ancestor, seen = pid, set()
+    while ancestor and ancestor not in seen:
+        if ancestor == job_pid:
+            if start is None:
+                raise LaunchdStopError("Cannot verify the launchd gateway identity; preserving the launchd plist")
+            return pid, start
+        seen.add(ancestor)
+        ancestor = _gw()._get_parent_pid(ancestor) or 0
+    return None
+
+
+def _launchd_bootout(target: str | None = None) -> bool:
+    """Boot this profile's job out; False when launchd had no job loaded or cannot manage the domain."""
+    if target is None:
+        target = f"{_gw()._launchd_domain()}/{_gw().get_launchd_label()}"
     # bootout unloads the definition so KeepAlive doesn't respawn; `hermes gateway start` re-bootstraps.
     try:
         # Captured: an already-unloaded job (3/113/125) is handled below, so launchctl's own
@@ -874,12 +983,27 @@ def launchd_stop():
         subprocess.run(["launchctl", "bootout", target], check=True, timeout=90, **_gw()._CAPTURE_TEXT)
     except subprocess.CalledProcessError as e:
         # Job already unloaded (3/113/125), or the domain can't be managed at all (5/125, macOS 26+
-        # detached-fallback process, issue #23387) — in both cases just fall through to the PID-based kill
-        # below.
+        # detached-fallback process, issue #23387).
         if not (_launchd_error_indicates_unloaded(e) or _launchctl_domain_unsupported(e.returncode)):
             raise
-    _gw()._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
+        return False
+    return True
+
+
+def launchd_stop() -> bool:
+    """Boot the job out and report whether its gateway was observed to exit."""
+    gateway_service_owner.refuse_foreign_launchd_plist("stop")
+    from gateway.status import get_process_start_time, get_running_pid
+    pid = get_running_pid()
+    identity = (pid, get_process_start_time(pid) if pid is not None else None)
+    if pid is not None:
+        _gw()._mark_planned_stop(pid)
+    # An unloaded job still falls through to the PID-based kill: it reaps the detached fallback.
+    _launchd_bootout()
+    if not _gw()._wait_for_gateway_exit(timeout=10.0, force_after=5.0, identity=identity):
+        return False
     print("✓ Service stopped")
+    return True
 
 
 def _launchd_kickstart(label: str, domain: str) -> None:

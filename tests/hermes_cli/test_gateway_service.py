@@ -2770,11 +2770,11 @@ class TestRetryLaunchctlBootstrapUntilRegistered:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(gateway_cli.subprocess, "run", fake_run)
-        monkeypatch.setattr(gateway_cli.time, "sleep", lambda *_a, **_k: None)
-
+        now = [0.0]  # Fake clock: allow a real probe before the deadline expires.
+        monkeypatch.setattr(gateway_cli.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(gateway_cli.time, "sleep", lambda seconds: now.__setitem__(0, now[0] + seconds))
         ok = gateway_cli._retry_launchctl_bootstrap_until_registered(
-            self.DOMAIN, self.PLIST, self.LABEL,
-            deadline=gateway_cli.time.monotonic() - 1,  # already expired
+            self.DOMAIN, self.PLIST, self.LABEL, deadline=1.0,
         )
         assert ok is False
         assert list_calls["n"] >= 1

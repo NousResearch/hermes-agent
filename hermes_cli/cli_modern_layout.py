@@ -49,8 +49,9 @@ def answer_wrap_from_config(display: dict) -> bool:
     return str((display or {}).get("answer_wrap", "word") or "word").strip().lower() != "terminal"
 
 
-# Markdown that must never be re-broken: a fence line, an indented code line, a table row.
-_FENCE_ROW_RE = re.compile(r"^(?:\s*>\s?)*(\s*)(`{3,}|~{3,})")
+# Markdown that must never be re-broken: a fence line, an indented code line, a table row. A fence
+# may open on a list item's own line ("- ```sh"), as it does when a step carries its command.
+_FENCE_ROW_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(`{3,}|~{3,})")
 _CODE_ROW_RE = re.compile(r"^(?:\t| {4,})")
 _LIST_MARKER_RE = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s+")
 # The prefix a wrapped row keeps on every continuation: leading whitespace, plus any "> " quote markers.
@@ -127,7 +128,7 @@ def _fence_marker(row: str) -> tuple[str, int] | None:
     match = _FENCE_ROW_RE.match(row or "")
     if not match:
         return None
-    run = match.group(2)
+    run = match.group(1)
     return (run[0], len(run))
 
 
@@ -136,26 +137,28 @@ def _fence_marker(row: str) -> tuple[str, int] | None:
 _FENCE_CLOSE_RE = re.compile(r"^(?:\s*>\s?)*\s*(?:`{3,}|~{3,})\s*$")
 
 
+def _next_fence(source: str, fence: tuple[str, int] | None) -> tuple[bool, tuple[str, int] | None]:
+    """Whether source row ``source`` is code (a fence line, inside a fence, or indented), and the
+    fenced-block state after it. A fence opens on a run of ``` or ~~~, and closes only on a line
+    that is that same character, at least as long, with nothing but whitespace after it — so an
+    inner ``` or a ``~~~literal`` inside a longer block stays content."""
+    marker = _fence_marker(source)
+    if marker is None:
+        return fence is not None or bool(_CODE_ROW_RE.match(source)), fence
+    if fence is None:
+        return True, marker
+    closes = fence[0] == marker[0] and marker[1] >= fence[1] and _FENCE_CLOSE_RE.match(source)
+    return True, None if closes else fence
+
+
 def wrap_stream_row(printed_row: str, width: int, *, source_row: str | None = None,
                     fence: tuple[str, int] | None = None) -> tuple[list[str], tuple[str, int] | None]:
     """Rows for one streamed answer line, plus the fenced-block state after it.
 
     ``source_row`` is the row before markdown stripping (``final_response_markdown: strip`` removes
-    the fence markers, and code must still be recognised as code). A fence opens on a run of ``` or
-    ~~~, and closes only on a line that is that same character, at least as long, with nothing but
-    whitespace after it — so an inner ``` or a ``~~~literal`` inside a longer block stays content."""
-    source = printed_row if source_row is None else source_row
-    marker = _fence_marker(source)
-    if marker is not None:
-        char, size = marker
-        if fence is None:
-            return [printed_row], marker
-        if fence[0] == char and size >= fence[1] and _FENCE_CLOSE_RE.match(source):
-            return [printed_row], None
-        return [printed_row], fence
-    if fence is not None or _CODE_ROW_RE.match(source):
-        return [printed_row], fence
-    return wrap_prose(printed_row, width), fence
+    the fence markers, and code must still be recognised as code)."""
+    is_code, fence = _next_fence(printed_row if source_row is None else source_row, fence)
+    return ([printed_row] if is_code else wrap_prose(printed_row, width)), fence
 
 
 def _strip_markdown(text: str) -> str:
@@ -169,20 +172,29 @@ def _strip_markdown(text: str) -> str:
 def wrap_answer_rows(text: str, width: int, *, strip: bool = False) -> list[str]:
     """Rows for a whole non-streamed answer, wrapped with the same prose/code/fence rules.
 
-    ``strip`` mirrors ``final_response_markdown: strip``: the whole text is stripped once (so an
-    emphasis span that crosses a newline still loses both markers), and each shown row is paired
-    with its source row so a fence or indented block is still recognised as code."""
-    source_rows = (text or "").split("\n")
-    shown_rows = source_rows
-    if strip:
-        shown_rows = _strip_markdown(text or "").split("\n")
-        if len(shown_rows) != len(source_rows):  # stripping reflowed the answer: classify as shown
-            source_rows = shown_rows
+    Rows are classified as code or prose on the SOURCE text, before ``final_response_markdown:
+    strip`` deletes the fence markers and collapses blank lines (which would misalign a row-by-row
+    pairing). Each run of code or prose is then stripped on its own, so an emphasis span that
+    crosses a newline inside a paragraph still loses both markers; blank rows pass through."""
     rows: list[str] = []
-    fence: tuple[str, int] | None = None
-    for shown, source in zip(shown_rows, source_rows):
-        wrapped, fence = wrap_stream_row(shown, width, source_row=source, fence=fence)
-        rows.extend(wrapped)
+    run: list[str] = []
+    run_is_code, fence = False, None
+
+    def flush() -> None:
+        shown = _strip_markdown("\n".join(run)).split("\n") if strip and run else run
+        rows.extend(shown if run_is_code else [r for row in shown for r in wrap_prose(row, width)])
+        run.clear()
+
+    for source in (text or "").split("\n"):
+        is_code, fence = _next_fence(source, fence)
+        if is_code != run_is_code or (not is_code and not source.strip()):
+            flush()
+            run_is_code = is_code
+        if not is_code and not source.strip():
+            rows.append(source)
+            continue
+        run.append(source)
+    flush()
     return rows
 
 

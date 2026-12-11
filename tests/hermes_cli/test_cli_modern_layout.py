@@ -309,14 +309,17 @@ def test_default_config_wraps_the_streamed_answer_between_words(monkeypatch, mod
 
 def test_code_tables_and_wide_tokens_are_never_rewrapped():
     """The rows a user copies stay whole: fenced code (also once strip mode deleted the fence
-    markers), indented code, table rows, and a URL wider than the row."""
+    markers, and when the answer ends on the closing fence), a fence opened on a list item's
+    line, indented code, table rows, and a URL wider than the row; prose after a block wraps."""
     from hermes_cli.cli_modern_layout import wrap_answer_rows
 
     code = "print(" + ", ".join(f"value_{i}" for i in range(10)) + ")"
     table = "alpha | beta | " + " | ".join(f"column_{i}" for i in range(8))
     url = "https://example.com/" + "a-b" * 30
-    text = "\n".join(["```python", code, "```", "    " + code, table, "see " + url, _PARAGRAPH])
+    text = "\n".join(["```python", code, "```", "    " + code, table, "see " + url, _PARAGRAPH,
+                      "- ```sh", "  " + code, "  ```", "", _PARAGRAPH, "", "```", code, "```"])
     for strip in (False, True):
         rows = wrap_answer_rows(text, 40, strip=strip)
-        assert code in rows and "    " + code in rows and table in rows and url in rows, rows
-        assert any(row.startswith("The factory conveyor") and len(row) <= 40 for row in rows), rows
+        assert rows.count(code) == 2 and "    " + code in rows and "  " + code in rows, rows
+        assert table in rows and url in rows, rows
+        assert all(len(row) <= 40 for row in rows if row.startswith(("The", "to the", "where"))), rows

@@ -9,6 +9,7 @@ The RPC runs `do_install(skip_confirm=True)` with a sink console. Contracts:
 """
 
 import tui_gateway.server as srv
+from tools.skills_hub_models import SkillBundle, SkillMeta
 
 
 def _install(params):
@@ -78,3 +79,33 @@ def test_install_declined_is_still_not_reported_as_installed(monkeypatch):
     assert "error" in out
     assert out["error"]["code"] == 5031
     assert out["error"]["data"]["installed"] is False
+
+
+def test_an_already_installed_hub_skill_is_not_reported_as_a_new_install(monkeypatch):
+    """The same contract through the real ``do_install``, whose verdict the tests above stub."""
+    import tools.skills_hub as hub
+    import tools.skills_hub_search as hub_search
+
+    class _Source:
+        def source_id(self):
+            return "github"
+
+        def inspect(self, identifier):
+            return SkillMeta(name="x", description="ok", source="github", identifier=identifier,
+                             trust_level="community")
+
+        def fetch(self, identifier):
+            return SkillBundle(name="x", files={"SKILL.md": "---\nname: x\ndescription: ok\n---\n"},
+                               source="github", identifier=identifier, trust_level="community")
+
+    monkeypatch.setattr(hub_search, "create_source_router", lambda auth: [_Source()])
+    hub.HubLockFile().record_install(
+        name="x", source="github", identifier="owner/repo/x", trust_level="community", scan_verdict="safe",
+        skill_hash="hash", install_path="x", files=["SKILL.md"])
+
+    out = _install({"action": "install", "query": "owner/repo/x"})
+
+    assert "error" in out
+    assert out["error"]["code"] == 5031
+    assert out["error"]["data"]["installed"] is False
+    assert "already installed" in out["error"]["data"]["log"]

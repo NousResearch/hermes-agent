@@ -1552,10 +1552,12 @@ def do_snapshot_export(output_path: str, console: Optional[Console] = None) -> N
 
 
 def do_snapshot_import(input_path: str, force: bool = False,
-                       console: Optional[Console] = None) -> Optional[bool]:
-    """Re-install skills from a snapshot file. Returns False when the file is unreadable or any
-    entry failed to install (e.g. refused by the scan gate), else None — as ``do_update`` does."""
-    from tools.skills_hub import TapsManager
+                       console: Optional[Console] = None) -> bool:
+    """Re-install skills from a snapshot file. Returns whether every identified skill is
+    installed afterwards; a cancelled prompt (unattended stdin answers "no"), a blocked scan or
+    a fetch failure leaves the snapshot unrestored and must not read as success (#107640)."""
+    from tools.skills_hub import SKILLS_DIR, HubLockFile, TapsManager
+    from tools.skills_sync_bundled_ops import bundled_skill_for_install
     c = console or _console
     inp = Path(input_path)
     if not inp.exists():
@@ -1578,23 +1580,40 @@ def do_snapshot_import(input_path: str, force: bool = False,
     skills = snapshot.get("skills", [])
     if not skills:
         c.print("[dim]No skills in snapshot to install.[/]\n")
-        return
+        return True
     c.print(f"[bold]Importing {len(skills)} skill(s) from snapshot...[/]\n")
-    failed: list[str] = []
+    identified = 0
+    not_restored: list[str] = []
     for entry in skills:
         identifier = entry.get("identifier", "")
         if not identifier:
             c.print(f"[yellow]Skipping entry with no identifier: {entry.get('name', '?')}[/]")
             continue
+        identified += 1
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
-        if do_install(identifier, category=entry.get("category", ""), force=force, console=c) is False:
-            failed.append(entry.get("name", identifier))
-    if failed:
-        c.print(f"[bold red]Snapshot import incomplete.[/] Not installed: {', '.join(failed)} "
-                "(see the messages above).\n")
+        restored = do_install(identifier, category=entry.get("category", ""), force=force, console=c)
+        # None: already there, or declined. Built-ins never prompt; a hub skill must match by its exact
+        # identifier, because a skill from another source can own the name, and its files must be there.
+        if restored is None and bundled_skill_for_install(identifier):
+            restored = True
+        elif restored is None and (installed := HubLockFile().by_identifier().get(identifier)):
+            skill_md = SKILLS_DIR / installed["install_path"] / "SKILL.md"
+            restored = skill_md.is_file()
+            if not restored:
+                c.print(f"[yellow]Files missing:[/] '{installed['name']}' is recorded as installed, but {skill_md} "
+                        f"does not exist. Put the skill back there, or run `hermes skills uninstall "
+                        f"{installed['name']}` and import again.\n")
+        if not restored:
+            not_restored.append(identifier)
+    if not_restored:
+        c.print(f"[bold red]Snapshot import failed:[/] {identified - len(not_restored)} of {identified} "
+                f"skill(s) restored. Not installed (cancelled, blocked, unavailable, files missing or name already taken): "
+                f"{', '.join(not_restored)}\n"
+                "[dim]An unattended import answers every install prompt with no; run it from an "
+                "interactive terminal to confirm each skill.[/]\n")
         return False
-    c.print("[bold green]Snapshot import complete.[/]\n")
-    return None
+    c.print(f"[bold green]Snapshot import complete.[/] {identified} skill(s) restored.\n")
+    return True
 
 
 # --- CLI argparse entry point ---

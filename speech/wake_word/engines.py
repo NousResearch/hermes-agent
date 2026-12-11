@@ -191,24 +191,33 @@ class _SherpaKwsEngine(_Engine):
             raise RuntimeError(f"sherpa KWS model not found at {d}")
 
         # Phrase set: this profile's phrase plus — with profile routing on — every other
-        # wake-enabled profile's phrase, so ONE listener can wake any profile. Keys arrive
-        # normalised (wake_phrase_key), so each is one distinct keyword and display name.
-        from speech.wake_word.phrases import wake_phrase_routes
-        phrase_map = wake_phrase_routes(cfg)
-        phrases = list(phrase_map)
-        tokens = text2token([p.upper() for p in phrases], tokens=str(d / "tokens.txt"), tokens_type="bpe",
-                            bpe_model=str(d / "bpe.model"))
-        # sherpa keyword entries reject spaces in the @display-name; underscore them and
-        # map display → profile for match routing.
+        # wake-enabled profile's phrase, so ONE listener can wake any profile. Tokenized one
+        # phrase at a time: text2token silently skips a text the model cannot spell, so a batch
+        # paired by position handed every later phrase the next one's tokens (the wrong agent).
+        from speech.wake_word.phrases import wake_display_key, wake_phrase_routes
         self._display_to_profile: dict[str, str] = {}
         kw = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", prefix="hermes-kws-", delete=False,
                                          encoding="utf-8")
-        for p, toks in zip(phrases, tokens):
-            display = p.upper().replace(" ", "_")
-            self._display_to_profile[display] = phrase_map[p]
-            kw.write(" ".join(toks) + f" @{display}\n")
+        spelled: set[str] = set()
+        for phrase, profile in wake_phrase_routes(cfg).items():
+            toks = text2token([phrase.upper()], tokens=str(d / "tokens.txt"), tokens_type="bpe",
+                              bpe_model=str(d / "bpe.model"))
+            seq = " ".join(toks[0]) if toks and toks[0] else ""
+            if not seq or seq in spelled:
+                logger.warning("wake word: dropping phrase %r for agent %r: %s", phrase, profile,
+                               "another phrase already spells the same keyword" if seq
+                               else "the keyword model cannot spell it")
+                continue
+            spelled.add(seq)
+            # sherpa keyword entries reject spaces in the @display-name; map display → profile.
+            display = wake_display_key(phrase)
+            self._display_to_profile[display] = profile
+            kw.write(f"{seq} @{display}\n")
         kw.close()
         self._keywords_file = kw.name
+        if not spelled:
+            os.unlink(kw.name)
+            raise RuntimeError("sherpa KWS: no wake phrase the keyword model can spell")
 
         # Shared 0..1 sensitivity → sherpa keywords_threshold. 0.5 lands on sherpa's
         # recommended 0.25; a stricter 0.35 missed ~12% of true positives in live TTS

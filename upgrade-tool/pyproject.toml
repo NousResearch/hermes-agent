@@ -8,6 +8,10 @@ dependencies = [
   # Comment-preserving YAML round trip. 0.18.17+ requires ruamel.yaml.clib on 3.14, which has no
   # Windows ARM64 wheel; 0.18.16 runs pure-Python everywhere.
   "ruamel.yaml==0.18.16",
+  # Hermes through 0.21.4 wrote config.yaml with PyYAML's pure-Python SafeDumper; a migration to
+  # one of those releases must emit the same bytes (docs/catalogue/WRITERS.md). Wheels exist for
+  # every build target; the sdist falls back to pure Python (Termux).
+  "PyYAML==6.0.3",
 ]
 
 [project.scripts]

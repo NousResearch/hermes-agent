@@ -17,7 +17,7 @@ FORBIDDEN = {'hermes_cli', 'hermes_constants', 'hermes_state', 'run_agent', 'tui
 # What a migration package may import from hermes_upgrade besides itself.
 MIGRATION_API = ('hermes_upgrade.engine.api', 'hermes_upgrade.lib', 'hermes_upgrade.routines',
                  'hermes_upgrade.passes')
-DISTRIBUTIONS = {'ruamel.yaml': 'ruamel', 'pytest': 'pytest', 'ruff': 'ruff'}
+DISTRIBUTIONS = {'ruamel.yaml': 'ruamel', 'pyyaml': 'yaml', 'pytest': 'pytest', 'ruff': 'ruff'}
 MUTATORS = {'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'sort', 'reverse',
             '__setitem__', '__delitem__', '__iadd__', '__imul__'}
 

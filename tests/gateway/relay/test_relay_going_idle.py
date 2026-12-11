@@ -16,6 +16,7 @@ import pytest
 import pytest_asyncio
 
 from gateway.relay.ws_transport import WebSocketRelayTransport, WEBSOCKETS_AVAILABLE
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.skipif(not WEBSOCKETS_AVAILABLE, reason="websockets not installed")
 
@@ -34,16 +35,6 @@ DESCRIPTOR = {
     "markdown_dialect": "discord",
     "len_unit": "chars",
 }
-
-
-async def _wait_until(predicate, timeout: float = 5.0) -> bool:
-    """Poll ``predicate()`` until it is true or ``timeout`` expires; returns its last value."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.01)
-    return predicate()
 
 
 class _IdleAwareServer:
@@ -137,7 +128,7 @@ async def test_buffered_inbound_is_acked_after_handler(server):
     await t.connect()
     try:
         await t.handshake()
-        assert await _wait_until(lambda: "live" in seen and server.inbound_acks)
+        await async_wait_until(lambda: "live" in seen and server.inbound_acks, what="live delivery and its ack")
         assert "buffered" in seen and "live" in seen
         # Only the buffered (bufferId) delivery was acked.
         assert server.inbound_acks == ["buf-42"]
@@ -174,7 +165,7 @@ async def test_reconnect_redials_after_unexpected_close():
         await t.connect()
         await t.handshake()
         # First connection is dropped server-side; the reconnect loop re-dials.
-        assert await _wait_until(lambda: srv.connections >= 2)
+        await async_wait_until(lambda: srv.connections >= 2, what="the reconnect re-dial")
     finally:
         await t.disconnect()
         srv._server.close()

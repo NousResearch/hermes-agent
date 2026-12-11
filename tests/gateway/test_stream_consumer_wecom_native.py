@@ -21,10 +21,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from gateway import stream_consumer, stream_consumer_transport
 from gateway.stream_consumer import (
     GatewayStreamConsumer,
     StreamConsumerConfig,
 )
+from tests.waiting import async_wait_until
 
 
 def _make_native_streaming_adapter(
@@ -86,16 +88,6 @@ def _make_native_streaming_adapter(
         return_value=SimpleNamespace(success=True),
     )
     return adapter
-
-
-async def _wait_until(predicate, timeout: float = 2.0) -> bool:
-    """Poll ``predicate()`` until it is true or ``timeout`` expires; returns its last value."""
-    deadline = asyncio.get_running_loop().time() + timeout
-    while asyncio.get_running_loop().time() < deadline:
-        if predicate():
-            return True
-        await asyncio.sleep(0.01)
-    return predicate()
 
 
 # === RESOLVER ===
@@ -216,9 +208,6 @@ class TestNativeStreamingThrottling:
     @pytest.mark.asyncio
     async def test_tiny_increments_are_sent_immediately(self, monkeypatch):
         """No throttling — each distinct cumulative text produces a frame."""
-        import gateway.stream_consumer as stream_consumer
-        import gateway.stream_consumer_transport as stream_consumer_transport
-
         # With the clock frozen, a time-gated push never becomes due, so a
         # throttle leaves a delta without a frame instead of only delaying it.
         frozen_clock = SimpleNamespace(monotonic=lambda: 1000.0)
@@ -239,9 +228,10 @@ class TestNativeStreamingThrottling:
         for ch in ("ab", "cd", "ef", "gh", "ij"):  # 10 chars total
             consumer.on_delta(ch)
             cumulative.append(cumulative[-1] + ch)
-            assert await _wait_until(
-                lambda: any(f["text"] == cumulative[-1] for f in adapter.frames)
-            ), f"no frame for {cumulative[-1]!r}: {adapter.frames}"
+            await async_wait_until(
+                lambda: any(f["text"] == cumulative[-1] for f in adapter.frames),
+                what=f"a frame for {cumulative[-1]!r}",
+            )
         consumer.finish()
         await task
 
@@ -600,7 +590,7 @@ class TestClarifyEagerReseed:
 
         # User answered → request an eager re-seed.  NO on_delta yet.
         consumer.request_reopen_seed()
-        assert await _wait_until(lambda: consumer._native_stream_opened)
+        await async_wait_until(lambda: consumer._native_stream_opened)
 
         seeds_after = len(
             [f for f in adapter.frames if f["text"] == "" and not f["finalize"]]
@@ -635,9 +625,10 @@ class TestClarifyEagerReseed:
         task = await self._to_reopen_pending(consumer, adapter)
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)
-        assert await _wait_until(
-            lambda: consumer._native_stream_opened
-        ), "eager seed must open the stream"
+        await async_wait_until(
+            lambda: consumer._native_stream_opened,
+            what="eager seed must open the stream",
+        )
 
         frames_before = len(adapter.frames)
 
@@ -756,9 +747,10 @@ class TestClarifyEagerReseed:
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)  # process _REOPEN_SEED → seed fails
 
-        assert await _wait_until(
-            lambda: consumer._use_native_streaming is False
-        ), "failed eager seed must disable native streaming"
+        await async_wait_until(
+            lambda: consumer._use_native_streaming is False,
+            what="failed eager seed must disable native streaming",
+        )
         assert consumer.cfg.buffer_only is True
         assert consumer._native_stream_opened is False
 
@@ -785,7 +777,7 @@ class TestClarifyEagerReseed:
 
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)  # eager seed opens the stream
-        assert await _wait_until(lambda: consumer._native_stream_opened)
+        await async_wait_until(lambda: consumer._native_stream_opened)
 
         # Now the LLM produces post-answer content.
         consumer.on_delta("根据你的选择，这是后续的完整回答内容，足够长以触发一次刷新。")
@@ -827,7 +819,7 @@ class TestClarifyEagerReseed:
         task = await self._to_reopen_pending(consumer, adapter)
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)
-        assert await _wait_until(lambda: consumer._native_stream_opened)
+        await async_wait_until(lambda: consumer._native_stream_opened)
 
         frames_before = len(adapter.frames)
 
@@ -913,9 +905,10 @@ class TestClarifyEagerReseed:
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)  # _REOPEN_SEED → 第二次 seed 失败 → 降级
 
-        assert await _wait_until(
-            lambda: consumer._use_native_streaming is False
-        ), "eager seed 失败必须关闭 native streaming"
+        await async_wait_until(
+            lambda: consumer._use_native_streaming is False,
+            what="eager seed 失败必须关闭 native streaming",
+        )
         assert consumer.cfg.buffer_only is True
 
         # 降级后继续产出 post-answer 内容 → 应以一次 send() 单气泡投递。
@@ -954,9 +947,10 @@ class TestClarifyEagerReseed:
         task = await self._to_reopen_pending(consumer, adapter)
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)
-        assert await _wait_until(
-            lambda: consumer._native_stream_opened
-        ), "eager seed 应已开流"
+        await async_wait_until(
+            lambda: consumer._native_stream_opened,
+            what="eager seed 应已开流",
+        )
 
         frames_before = len(adapter.frames)
 
@@ -1004,7 +998,7 @@ class TestClarifyEagerReseed:
         task = await self._to_reopen_pending(consumer, adapter)
         consumer.request_reopen_seed()
         await self._drain(consumer, 0.05)
-        assert await _wait_until(lambda: consumer._native_stream_opened)
+        await async_wait_until(lambda: consumer._native_stream_opened)
         assert consumer._reopen_seeded_eagerly is True
 
         consumer.on_delta("根据你的选择，这是后续的完整回答内容，足够长以触发一次流式刷新的补充。")
@@ -1033,7 +1027,7 @@ class TestClarifyEagerReseed:
 
         # 第二轮 eager seed：即便标志有残留，仍能正确再次开流。
         consumer.request_reopen_seed()
-        assert await _wait_until(lambda: consumer._native_stream_opened)
+        await async_wait_until(lambda: consumer._native_stream_opened)
 
         seeds_after = len(
             [f for f in adapter.frames if f["text"] == "" and not f["finalize"]]
@@ -1077,10 +1071,10 @@ class TestNativeCommentaryPreservesAccumulated:
 
         task = asyncio.create_task(consumer.run())
         consumer.on_delta("Claude Code ")
-        assert await _wait_until(lambda: consumer._native_stream_opened), "native stream did not open"
+        await async_wait_until(lambda: consumer._native_stream_opened, what="native stream did not open")
         # Mid-turn commentary (Hindsight recall) — MUST NOT reset _accumulated.
         consumer.on_commentary("🔮 recalled 10 memories")
-        assert await _wait_until(lambda: adapter.send.await_count >= 1), "commentary was not sent"
+        await async_wait_until(lambda: adapter.send.await_count >= 1, what="commentary was not sent")
         consumer.on_delta("finished (exit 0).")
         consumer.finish()
         await task

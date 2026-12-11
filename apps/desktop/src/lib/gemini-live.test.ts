@@ -178,6 +178,34 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('starts a new request when steer_hermes arrives with nothing delegated yet', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+
+    ws.receive({
+      toolCall: {
+        functionCalls: [{ args: { message: 'Also add a dark mode' }, id: 'call-1', name: 'steer_hermes' }]
+      }
+    })
+
+    expect(session.activeDelegationId).toBe('call-1')
+    expect(handlers.onDelegation).toHaveBeenCalledWith('call-1', expect.any(Array), {
+      action: 'ask',
+      request: 'Also add a dark mode'
+    })
+    expect(ws.parsedSent().at(-1)).toEqual({
+      toolResponse: {
+        functionResponses: [
+          {
+            id: 'call-1',
+            name: 'steer_hermes',
+            response: { status: 'working', note: 'Nothing was running, so this started as a new request.' }
+          }
+        ]
+      }
+    })
+    session.close()
+  })
+
   it('handles ask_hermes, steer_hermes, and cancel_hermes tool calls with immediate responses', async () => {
     const { handlers, session, ws } = await startLiveSession()
 

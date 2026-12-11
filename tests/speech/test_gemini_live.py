@@ -195,6 +195,11 @@ class TestSetupLockingAndSessionMint:
         assert "ask_hermes" in sys_text
         assert "steer_hermes" in sys_text
         assert "cancel_hermes" in sys_text
+        # Tool before promise, self-contained handoffs, steer fallback, no repeat-phrase approvals.
+        assert "A spoken promise without the call means nothing happens" in sys_text
+        assert "someone who never heard the call could do it" in sys_text
+        assert "call ask_hermes with the updated request instead" in sys_text
+        assert "never make them repeat a phrase or code word" in sys_text
         assert "Prefer metric units." in sys_text
         assert "User: Check my deploy" in sys_text
         assert "Hermes: Deploy #42 is green." in sys_text

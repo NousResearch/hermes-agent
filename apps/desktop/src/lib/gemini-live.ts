@@ -915,7 +915,29 @@ export class GeminiLiveSession implements VoiceLiveTransport {
             : typeof args.request === 'string'
               ? args.request.trim()
               : undefined
-        const delegationId = this.activeDelegationId ?? callId
+        if (!this.activeDelegationId) {
+          // Nothing was delegated yet (e.g. the model promised to start something but never called
+          // ask_hermes): an "update" has nothing to steer, so start it instead of reporting "steered".
+          this.activeDelegationId = callId
+          this.send({
+            toolResponse: {
+              functionResponses: [
+                {
+                  id: callId,
+                  name: call.name,
+                  response: { status: 'working', note: 'Nothing was running, so this started as a new request.' }
+                }
+              ]
+            }
+          })
+          this.handlers.onDelegation(callId, this.contextWindow(), {
+            action: 'ask',
+            ...(message ? { request: message } : {})
+          })
+          continue
+        }
+
+        const delegationId = this.activeDelegationId
         this.send({
           toolResponse: {
             functionResponses: [{ id: callId, name: call.name, response: { status: 'steered' } }]

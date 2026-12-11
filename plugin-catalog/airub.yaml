@@ -1,7 +1,7 @@
 name: airub
 title: airub
 repo: https://github.com/airub-ru/hermes-provider-airub
-sha: caa7777e0c750e23a00592e98577a16e1457a648
+sha: de9b55b4d00f4c3d588281c5a2d830eaf394533c
 subdir: airub
 description: >-
   airub as Hermes model providers on one key: `airub` serves Claude models over airub's

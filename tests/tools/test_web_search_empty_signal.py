@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import web_tools
+from tools import web_result_cache, web_tools
 
 HIT = {"success": True, "data": {"web": [{"url": "https://x.example", "title": "X", "description": "d", "position": 1}]}}
 FAILURE = {"success": False, "error": "quota exceeded"}
@@ -25,8 +25,7 @@ def test_only_an_empty_success_is_signalled(monkeypatch, reply, signalled):
     monkeypatch.setattr("agent.web_search_registry.get_provider", lambda name: provider)
     monkeypatch.setattr(web_tools, "_get_search_backend", lambda: "stub")
     monkeypatch.setattr(web_tools, "_rescue_eligible", lambda provider: False)
-    monkeypatch.setattr("tools.web_result_cache.search_memo.lookup", lambda *a: None)
-    monkeypatch.setattr("tools.web_result_cache.search_memo.store", lambda *a: None)
+    monkeypatch.setattr(web_result_cache, "search_memo", web_result_cache.SearchMemo())
 
     result = json.loads(web_tools.web_search_tool("q"))
 

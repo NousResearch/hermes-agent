@@ -91,7 +91,9 @@ class SearchMemo:
         self._key_locks: dict[tuple, threading.Lock] = {}
 
     @staticmethod
-    def _key(provider: str, query: str, limit: int) -> Optional[tuple]:
+    def _key(
+        provider: str, query: str, limit: int, options: tuple[tuple[str, str], ...],
+    ) -> Optional[tuple]:
         """Memo key, or None to bypass the memo. A response is paid for with one profile's provider
         key and config, so another profile served by this process must neither read it nor wait on
         its request (#158297). Same boundary as the check_fn cache; an unresolvable served profile
@@ -99,12 +101,14 @@ class SearchMemo:
         scope = check_fn_cache_scope()
         if scope == CHECK_FN_CACHE_BYPASS:
             return None
-        return (scope, provider, normalize_query(query), bucket_limit(limit))
+        return (scope, provider, normalize_query(query), bucket_limit(limit), options)
 
-    def lookup(self, provider: str, query: str, limit: int) -> Optional[dict]:
+    def lookup(
+        self, provider: str, query: str, limit: int, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> Optional[dict]:
         if not cache_enabled():
             return None
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         if key is None:
             return None
         with self._store_lock:
@@ -115,11 +119,13 @@ class SearchMemo:
         logger.info("web_search cache hit: %r via %s", query, provider)
         return _deep_copy(hit[1])
 
-    def store(self, provider: str, query: str, limit: int, response: dict) -> None:
+    def store(
+        self, provider: str, query: str, limit: int, response: dict, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         """Cache a SUCCESSFUL response for the bucketed key."""
         if not cache_enabled() or not isinstance(response, dict) or not response.get("success"):
             return
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         if key is None:
             return
         with self._store_lock:
@@ -128,9 +134,11 @@ class SearchMemo:
                 del self._store[k]
             self._store[key] = (now + ttl_seconds(), _deep_copy(response))
 
-    def flight_lock(self, provider: str, query: str, limit: int) -> threading.Lock:
+    def flight_lock(
+        self, provider: str, query: str, limit: int, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> threading.Lock:
         """Per-key lock held around lookup-miss → paid request → store."""
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         if key is None:
             return threading.Lock()  # memo bypassed: nothing to coalesce with
         with self._store_lock:

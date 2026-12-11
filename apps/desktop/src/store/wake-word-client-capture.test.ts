@@ -46,6 +46,7 @@ import {
   pauseWakeWord,
   releaseWakeForConnectionSwitch,
   resetWakeWordState,
+  resumeWakeAfterVoice,
   stopClientCapture,
   toggleWakeWord,
   wakeListenerConnectionId,
@@ -202,6 +203,78 @@ describe('one socket per arm', () => {
     expect(sockets.release).toHaveBeenCalledTimes(1)
     expect(methods(unarmed)).toEqual(['wake.status'])
     expect(methods(next)).toEqual(['wake.start'])
+  })
+})
+
+describe('a client mic failure holds the ear off (#145749)', () => {
+  const fakeSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
+
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+        method === 'wake.status'
+          ? { available: true, capture: 'client', enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { resumed: false, stopped: true }
+      ),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const calls = (socket: ReturnType<typeof fakeSocket>) => socket.request.mock.calls.map(([m, p]) => [m, p ?? {}])
+
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.onPrimary = true
+  })
+
+  it('no passive arm re-opens a failed mic; only the toggle does', async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    await flush()
+
+    // Released without persisting: the saved wake_word.enabled stays the user's.
+    expect(calls(socket).at(-1)).toEqual(['wake.stop', {}])
+    socket.request.mockClear()
+
+    // Every passive trigger: the gateway-open effect, a reconnect of that socket, a voice turn ending.
+    await armWakeWord()
+    socket.setState('closed')
+    socket.setState('open')
+    await resumeWakeAfterVoice(socket.request as never)
+    await flush()
+
+    expect(socket.request).not.toHaveBeenCalled()
+    expect($wakeWord.get()).toMatchObject({
+      listening: false,
+      notice: 'microphone track ended during client wake capture'
+    })
+
+    // The user turns it on again: that gesture arms, and capture opens.
+    vi.mocked(startClientWakeCapture).mockClear()
+    await toggleWakeWord()
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).toEqual(['wake.start'])
+    expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get().listening).toBe(true)
   })
 })
 

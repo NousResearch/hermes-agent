@@ -1,0 +1,20 @@
+name: leakdiff
+title: LeakDiff
+repo: https://github.com/Shizoqua/leakdiff
+sha: 7bf69392d63102ce202b04b1e3a740677216b6db
+subdir: hermes_leakdiff
+version: "0.1.0"
+description: "Check an agent change before it ships: record what the agent retrieved and sent to its model for a set of questions, before and after the change, and compare the two runs with LeakDiff. The result is BLOCK when a record that a role must not see reaches the model or a question loses the evidence it needs, INCOMPLETE when the runs cannot show the change is safe, and PASS otherwise. Adds a /leakdiff command (record, stop, compare, status, doctor, clear), a leakdiff_compare tool and a bundled skill. Needs the leakdiff package from PyPI (standard library only). Disclosure: while a recording is on, the pre_api_request hook reads the request sent to the model and the post_tool_call hook reads the results of the retrieval tools named in the settings, only for turns whose message matches a question in the user's questions file; the hooks only observe and never change a request or a result; the text is held in memory until /leakdiff stop, then matched against the labels and dropped; it reads the labels, questions and corpus files named in the settings; it writes run files of identifiers, counts and hashes, never the text, under the plugin's data folder, and a capture file with the raw text only when keep_text is on; /leakdiff clear deletes them; it makes no network requests."
+maintainer: Shizoqua
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/Shizoqua/leakdiff/blob/7bf69392d63102ce202b04b1e3a740677216b6db/hermes_leakdiff/README.md
+image: https://raw.githubusercontent.com/Shizoqua/leakdiff/7bf69392d63102ce202b04b1e3a740677216b6db/site/assets/social-preview.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: [leakdiff_compare]
+  provides_hooks: [pre_api_request, post_tool_call]
+  provides_middleware: []
+  requires_env: []

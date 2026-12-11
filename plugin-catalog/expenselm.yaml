@@ -1,0 +1,19 @@
+name: expenselm
+title: ExpenseLM
+repo: https://github.com/expenselm/expenselm-hermes-plugin
+sha: ba01b0ed9329dfb9c46f814f709bf926278155d5
+version: "1.0.0"
+description: "Expense tracking from receipt photos: search, total and update your expenses in your home currency, and add receipts from chat, through ExpenseLM's hosted MCP server. Portable Agent Plugins v1 package (plugin.json, Streamable HTTP mcp.json, one skill), submitted by ExpenseLM, which runs the service. Disclosure: hosted-only connector, no code of its own runs in Hermes. Every tool call goes to https://mcp.expenselm.ai/mcp and needs an ExpenseLM account (free plan available); sign-in is OAuth 2.1 with PKCE and dynamic client registration, with tokens stored and refreshed by Hermes. Receipt images the user sends or uploads are stored in their ExpenseLM account and read with Gemini on Google Cloud. Write tools add, change and delete the user's own expenses and settings; the package marks the server `trust: untrusted`, so Hermes asks before every call that is not annotated readOnlyHint. Expense data returned by the tools reaches the user's model provider. The remote tool list can change without a new pin of this package. No telemetry, no background process, no self-update."
+maintainer: ExpenseLM
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://expenselm.ai/connect/hermes
+readme: true
+known_issues:
+  - "Sign-in opens a browser on the machine running Hermes, so cron and other unattended runs can't complete it."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

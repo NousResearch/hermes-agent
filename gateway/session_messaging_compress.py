@@ -50,6 +50,18 @@ async def _load_history(runner, session_id: str):
         raise AuthorityRefusal('storage_unavailable', detail=str(exc)) from exc
 
 
+def _check_durable_idle(runtime, keys) -> None:
+    """Refuse when the durable ledger holds any non-terminal admission or worker on *keys*."""
+    for key in keys:
+        if not key:
+            continue
+        status = runtime.pending_ledger_status(key)
+        if status == 'unknown':
+            raise AuthorityRefusal('unknown_execution')
+        if status is not None:
+            raise AuthorityRefusal('session_busy')
+
+
 async def apply_chat_compress(authority, ref, owner, live, params, *, principal_id, commit_lock=None):
     """Run ``/compress`` on the messaging chat *live* mounted on *owner* (caller authorized control
     and holds ``claim_gate``). Fences and receipts are keyed on *owner* (the mount ``session.resume``
@@ -113,9 +125,13 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
             if not isinstance(row, SessionRuntimeState):
                 return row  # exact retry's stored receipt
             session_entry = await _lookup_session_entry(authority, owner, live)
-            if runner._is_session_running(session_entry.session_key):
+            if runner._is_session_running(session_entry.session_key) or getattr(live, 'settling', None):
                 raise AuthorityRefusal('session_busy')
             before_id = session_entry.session_id
+            await asyncio.to_thread(
+                _check_durable_idle, runtime,
+                dict.fromkeys((owner.session_id, before_id, session_entry.session_key)),
+            )
             history = await _load_history(runner, before_id)
 
             messages = _countable_messages(history)

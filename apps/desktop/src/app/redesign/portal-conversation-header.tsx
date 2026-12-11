@@ -76,7 +76,8 @@ function shouldShowCompactWorkspacePageNav(opts: {
 }
 
 /** Zone header resolver for Portal (Figma 00 · Global / J / M):
- *  - Simple (Default) mode chat column: NO top chat bar or tabs — only the floating 32px right-sidebar toggle.
+ *  - Simple (Default) mode chat column: NO top chat bar — only the floating 32px right-sidebar toggle;
+ *    a stacked column keeps its tab strip so every chat is reachable.
  *  - Simple (Default) mode side panel: NO tab row when Overview is alone; tab row appears once a second tab opens.
  *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs (no `+` button), +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
@@ -163,6 +164,22 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 
   if (zoneKind === 'conversation') {
     if (!advanced) {
+      // One chat keeps the lone floating toggle: no top bar, no tabs. Stacked chats (session tabs
+      // and Group Chat tabs share this column) use one unified 48px bar with the tab strip and
+      // Simple's two toggles (no double-stacked headers, no Engineer View menu).
+      const stacked = options.shown.length > 1
+
+      if (stacked) {
+        return {
+          conversationBar: true,
+          conversationHeader: <PortalSimpleStackedTools paneId={options.active} />,
+          headerLeading: compact ? <PortalCompactNavToggle paneId={options.active} /> : null,
+          hideNewTab: true,
+          stripless: true,
+          stripVisible: true
+        }
+      }
+
       return {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
@@ -274,6 +291,24 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
           <TitlebarIcon name="layout-sidebar-right" />
         </button>
       </Tip>
+    </div>
+  )
+}
+
+/** Trailing controls for stacked Simple chat tabs inside the single 48px header bar: chats toggle
+ *  and right side-panel toggle (no Engineer View menu). */
+function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  return (
+    <div className="portal-chat-bar-tools" data-slot="portal-simple-stacked-tools">
+      <PortalChatsToggle />
+      <PortalSidePanelToggle />
     </div>
   )
 }

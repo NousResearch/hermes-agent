@@ -24,11 +24,22 @@ export interface SecretKit {
   isSecretControl(node: Element): boolean
   /** Does a name, id, or autocomplete token read like a credential? */
   looksSecret(value: string): boolean
+  /** Does `text` contain any of `held`, the contents `ties` gave for an
+   *  element? With `cut`, also when `text` ends partway through one of them. */
+  repeats(held: string[], text: string, cut?: boolean): boolean
   /** `node`'s text, with the text of every secret control inside it left out,
    *  and none at all when `node` sits inside one. Bounded: `whole` is false
    *  when the walk stopped before the end of a very large subtree. */
   textOf(node: Node): { text: string; whole: boolean }
+  /** One pass's lookup of the password-type fields an element is tied to by
+   *  markup, answered with what those fields hold now. See `ties` below. */
+  ties(doc: Document): SecretTies
 }
+
+/** What the fields `node` is tied to hold: fields that `node` or one of its
+ *  ancestors labels, describes or is an output for, and with `inner` also the
+ *  fields that an element inside `node` does. Empty when there are none. */
+export type SecretTies = (node: Element, inner?: boolean) => string[]
 
 export function secretKit(): SecretKit {
   const secretName = /key|token|secret|password|auth|session|credential|one-time-code/
@@ -72,7 +83,7 @@ export function secretKit(): SecretKit {
     }
   }
 
-  const isSecretControl = (node: Element): boolean => {
+  const wasPasswordBox = (node: Element): boolean => {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
     const seen = passwordBoxes(node)
@@ -83,8 +94,15 @@ export function secretKit(): SecretKit {
       return true
     }
 
+    return has.call(seen, node)
+  }
+
+  const isSecretControl = (node: Element): boolean => {
+    const tag = node.tagName.toLowerCase()
+    const type = (node.getAttribute('type') || '').toLowerCase()
+
     if (
-      has.call(seen, node) ||
+      wasPasswordBox(node) ||
       (tag === 'input' && type === 'hidden') ||
       node.hasAttribute('data-secret') ||
       looksSecret(node.getAttribute('autocomplete') || '')
@@ -138,16 +156,165 @@ export function secretKit(): SecretKit {
 
   const flat = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
 
+  const holds = (node: Element): string => {
+    const held = (node as HTMLInputElement).value
+
+    return flat(typeof held === 'string' ? held : node.textContent || '')
+  }
+
   const echoes = (node: Element, text: string): boolean => {
     if (!isSecretControl(node)) {
       return false
     }
 
-    const held = (node as HTMLInputElement).value
-    const current = flat(typeof held === 'string' ? held : node.textContent || '')
+    const current = holds(node)
 
     return !!current && flat(text).indexOf(current) !== -1
   }
 
-  return { echoes, isSecretControl, looksSecret, textOf }
+  const repeats = (held: string[], text: string, cut?: boolean): boolean => {
+    const said = held.length ? flat(text) : ''
+
+    return held.some(current => {
+      let match = said.indexOf(current) !== -1
+
+      for (let n = current.length - 1; cut && !match && n > 0; n--) {
+        match = said.endsWith(current.slice(0, n))
+      }
+
+      return match
+    })
+  }
+
+  // A page can copy what a password field holds into a separate element that
+  // its markup ties to the field: a label, a hint, an output, a legend. Such
+  // an element is listed and captured on its own, so it must not be named
+  // after the copy. Only fields whose contents are a password by type count
+  // here (a password box, also after it was switched to plain text; a
+  // credential `autocomplete`; `data-secret`), and only while they hold
+  // something: a hidden input or a field that merely has a secret-sounding
+  // name often holds a short ordinary value that unrelated text repeats.
+  //
+  // The index is built once per pass, on first use, from the fields outward,
+  // and costs three fast queries on a page with no such field. Ids are looked
+  // up with `getElementById`, never through a selector built from them, so no
+  // id can make the lookup throw. Walks up the tree stop after `reach` steps.
+  const ties = (doc: Document): SecretTies => {
+    const reach = 256
+    // An id list is split on ASCII whitespace only, as the browser splits it:
+    // any other space, a no-break space for one, is part of an id.
+    const spaces = /[ \t\n\f\r]+/
+    const none: never[] = []
+    const up = Element.prototype.closest
+    let marked: Map<Element, Element[]> | undefined
+    const around = new Map<Element, Element[]>()
+
+    const note = (map: Map<Element, Element[]>, at: Element, field: Element) => {
+      const fields = map.get(at)
+
+      if (!fields) {
+        map.set(at, [field])
+      } else if (fields.indexOf(field) === -1) {
+        fields.push(field)
+      }
+    }
+
+    const build = (): Map<Element, Element[]> => {
+      const made = new Map<Element, Element[]>()
+      const guarded = new Set<Element>()
+
+      const mark = (at: Element | null, field: Element) => {
+        if (!at || at === field) {
+          return
+        }
+
+        note(made, at, field)
+
+        let up = at.parentElement
+
+        for (let n = 0; up && n < reach; n++, up = up.parentElement) {
+          note(around, up, field)
+        }
+      }
+
+      const take = (node: Element) => {
+        // A form answers a property with its control of that name, so nothing
+        // can be read from one safely; a form is not a field either.
+        if (Object.prototype.toString.call(node) === '[object HTMLFormElement]') {
+          return
+        }
+
+        const type = (node.getAttribute('type') || '').toLowerCase()
+        const input = node.tagName.toLowerCase() === 'input'
+
+        const password =
+          wasPasswordBox(node) ||
+          node.hasAttribute('data-secret') ||
+          looksSecret(node.getAttribute('autocomplete') || '')
+
+        if (!password || (input && type === 'hidden') || guarded.has(node) || !holds(node)) {
+          return
+        }
+
+        guarded.add(node)
+
+        for (const label of (node as HTMLInputElement).labels || none) {
+          mark(label, node)
+        }
+
+        mark(node.closest('label'), node)
+
+        for (const attr of ['aria-labelledby', 'aria-describedby']) {
+          for (const id of (node.getAttribute(attr) || '').split(spaces)) {
+            mark(doc.getElementById(id), node)
+          }
+        }
+
+        for (let set: Element | null = node.closest('fieldset'); set; set = set.parentElement && up.call(set.parentElement, 'fieldset')) {
+          mark(set.querySelector(':scope > legend'), node)
+        }
+      }
+
+      // One simple selector at a time: the browser answers each from a fast
+      // path that a combined selector list does not get.
+      for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
+        doc.querySelectorAll(kind).forEach(take)
+      }
+
+      for (const node of guarded.size ? doc.querySelectorAll('output[for]') : none) {
+        for (const id of (node.getAttribute('for') || '').split(spaces)) {
+          const field = doc.getElementById(id)
+
+          if (field && guarded.has(field)) {
+            mark(node, field)
+          }
+        }
+      }
+
+      return made
+    }
+
+    return (node, inner) => {
+      marked = marked || build()
+
+      if (!marked.size) {
+        return none
+      }
+
+      const fields = inner ? (around.get(node) || none).slice() : []
+      let up: Element | null = node
+
+      for (let n = 0; up && n < reach; n++, up = up.parentElement) {
+        for (const field of marked.get(up) || none) {
+          if (fields.indexOf(field) === -1) {
+            fields.push(field)
+          }
+        }
+      }
+
+      return fields.map(holds).filter(Boolean)
+    }
+  }
+
+  return { echoes, isSecretControl, looksSecret, repeats, textOf, ties }
 }

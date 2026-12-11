@@ -81,6 +81,12 @@
     margin-inline-end: 0;
   }
 
+  /* Secondary / watch windows omit the global nav rail (`SimplifiedNavigationSurface`), so keep
+     top clearance for inset macOS traffic lights when widened past the compact breakpoint. */
+  :root[data-shell='portal'] [data-contrib-shell]:not(:has([data-slot='global-nav'])) [data-slot='layout-cover'] {
+    margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
   /* Self-drawn - □ × (Windows/Linux/WSLg): seat the cluster inside the rounded workspace
      card's top-right corner, spanning the 48px chat bar. The card draws a 1px stroke inside its
      6px inset, so the cluster starts ON the stroke's inner edge on both axes and clears the 14px

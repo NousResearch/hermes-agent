@@ -496,7 +496,12 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     epoch = (epochs.get(handle.scope.hermes_home_key, store._local_authority_epoch) if handle is not None
              else store._local_authority_epoch)
     handle.bindings.reset_target(epoch=epoch, parent_session_id=old_entry.session_id, entry=entry.to_dict())
-    _publish_local_route_locked(store, entry)
+    with store._lock:
+        current = store._entries.get(old_entry.session_key)
+        # A route dropped or moved while the reset committed stays as that later change left it.
+        if current is None or current.session_id != old_entry.session_id:
+            return None
+        _publish_local_route_locked(store, entry)
     return entry
 
 

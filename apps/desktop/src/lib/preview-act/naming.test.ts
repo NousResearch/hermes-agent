@@ -189,6 +189,36 @@ describe('labelOf', () => {
     expect(naming().labelOf(el(`<button title="Fallback">Save${gap}changes</button>`))).toBe('Save changes')
   })
 
+  it('takes no part of a copy that a very large tied element was cut short in', () => {
+    document.body.innerHTML =
+      '<div id="wrap"><span id="hint">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</span></div>' +
+      '<input id="pw" type="password" aria-describedby="hint" /><div id="plain">Made-Up-' + '<i></i>'.repeat(2500) + '</div>'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.getElementById('wrap')!)).toBe('')
+    expect(naming().labelOf(document.getElementById('hint')!)).toBe('')
+    expect(naming().labelOf(document.getElementById('plain')!)).toBe('Made-Up-')
+  })
+
+  it('lends another element no name from a hint that repeats its password field', () => {
+    document.body.innerHTML =
+      '<button aria-labelledby="hint" title="Check">Go</button><p id="hint">Made-Up-Secret-123</p>' +
+      '<input id="pw" type="password" aria-describedby="hint" />'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
+  })
+
+  it('takes no part of a copy for a tied element from a very large source it is labelled by', () => {
+    document.body.innerHTML =
+      '<p id="hint"><button aria-labelledby="src" title="Check">Go</button></p>' +
+      '<div id="src">Made-Up-' + '<i></i>'.repeat(2500) + 'Secret-123</div>' +
+      '<input id="pw" type="password" aria-describedby="hint" />'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Check')
+  })
+
   // A mirror of what the box holds, spread over many nodes, must not lend the
   // box a name made of the part read before the walk stopped.
   it('takes no part of a long mirrored label as a password box name', () => {
@@ -221,10 +251,48 @@ describe('selectorFor', () => {
 })
 
 describe('valueOf', () => {
+  it('remembers an empty password box first seen during label lookup', () => {
+    document.body.innerHTML = '<button>Continue</button><input type="password" />'
+    const input = document.querySelector('input')!
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+    input.type = 'text'
+    expect(secretKit().isSecretControl(input)).toBe(true)
+  })
+
+  // Browsers answer a form's property with its control of that name; jsdom
+  // does not, so each row says it with defineProperty.
+  it.for(['labels', 'getAttribute', 'hasAttribute', 'tagName', 'textContent', 'closest'])(
+    'names elements on a page whose marked form has a control called %s',
+    prop => {
+      document.body.innerHTML = `<button>Continue</button><form data-secret>text<input name="${prop}" /></form>`
+      Object.defineProperty(document.querySelector('form')!, prop, { value: document.querySelector('input') })
+
+      expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+    }
+  )
+
+  it('names elements when a form around a password fieldset has a control called closest', () => {
+    document.body.innerHTML =
+      '<button>Continue</button><form><fieldset><input type="password" value="Sample-Value-42" /></fieldset><input name="closest" /></form>'
+    Object.defineProperty(document.querySelector('form')!, 'closest', { value: document.querySelector('[name=closest]') })
+
+    expect(naming().labelOf(document.querySelector('button')!)).toBe('Continue')
+  })
+
   it('reports what a control currently holds', () => {
     const input = el('<input value="shoes" />')
 
     expect(naming().valueOf(input)).toBe('shoes')
+  })
+
+  it('reports no value that repeats the password field an output is for', () => {
+    document.body.innerHTML = '<input id="pw" type="password" /><output for="pw">Made-Up-Secret-123</output><output>ok</output>'
+    ;(document.getElementById('pw') as HTMLInputElement).value = 'Made-Up-Secret-123'
+    const [tied, free] = Array.from(document.querySelectorAll('output'))
+
+    expect(naming().valueOf(tied)).toBe('')
+    expect(naming().valueOf(free)).toBe('ok')
   })
 
   // An unlabelled element is named after its value and its ref is coined from

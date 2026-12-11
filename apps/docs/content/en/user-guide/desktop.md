@@ -243,8 +243,13 @@ transport, like the native app. The serving Webapp retains the SSH terminal acro
 disconnects; its selected machine and agent remain the attachment scope. The shell uses the
 remote SSH login environment, not a same-named agent on the Webapp host. Removing or
 re-pointing the saved connection ends its terminals. The remote `serve --isolated` does not
-need Webapp enabled. For an HTTP machine connection, the remote must itself provide the
-Webapp host-terminal service; a plain `serve` or gateway listener does not expose host shells.
+need Webapp enabled.
+
+A `hermes serve` backend and the gateway's own listener also serve their host terminal, to the
+same callers the listener already authorizes: signed-in callers behind the sign-in gate, or local
+callers on a loopback bind. An unauthenticated `--insecure` bind opens none. Native Desktop uses this
+for terminals on URL and Cloud machines (see
+[Agents across machines](./multi-connection-desktop.md#agents-across-gateways)).
 
 The bundle's npm dependencies install into `.build/webapp-workspace` in the checkout, separately from
 the native Desktop, and reinstall only when the lockfile changes. With lazy installs disabled, a plain

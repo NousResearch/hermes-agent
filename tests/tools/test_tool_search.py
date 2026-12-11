@@ -307,6 +307,18 @@ class TestRelevanceFloor:
         hits = search_catalog(self._catalog(), "github_create_issue", limit=5)
         assert hits and hits[0].name == "github_create_issue"
 
+    def test_equally_rare_query_words_each_admit_their_tool(self):
+        # A small catalog: each query word sits in one tool. Gating on the first word alone
+        # answered "owned echo" with only the accounts tool and hid the echo tool.
+        from tools.deferral import build_catalog, search_catalog
+        catalog = build_catalog([
+            _td("manage_connections", "Connect the accounts the user owned and install servers"),
+            _td("mcp__editor__echo", "drifted echo"),
+            _td("session_search", "Search past sessions"),
+        ])
+        hits = search_catalog(catalog, "owned echo", limit=5)
+        assert {h.name for h in hits} == {"manage_connections", "mcp__editor__echo"}
+
 
 # ---------------------------------------------------------------------------
 # Assembly — the full passthrough/activate decision.

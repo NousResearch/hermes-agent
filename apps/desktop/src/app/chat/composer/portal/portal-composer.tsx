@@ -16,6 +16,7 @@ import { type ComposerScope, useComposerScope } from '../scope'
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
 import { PortalDictationStrip } from './portal-dictation-strip'
+import { PortalDictationTranscript } from './portal-dictation-transcript'
 import { PortalMicButton } from './portal-mic-button'
 import { PortalMoreMenu } from './portal-more-menu'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
@@ -247,16 +248,20 @@ export function PortalComposer(props: PortalComposerProps) {
           </div>
         </div>
       )}
+      {/* The streamed words ride in above the strip; the draft stays in the editor above them. */}
       {dictating && (
-        <PortalDictationStrip
-          activity={dictation.activity}
-          cancel={() => {
-            announce(c.dictationCanceled)
-            dictation.cancel()
-          }}
-          onStop={dictation.stop}
-          onStopAndSend={dictation.stopAndSend}
-        />
+        <>
+          <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
+          <PortalDictationStrip
+            activity={dictation.activity}
+            cancel={() => {
+              announce(c.dictationCanceled)
+              dictation.cancel()
+            }}
+            onStop={dictation.stop}
+            onStopAndSend={dictation.stopAndSend}
+          />
+        </>
       )}
       <ContribSlot area={COMPOSER_AREAS.bottom} />
       {region}

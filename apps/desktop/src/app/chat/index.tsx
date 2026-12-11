@@ -318,50 +318,55 @@ export function ChatRuntimeBoundary({
         return history.revealOlder(beforePrepend)
       }
 
-      // Network latency is not scroll intent. Capture at arrival, immediately
-      // before the store prepend, and only grow a window that has a page to show.
-      if (
-        !windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed &&
-        runtimeId &&
-        storedId &&
-        transcriptBackfillAvailable(storedId, tailProfile)
-      ) {
-        let grew = false
-        await backfillOlderTranscriptPage({
-          storedSessionId: storedId,
-          profile: tailProfile,
-          // Stale-response guard: a session switch remounts/re-keys this view;
-          // checking the live atoms (not captured props) discards a page that
-          // resolves after the user moved on — same pattern as isCurrentResume.
-          isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
-          heldMessages: () => view.$messages.get(),
-          applyOlderPage: olderPage => {
-            const current = view.$messages.get()
+      // The materialized window hides older store rows: reveal them, no I/O.
+      if (windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+        beforePrepend?.()
+        setWindowPages(pages => pages + 1)
 
-            if (mergeOlderTranscriptPage(current, olderPage) === current) {
-              return false
-            }
-
-            beforePrepend?.()
-            setWindowPages(pages => pages + 1)
-            sessionTileDelegate()?.updateSession(runtimeId, state => {
-              const merged = mergeOlderTranscriptPage(state.messages, olderPage)
-              grew = merged !== state.messages
-
-              return grew ? { ...state, messages: merged } : state
-            })
-          }
-        })
-
-        // Exhaustion and overlapping-only pages have no structural publication.
-        // Do not leave the list waiting for a commit that will never arrive.
-        return grew
+        return true
       }
 
-      beforePrepend?.()
-      setWindowPages(pages => pages + 1)
+      // Older rows exist only on the server. The REST tail arms Show earlier
+      // as soon as the first page lands, before session.resume binds the
+      // runtime that receives older pages. Growing the window then publishes
+      // nothing, and the list would wait for that commit forever, ignoring
+      // every later click. Report no growth; the next click retries.
+      if (!runtimeId || !storedId || !transcriptBackfillAvailable(storedId, tailProfile)) {
+        return false
+      }
 
-      return true
+      // Network latency is not scroll intent. Capture at arrival, immediately
+      // before the store prepend, and only grow a window that has a page to show.
+      let grew = false
+      await backfillOlderTranscriptPage({
+        storedSessionId: storedId,
+        profile: tailProfile,
+        // Stale-response guard: a session switch remounts/re-keys this view;
+        // checking the live atoms (not captured props) discards a page that
+        // resolves after the user moved on — same pattern as isCurrentResume.
+        isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
+        heldMessages: () => view.$messages.get(),
+        applyOlderPage: olderPage => {
+          const current = view.$messages.get()
+
+          if (mergeOlderTranscriptPage(current, olderPage) === current) {
+            return false
+          }
+
+          beforePrepend?.()
+          setWindowPages(pages => pages + 1)
+          sessionTileDelegate()?.updateSession(runtimeId, state => {
+            const merged = mergeOlderTranscriptPage(state.messages, olderPage)
+            grew = merged !== state.messages
+
+            return grew ? { ...state, messages: merged } : state
+          })
+        }
+      })
+
+      // Exhaustion and overlapping-only pages have no structural publication.
+      // Do not leave the list waiting for a commit that will never arrive.
+      return grew
     },
     [runtimeId, storedId, tailProfile, view, history.page, history.revealOlder]
   )
@@ -646,12 +651,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
-  const showChatBar = useShowChatBar({
-    loadingSession,
-    resumeExhausted,
-    routedSessionId,
-    routedSessionView: isRoutedSessionView
-  })
+  const showChatBar = useShowChatBar({ resumeExhausted })
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -804,6 +804,7 @@ const ChatViewContent = memo(function ChatViewContent({
                 profile={modelOptionsProfile || activeGatewayProfile}
                 queueSessionKey={queueSessionKey}
                 sessionId={activeSessionId}
+                sessionLoading={loadingSession}
                 state={chatBarState}
               />
             </Suspense>

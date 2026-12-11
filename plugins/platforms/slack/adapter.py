@@ -2,7 +2,6 @@
 """Slack platform adapter: slack-bolt Socket Mode (messages, slash commands, threads)."""
 
 import asyncio
-import contextvars
 import functools
 import inspect
 import json
@@ -64,6 +63,9 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
+    from .adapter_slash_reply import (
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
+        reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
@@ -83,6 +85,9 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
+    from adapter_slash_reply import (  # type: ignore
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
+        reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
@@ -253,12 +258,6 @@ def _wrap_markdown_tables(text: str) -> str:
         out.append(line)
         i += 1
     return "\n".join(out)
-
-
-# Slash invoker's user_id: set in _handle_slash_command, read in send() to pick the right stashed
-# response_url under concurrent slashes (ContextVars propagate to the background task).
-_slash_user_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
-    "_slash_user_id", default=None)
 
 
 @dataclass
@@ -1110,9 +1109,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self._native_task_card_streams: dict[tuple[str, str, str], _NativeTaskCardStream] = {}
         # Guard: set the Slack AI thread title once per DM thread, not per reply.
         self._titled_assistant_threads: set = set()
-        # Slash-command contexts so send() can route the first reply ephemerally. Keyed
-        # (team_id, channel_id, user_id), two-part when no team id → {"response_url", "ts"}.
-        self._slash_command_contexts: dict[tuple[str, ...], dict[str, Any]] = {}
         self._slash_lanes = SlashHandoffLanes()  # arrival order of one session's slashes
         # Native streaming state per _stream_key: {"ts", "draft_id", "sent", "started", "base"}.
         # ``sent`` is the raw pre-mrkdwn text of the whole segment; the API is append-only so
@@ -1434,62 +1430,28 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "This usually means a scope, auth, or file-permission problem.")
         return None
 
-    # Slash-command ephemeral helpers. response_url is valid 30 min; the much shorter TTL avoids
-    # routing unrelated messages as ephemeral after a slow/dropped handler. Hard cap because TTL
-    # cleanup only runs on lookup, so never-replied contexts would accumulate.
-    _SLASH_CTX_TTL = 120.0
-    _SLASH_CTX_MAX = 1000
-
-    def _pop_slash_context(self, chat_id: str, team_id: str = "") -> Optional[dict[str, Any]]:
-        """Pop the fresh slash context for *chat_id*, matched on the exact ``(team_id, channel_id,
-        user_id)`` key via the ``_slash_user_id`` ContextVar so a concurrent slash from another
-        user/workspace can't steal it. ContextVar unset (non-slash send) matches nothing, else
-        normal sends would steal a pending slash reply."""
-        self._purge_stale_slash_contexts()  # dict is small; purge on every lookup
-        team_id = str(team_id or "")
-        uid = _slash_user_id.get()
-        if uid:
-            key = (team_id, chat_id, uid) if team_id else (chat_id, uid)
-            return self._slash_command_contexts.pop(key, None)
-        return None
-
-    def _purge_stale_slash_contexts(self) -> None:
-        now = time.monotonic()
-        for k in [
-            k for k, v in self._slash_command_contexts.items()
-            if now - v["ts"] > self._SLASH_CTX_TTL]:
-            self._slash_command_contexts.pop(k, None)
-
     def _format_chunks(self, content: str) -> list[str]:
         """mrkdwn-format ``content`` and split to ``MAX_MESSAGE_LENGTH`` (never empty)."""
         formatted = self.format_message(content)
         return self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH) or [formatted]
 
-    async def _send_slash_ephemeral(self, ctx: dict[str, Any], content: str) -> SendResult:
-        """Replace the ephemeral ack via ``response_url`` (``replace_original`` valid 30 min). First
-        chunk replaces the ack, the rest post as new ephemerals; Slack caps a response_url at 5
-        POSTs so overflow gets a truncation notice. ``success=False`` lets ``send()`` fall back.
+    # Slack accepts at most 5 POSTs to one response_url, over the whole invocation.
+    _SLASH_URL_POSTS = 5
 
-        Long replies are chunked: the first chunk replaces the ack, the rest are posted as additional
-        ephemeral messages. Slack allows at most 5 POSTs to a response_url, so anything beyond that is
-        closed with an explicit truncation notice instead of being silently dropped (#19688).
-        Returns ``success=False`` on delivery failure so the caller (``send()``) can fall back to normal
-        channel delivery — the reply must never be silently dropped just because the ephemeral swap failed
-        (#19688).
-        """
-        # Slack's response_url has the same ~40k char limit as chat_postMessage.
-        chunks = self._format_chunks(content)
-        # 5-POST cap per response_url: 1 replace + 4 follow-ups; announce the rest.
-        if len(chunks) > 5:
-            dropped = len(chunks) - 5
-            chunks = chunks[:5]
-            chunks[-1] = (
-                chunks[-1].rstrip() + t("platform.slack.slash.reply_truncated", count=str(dropped)))
+    async def _send_slash_ephemeral(self, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
+        """POST ``chunks`` to the invocation's ``response_url`` (valid 30 min); the invocation's
+        first POST replaces the "Running /cmd…" ack. Stops at the first failure and returns
+        ``(chunks delivered, error)`` so the fallback sends only what the user has not seen."""
+        delivered = 0
         try:
             async with aiohttp.ClientSession(trust_env=gateway_trust_env()) as session:
-                for idx, chunk in enumerate(chunks):
-                    # Only the first chunk replaces the ack.
-                    payload = {"response_type": "ephemeral", "replace_original": idx == 0, "text": chunk}
+                for chunk in chunks:
+                    if ctx["posts"] >= self._SLASH_URL_POSTS:
+                        break  # an overlapping send spent the rest: chat.postEphemeral takes the remainder
+                    # Reserved before the await: an overlapping send of this invocation must not
+                    # also replace the ack, nor spend the same POST.
+                    replace, ctx["posts"] = not ctx["posts"], ctx["posts"] + 1
+                    payload = {"response_type": "ephemeral", "replace_original": replace, "text": chunk}
                     async with session.post(
                         ctx["response_url"], json=payload, timeout=aiohttp.ClientTimeout(total=10)
                     ) as resp:
@@ -1498,36 +1460,39 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             logger.warning(  # health: allow HX017 -- Slack's error body, not a message
                                 "[Slack] response_url POST returned %s: %s", resp.status, body[:200]
                             )
-                            return SendResult(
-                                success=False, error=f"response_url POST returned {resp.status}")
-            return SendResult(success=True, message_id=None)
+                            return delivered, f"response_url POST returned {resp.status}"
+                    delivered += 1
+            return delivered, ""
         except Exception as e:
             logger.warning("[Slack] response_url POST failed: %s", e)
-            return SendResult(success=False, error=str(e))
+            return delivered, str(e)
 
     async def _post_ephemeral_fallback(
-        self, chat_id: str, ctx: dict[str, Any], content: str) -> SendResult:
-        """Deliver a slash reply via ``chat.postEphemeral`` when ``response_url`` fails.
-        Keeps the reply private (a public channel post must never happen for an ephemeral reply).
-        Cannot ``replace_original``, so the ack stays; no 5-POST cap applies here.
-
-        See #19688.
-        """
+        self, chat_id: str, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
+        """Deliver slash-reply ``chunks`` via ``chat.postEphemeral`` (the private lane once the
+        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). Returns
+        ``(chunks delivered, error)``. See #19688."""
         user_id = ctx.get("user_id", "")
         if not user_id:
-            return SendResult(success=False, error="no user_id in slash context for postEphemeral")
-        chunks = self._format_chunks(content)
+            return 0, "no user_id in slash context for postEphemeral"
+        delivered = 0
         try:
-            client = self._get_client(chat_id)
+            # The invoker's workspace only: another workspace's bot cannot reach this user.
+            team = ctx.get("team_id", "")
+            if team and team not in self._team_clients:
+                logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
+                return 0, f"no Slack client for workspace {team}"
+            client = self._get_client(chat_id, team_id=team or None)
             for chunk in chunks:
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)
                 if not payload.get("ok"):
                     err = payload.get("error", "unknown_error") if payload else "unexpected_response"
-                    return SendResult(success=False, error=f"chat.postEphemeral failed: {err}")
-            return SendResult(success=True, message_id=None)
+                    return delivered, f"chat.postEphemeral failed: {err}"
+                delivered += 1
+            return delivered, ""
         except Exception as e:
-            return SendResult(success=False, error=str(e))
+            return delivered, str(e)
 
     def _warn_if_missing_group_dm_scopes(self, auth_response, team_name: str) -> None:
         """Nudge a reinstall when group-DM scopes are absent: a missing ``message.mpim`` event
@@ -2210,7 +2175,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         thread_ts = None
         try:
             team_id = self._metadata_team_id(metadata)
-            slash_ctx = self._pop_slash_context(chat_id, team_id)
+            slash_ctx = slash_reply_owner(chat_id, team_id)
             if slash_ctx:
                 return await self._send_slash_reply(chat_id, slash_ctx, content, metadata)
             # An active native stream that this content finalizes IS the final
@@ -2289,25 +2254,43 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _send_slash_reply(
         self, chat_id: str, slash_ctx: dict[str, Any], content: str,
         metadata: Optional[dict[str, Any]]) -> SendResult:
-        """Ephemeral slash reply replacing the "Running /cmd…" ack: response_url, then
-        chat.postEphemeral, NEVER a public post (a private reply must not leak because a path
-        failed). Ephemerals don't auto-clear the Assistant status, so clear it here."""
-        ephemeral_result = await self._send_slash_ephemeral(slash_ctx, content)
-        if ephemeral_result.success:
+        """Ephemeral slash reply: response_url while its POSTs last, then chat.postEphemeral,
+        NEVER a public post (a private reply must not leak because a path failed). A failure after
+        part of the reply landed in a channel is ``partial_overflow``, so the retry wrapper never
+        re-sends what the user already sees there. Ephemerals don't auto-clear the Assistant
+        status, so clear it here."""
+        # Slack's response_url has the same ~40k char limit as chat_postMessage.
+        chunks = self._format_chunks(content)
+        budget = max(self._SLASH_URL_POSTS - slash_ctx["posts"], 0)
+        url_chunks = chunks[:budget]
+        if url_chunks and budget < len(chunks):
+            # The response_url has room for part of it: close that part with a notice instead of
+            # silently dropping the tail (#19688).
+            url_chunks[-1] = url_chunks[-1].rstrip() + t(
+                "platform.slack.slash.reply_truncated", count=str(len(chunks) - budget))
+        delivered, error = (
+            await self._send_slash_ephemeral(slash_ctx, url_chunks) if url_chunks else (0, ""))
+        done = bool(url_chunks) and delivered == len(url_chunks)
+        if not done:
+            if error:
+                logger.warning(
+                    "[Slack] response_url slash reply failed (%s); retrying via chat.postEphemeral",
+                    error)
+            # Everything the user has not seen, uncut: this lane has no post budget.
+            landed, error = await self._post_ephemeral_fallback(
+                chat_id, slash_ctx, chunks[delivered:])
+            delivered += landed
+            done = delivered == len(chunks)
+        if done:
             await self._clear_thread_status_quietly(chat_id, metadata)
-            return ephemeral_result
-        logger.warning(
-            "[Slack] response_url slash reply failed (%s); retrying via chat.postEphemeral",
-            ephemeral_result.error)
-        fallback_result = await self._post_ephemeral_fallback(chat_id, slash_ctx, content)
-        if fallback_result.success:
-            await self._clear_thread_status_quietly(chat_id, metadata)
-            return fallback_result
+            return SendResult(success=True, message_id=None)
         # The user still has the ack; the error is returned so the gateway can react.
         logger.error(
             "[Slack] Ephemeral slash reply failed on both response_url and chat.postEphemeral "
-            "(%s); dropping rather than posting publicly", fallback_result.error)
-        return fallback_result
+            "(%s); dropping rather than posting publicly", error)
+        # A DM is private anyway: its retry re-sends the whole reply into the DM history.
+        return SendResult(success=False, error=error, raw_response=(
+            {"partial_overflow": True} if delivered and not chat_id.startswith("D") else None))
 
     async def send_private_notice(
         self, chat_id: str, user_id: str, content: str, reply_to: Optional[str] = None,
@@ -3214,7 +3197,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins."""
+        """Add an in-progress reaction when message processing begins, and route the replies of
+        the turn starting here to its own owner: a drain task or an in-band follow-up the runner
+        drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
+        will not admit, which a channel never answers."""
+        bind_reply_owner(event)
         target = self._reacting_target(event)
         if target is None:
             return
@@ -6240,45 +6227,37 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not rejected and not controls_running_turn:
             lane = self._event_session_key(event)  # slot taken before any lookup is awaited
             ahead, handed_off = self._slash_lanes.reserve(lane)
-        # ContextVar lets send() match the right response_url under concurrent slashes.
-        slash_user_token = _slash_user_id.set(user_id or None)
+        # This invocation's replies go ephemeral. COMMAND events only: free-form
+        # "/hermes <question>" replies must stay public.
+        if command.get("response_url") and user_id and channel_id and text.startswith("/"):
+            attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
                 source.chat_name = await self._resolve_channel_name(channel_id, team_id=team_id)
                 source.user_name = await self._resolve_user_name(user_id, chat_id=channel_id, team_id=team_id)
                 if ahead is not None:
                     await asyncio.wait((ahead,))
-            # Stash response_url so the first reply for this channel+user goes ephemeral. COMMAND
-            # events only: free-form "/hermes <question>" replies must stay public.
-            response_url = command.get("response_url", "")
-            if response_url and user_id and channel_id and text.startswith("/"):
-                self._stash_slash_context(team_id, channel_id, user_id, response_url)
             # The slot opens once handle_message returns: the gateway may suspend before queueing.
             await self.handle_message(event)
         finally:
-            _slash_user_id.reset(slash_user_token)
             self._slash_lanes.release(lane, ahead, handed_off)
 
-    def _stash_slash_context(
-        self, team_id: str, channel_id: str, user_id: str, response_url: str) -> None:
-        """Remember a slash ``response_url`` (+ user for the postEphemeral fallback),
-        bounded: TTL-purge then oldest-first eviction, since contexts whose reply
-        never happens are otherwise never looked up."""
-        context_key = (
-            (str(team_id), str(channel_id), str(user_id))
-            if team_id
-            else (str(channel_id), str(user_id)))
-        self._slash_command_contexts[context_key] = {
-            "response_url": response_url, "user_id": user_id, "ts": time.monotonic()}
-        if len(self._slash_command_contexts) <= self._SLASH_CTX_MAX:
-            return
-        self._purge_stale_slash_contexts()
-        if len(self._slash_command_contexts) > self._SLASH_CTX_MAX:
-            excess = len(self._slash_command_contexts) - self._SLASH_CTX_MAX // 2
-            for old_key in sorted(
-                self._slash_command_contexts, key=lambda k: self._slash_command_contexts[k]["ts"]
-            )[:excess]:
-                del self._slash_command_contexts[old_key]
+    async def handle_message(self, event: MessageEvent) -> None:
+        # Covers live ingress, the runner's startup replay and inline (busy-bypass) dispatch.
+        with reply_owner_bound(event):
+            await super().handle_message(event)
+
+    def claim_follow_up_event(self, event: MessageEvent):
+        # A follow-up with no event of its own, or one taken from the queue overflow: never the opener's lane.
+        return follow_up_owner_bound(event)
+
+    def claim_admission_turn(self, event: MessageEvent, raw_message: Any):
+        # A row the session drain runs: its own invocation's lane, never the one that started the drain.
+        return raw_owner_bound(raw_message)
+
+    def reply_is_private(self, event: MessageEvent) -> bool:
+        # Duck-typed gateway hook: the delivery ledger and restart resume skip a private-reply turn.
+        return reply_is_private(event)
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,

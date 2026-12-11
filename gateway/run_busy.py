@@ -24,7 +24,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
-from typing import Any, Dict, List, Optional, Tuple, Union
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -376,15 +377,108 @@ class GatewayBusySessionMixin:
                 )
         return pending_event, pending
 
+    @contextlib.contextmanager
+    def _follow_up_turn_event(
+        self, next_source: SessionSource, session_key: Optional[str], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: str,
+    ) -> Iterator[tuple[Any, MessageEvent]]:
+        """``(intake adapter, event)`` of a drained follow-up turn: its own event, or, with none (a late
+        /steer, interrupt text), a carry-over event for its text (``_carry_over_event``). The adapter
+        class may claim either (``claim_follow_up_event``, a context manager), also one promoted straight
+        from the queue overflow that its own dequeue never saw. Inside the block what preparing the
+        follow-up's text sends is that turn's; after it, a chain that ends there (the follow-up refused)
+        is the opener's again, and the processing hooks see the claimed event, so per-turn adapter state
+        (Slack's slash reply lane) is not the opener's."""
+        adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        event = pending_event if pending_event is not None else self._carry_over_event(
+            session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key
+        claim = getattr(type(adapter), "claim_follow_up_event", None)
+        with claim(adapter, event) if callable(claim) else contextlib.nullcontext(event) as claimed:
+            yield adapter, claimed
+
     def _follow_up_turn_scope(
         self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
+        *, private: Optional[bool] = None,
     ) -> Any:
         """The binding a drained follow-up turn runs under (``_run_agent_queued_followup``): its own
         event, or, with none (a late /steer, interrupt text), a carry-over event for its text
-        (``_carry_over_event``): the turn's actor, and no producer, since it is the person's input."""
+        (``_carry_over_event``): the turn's actor, and no producer, since it is the person's input.
+        The event carries *private* when given: the verdict restart recovery took for this turn, so
+        the shutdown check reading the running event agrees with the marker and the ledgered final."""
         from gateway.session_context import scoped_turn_actor
         event = pending_event if pending_event is not None else self._carry_over_event(session_key, source, pending)
+        if private is not None:
+            event._reply_private = private
         return scoped_turn_actor(event, self._session_state(session_key).turn)
+
+    async def _rotate_durable_active_turn(
+            self, session_key: Optional[str], private: bool, source: SessionSource,
+            follow_up: MessageEvent, pending: Optional[str]) -> bool:
+        """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
+        on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
+        follow-up drops it. A normal one never sets it: after a private turn the transcript's
+        unanswered tail is that turn's input until the follow-up's own is stored, and a resume
+        would answer it in the channel. The token stays on the opener, whose cleanup clears it.
+        From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
+        the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
+        event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
+        A refused hand-off leaves their verdicts as they were: the public turn still runs.
+
+        False when the follow-up must not run in-band now: it is private and the opener's marker
+        may still stand (``_private_turn_may_start``), or a shutdown already under way may have
+        marked the session for resume while the public opener ran. It goes back to the queue head,
+        like one the recursion cap refuses; a fresh turn passes the same check again."""
+        state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        opener = state.turn.event if state is not None else None
+        running = state.turn.running_event() if state is not None else None  # what shutdown reads: a drained follow-up's event
+        running_skipped = running is not None and self._turn_resume_skipped(running)
+        held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
+        if not (opener is not None and private and self._draining and not running_skipped):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            for event in (opener, running, follow_up):
+                if event is not None:
+                    event._no_restart_resume = private or running_skipped
+            if opener is None or not private or await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return True
+            for event, verdict in held:
+                event._no_restart_resume = verdict
+        logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
+        self._requeue_at_depth_cap(session_key, source, follow_up, pending)
+        return False
+
+    async def _private_turn_may_start(self, session_key: Optional[str], owner: Any = None) -> bool:
+        """A private-reply turn starts only once no durable active-turn marker stands for its session:
+        an unclean restart would resume the session and answer that turn's input in the channel.
+        The marker is *owner*'s (an in-band opener's) when it holds one, else the one stored for the
+        session (the turn holds the session lease, so it is a stale one whose own clear failed); it is
+        cleared here. False when the store raised on every clear attempt and the marker still stands: the
+        owner keeps its token for its own cleanup. A clear the store answers False (a newer turn
+        owns the marker, or the entry is gone) does not hold the turn."""
+        if not getattr(owner, "_gateway_active_turn_token", None):
+            entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            owner = SimpleNamespace(_gateway_active_turn_session_key=session_key,
+                                    _gateway_active_turn_token=getattr(entry, "active_turn_token", None))
+        held = (getattr(owner, "_gateway_active_turn_session_key", None),
+                getattr(owner, "_gateway_active_turn_token", None))
+        if not held[1] or await self._clear_durable_active_turn(owner) or not self._turn_marker_stored(*held):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
+        owner._gateway_active_turn_session_key, owner._gateway_active_turn_token = held
+        return False
+
+    def _turn_resume_skipped(self, event: Any) -> bool:
+        """Restart recovery skips *event*'s turn: its reply is private, or the in-band hand-off
+        judged it so (``_rotate_durable_active_turn``)."""
+        return getattr(event, "_no_restart_resume", False) is True or self._reply_is_private(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _restart_resume_skipped(self, session_key: str) -> bool:
+        """The shutdown resume mark skips *session_key* when its running turn is skipped."""
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._turn_resume_skipped(state.turn.running_event())
+
+    def _turn_marker_stored(self, session_key: Optional[str], token: Optional[str]) -> bool:
+        """The store's entry still names *token* as its active turn (a clear that raised published
+        nothing; one it refused names another turn or none)."""
+        entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return entry is not None and entry.active_turn_token == token
 
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
         """Total pending /queue items for a session — slot + overflow."""
@@ -1393,6 +1487,9 @@ class GatewayBusySessionMixin:
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                # A slash command dict carries the invocation's reply context (Slack); a platform
+                # object such as a Discord interaction is no chat message, so the turn gets none.
+                raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
             ), adapter, reply):

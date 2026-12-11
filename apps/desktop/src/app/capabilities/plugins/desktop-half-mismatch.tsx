@@ -110,11 +110,20 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
 
 /** Why the app's copy of a package did not take that package's update, for the detail sheet: a copy
  *  whose new half is refused stays as it is (ENGINEERING.md § Plugin scoping), so the refusal is the only
- *  sign the package moved on. Asked for by the same reconcile an install runs, when the sheet opens. */
-export function DesktopHalfRefusalNotice({ desktop }: { desktop: null | PluginRecord | undefined }) {
+ *  sign the package moved on. Asked for by the same reconcile an install runs, when the sheet opens and
+ *  again whenever either side moves (an update or rescan changes the agent's package or the app's copy),
+ *  so a new refusal shows and a repaired package's warning goes while the sheet stays open. */
+export function DesktopHalfRefusalNotice({
+  agent,
+  desktop
+}: {
+  agent?: AgentPluginRow | null
+  desktop: null | PluginRecord | undefined
+}) {
   const { t } = useI18n()
   const packageName = desktop?.packageName
   const [reason, setReason] = useState<null | string>(null)
+  const sides = [agent?.version, agent?.installed_sha, desktop?.packageVersion, desktop?.packageOrigin?.sha].join('\n')
 
   useEffect(() => {
     const report = window.hermesDesktop?.reconcileDesktopPluginsReport
@@ -135,7 +144,7 @@ export function DesktopHalfRefusalNotice({ desktop }: { desktop: null | PluginRe
     return () => {
       live = false
     }
-  }, [packageName])
+  }, [packageName, sides])
 
   if (!reason || !desktop) {
     return null

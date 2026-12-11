@@ -1,6 +1,6 @@
 name: exit-ref
 repo: https://github.com/olric3015/hermes-plugins
-sha: b5d8f9f9c09ce8c635e55f6e6003dbf0f454bdc4
+sha: 7098a07763f70709cbdcb2166beedc306626b040
 subdir: exit-ref
 description: "@exit: context references that explain a process exit code for the model: @exit:137 attaches the signal behind a 128+N status (SIGKILL) with what it does, the text bash prints, the same death as Python's returncode -9 and its usual causes (the out-of-memory killer, kill -9, a grace-period kill); macOS numbering is named where it differs (138 is SIGUSR1 on Linux, SIGBUS on macOS); small codes get the shell's 126 and 127 and what grep, diff, pytest, Python, Go, Rust, curl, GNU timeout, docker run, git and ssh mean by them, and 64-78 are named after BSD sysexits.h; large codes are read as Windows statuses in hex, unsigned or signed form (0xC0000005 access violation, 0xC0000409 fast fail, 0xC000013A Ctrl+C, a missing DLL, the .NET and C++ exception codes, cmd.exe's 9009); signal names work too (@exit:SIGSEGV), and several values in one reference; the TUI and Desktop composer preview a code as you type it. Disclosure — reads only the text of the reference itself, using Python's re; it never looks at a process, a log or the system; no network, no files read or written, no subprocess, no credentials read; the plugin keeps no copy of what you write, but the @exit: reference and the explanation become part of the message sent to your model provider and saved in the session history; register() only adds the @exit: reference provider."
 maintainer: olric3015
@@ -9,6 +9,7 @@ category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/olric3015/hermes-plugins/tree/main/exit-ref
 version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/7098a07763f70709cbdcb2166beedc306626b040/docs/exit-ref-card.png
 platforms: []
 capabilities:
   provides_tools: []

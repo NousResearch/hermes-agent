@@ -2,7 +2,13 @@ import type { SessionInfo } from '@/hermes'
 import { isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
-import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
+import { DEFAULT_PORTAL_SIDEBAR_GROUPING, type PortalSidebarGrouping } from '@/store/portal-sidebar-grouping'
+import {
+  type SessionDotState,
+  sessionStatusBucket,
+  type SessionStatusBucket,
+  sessionStatusRank
+} from '@/store/session-dot-state'
 import { sessionCostUsd } from '@/store/sidebar-archive'
 
 import { orderAgentChats } from './agent-chat-order'
@@ -25,14 +31,17 @@ export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
   ordering: SidebarOrdering,
-  hideMessaging = false
+  hideMessaging = false,
+  grouping: PortalSidebarGrouping = DEFAULT_PORTAL_SIDEBAR_GROUPING
 ): boolean {
   return (
     hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
-    effectivePortalOrdering(ordering) !== 'updated'
+    effectivePortalOrdering(ordering) !== 'updated' ||
+    grouping !== DEFAULT_PORTAL_SIDEBAR_GROUPING
   )
 }
-function effectiveDotState(
+
+export function effectivePortalDotState(
   row: SessionInfo,
   dotStates: Readonly<Record<string, SessionDotState>>
 ): SessionDotState | undefined {
@@ -55,7 +64,9 @@ export function filterPortalSessions(
       return false
     }
 
-    return statusFilter.length === 0 || statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
+    return (
+      statusFilter.length === 0 || statusFilter.includes(sessionStatusBucket(effectivePortalDotState(row, dotStates)))
+    )
   })
 }
 
@@ -71,7 +82,7 @@ function sortKeyOf(
       return row => -(row.started_at ?? 0)
 
     case 'status':
-      return row => sessionStatusRank(effectiveDotState(row, dotStates))
+      return row => sessionStatusRank(effectivePortalDotState(row, dotStates))
 
     case 'tokens':
       return row => -((row.input_tokens ?? 0) + (row.output_tokens ?? 0))

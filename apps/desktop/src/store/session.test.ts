@@ -1792,3 +1792,57 @@ describe('knownSessionOwner', () => {
     expect(knownSessionOwner([], 'hidden-session')).toEqual(owner)
   })
 })
+
+describe('reset lineage list ordering', () => {
+  it('rejects an older page after a newer reset target was listed', () => {
+    const old = session({ id: 'bravo', title: 'Bravo', pinned: true })
+    const fresh = session({
+      id: 'fresh',
+      title: 'Bravo',
+      pinned: true,
+      _lineage_root_id: 'bravo',
+      _lineage_ids: ['bravo', 'fresh']
+    })
+    const sibling = session({ id: 'same-title', title: 'Bravo', pinned: true })
+    const merged = mergeSessionPage([fresh, sibling], [old, sibling], ['bravo', 'fresh', 'same-title'])
+    expect(merged.map(row => row.id)).toEqual(['fresh', 'same-title'])
+  })
+})
+
+it('accepts same-target metadata even when a skinny page omits lineage', () => {
+  const previous = session({ id: 'fresh', _lineage_root_id: 'bravo', _lineage_ids: ['bravo', 'fresh'], pinned: true })
+  const incoming = session({ id: 'fresh', pinned: false, title: 'Renamed' })
+  const skinny = mergeSessionPage([previous], [incoming], ['bravo'])
+  expect(skinny[0]).toMatchObject({ pinned: false, title: 'Renamed' })
+  const delayed = mergeSessionPage(skinny, [session({ id: 'bravo', title: 'Bravo', pinned: true })], ['bravo'])
+  expect(delayed.map(row => row.id)).toEqual(['fresh'])
+  expect(delayed[0]).toMatchObject({
+    pinned: false,
+    title: 'Renamed',
+    _lineage_root_id: 'bravo',
+    _lineage_ids: ['bravo', 'fresh']
+  })
+})
+
+it.each([
+  { connection_id: 'other', profile: 'default' },
+  { connection_id: 'local', profile: 'work' }
+])('does not carry skinny lineage across owner boundaries: %o', owner => {
+  const previous = session({
+    id: 'fresh',
+    connection_id: 'local',
+    profile: 'default',
+    _lineage_root_id: 'bravo',
+    _lineage_ids: ['bravo', 'fresh']
+  })
+  const incoming = session({ id: 'fresh', ...owner, title: 'Other owner' })
+  expect(mergeSessionPage([previous], [incoming], [])[0]).toMatchObject(incoming)
+  expect(mergeSessionPage([previous], [incoming], [])[0]._lineage_root_id).toBeUndefined()
+  expect(mergeSessionPage([previous], [incoming], [])[0]._lineage_ids).toBeUndefined()
+})
+
+it('uses supplied same-target lineage instead of retained lineage', () => {
+  const previous = session({ id: 'fresh', _lineage_root_id: 'bravo', _lineage_ids: ['bravo', 'fresh'] })
+  const incoming = session({ id: 'fresh', _lineage_root_id: 'repaired', _lineage_ids: ['repaired', 'fresh'] })
+  expect(mergeSessionPage([previous], [incoming], [])[0]).toMatchObject(incoming)
+})

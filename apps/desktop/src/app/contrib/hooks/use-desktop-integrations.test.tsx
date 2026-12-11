@@ -1,7 +1,9 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useComposerLanding } from '@/app/chat/landing'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
+import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
@@ -19,6 +21,7 @@ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $sessionsLoading,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
@@ -190,6 +193,157 @@ describe('useDesktopIntegrations', () => {
   }
 
   describe('profile-ready gate', () => {
+    it.each(['profile', 'config', 'sessions', 'plugins'])(
+      'holds the primary composer while saved-chat %s restoration is pending',
+      gate => {
+        window.location.hash = '#/'
+        window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/saved-owner')
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'saved-owner')
+        $diskPluginsScanPending.set(gate === 'plugins')
+        const params = {
+          activeProfile: 'default',
+          chatOpen: true,
+          hasPreview: false,
+          creatingSessionRef: { current: false },
+          locationPathname: '/',
+          navigate,
+          profileReady: true,
+          refreshSessions: vi.fn(),
+          resumeLastSession: true,
+          resumeExhaustedSessionId: null,
+          routedSessionId: null as string | null,
+          runtimeIdByStoredSessionId: { current: new Map<string, string>() },
+          sessions: [
+            session({
+              id: 'reset-target',
+              _lineage_root_id: 'saved-owner',
+              profile: 'default',
+              title: 'Fresh place',
+              message_count: 0
+            })
+          ]
+        }
+        const result = renderHook(
+          props => {
+            useDesktopIntegrations(props)
+            return useComposerLanding(false, true, 'main', true)
+          },
+          {
+            initialProps: {
+              ...params,
+              profileReady: gate !== 'profile',
+              resumeLastSession: gate === 'config' ? undefined : true,
+              sessions: gate === 'sessions' ? [] : params.sessions
+            }
+          }
+        )
+        try {
+          expect(navigate).not.toHaveBeenCalled()
+          expect(result.result.current.disabled).toBe(true)
+          act(() => $diskPluginsScanPending.set(false))
+          result.rerender(params)
+          expect(navigate).toHaveBeenCalledWith('/saved-owner', { replace: true })
+          // navigate() scheduled a route change; `/` must not become writable in between.
+          expect(result.result.current.disabled).toBe(true)
+          result.rerender({ ...params, locationPathname: '/saved-owner', routedSessionId: 'saved-owner' })
+          expect(result.result.current.disabled).toBe(false)
+          result.rerender({ ...params, locationPathname: '/', routedSessionId: null })
+          expect(result.result.current.disabled).toBe(false)
+        } finally {
+          result.unmount()
+          $diskPluginsScanPending.set(false)
+          window.location.hash = ''
+        }
+      }
+    )
+
+    it.each(['already-settled', 'finishes-loading'])(
+      'releases the composer for a missing remembered chat after an empty list %s',
+      async mode => {
+        window.location.hash = '#/'
+        window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/deleted-chat')
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'deleted-chat')
+        $diskPluginsScanPending.set(false)
+        $sessionsLoading.set(mode === 'finishes-loading')
+        let rejectLookup!: (reason: Error) => void
+        const api = vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>)
+        api.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectLookup = reject
+            })
+        )
+        const view = renderHook(() => {
+          useDesktopIntegrations({
+            activeProfile: 'default',
+            chatOpen: true,
+            hasPreview: false,
+            locationPathname: '/',
+            navigate,
+            profileReady: true,
+            refreshSessions: vi.fn(),
+            resumeLastSession: true,
+            resumeExhaustedSessionId: null,
+            routedSessionId: null,
+            runtimeIdByStoredSessionId: { current: new Map() },
+            sessions: []
+          })
+          return useComposerLanding(false, true, 'main', true)
+        })
+        try {
+          expect(view.result.current.disabled).toBe(true)
+          if (mode === 'finishes-loading') {
+            expect(api).not.toHaveBeenCalled()
+            act(() => $sessionsLoading.set(false))
+          }
+          await waitFor(() => expect(api).toHaveBeenCalled())
+          // A completed list is not a completed by-id resolution.
+          expect(view.result.current.disabled).toBe(true)
+          await act(async () => {
+            rejectLookup(new Error('not_found'))
+          })
+          await waitFor(() => expect(view.result.current.disabled).toBe(false))
+          expect(navigate).not.toHaveBeenCalled()
+          view.rerender()
+          expect(view.result.current.disabled).toBe(false)
+        } finally {
+          view.unmount()
+          $sessionsLoading.set(true)
+          window.location.hash = ''
+        }
+      }
+    )
+
+    it.each(['no-history', 'opt-out', 'peer', 'hud', 'deep-link'])('keeps ordinary %s navigation writable', mode => {
+      window.location.hash = '#/'
+      if (mode !== 'no-history') {
+        window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/saved-owner')
+      }
+      peerWindowMock.mockReturnValue(mode === 'peer')
+      hudWindowMock.mockReturnValue(mode === 'hud')
+      const result = renderHook(() => {
+        useDesktopIntegrations({
+          activeProfile: 'default',
+          chatOpen: true,
+          hasPreview: false,
+          locationPathname: mode === 'deep-link' ? '/explicit-chat' : '/',
+          navigate,
+          profileReady: true,
+          refreshSessions: vi.fn(),
+          resumeLastSession: mode !== 'opt-out',
+          resumeExhaustedSessionId: null,
+          routedSessionId: mode === 'deep-link' ? 'explicit-chat' : null,
+          runtimeIdByStoredSessionId: { current: new Map() },
+          sessions: []
+        })
+        return useComposerLanding(false, true, 'main', true)
+      })
+      expect(result.result.current.disabled).toBe(false)
+      expect(navigate).not.toHaveBeenCalled()
+      result.unmount()
+      window.location.hash = ''
+    })
+
     it('does NOT restore before profileReady is true', () => {
       // Set remembered state, but profileReady=false.
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')

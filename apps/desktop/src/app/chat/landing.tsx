@@ -5,6 +5,7 @@ import { LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $introView } from '@/store/onboarding-intro'
+import { $coldStartRestorePending } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -52,6 +53,7 @@ export function useComposerLanding(
   gatewayOpen: boolean
 ): ComposerLanding {
   const signUpRequired = useStore($signUpRequired)
+  const restoring = useStore($coldStartRestorePending)
   const landing = centered && primary
 
   const around = useMemo(
@@ -59,5 +61,5 @@ export function useComposerLanding(
     [landing, target]
   )
 
-  return { around, disabled: !gatewayOpen && !signUpRequired }
+  return { around, disabled: (primary && restoring) || (!gatewayOpen && !signUpRequired) }
 }

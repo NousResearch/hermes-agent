@@ -85,6 +85,7 @@ export type DesktopActionId =
   | 'import'
   | 'journey'
   | 'new'
+  | 'startFresh'
   | 'palette'
   | 'pet'
   | 'profile'
@@ -213,6 +214,11 @@ const rpc = (
  */
 const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   // Local client actions
+  {
+    name: '/clear-session',
+    description: 'Start fresh here; previous history is retained',
+    surface: action('startFresh')
+  },
   { name: '/new', description: 'Start a new desktop chat', aliases: ['/reset', '/clear'], surface: action('new') },
   {
     name: '/stop',

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
@@ -37,9 +37,11 @@ import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
 import {
   $activeSessionId,
+  $coldStartRestorePending,
   $connection,
   $selectedStoredSessionId,
   $sessions,
+  $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
@@ -217,6 +219,8 @@ interface ColdStartRestoreContext {
   activeProfile: string
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
+  finishRestore: () => void
+  sessionsLoading: boolean
   leftNewChatRef: { current: boolean }
   locationPathname: string
   navigate: (to: string, options?: { replace?: boolean }) => void
@@ -294,7 +298,7 @@ function liveRoutePath(): string {
 }
 
 function restoreRememberedSession(
-  { activeProfile, creatingSessionRef, leftNewChatRef, navigate, sessions }: ColdStartRestoreContext,
+  { activeProfile, creatingSessionRef, finishRestore, leftNewChatRef, navigate, sessions }: ColdStartRestoreContext,
   last: string
 ): void {
   // Fast path: a listed, non-delegate row restores directly without a by-id fetch.
@@ -318,6 +322,7 @@ function restoreRememberedSession(
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
         setRememberedSessionId(null, activeProfile)
+        finishRestore()
 
         return
       }
@@ -326,6 +331,8 @@ function restoreRememberedSession(
       // away from `/` while the remembered-session lookup was in flight. The
       // live hash also catches a route change this hook has not rendered yet.
       if (creatingSessionRef?.current || leftNewChatRef.current || liveRoutePath() !== NEW_CHAT_ROUTE) {
+        finishRestore()
+
         return
       }
 
@@ -334,7 +341,7 @@ function restoreRememberedSession(
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })
-    .catch(() => undefined)
+    .catch(finishRestore)
 }
 
 /**
@@ -352,6 +359,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
   if (creatingSessionRef?.current || locationPathname !== NEW_CHAT_ROUTE || browserDraftOwnerFromHash()) {
+    ctx.finishRestore()
+
     return true
   }
 
@@ -361,6 +370,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   }
 
   if (!resumeLastSession) {
+    ctx.finishRestore()
+
     return true
   }
 
@@ -372,7 +383,7 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   // Boot adoption can publish renderer.ready before sessions or disk plugins finish loading.
   if (
-    (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) ||
+    (sessions.length === 0 && ctx.sessionsLoading && !restorableNonSessionRoute && (routeSession || last)) ||
     (routeSession && diskPluginsScanPending)
   ) {
     return false
@@ -384,6 +395,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   if (last) {
     restoreRememberedSession(ctx, last)
+  } else {
+    ctx.finishRestore()
   }
 
   return true
@@ -567,18 +580,21 @@ export function useDesktopIntegrations({
     window.hermesDesktop?.setPreviewShortcutActive?.(true)
   }, [])
 
+  useEffect(() => () => $coldStartRestorePending.set(false), [])
+
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const sessionsLoading = useStore($sessionsLoading)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
   // navigation exactly once. The same effect owns subsequent writes so the
   // initial `/` cannot overwrite remembered history before it is read.
   // This ref is a one-time lifecycle latch, not a mirror of reactive atom state.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (locationPathname !== NEW_CHAT_ROUTE) {
       leftNewChatRef.current = true
+      $coldStartRestorePending.set(false)
     }
 
     // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
@@ -586,7 +602,17 @@ export function useDesktopIntegrations({
     // remembered-route/remembered-session restore, which lands it back on the
     // very session Window 1 has open (#74948). Connections' source
     // restoration already skips peers for the same reason.
-    if (!profileReady || isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
+    if (isHudWindow() || isBrowserWindow() || isPeerInstanceWindow()) {
+      $coldStartRestorePending.set(false)
+
+      return
+    }
+
+    if (!restoredRef.current) {
+      $coldStartRestorePending.set(locationPathname === NEW_CHAT_ROUTE)
+    }
+
+    if (!profileReady) {
       return
     }
 
@@ -595,6 +621,8 @@ export function useDesktopIntegrations({
         activeProfile,
         creatingSessionRef,
         diskPluginsScanPending,
+        finishRestore: () => $coldStartRestorePending.set(false),
+        sessionsLoading,
         leftNewChatRef,
         locationPathname,
         navigate,
@@ -655,7 +683,8 @@ export function useDesktopIntegrations({
     resumeExhaustedSessionId,
     resumeLastSession,
     routedSessionId,
-    sessions
+    sessions,
+    sessionsLoading
   ])
 
   useEffect(() => {

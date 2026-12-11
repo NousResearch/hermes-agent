@@ -89,6 +89,19 @@ attachments, microphone, and Send below. The machine status menu reports connect
 and inference readiness separately. Simple mode keeps reconnect and recent
 activity; Advanced adds system details, restart, and logs.
 
+## Start fresh in the same chat
+
+Submit `/clear-session` without arguments in an existing idle chat to start a fresh
+conversation there. Its title, pin position, project, selected model, and tab stay
+in place. There is no confirmation dialog; the chat shows
+**Started a fresh conversation here.**
+
+The previous transcript is no longer the active conversation context, but its
+history is retained and can still be retrieved. Normal memory and tools remain
+available: this does not erase the agent's memory. `/new` still starts a separate
+chat. Starting fresh requires a backend that supports preserving the chat's place;
+an unsupported or busy backend reports an error rather than deleting history.
+
 ## Use the Desktop workspace from a browser
 
 The gateway can serve this same workspace directly to any normal browser: sessions, agents, Capabilities, Messaging, Artifacts, scheduled jobs, the host file tree, Git review, previews, and the terminal rail. This is the **Webapp** (the replacement for the deprecated Web Dashboard).

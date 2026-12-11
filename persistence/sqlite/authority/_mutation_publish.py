@@ -165,6 +165,15 @@ def reset_in_transaction(holder, conn, session_id, payload):
     receipt = json.loads(saved[0])
     target = validate_local_lineage(conn, receipt)
     from ..workers._runtime_workers import discard_orphan_workers_on_reset, runtime_lineage
+    model_config = {'_reset_from': target}
+    if payload.get('preserve_place'):
+        from ..gateway._local_lineage import _segment_root
+        root = _segment_root(conn, receipt.get('lineage', [session_id]), target)
+        config = conn.execute('SELECT model_config FROM sessions WHERE id=?', (root,)).fetchone()[0]
+        # Keep the original sidebar identity, including across compression and repeated resets.
+        model_config.update(_preserve_place=True,
+                            _preserve_place_root=json.loads(config or '{}').get('_preserve_place_root', root))
+        require_idle(holder, conn, runtime_lineage(conn, session_id))
     discard_orphan_workers_on_reset(conn, runtime_lineage(conn, session_id))
     require_target_advanceable(holder, conn, list({session_id, target}))
     parent = conn.execute('SELECT * FROM sessions WHERE id=?', (target,)).fetchone()
@@ -179,8 +188,15 @@ def reset_in_transaction(holder, conn, session_id, payload):
     from ..conversation._store.messages import _bump_conversation_generation
     _publish_child_session_row(holder, conn, parent, parent_session_id=target,
         child_session_id=child_id, source=policy['source'], model=policy['model'],
-        model_config={'_reset_from': target}, system_prompt=None,
+        model_config=model_config, system_prompt=None,
         cwd=policy['cwd'], profile_name=parent['profile_name'])
+    if payload.get('preserve_place'):
+        from ..gateway._local_lineage import _segment_root, _title_follows_head
+        _title_follows_head(conn, _segment_root(conn, receipt.get('lineage', [session_id]), target), child_id)
+        _title_follows_head(conn, target, child_id)
+        conn.execute('UPDATE sessions SET pinned=?,project_id=? WHERE id=?',
+                     (parent['pinned'], parent['project_id'], child_id))
+        conn.execute('UPDATE sessions SET pinned=0 WHERE id=?', (target,))
     conn.execute("UPDATE sessions SET ended_at=?,end_reason='session_reset' WHERE id=?", (time.time(), target))
     _bump_conversation_generation(holder, conn, target, 'session_reset')
     advance_local_target(conn, target, child_id, entry=entry.to_dict())
@@ -188,4 +204,4 @@ def reset_in_transaction(holder, conn, session_id, payload):
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     # advance_local_target already advances the logical owner's revision.
     return set(), {'target_session_id': child_id, 'previous_target_session_id': target,
-                   'execution_generation': generation}
+                   'execution_generation': generation, **({'preserve_place': True} if payload.get('preserve_place') else {})}

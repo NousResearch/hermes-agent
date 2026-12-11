@@ -15,7 +15,14 @@ vi.mock('@/hermes', () => ({
 
 import { $pinnedSessionIds } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  applySessionTitle,
+  mergeSessionPage,
+  touchSessionActivity
+} from '@/store/session'
 
 import {
   $unconfirmedPinWrites,
@@ -96,7 +103,7 @@ describe('watchSessionPins', () => {
     $pinnedSessionIds.set(['root'])
     await flush()
 
-    expect(patch).toHaveBeenCalledWith('root', true, undefined)
+    expect(patch).toHaveBeenCalledWith('tip', true, undefined)
   })
 
   it('does not re-PATCH an already-mirrored pin on unrelated session updates', async () => {
@@ -784,4 +791,42 @@ describe('watchSessionPins remote pull', () => {
     expect($pinnedSessionIds.get()).toEqual([])
     $activeGatewayProfile.set('default')
   })
+})
+
+it('keeps the pin rank but writes the active reset target, never the historical pin alias', async () => {
+  $pinnedSessionIds.set(['alpha', 'bravo', 'charlie'])
+  $sessions.set([
+    row('alpha', { pinned: true }),
+    row('fresh', { pinned: true, _lineage_root_id: 'bravo', _lineage_ids: ['bravo', 'fresh'] }),
+    row('charlie', { pinned: true })
+  ])
+  await flush()
+  expect($pinnedSessionIds.get()).toEqual(['alpha', 'bravo', 'charlie'])
+  expect(patch).toHaveBeenCalledWith('fresh', true, undefined)
+  const alpha = row('alpha', { pinned: true })
+  const charlie = row('charlie', { pinned: true })
+  $sessions.set(
+    mergeSessionPage(
+      $sessions.get(),
+      [alpha, row('fresh', { pinned: true, title: 'Renamed' }), charlie],
+      $pinnedSessionIds.get()
+    )
+  )
+  await flush()
+  $sessions.set(
+    mergeSessionPage(
+      $sessions.get(),
+      [alpha, row('bravo', { pinned: true, title: 'Bravo' }), charlie],
+      $pinnedSessionIds.get()
+    )
+  )
+  await flush()
+  expect($sessions.get().map(session => session.id)).toEqual(['alpha', 'fresh', 'charlie'])
+  expect($sessions.get()[1]).toMatchObject({ title: 'Renamed', _lineage_root_id: 'bravo' })
+  expect($pinnedSessionIds.get()).toEqual(['alpha', 'bravo', 'charlie'])
+  patch.mockClear()
+  $pinnedSessionIds.set(['alpha', 'charlie'])
+  await flush()
+  expect(patch).toHaveBeenCalledWith('fresh', false, undefined)
+  expect(patch).not.toHaveBeenCalledWith('bravo', false, undefined)
 })

@@ -1,5 +1,6 @@
 import { mergeUsage, usageFromTick } from '@hermes/shared'
 
+import { applyStartFreshReceipt, type StartFreshReceipt } from '@/app/session/start-fresh'
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
@@ -404,7 +405,7 @@ function recordRedundantModelCommit(
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
 export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
-  const { deps, event, payload, sessionId } = ctx
+  const { event, payload, sessionId } = ctx
 
   if ((event.type as string) !== 'session.updated') {
     return false
@@ -421,6 +422,31 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   const revision = typeof record?.revision === 'number' ? record.revision : undefined
 
   if (!sessionId || (payloadSessionId && payloadSessionId !== sessionId) || revision === undefined) {
+    return true
+  }
+
+  return applyCommittedSessionUpdate(ctx, sessionId, record, revision)
+}
+
+/** Project a validated canonical commit; receipt admission stays in the event handler. */
+function applyCommittedSessionUpdate(
+  ctx: GatewayEventContext,
+  sessionId: string,
+  record: Record<string, unknown> | undefined,
+  revision: number
+): boolean {
+  const { deps, event } = ctx
+
+  if (record?.operation === 'reset' && record.preserve_place === true) {
+    if (ctx.fromActiveSource()) {
+      applyStartFreshReceipt(
+        sessionId,
+        record as unknown as StartFreshReceipt,
+        deps.updateSessionState,
+        ctx.isActiveEvent
+      )
+      deps.scheduleSessionsRefresh()
+    }
     return true
   }
 

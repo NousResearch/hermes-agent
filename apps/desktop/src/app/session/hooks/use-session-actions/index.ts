@@ -181,7 +181,8 @@ import {
   graftTranscriptPage,
   prefetchServesResume,
   recoveredTurnFields,
-  rereadPageAfterResumeBarrier
+  rereadPageAfterResumeBarrier,
+  resumeExpectsTranscript
 } from './resume-barrier-reread'
 import { clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions } from './resume-latches'
 import {
@@ -1998,6 +1999,9 @@ export function useSessionActions({
 
         if (reread.page) {
           ;({ page: prefetchedResult, snapshot: localSnapshot, transcript: prefetchedTranscriptMessages } = reread.page)
+          prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
+          prefetchApplied = true
+          dropTranscriptTail(storedSessionId, sessionRestScope)
         }
 
         if (!isCurrentResume()) {
@@ -2125,21 +2129,7 @@ export function useSessionActions({
         // is safer than surfacing the in-flight turn alone). Recovery only
         // ever appends, so this matches the final transcript's emptiness.
         //
-        // "Should have a transcript" is not the cached sessions-list row alone.
-        // That row is a cache of backend truth and lags the two flows that
-        // report a vanished thread: after a wake/reconnect the list can still
-        // carry the respawned backend's session at message_count 0, and a
-        // compression tip can show 0 rows while the stored transcript is
-        // intact. Conditioning the latch on it alone paints a blank thread
-        // UNLATCHED — no retry, no error, just an empty chat that looks like
-        // lost history. The resume RPC is authoritative and always reports the
-        // stored size (`message_count`, filled from state.db even when
-        // `messages_omitted`), so treat it — and a non-empty REST page — as the
-        // other rungs of the same ladder.
-        const saidToHaveTranscript =
-          sessionShouldHaveTranscript(stored) ||
-          (resumed.message_count || 0) > 0 ||
-          Boolean(prefetchedResult?.messages.length)
+        const saidToHaveTranscript = resumeExpectsTranscript(stored, storedSessionId, resumed, prefetchedResult)
 
         if (saidToHaveTranscript && preferredMessages.length === 0) {
           // Roll back a provisional cached-tail paint and drop its entry: the

@@ -109,7 +109,11 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
 # as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (
+    {_sql_json_extract('s.model_config', '$._preserve_place')} = 1
+    AND {_sql_json_extract('s.model_config', '$._reset_from')} = s.parent_session_id
+    AND EXISTS (SELECT 1 FROM sessions predecessor WHERE predecessor.id = s.parent_session_id
+                AND predecessor.end_reason = 'session_reset')) OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
         UNION

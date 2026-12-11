@@ -6,7 +6,9 @@ fetches it on the render path. It reads the shared cache (:mod:`agent.account_us
 asks for a background refresh, which that cache throttles to one try per provider every
 ``REFRESH_AFTER_S``. The segment stays hidden instead of guessing: before the first fetch lands,
 for a provider without a usage API, for a reading with no account-wide weekly window, for a
-credential pool of several credentials, and for a snapshot past the cache's staleness bound.
+credential pool of several credentials, and for a snapshot past the cache's staleness bound. A
+failed read, a reading that is not a number among them, hides it too and logs a warning with its
+traceback; the same failure repeating stays quiet until a read succeeds.
 
 A provider whose usage API answers with windows but no weekly one (an OpenRouter key with a credit
 limit) is asked again only once that reading goes stale. One that answers with no windows at all
@@ -35,16 +37,16 @@ MULTI_CREDENTIAL_POOL_SIZE = 2
 # Readings arrive as floats: 7.000000000000001 is 7%, not a sliver over it, before rounding up.
 _FLOAT_NOISE_DECIMALS = 6
 
-# (provider, error type) pairs already warned about. A repaint runs every second, so a lasting
-# failure warns once with its traceback and then logs one quiet line per repaint.
-_warned_failures: set[tuple[str, str]] = set()
+# The failure hiding each provider's segment, as ``module.qualname``. A repaint runs every second,
+# so a lasting failure warns once; a different one, or the same one back after a good read, warns again.
+_hidden_by: dict[str, str] = {}
 
 
 def weekly_window(snapshot: Optional[AccountUsageSnapshot]) -> Optional[AccountUsageWindow]:
-    """The account-scoped weekly window that carries a finite reading, or None."""
+    """The account-scoped weekly window that carries a reading, or None."""
     for window in (snapshot.windows if snapshot else ()):
         if (window.scope == "account" and window.label in WEEKLY_WINDOW_LABELS
-                and window.used_percent is not None and math.isfinite(window.used_percent)):
+                and window.used_percent is not None):
             return window
     return None
 
@@ -55,20 +57,15 @@ def weekly_usage_percent(provider: Optional[str], credential_pool: Any = None) -
     Never waits on the network, and never raises: it runs on every repaint, where a failure would
     cost the whole bar."""
     try:
-        return _cached_weekly_usage_percent(provider, credential_pool)
+        percent = _cached_weekly_usage_percent(provider, credential_pool)
     except Exception as error:
-        if _first_failure(provider, error):
+        failure = f"{type(error).__module__}.{type(error).__qualname__}"
+        if _hidden_by.get(str(provider)) != failure:
+            _hidden_by[str(provider)] = failure
             logger.warning("weekly usage segment hidden for provider %r", provider, exc_info=True)
-        else:
-            logger.debug("weekly usage segment still hidden for provider %r: %s", provider, error)
         return None
-
-
-def _first_failure(provider: Optional[str], error: Exception) -> bool:
-    key = (str(provider), type(error).__name__)
-    first = key not in _warned_failures
-    _warned_failures.add(key)
-    return first
+    _hidden_by.pop(str(provider), None)
+    return percent
 
 
 def _cached_weekly_usage_percent(provider: Optional[str], credential_pool: Any) -> Optional[int]:
@@ -86,6 +83,8 @@ def _cached_weekly_usage_percent(provider: Optional[str], credential_pool: Any) 
     refresh_account_usage_async([provider])
     if window is None:
         return None
+    # NaN or infinity raises here, after the refresh request: the caller warns, and a fresh
+    # reading is already on its way.
     return max(0, min(100, math.ceil(round(float(window.used_percent), _FLOAT_NOISE_DECIMALS))))
 
 

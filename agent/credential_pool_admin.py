@@ -26,7 +26,8 @@ class CredentialPoolAdminMixin:
     def entry_count(self) -> int:
         """How many credentials the pool holds, without the lock: ``select()`` holds it across token
         refreshes and ``auth.json`` writes, and a UI repaint must not wait on those. Every writer
-        swaps or appends to ``_entries`` in one step, so the length is always a whole list's."""
+        changes ``_entries`` in single list operations (a swap, append, pop or item assignment), so
+        the length is always a whole list's."""
         return len(self._entries)
 
     def reset_status(self, credential_id: str) -> Optional[PooledCredential]:

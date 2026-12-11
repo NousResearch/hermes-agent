@@ -46,6 +46,12 @@ class _Agent:
         self.model = "claude-sonnet-4"
 
 
+@pytest.fixture(autouse=True)
+def _no_failure_remembered(monkeypatch):
+    # A failure one test leaves behind would silence the next test's first warning.
+    monkeypatch.setattr(status_bar_usage, "_hidden_by", {})
+
+
 def _make_cli(field_set, provider: str | None = "anthropic"):
     cli_obj = HermesCLI.__new__(HermesCLI)
     cli_obj.model = "claude-sonnet-4"
@@ -139,15 +145,26 @@ def test_segment_is_opt_in_and_an_unlisted_field_never_asks_the_usage_api(monkey
                   _week(97.0, label="Weekly", scope="model"), _week(48.2)), 49,
                  id="the account week, not the session or a model week"),
     pytest.param((_week(None), _week(48.2, label="Weekly")), 49, id="a week without a reading is skipped"),
-    pytest.param((_week(float("nan")), _week(48.2, label="Weekly")), 49, id="a NaN reading is skipped"),
-    pytest.param((_week(float("inf")),), None, id="an infinite reading hides the segment"),
     pytest.param((_week(30.0, label="Current session"),), None, id="no weekly window"),
 ])
-def test_only_the_account_weekly_window_with_a_finite_reading_counts(monkeypatch, windows, shown):
+def test_only_the_account_weekly_window_counts(monkeypatch, windows, shown):
     _no_refresh(monkeypatch)
     remember_account_usage("anthropic", _snapshot(*windows))
 
     assert weekly_usage_percent("anthropic") == shown
+
+
+@pytest.mark.parametrize("used", [float("nan"), float("inf")])
+def test_a_reading_that_is_not_a_number_warns_and_still_asks_for_a_fresh_one(monkeypatch, caplog, used):
+    # JSON parsers accept NaN and Infinity: such a week is a failed read, not a provider without one.
+    calls = _no_refresh(monkeypatch)
+    remember_account_usage("anthropic", _snapshot(_week(used)))
+
+    with caplog.at_level(logging.DEBUG, logger=status_bar_usage.__name__):
+        assert weekly_usage_percent("anthropic") is None
+
+    assert [record.levelno for record in _segment_logs(caplog)] == [logging.WARNING]
+    assert calls == [["anthropic"]], "a bad reading must not wait out the 15-minute staleness bound"
 
 
 @pytest.mark.parametrize(("used", "shown"), [
@@ -219,7 +236,14 @@ def _broken_usage_cache(monkeypatch):
         raise RuntimeError("usage cache unavailable")
 
     monkeypatch.setattr("agent.account_usage_cache.has_account_usage", broken)
-    monkeypatch.setattr(status_bar_usage, "_warned_failures", set())
+
+
+def _segment_logs(caplog):
+    return [record for record in caplog.records if record.name == status_bar_usage.__name__]
+
+
+# Same class name as the builtin, another library: a different failure, so it must warn on its own.
+_LibraryConnectionError = type("ConnectionError", (Exception,), {"__module__": "httpx"})
 
 
 def test_a_failing_usage_read_hides_the_segment_and_keeps_the_rest_of_the_bar(monkeypatch):
@@ -238,10 +262,38 @@ def test_a_lasting_failure_warns_once_with_its_traceback_then_stays_quiet(monkey
         for _ in range(3):  # three repaints
             weekly_usage_percent("anthropic")
 
-    records = [record for record in caplog.records if record.name == status_bar_usage.__name__]
-    assert [record.levelno for record in records] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
-    assert records[0].exc_info is not None, "the first warning must carry the traceback"
-    assert all(record.exc_info is None for record in records[1:]), "a traceback per repaint floods -v"
+    records = _segment_logs(caplog)
+    assert [record.levelno for record in records] == [logging.WARNING], "a repaint a second must not flood the log"
+    assert records[0].exc_info is not None, "the warning must carry the traceback"
+
+
+@pytest.mark.parametrize("errors", [
+    pytest.param([RuntimeError("usage cache unavailable"), None, RuntimeError("usage cache unavailable")],
+                 id="the same failure back after a good read"),
+    pytest.param([RuntimeError("usage cache unavailable"), TimeoutError()], id="a different failure"),
+    pytest.param([ConnectionError("refused"), _LibraryConnectionError("refused")],
+                 id="a same-named error from another library"),
+])
+def test_a_new_or_returning_failure_warns_again(monkeypatch, caplog, errors):
+    _no_refresh(monkeypatch)
+    remember_account_usage("anthropic", _snapshot(_week(49.0)))
+    working = account_usage_cache.has_account_usage
+    failing = {"error": None}
+
+    def has_account_usage(provider):
+        if failing["error"] is not None:
+            raise failing["error"]
+        return working(provider)
+
+    monkeypatch.setattr("agent.account_usage_cache.has_account_usage", has_account_usage)
+    with caplog.at_level(logging.DEBUG, logger=status_bar_usage.__name__):
+        for error in errors:  # one repaint each; None is a repaint whose read works
+            failing["error"] = error
+            assert weekly_usage_percent("anthropic") == (49 if error is None else None)
+
+    warnings = [record for record in _segment_logs(caplog) if record.levelno == logging.WARNING]
+    assert len(warnings) == sum(error is not None for error in errors)
+    assert all(record.exc_info is not None for record in warnings)
 
 
 # ── Background refresh ─────────────────────────────────────────────────────────

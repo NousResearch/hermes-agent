@@ -37,7 +37,8 @@ def world(monkeypatch, tmp_path):
     answers = {"webapp-launch": {"ok": True, "result": {"url": LINK, "private": False, "expires_in_seconds": 60}},
                "webapp-status": {"ok": True, "result": {"state": "serving", "url": LINK.split("/webapp")[0],
                                                          "reason": None}},
-               "webapp-sign-out": {"ok": True, "result": {"signed_out": True}}}
+               "webapp-sign-out": {"ok": True, "result": {"signed_out": True}},
+               "webapp-reload": {"ok": False, "error": "unknown verb: 'webapp-reload'"}}
 
     def build(args):
         calls["build"] += 1

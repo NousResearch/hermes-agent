@@ -69,9 +69,9 @@ def test_a_wildcard_webapp_takes_cookie_writes_only_from_its_own_page(tmp_path, 
     register_provider(StubAuthProvider())
 
     async def scenario():
-        web = await mount.ensure()
+        await mount.ensure()
         try:
-            assert (web.app.state.auth_required, web.app.state.ui_surface) == (True, "webapp")
+            assert (mount.state.auth_required, mount.state.ui_surface) == (True, "webapp")
             transport = httpx.ASGITransport(app=mount)
             async with httpx.AsyncClient(transport=transport, base_url=WEBAPP) as browser:
                 await browser.get("/auth/login?provider=stub", follow_redirects=True)

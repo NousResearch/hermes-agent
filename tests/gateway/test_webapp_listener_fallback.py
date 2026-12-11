@@ -36,7 +36,7 @@ def test_the_private_listener_after_a_failed_webapp_mount_is_mains(lost_listen_r
     # No Webapp surface, no Webapp bundle and not the browser's credential: what main's listener has.
     _, report = lost_listen_race
     assert report["state"]["mounted"] is True
-    assert report["state"]["surface"] == "<absent>"
+    assert report["state"]["surface"] == "gateway"
     assert report["state"]["web_dist_set"] is False
     assert report["state"]["session_token_is_browser_credential"] is False
     assert "WEBAPP_BUNDLE" not in report["index"]["body"]
@@ -68,7 +68,7 @@ def test_a_browser_credential_that_cannot_be_stored_leaves_native_clients_mains_
     assert report["start_error"] is None, report.get("start_traceback")
     assert report["native_session_list"] is True
     assert report["status"]["state"] == "unavailable"
-    assert report["state"]["surface"] == "<absent>"
+    assert report["state"]["surface"] == "gateway"
     assert report["state"]["web_dist_set"] is False
     assert "WEBAPP_BUNDLE" not in report["index"]["body"]
 
@@ -158,7 +158,7 @@ def test_a_webapp_whose_browser_credential_cannot_be_kept_leaves_native_clients_
     assert report["native_session_list"] is True
     assert report["status"]["state"] == "unavailable"
     assert "webapp" in report["status"]["reason"] and "could not listen" not in report["status"]["reason"]
-    assert report["state"]["surface"] == "<absent>"
+    assert report["state"]["surface"] == "gateway"
     assert report["state"]["web_dist_set"] is False
 
 

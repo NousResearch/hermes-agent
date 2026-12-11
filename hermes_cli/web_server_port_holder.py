@@ -124,32 +124,68 @@ def _binds_overlap(held: str, host: str, port: int) -> bool:
     return bound == wanted or bound.is_unspecified or wanted.is_unspecified
 
 
+def _url_port(url: Optional[str]) -> Optional[int]:
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        return urlsplit(url).port
+    except ValueError:
+        return None
+
+
+def _webapp_listener_address(status: dict) -> Optional[str]:
+    """The Webapp listener's bound address from ``webapp-status`` (serving or ``NOT_BUILT``)."""
+    return status.get("address") or status.get("url") or status.get("listener_url")
+
+
 def running_gateway(home: Optional[Path] = None, *, port: Optional[int] = None,
                     host: Optional[str] = None) -> Optional[GatewayHolder]:
     """This home's running gateway and what it says about the Webapp, or None.
 
     *home* defaults to the active Hermes home; a named profile served by the default multiplexer
-    resolves to that gateway. With *port*, a gateway whose listener is bound elsewhere is None, decided
-    from its ``identify`` alone before anything else is asked. With *host* as well, the gateway process
-    must also hold a listener on *port* whose address takes *host*'s in the same address family (the
-    OS's own socket table);
-    without that proof it is None. Never starts a gateway and never touches the home's files: anything
-    it cannot prove (no gateway, one still starting, a refused or slow socket) is None.
+    resolves to that gateway. With *port*, checks both the private listener (``endpoint.api_origin``
+    from ``identify``) and the Webapp listener (``url`` / ``listener_url`` / ``address`` from
+    ``webapp-status``). With *host* as well, the gateway process must also hold a listener on *port*
+    whose address takes *host*'s in the same address family (the OS's own socket table); without
+    that proof it is None. Never starts a gateway and never touches the home's files: anything it
+    cannot prove (no gateway, one still starting, a refused or slow socket) is None.
     """
     from hermes_constants import get_hermes_home
     target = Path(home) if home is not None else get_hermes_home()
     endpoint = _live_endpoint(target)
-    if endpoint is None or (port is not None and urlsplit(endpoint.api_origin).port != port):
+    if endpoint is None:
         return None
     control_home = Path(endpoint.control_home or target)
+    api_port = _url_port(endpoint.api_origin)
+    status: Optional[dict] = None
+    matched_webapp = False
+    if port is not None:
+        if api_port != port:
+            status = _webapp_status(control_home)
+            webapp_addr = _webapp_listener_address(status)
+            if _url_port(webapp_addr) != port:
+                return None
+            matched_webapp = True
     pid = _gateway_pid(control_home)
     if host is not None and port is not None and not any(
             _binds_overlap(held, host, port) for held in _listening_addresses(pid, port)):
         return None
-    status = _webapp_status(control_home)
-    return GatewayHolder(control_home=control_home, api_origin=endpoint.api_origin, pid=pid,
-                         webapp_state=str(status.get("state") or "unknown"),
-                         webapp_reason=status.get("reason"), listener_address=status.get("address") or endpoint.api_origin)
+    if status is None:
+        status = _webapp_status(control_home)
+    webapp_addr = _webapp_listener_address(status)
+    webapp_port = _url_port(webapp_addr)
+    if port is not None and not matched_webapp and webapp_port not in (None, port):
+        # Caller matched the private API port while the Webapp serves on a separate port.
+        return GatewayHolder(control_home=control_home, api_origin=endpoint.api_origin, pid=pid,
+                             webapp_state="off", webapp_reason=None, listener_address=endpoint.api_origin)
+    return GatewayHolder(
+        control_home=control_home,
+        api_origin=endpoint.api_origin,
+        pid=pid,
+        webapp_state=str(status.get("state") or "unknown"),
+        webapp_reason=status.get("reason"),
+        listener_address=webapp_addr or endpoint.api_origin,
+    )
 
 
 def gateway_holding_port(port: int, home: Optional[Path] = None, *,

@@ -121,7 +121,8 @@ def _fail_startup_once():
 
     async def startup(self, sockets=None):
         calls.append(1)
-        if len(calls) == 1:
+        # Dual-listener boot starts private session_api first (call 1), then webapp_api (call 2).
+        if len(calls) == 2:
             raise OSError(errno.EADDRINUSE, "Address already in use")
         return await real(self, sockets=sockets)
 
@@ -187,11 +188,15 @@ def _accepts(address, port) -> bool:
     return True
 
 
-def _mounted_state(home):
+def _mounted_state(home, runner=None):
+    from hermes_cli.web_server_surface import session_token_for
+
     web = sys.modules.get("hermes_cli.web_server")
     if web is None:
         return {"mounted": False}
-    state = web.app.state
+    handle = getattr(runner, "webapp_api", None) or getattr(runner, "session_api", None)
+    mount = getattr(handle, "app", None)
+    state = mount.state if mount is not None and hasattr(mount, "state") else web.app.state
     stored = _stored_token(home)
     return {
         "mounted": True,
@@ -199,21 +204,25 @@ def _mounted_state(home):
         "web_dist_set": hasattr(state, "web_dist"),
         "auth_required": bool(getattr(state, "auth_required", False)),
         "trusted_public_hosts": sorted(getattr(state, "trusted_public_hosts", frozenset()) or ()),
-        "session_token_is_browser_credential": bool(stored) and web._SESSION_TOKEN == stored,
+        "session_token_is_browser_credential": bool(stored) and session_token_for(state) == stored,
     }
 
 
-def _redirect_uri(host_header: str):
+def _redirect_uri(host_header: str, state=None):
     """The sign-in callback the listener's dashboard routes hand an identity provider."""
     from starlette.requests import Request
 
     from hermes_cli import web_server
     from hermes_cli.dashboard_auth.routes import _redirect_uri
+    from hermes_cli.web_server_surface import bind_listener_state
 
     scope = {"type": "http", "method": "GET", "path": "/auth/login", "raw_path": b"/auth/login",
              "query_string": b"", "headers": [(b"host", host_header.encode())], "scheme": "http",
              "server": (host_header.split(":")[0], 80), "root_path": "", "app": web_server.app,
              "router": web_server.app.router}
+    if state is not None:
+        with bind_listener_state(state):
+            return _redirect_uri(Request(scope))
     return _redirect_uri(Request(scope))
 
 
@@ -295,7 +304,9 @@ async def probe(spec):
         report["start_traceback"] = traceback.format_exc()
         return report
     api = getattr(runner, "session_api", None)
+    webapp_api = getattr(runner, "webapp_api", None)
     report.update(api_origin=None if api is None else api.api_origin,
+                  webapp_origin=None if webapp_api is None else webapp_api.api_origin,
                   status=ask("webapp-status"), launch=ask("webapp-launch"))
     report["listening"] = {address: _accepts(address, port) for address in spec.get("report_listening", ())}
     if api is None:
@@ -303,17 +314,18 @@ async def probe(spec):
         if rival is not None:
             rival.close()
         return report
-    origin = api.api_origin
+    origin = webapp_api.api_origin if webapp_api is not None else api.api_origin
+    active_state = webapp_api.app.state if webapp_api is not None else api.app.state
     try:
         async with httpx.AsyncClient(base_url=origin, timeout=20) as client:
-            loopback = await client.get("/api/status")  # mounts the dashboard on the private listener
+            loopback = await client.get("/api/status")  # mounts the dashboard on the listener
             report["loopback_status_code"] = loopback.status_code
             index = await client.get("/")
             report["index"] = {"status": index.status_code, "body": index.text[:300]}
             if spec.get("probe_host"):
                 foreign = await client.get("/api/status", headers={"Host": spec["probe_host"]})
                 report["probe_host_status_code"] = foreign.status_code
-                report["redirect_uri_for_probe_host"] = _redirect_uri(spec["probe_host"])
+                report["redirect_uri_for_probe_host"] = _redirect_uri(spec["probe_host"], state=active_state)
             if spec.get("probe_bind_host"):
                 bound = spec["webapp"]["host"]
                 own = f"http://[{bound}]:{port}" if ":" in bound else f"http://{bound}:{port}"
@@ -322,8 +334,8 @@ async def probe(spec):
                     report["bind_host_status_code"] = at_address.status_code
                     report["bind_host_sessions_code"] = (await direct.get("/api/sessions")).status_code
                 report["loopback_sessions_code"] = (await client.get("/api/sessions")).status_code
-            report["state"] = _mounted_state(home)
-            report["native_session_list"] = await _native_session_list(runner, origin)
+            report["state"] = _mounted_state(home, runner)
+            report["native_session_list"] = await _native_session_list(runner, api.api_origin)
             if not spec.get("built", True):
                 (dist / "index.html").write_text(INDEX, encoding="utf-8")
                 report["status_once_built"] = ask("webapp-status")
@@ -338,6 +350,8 @@ async def probe(spec):
                                               "is_webapp": "WEBAPP_BUNDLE rebuilt" in built.text}
         report["token_rotated"] = _stored_token(home) != SEEDED_TOKEN
     finally:
+        if webapp_api is not None:
+            await stop_gateway_api(webapp_api)
         await stop_gateway_api(api)
         if rival is not None:
             rival.close()

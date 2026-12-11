@@ -64,11 +64,14 @@ def _served(tmp_path, webapp_block) -> dict:
     assert report["start_error"] is None, report.get("start_traceback")
     launch = report["launch"]
     observed = {
-        "api_origin": report["api_origin"], "auth_required": report["state"]["auth_required"],
+        "api_origin": report["webapp_origin"], "auth_required": report["state"]["auth_required"],
         "launch_url": launch.get("url", "").split("?")[0].split("#")[0] if "url" in launch else launch,
         "launch_sign_in": launch.get("sign_in"), "status": report["status"],
         "loopback_status_code": report["loopback_status_code"], "index_status": report["index"]["status"],
         "native_session_list": report["native_session_list"]}
+    # Dual-listener architecture: native clients dial the permanent private loopback listener.
+    assert report["api_origin"].startswith("http://127.0.0.1:")
+    assert report["api_origin"] != report["webapp_origin"]
     return {key: value.replace(str(port), "{port}") if isinstance(value, str) and port else value
             for key, value in observed.items()} | {
         "status": {key: value.replace(str(port), "{port}") if isinstance(value, str) and port else value

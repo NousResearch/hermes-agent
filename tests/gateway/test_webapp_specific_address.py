@@ -83,7 +83,8 @@ def test_a_gateway_bound_to_its_own_address_serves_it_behind_sign_in_and_native_
     assert report["probe_host_status_code"] == 400, "the DNS-rebinding Host check still refuses other names"
     # Native clients get a loopback origin both Python discovery and Desktop accept, and attach over it.
     origin = report["api_origin"]
-    assert origin == f"http://127.0.0.1:{port}" and ipaddress.ip_address(urlsplit(origin).hostname).is_loopback
+    assert ipaddress.ip_address(urlsplit(origin).hostname).is_loopback
+    assert report["webapp_origin"] == f"http://127.0.0.1:{port}"
     assert report["native_session_list"] is True
     home = tmp_path / "state"
     payload = {"runtime_protocol": 1, "served_profiles": [{"home": str(home), "profile_id": "default"}],
@@ -182,8 +183,8 @@ def test_status_reports_the_live_bind_and_names_a_config_change_pending_a_restar
     served = live.get("address")
     assert lines[0] == (f"Serving at {served} (this machine's own clients use {live['url']})" if served
                         else f"Serving at {live['url']}")
-    assert lines[-1] == (f"{home / 'config.yaml'} now sets webapp.host: {pending}: the gateway serves it after a "
-                         "restart (hermes gateway restart).")
+    assert lines[-1] == (f"{home / 'config.yaml'} now sets webapp.host: {pending}: run hermes webapp to apply it "
+                         "(or hermes gateway restart).")
 
 
 def _status(monkeypatch, tmp_path, config, status):

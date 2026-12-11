@@ -54,19 +54,20 @@ async def _close_code(ws, seconds=10):
         return "open"
 
 
-async def sockets_across_sign_out(runner, client, origin, ask):
+async def sockets_across_sign_out(runner, client, origin, native_origin, session_token, ask):
     """A tab's chat socket and host terminal and a native client's session socket, open across a
     sign-out; also what each browser socket ticket refuses to open."""
     from websockets.asyncio.client import connect
 
     from gateway.runtime_bootstrap import TicketStore
-    from hermes_cli import web_host_terminal, web_server
+    from hermes_cli import web_host_terminal
     from tests.gateway.fixtures.local_recovery_probe import rpc
 
     # A harmless program stands in for the user's login shell.
     web_host_terminal.shell_spec = lambda: ([sys.executable, "-c", "import time; time.sleep(120)"], "python")
     sockets = origin.replace("http:", "ws:")
-    session = {"X-Hermes-Session-Token": web_server._SESSION_TOKEN}
+    native_sockets = native_origin.replace("http:", "ws:")
+    session = {"X-Hermes-Session-Token": session_token}
 
     async def ticket(socket):
         return (await client.post(f"/api/webapp/socket-ticket?socket={socket}", headers=session)).json()["ticket"]
@@ -76,7 +77,7 @@ async def sockets_across_sign_out(runner, client, origin, ask):
 
     report = {
         "terminal_refuses_session_token": await _upgrade_refusal(
-            f"{sockets}/api/host-terminal?token={web_server._SESSION_TOKEN}", origin=origin),
+            f"{sockets}/api/host-terminal?token={session_token}", origin=origin),
         "terminal_refuses_chat_ticket": await _upgrade_refusal(
             f"{sockets}/api/host-terminal?ticket={await ticket('gateway')}", origin=origin),
         "chat_refuses_terminal_ticket": await _upgrade_refusal(
@@ -90,7 +91,7 @@ async def sockets_across_sign_out(runner, client, origin, ask):
     async with connect(f"{sockets}/api/ws?native_dial=browser", origin=origin,
                        subprotocols=chat_protocols(await ticket("gateway"))) as chat, \
             connect(f"{sockets}/api/host-terminal?ticket={await ticket('host-terminal')}", origin=origin) as terminal, \
-            connect(f"{sockets}/api/ws", subprotocols=chat_protocols(native_ticket)) as native:
+            connect(f"{native_sockets}/api/ws", subprotocols=chat_protocols(native_ticket)) as native:
         report["terminal_opens_with_its_ticket"] = (await terminal.recv()).startswith(web_host_terminal.META_PREFIX)
         report["chat_opens_before_sign_out"] = "result" in await rpc(chat, "session.list")
         report["sign_out_ok"] = ask("webapp-sign-out")["ok"]
@@ -133,26 +134,31 @@ async def probe(mode, port, dist, platform):
     await start_gateway_runtime_api(runner)
     links_checked = follow_launch_path(runner, home, platform)
     api = runner.session_api
+    webapp_api = getattr(runner, "webapp_api", None)
     from hermes_cli import web_server
+    from hermes_cli.web_server_surface import session_token_for
 
     def ask(verb):
         raw = json.dumps({"protocol": 1, "verb": verb, "id": 1, "params": {}}).encode()
         return json.loads(runner.session_control_server.handle_request_line(raw, "fixture-same-user"))
 
-    report = {"api_origin": api.api_origin, "status": ask("webapp-status").get("result")}
-    origin = api.api_origin
+    origin = webapp_api.api_origin if webapp_api is not None else api.api_origin
+    listener_state = webapp_api.app.state if webapp_api is not None else api.app.state
+    report = {"api_origin": origin, "private_api_origin": api.api_origin,
+              "status": ask("webapp-status").get("result")}
     try:
         async with httpx.AsyncClient(base_url=origin, timeout=20) as client:
             index = await client.get("/")
+            token = session_token_for(listener_state)
             report["index_status"] = index.status_code
             report["index_is_webapp"] = "WEBAPP_BUNDLE" in index.text
-            report["index_carries_token"] = web_server._SESSION_TOKEN in index.text
-            report["surface"] = getattr(web_server.app.state, "ui_surface", None)
-            report["host_terminals"] = hasattr(web_server.app.state, "host_terminals")
-            report["session_token_is_seeded"] = web_server._SESSION_TOKEN == SEEDED_TOKEN
+            report["index_carries_token"] = bool(token) and (token in index.text)
+            report["surface"] = getattr(listener_state, "ui_surface", None)
+            report["host_terminals"] = hasattr(listener_state, "host_terminals")
+            report["session_token_is_seeded"] = token == SEEDED_TOKEN
             report["token_file"] = (home / TOKEN_PATH).exists()
             minted = await client.post("/api/webapp/socket-ticket?socket=gateway",
-                                       headers={"X-Hermes-Session-Token": web_server._SESSION_TOKEN})
+                                       headers={"X-Hermes-Session-Token": token})
             report["ticket_status"] = minted.status_code
             if minted.status_code == 200:
                 ticket = minted.json()["ticket"]
@@ -177,14 +183,17 @@ async def probe(mode, port, dist, platform):
                     redeemed.json()["token"] == SEEDED_TOKEN)
                 report["handoff_reuse_status"] = (
                     await client.post("/webapp/window-session", headers=handoff)).status_code
-                report.update(await sockets_across_sign_out(runner, client, origin, ask))
+                report.update(await sockets_across_sign_out(runner, client, origin, api.api_origin, token, ask))
                 stale = await client.post("/api/webapp/socket-ticket?socket=gateway",
                                           headers={"X-Hermes-Session-Token": SEEDED_TOKEN})
                 report["old_credential_status"] = stale.status_code
                 report["token_file_rotated"] = (home / TOKEN_PATH).read_text().strip() not in {"", SEEDED_TOKEN}
     finally:
+        if webapp_api is not None:
+            await stop_gateway_api(webapp_api)
         await stop_gateway_api(api)
-    report["host_terminals_after_stop"] = hasattr(web_server.app.state, "host_terminals")
+    report["host_terminals_after_stop"] = hasattr(listener_state, "host_terminals") or hasattr(
+        web_server.app.state, "host_terminals")
     return report
 
 

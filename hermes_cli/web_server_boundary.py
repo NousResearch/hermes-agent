@@ -168,7 +168,7 @@ def _is_accepted_host(
         return False
     # All-interfaces bind: no Host-layer defence is possible; rely on operator
     # network controls.
-    if host_only in trusted_public_hosts or bound_host in {"0.0.0.0", "::"}:
+    if host_only in (trusted_public_hosts or ()) or bound_host in {"0.0.0.0", "::"}:
         return True
     bound_lc = bound_host.lower()
     if bound_lc in _LOOPBACK_HOST_VALUES or (loopback_companion and host_only in _LOOPBACK_HOST_VALUES):

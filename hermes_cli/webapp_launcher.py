@@ -29,9 +29,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 RESTART_COMMAND = "hermes gateway restart"
-# The gateway reads the Webapp's settings and sign-in providers only when it starts.
-RETRY_AFTER_FIX = f"The gateway reads these settings when it starts: after fixing them, run {RESTART_COMMAND}."
-STARTED_BEFORE_ON = f"The gateway started before the Webapp was turned on. Restart it to serve the Webapp: {RESTART_COMMAND}"
+# Hot-reloading via `hermes webapp` applies updated settings without restarting the gateway.
+RETRY_AFTER_FIX = f"After fixing these settings, run hermes webapp to apply them (or {RESTART_COMMAND})."
+STARTED_BEFORE_ON = f"The gateway started before the Webapp was turned on. Run hermes webapp to turn it on, or restart it: {RESTART_COMMAND}"
 # A gateway answers a verb it does not know this way; the Webapp's are registered before its control
 # socket answers, so the gateway running predates them (an upgrade it has not restarted onto).
 OLDER_GATEWAY = ("The running gateway is older than the Webapp and does not know its commands. Restart it "
@@ -253,15 +253,15 @@ def _status(target: Path) -> int:
             print(note)
         configured = bind_origin(settings.host, urlsplit(status["url"]).port) if settings.enabled else None
         if settings.enabled and configured != live:
-            print(f"{target / 'config.yaml'} now sets webapp.host: {settings.host}: the gateway serves it after a "
-                  f"restart ({RESTART_COMMAND}).")
+            print(f"{target / 'config.yaml'} now sets webapp.host: {settings.host}: run hermes webapp to apply it "
+                  f"(or {RESTART_COMMAND}).")
         if not settings.enabled:
-            print(f"{target / 'config.yaml'} no longer turns the Webapp on: it stops at the next gateway restart "
-                  f"({RESTART_COMMAND}).")
+            print(f"{target / 'config.yaml'} no longer turns the Webapp on: apply it from Web Access or "
+                  f"{RESTART_COMMAND}.")
     elif status["state"] == "starting":
         print("The gateway is still starting the Webapp. Run hermes webapp --status again in a moment.")
     elif status["state"] == "off":
-        print(_off_message(target, f"run {RESTART_COMMAND}"))
+        print(_off_message(target, f"run hermes webapp (or {RESTART_COMMAND})"))
     else:
         print(f"Unavailable: {status['reason']}")
         if _restart_applies(status["reason"]):
@@ -550,33 +550,68 @@ def _configured_host(host: str) -> str | None:
     return _configured_address({"host": host})[0]
 
 
+def _is_unknown_verb(response: dict | None) -> bool:
+    """True when an older running gateway does not know the control verb we asked for."""
+    return bool(response is not None and not response.get("ok")
+                and "unknown verb" in str(response.get("error") or "").lower())
+
+
+def _reload_or_restart(target: Path, *, moved: bool, allow_restart_fallback: bool = True) -> tuple[bool, str | None]:
+    """Ask a running gateway to hot-reload its Webapp listener via ``webapp-reload``.
+
+    Returns ``(ok, error)``. Falls back to :func:`_restart_once` only when talking to an older
+    gateway whose control socket does not know ``webapp-reload`` and *allow_restart_fallback* is True.
+    """
+    response = _control(target, "webapp-reload")
+    if response.get("ok"):
+        result = response.get("result") or {}
+        if result.get("state") == "starting":
+            _settled_status(target)
+        return True, None
+    if not _is_unknown_verb(response):
+        return False, _refusal(response)
+    if not allow_restart_fallback:
+        return False, None
+    if moved:
+        print("The running gateway predates hot Webapp reload. Restarting it to apply them...")
+    else:
+        print("The gateway started before the Webapp was turned on. Restarting it to serve the Webapp...")
+    if (why := _restart_once(target)) is not None:
+        return False, why
+    return True, None
+
+
 def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> dict | None:
-    """Start *target*'s gateway and ask it for a launch link; None once a failure is printed. *moved*:
-    this run saved another ``webapp.host`` or ``webapp.port``, so a gateway already running restarts
-    first, whatever it serves now: an unavailable Webapp (a port in use, a bind refused for want of
-    sign-in) is fixed only by that restart. *asked*: ``--host``/``--port`` were given but the config
-    already had them (an earlier run saved them and its restart failed), so the gateway restarts when
-    it does not serve them (:func:`_bound_elsewhere`). A gateway that started before the Webapp was
-    turned on restarts once and is asked again; when that restart fails, the command says to run it.
-    Never more than one restart."""
+    """Start *target*'s gateway if needed, hot-reload its Webapp listener when running with stale
+    config, and ask it for a launch link; None once a failure is printed.
+
+    Falls back to a gateway restart only when talking to an older gateway that does not support
+    ``webapp-reload``.
+    """
     from gateway.webapp_listener import webapp_settings
     try:
-        was_running = (moved or asked) and _gateway_state(target) != "absent"  # read before _ensure starts one
+        was_running = _gateway_state(target) != "absent"  # read before _ensure starts one
         _ensure(target)
-        restarted = False
-        if was_running and (moved or _bound_elsewhere(target)):
-            print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
-            if (why := _restart_once(target)) is not None:
-                print(f"The restart failed ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
+        reloaded = False
+        if was_running and (moved or (asked and _bound_elsewhere(target))):
+            ok, why = _reload_or_restart(target, moved=True)
+            if not ok:
+                print(f"Could not apply the Webapp address ({why}). Run {_restart_hint(target)} to serve the Webapp at the new address.")
                 return None
-            restarted = True
+            reloaded = True
         response = _control(target, "webapp-launch", _profile_choice(home, target))
-        if (response.get("ok") or restarted or not webapp_settings(target).enabled
-                or _settled_status(target).get("state") != "off"):
+        if response.get("ok") or reloaded or not webapp_settings(target).enabled:
             return response
-        print("The gateway started before the Webapp was turned on. Restarting it to serve the Webapp...")
-        if (why := _restart_once(target)) is not None:
-            print(f"The restart failed ({why}).")
+        status = _settled_status(target)
+        if status.get("state") not in ("off", "unavailable"):
+            return response
+        if status.get("state") == "unavailable" and not _restart_applies(status.get("reason")):
+            return response
+        ok, why = _reload_or_restart(target, moved=False, allow_restart_fallback=status.get("state") == "off")
+        if not ok:
+            if why is None:
+                return response
+            print(f"Could not reload the Webapp ({why}).")
             print(STARTED_BEFORE_ON)
             return None
         return _control(target, "webapp-launch", _profile_choice(home, target))

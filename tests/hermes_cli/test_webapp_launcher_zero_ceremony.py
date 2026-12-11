@@ -33,7 +33,8 @@ def world(monkeypatch, tmp_path):
     calls: dict = {"build": 0, "ensure": [], "control": [], "opened": [], "restarted": []}
     answers = {"webapp-launch": {"ok": True, "result": {"url": LINK, "private": False, "expires_in_seconds": 60}},
                "webapp-status": OFF,  # a running gateway whose config kept the Webapp off when it started
-               "webapp-sign-out": {"ok": True, "result": {"serving": True, "connections_closed": 0}}}
+               "webapp-sign-out": {"ok": True, "result": {"serving": True, "connections_closed": 0}},
+               "webapp-reload": {"ok": False, "error": "unknown verb: 'webapp-reload'"}}
     restarts = [None]
 
     def control(home, verb, params=None):

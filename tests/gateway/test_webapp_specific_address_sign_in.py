@@ -55,15 +55,17 @@ def _mount(tmp_path, bind: str, public_url: str = "") -> GatewayDashboardMount:
 
 async def _gates(mount, base: str, peer) -> dict:
     """What a browser at *base* (peer *peer*) gets from the mounted Webapp, signed out then signed in."""
-    web = await mount.ensure()
-    token = web._SESSION_TOKEN  # the browser credential, as a tab holds it
+    from hermes_cli.web_server_surface import session_token_for
+
+    await mount.ensure()
+    token = session_token_for(mount.state)  # the browser credential, as a tab holds it
     transport = httpx.ASGITransport(app=mount, client=peer)
     own_page = {"Origin": base, "Sec-Fetch-Site": "same-origin"}
     foreign_page = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
     async with httpx.AsyncClient(transport=transport, base_url=base) as browser:
         page = await browser.get("/")
         answers = {
-            "auth_required": web.app.state.auth_required,
+            "auth_required": mount.state.auth_required,
             "status": (await browser.get("/api/status")).status_code,
             "signed_out": (await browser.get("/api/sessions")).status_code,
             "session_token_header": (await browser.get(

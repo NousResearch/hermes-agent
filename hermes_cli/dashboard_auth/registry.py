@@ -162,9 +162,10 @@ def refresh_dashboard_auth_providers() -> None:
     manager = get_plugin_manager()
     if not getattr(manager, "_discovered", False):
         discover_plugins(force=False)
+    disabled: set[str]
     try:
         cfg = load_config_readonly()
-        disabled = set((cfg.get("plugins") or {}).get("disabled") or ())
+        disabled = {str(item) for item in ((cfg.get("plugins") or {}).get("disabled") or ())}
     except Exception:  # health: allow BLE001 -- unreadable config falls back to no extra disabled plugins
         _log.debug("dashboard-auth refresh: could not read plugins.disabled", exc_info=True)
         disabled = set()

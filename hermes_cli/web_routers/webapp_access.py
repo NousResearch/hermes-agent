@@ -65,9 +65,10 @@ def _reported(record: Optional[dict]) -> Optional[dict]:
 
 
 def _restart_settled(record: dict, status: dict, instance: Optional[tuple]) -> bool:
-    """A Start whose request answered ends once a gateway other than the one its restart replaces
-    (*instance* answers now) serves the config it wrote, or that restart exited without replacing
-    it. The gateway it replaces may serve an earlier Start's config on the same port."""
+    """A Start whose request answered ends once its hot reload or replacement gateway serves the
+    config it wrote, or its restart exited without replacing it."""
+    if record.get("reloaded"):
+        return webapp_access.serves_config(status) or status.get("state") != "starting"
     if "restart_pid" not in record:
         return False
     failure = status.get("restart_failure") or {}
@@ -86,9 +87,9 @@ def _drop(gateway: Optional[str], record: dict) -> None:
 
 
 def _drop_followed(gateway: Optional[str]) -> None:
-    """A Stop, a Restart or a later Start's restart replaces the restart a finished Start is
+    """A Stop, a Restart or a later Start's reload/restart replaces the one a finished Start is
     followed by."""
-    for record in [r for r in _STARTS.get(gateway, ()) if "restart_pid" in r]:
+    for record in [r for r in _STARTS.get(gateway, ()) if "restart_pid" in r or r.get("reloaded")]:
         _drop(gateway, record)
 
 
@@ -160,11 +161,36 @@ async def _one_change_at_a_time():
         _CHANGE_LOCK.release()
 
 
+def _try_hot_reload_sync() -> Optional[dict]:
+    """Attempt ``webapp-reload`` on the gateway's control socket; return None to fall back to restart.
+
+    Returns ``{"restart_started": True, "reloaded": True}`` when the running gateway hot-reloaded
+    its Webapp listener, ``{"restart_started": False, "restart_error": ...}`` on an explicit refusal
+    (e.g. draining), or None when no gateway answered or the gateway is older than ``webapp-reload``.
+    """
+    from hermes_cli.webapp_launcher import GatewayUnreachable, _control, _is_unknown_verb
+
+    target = webapp_access.gateway_home()
+    try:
+        response = _control(target, "webapp-reload")
+    except GatewayUnreachable:
+        return None
+    if response.get("ok"):
+        return {"restart_started": True, "reloaded": True}
+    if _is_unknown_verb(response):
+        return None
+    error = str(response.get("error") or "Webapp reload failed")
+    return {"restart_started": False, "restart_error": error}
+
+
 async def _restart(gateway: Optional[str], what: str) -> dict:
-    """The status after asking the *gateway* profile's gateway to restart onto the saved config. Runs
-    after the config write released the config lock, as main's config routes do: the restart spawn
-    and the status query (a control-socket round trip) hold up no config, skills or tools request.
-    A refused restart (a live chat) keeps the saved config and reports ``restart_error``."""
+    """Apply the saved Web Access config to *gateway*'s running gateway via hot ``webapp-reload``
+    without restarting the gateway or interrupting sessions; fall back to a gateway restart only
+    when no control socket answers or an older gateway lacks ``webapp-reload``.
+    Keeps ``restart_started: True`` (with no ``restart_pid``) on hot reload for Desktop UI compat."""
+    reloaded = await _in_gateway_home(gateway, _try_hot_reload_sync)
+    if reloaded is not None:
+        return {**await _in_gateway_home(gateway, webapp_access.access_status), **reloaded}
     restart = await asyncio.to_thread(_restart_gateway_after, gateway, what=what, label="Web Access")
     return {**await _in_gateway_home(gateway, webapp_access.access_status), **restart}
 
@@ -224,6 +250,9 @@ async def start_webapp_access(body: StartBody, profile: Optional[str] = None):
                 _drop_followed(gateway)
                 record.update(restart_pid=result["restart_pid"], replaces=replaces,
                               follow_until=time.monotonic() + _RESTART_FOLLOW_SECONDS)
+            elif result.get("reloaded") and result.get("state") == "starting":
+                _drop_followed(gateway)
+                record.update(reloaded=True, follow_until=time.monotonic() + _RESTART_FOLLOW_SECONDS)
             else:
                 _drop(gateway, record)
             # The pane keeps this answer as the status it shows. Where the backend answering is the
@@ -231,7 +260,7 @@ async def start_webapp_access(body: StartBody, profile: Optional[str] = None):
             # answer itself must say the Start is still under way.
             return {**result, "start_progress": _reported(_start_in_flight(gateway))}
     finally:
-        if "restart_pid" not in record:
+        if "restart_pid" not in record and not record.get("reloaded"):
             _drop(gateway, record)
 
 

@@ -23,6 +23,7 @@ import {
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
+  requestSessionResume,
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
@@ -812,14 +813,77 @@ describe('useDesktopIntegrations', () => {
       ['the entry names the wrong owner', { id: 'work-chat', owner: { connectionId: 'local', profile: 'default' } }],
       ['the entry is an ownerless id', 'work-chat']
     ])("falls back to the startup agent's own chat when %s", (_case, stored) => {
+      vi.useFakeTimers()
       window.localStorage.setItem(focusedKey(), JSON.stringify(stored))
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
 
       render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+      // An owner that never lists (the gone agent) is given up on after the bounded wait.
+      act(() => {
+        vi.advanceTimersByTime(10_000)
+      })
+      vi.useRealTimers()
 
       expect(navigate).toHaveBeenCalledTimes(1)
       expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
       expect(window.localStorage.getItem(focusedKey())).toBeNull()
+    })
+
+    it("waits for a slower owner's chats instead of treating its chat as deleted", () => {
+      const remoteChat = session({ connection_id: 'remote-1', id: 'remote-chat', profile: 'work' })
+      window.localStorage.setItem(
+        focusedKey(),
+        JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The startup agent's list answers first.
+      const view = render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      view.rerender({
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [defaultChat(), remoteChat]
+      })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/remote-chat', { replace: true })
+      expect(getSessionOwnerHint('remote-chat')).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
+    })
+
+    it('remembers which of two same-id chats was opened last', () => {
+      const twins = [
+        session({ connection_id: 'local', id: 'twin', profile: 'default' }),
+        session({ connection_id: 'local', id: 'twin', profile: 'work' })
+      ]
+      // Both twins were opened this run, so both carry a hint; the work one was opened last.
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })
+      requestSessionResume('twin', { connectionId: 'local', profile: 'work' })
+
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/twin',
+        profileReady: true,
+        routedSessionId: 'twin',
+        sessions: twins
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions: twins })
+
+      expect(navigate).toHaveBeenCalledWith('/twin', { replace: true })
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })).toBeDefined()
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })).toBeUndefined()
     })
   })
 

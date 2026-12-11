@@ -74,3 +74,12 @@ export function focusedChatRow<T extends OwnedRow>(sessions: readonly T[], chat:
     )
   })
 }
+
+/** Whether the remembered chat's owner has listed any chat yet, i.e. its session list has answered. */
+export function ownerHasListed(sessions: readonly OwnedRow[], chat: FocusedChat): boolean {
+  return sessions.some(row => {
+    const owner = sessionOwnerRouteFromRow(row)
+
+    return owner?.connectionId === chat.owner.connectionId && owner.profile === chat.owner.profile
+  })
+}

@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 RESEARCH = HERE.parent / "research"
-RELEASES = (
+RELEASES: list[str] = (
     "0.20.0 0.20.1 0.20.2 0.20.3 0.20.4 0.20.5 0.20.6 0.21.0 0.21.1 0.21.2 0.21.3 0.21.4 0.21.5 0.21.6 "
     "0.21.7 0.22.0 0.22.2 0.22.1 0.22.3 0.22.4 0.22.5 0.22.6 0.22.7 0.23.0 0.23.1 0.23.2 0.23.3 0.23.4 "
     "0.23.5 0.23.6 1.0.0 1.0.1 1.0.2"
@@ -30,7 +30,12 @@ def membership(path: Path, problems: list[str]) -> dict[str, list[str]]:
     """Routine id -> 32 cells (variant first release or '') from section 5 of one catalogue."""
     text = path.read_text(encoding="utf-8")
     headings = {h.strip().strip("`").split()[0].strip("`") for h in re.findall(r"(?m)^### +(.+)$", section(text, 3))}
-    rows = [line[1:-1].split("|") for line in section(text, 5).splitlines() if line.startswith("|")]
+    rows: list[list[str]] = []
+    for line in section(text, 5).splitlines():  # the first table of the section only
+        if line.startswith("|"):
+            rows.append(line[1:-1].split("|"))
+        elif rows:
+            break
     table: dict[str, list[str]] = {}
     if not rows or [c.strip() for c in rows[0][1:]] != TARGETS:
         problems.append(f"{path.name}: membership header is not the 32 targets in chain order")

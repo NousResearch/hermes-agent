@@ -27,6 +27,7 @@ import logging
 import re
 import sqlite3
 import threading
+import time
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -799,6 +800,9 @@ class DurableStateMixin:
         _fallback_compression_streak: int
         compression_count: int
         _ineffective_compression_count: int
+        _anti_thrash_recovery_deadline: float
+        _ANTI_THRASH_RECOVERY_SECONDS: float
+        _consecutive_overload_aborts: int
 
     # Committed compactions whose count write failed (an owner that did not take the verb, a locked store): the next
     # successful write still stores them (#146153). Kept apart from ``compression_count``, which ``compress()``
@@ -916,6 +920,167 @@ class DurableStateMixin:
     def _load_fallback_compression_streak(self) -> None:
         self._fallback_compression_streak = self._durable_value_or(
             self._fallback_compression_streak, "get_compression_fallback_streak", "compression fallback streak", int, 0)
+
+    def _persist_fallback_compression_streak(self) -> None:
+        self._durable_write("set_compression_fallback_streak", "compression fallback streak", self._fallback_compression_streak)
+
+    def _load_consecutive_overload_aborts(self) -> None:
+        """Restore the sustained-overload budget so a fresh compressor bound to a resumed session
+        inherits it (#123167 review P1; same contract as the fallback streak, #100185)."""
+        self._consecutive_overload_aborts = self._durable_value_or(
+            self._consecutive_overload_aborts, "get_compression_overload_streak", "compression overload streak", int, 0)
+
+    def _persist_consecutive_overload_aborts(self) -> None:
+        self._durable_write("set_compression_overload_streak", "compression overload streak", self._consecutive_overload_aborts)
+
+    def _reset_consecutive_overload_aborts(self) -> None:
+        """Zero the sustained-overload budget and ALWAYS write the row: the in-memory count is not
+        authoritative when two agents share a session, so skipping the write would let another
+        agent's streak survive a success or runtime switch."""
+        self._consecutive_overload_aborts = 0
+        self._persist_consecutive_overload_aborts()
+
+    def _increment_consecutive_overload_aborts(self) -> None:
+        """Count one overload abort. The bound row is bumped atomically and is authoritative, so two
+        agents on one session cannot lose a strike; memory-only when unbound or the row is missing."""
+        found, streak = self._durable_read(
+            "increment_compression_overload_streak", "compression overload streak increment", int, 0,
+        )
+        self._consecutive_overload_aborts = streak if found and streak else self._consecutive_overload_aborts + 1
+
+    def _load_ineffective_compression_count(self) -> None:
+        """Load the durable anti-thrash strike count so a restart never disarms a guard."""
+        self._ineffective_compression_count = self._durable_value_or(
+            self._ineffective_compression_count, "get_compression_ineffective_count", "compression ineffective count", int, 0)
+
+    def _load_anti_thrash_recovery_deadline(self) -> None:
+        """Restore the durable recovery deadline (wall-clock epoch); missing storage leaves it disarmed.
+
+        See #100185.
+        """
+        self._anti_thrash_recovery_deadline = self._durable_value_or(
+            self._anti_thrash_recovery_deadline, "get_compression_recovery_deadline", "compression recovery deadline",
+            float, 0.0)
+
+    def _set_anti_thrash_recovery_deadline(self, deadline: float) -> None:
+        """Set the recovery deadline, persisting on change only (0 = disarmed)."""
+        if deadline == self._anti_thrash_recovery_deadline:
+            return
+        self._anti_thrash_recovery_deadline = deadline
+        self._durable_write("set_compression_recovery_deadline", "compression recovery deadline", deadline)
+
+    def _forget_recovery_probe(self) -> None:
+        self._anti_thrash_probe_until = 0.0
+        self._anti_thrash_probe_token = ""
+        self._owns_anti_thrash_probe = False
+
+    def _adopt_breaker_state(self, state: dict[str, Any], *, owned_token: str = "", load_streak: bool = True) -> None:
+        """Seeing the winning token on a resumed session never confers ownership."""
+        self._anti_thrash_recovery_deadline = state["recovery_at"]
+        self._anti_thrash_probe_until = state["probe_until"]
+        self._anti_thrash_probe_token = state["probe_token"]
+        self._owns_anti_thrash_probe = bool(owned_token and owned_token == self._anti_thrash_probe_token)
+        self._ineffective_compression_count = state["ineffective_count"]
+        if load_streak:
+            self._fallback_compression_streak = state["fallback_streak"]
+        if self._owns_anti_thrash_probe:
+            self._ineffective_compression_count = 1
+
+    def _load_breaker_state(self, *, load_streak: bool = True) -> None:
+        """Read one snapshot. An admission-only refresh leaves the local summary-model streak alone."""
+        try:
+            store = self._store_interface()
+            if store is not None and self._session_id:
+                token = self._anti_thrash_probe_token if self._owns_anti_thrash_probe else ""
+                state = store.lineage.get_compression_breaker_state(self._session_id)
+                self._adopt_breaker_state(state, owned_token=token, load_streak=load_streak)
+                return
+        except Exception as exc:  # health: allow BLE001 -- an unavailable store may still support scalar reads
+            _durable_logger.debug("compression breaker-state lookup failed: %s", exc, exc_info=True)
+        if load_streak:
+            self._load_fallback_compression_streak()
+        self._load_ineffective_compression_count()
+        self._load_anti_thrash_recovery_deadline()
+
+    def _persist_breaker_state(self, *, expected_token: str | None = "", fallback_streak: int | None = None) -> None:
+        """Settle a verdict only if another compressor hasn't taken over the probe."""
+        if not self._session_id:
+            return
+        try:
+            store = self._store_interface()
+            if store is None:
+                self._persist_ineffective_compression_count()
+                self._durable_write("set_compression_recovery_deadline", "compression recovery deadline",
+                                    self._anti_thrash_recovery_deadline)
+                return
+            if not store.lineage.set_compression_breaker_state(
+                self._session_id, ineffective_count=self._ineffective_compression_count,
+                fallback_streak=fallback_streak, recovery_at=self._anti_thrash_recovery_deadline,
+                expected_probe_token=expected_token,
+            ):
+                self._load_breaker_state()
+        except Exception as exc:  # health: allow BLE001 -- never follow a failed transaction with partial writes
+            _durable_logger.info("compression breaker-state persist failed: %s", exc, exc_info=True)
+
+    def _copy_breaker_state(self, session_db: Any, persistence: Any, parent: str, child: str) -> bool:
+        from agent.agent_init_session import writer_interface
+
+        try:
+            store = writer_interface(persistence, session_db)
+            return store is not None and store.lineage.copy_compression_breaker_state(parent, child)
+        except Exception as exc:  # health: allow BLE001 -- preserve the legacy carry if the rotation copy failed
+            _durable_logger.debug("compression breaker rotation copy failed: %s", exc, exc_info=True)
+            return False
+
+    def _claim_recovery_probe(self, *, now: float, bypass_deadline: bool) -> bool | None:
+        """None means the session uses the local guard. A failed transaction never grants a probe."""
+        try:
+            store = self._store_interface()
+            if not self._session_id or store is None:
+                return None
+            state = store.lineage.claim_compression_recovery_probe(
+                self._session_id, now=now, recovery_seconds=self._ANTI_THRASH_RECOVERY_SECONDS,
+                bypass_deadline=bypass_deadline,
+            )
+            if state["missing"]:
+                return None
+            claimed = state["claimed"]
+            self._adopt_breaker_state(state, owned_token=state["probe_token"] if claimed else "", load_streak=False)
+            return claimed
+        except Exception as exc:  # health: allow BLE001 -- a failed claim is a refusal
+            _durable_logger.warning("Compression recovery claim failed: %s", exc, exc_info=True)
+            return False
+
+    def _validate_recovery_probe(self, now: float) -> bool:
+        try:
+            store = self._store_interface()
+            if store is not None and store.lineage.validate_compression_recovery_probe(
+                self._session_id, probe_token=self._anti_thrash_probe_token, now=now,
+            ):
+                return True
+        except Exception as exc:  # health: allow BLE001 -- a failed validation cannot authorize work
+            _durable_logger.warning("Compression recovery validation failed: %s", exc, exc_info=True)
+        self._owns_anti_thrash_probe = False
+        self._load_breaker_state()
+        return False
+
+    def release_anti_thrash_recovery_probe(self, *, probe_token: str | None = None) -> bool:
+        """Make a cancelled attempt immediately retryable, without releasing a newer attempt."""
+        token = self._anti_thrash_probe_token if probe_token is None else probe_token
+        if not self._owns_anti_thrash_probe or not token or token != self._anti_thrash_probe_token:
+            return False
+        try:
+            store = self._store_interface()
+            if store is None:
+                return False
+            released = store.lineage.release_compression_recovery_probe(self._session_id, probe_token=token, now=time.time())
+            if token == self._anti_thrash_probe_token:
+                self._owns_anti_thrash_probe = False
+                self._load_breaker_state()
+            return released
+        except Exception as exc:  # health: allow BLE001 -- the bounded claim expires even if cancellation cannot write
+            _durable_logger.debug("compression recovery probe release failed: %s", exc, exc_info=True)
+            return False
 
     def _persisted_timeout_streak(self) -> int:
         """1 when the bound row's last failure diagnostic is a timeout-class backoff stamp, else 0.

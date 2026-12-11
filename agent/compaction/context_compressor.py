@@ -336,6 +336,7 @@ class ContextCompressor(
         super().on_session_reset()
         self._forget_prepared_summary()
         self._reset_session_compaction_state()
+        self._persist_breaker_state(expected_token=None, fallback_streak=0)
 
     def _emit_init_summary_once(self) -> None:
         """Emit the init log line once, on first context-length resolution (keeps __init__ non-blocking)."""
@@ -511,7 +512,7 @@ class ContextCompressor(
         self._last_summary_fallback_used = self._last_feasibility_skip = False
         self._last_compression_savings_pct = 100.0
         self._ineffective_compression_count = 0
-        # Wall-clock probe deadline; 0.0 = unarmed (durable copy re-read via _load_anti_thrash_recovery_deadline).
+        self._forget_recovery_probe()
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = 0.0
         self._structural_no_op_len = 0
         # Observability only; never feeds the strike latch or the fallback streak.
@@ -554,9 +555,9 @@ class ContextCompressor(
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = self._fallback_probe_at = 0.0
         self._reset_proactive_prune_rearm()
         self.get_active_compression_failure_cooldown()
-        self._load_fallback_compression_streak()
-        self._load_ineffective_compression_count()
-        self._load_anti_thrash_recovery_deadline()
+        if not same_session:
+            self._forget_recovery_probe()
+        self._load_breaker_state()
         self._load_fallback_probe_at()
         self._load_consecutive_overload_aborts()
         self._load_proactive_prune_rearm_tokens()
@@ -576,6 +577,8 @@ class ContextCompressor(
         previous_overload_aborts = self._consecutive_overload_aborts
         previous_probe_at = self._fallback_probe_at
         previous_compression_count = self.compression_count
+        token = self._anti_thrash_probe_token if self._owns_anti_thrash_probe else ""
+        copied = False
         if boundary_reason == "compression" and old_session_id:
             # Parent row carries the streak/strike state across the rotation.
             def _parent(method: str, label: str, current: int) -> int:
@@ -583,12 +586,14 @@ class ContextCompressor(
                                                   persistence=persistence)
                 return value if found and value is not None else current
 
-            previous_fallback_streak = _parent(
-                "get_compression_fallback_streak", "compression parent fallback streak", previous_fallback_streak,
-            )
-            previous_ineffective_count = _parent(
-                "get_compression_ineffective_count", "compression parent ineffective count", previous_ineffective_count,
-            )
+            copied = self._copy_breaker_state(session_db, persistence, old_session_id, session_id)
+            if not copied:
+                previous_fallback_streak = _parent(
+                    "get_compression_fallback_streak", "compression parent fallback streak", previous_fallback_streak,
+                )
+                previous_ineffective_count = _parent(
+                    "get_compression_ineffective_count", "compression parent ineffective count", previous_ineffective_count,
+                )
             previous_overload_aborts = _parent(
                 "get_compression_overload_streak", "compression parent overload streak", previous_overload_aborts,
             )
@@ -596,14 +601,15 @@ class ContextCompressor(
                 "get_compression_count", "compression parent count", previous_compression_count))
         self.bind_session_state(session_db, session_id, persistence=persistence)
         if boundary_reason == "compression":
-            # Rotation creates a fresh child row first; carry the streak until boundary bookkeeping persists it.
-            self._fallback_compression_streak = previous_fallback_streak
-            # The bench probe deadline lives in the model-config blob, which the child row lacks.
             self._set_fallback_probe_at(previous_probe_at)
-            # No later bookkeeping writes the strike counter, so persist it onto the child row now (#54923).
-            if self._ineffective_compression_count != previous_ineffective_count:
+            if copied:
+                if token and token == self._anti_thrash_probe_token:
+                    self._owns_anti_thrash_probe = True
+                    self._ineffective_compression_count = 1
+            else:
+                self._fallback_compression_streak = previous_fallback_streak
                 self._ineffective_compression_count = previous_ineffective_count
-                self._persist_ineffective_compression_count()
+                self._persist_breaker_state(fallback_streak=previous_fallback_streak)
             # Same for the sustained-overload budget: nothing else writes the child row at the boundary.
             if self._consecutive_overload_aborts != previous_overload_aborts:
                 self._consecutive_overload_aborts = previous_overload_aborts
@@ -623,18 +629,6 @@ class ContextCompressor(
         """Best-effort removal of the persisted prune-runway keys; transcript untouched."""
         self._durable_write("patch_session_model_config", "proactive prune runway clear", dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR))
 
-    def _persist_fallback_compression_streak(self) -> None:
-        self._durable_write("set_compression_fallback_streak", "compression fallback streak", self._fallback_compression_streak)
-
-    def _load_consecutive_overload_aborts(self) -> None:
-        """Restore the sustained-overload budget so a fresh compressor bound to a resumed session
-        inherits it (#123167 review P1; same contract as the fallback streak, #100185)."""
-        self._consecutive_overload_aborts = self._durable_value_or(
-            self._consecutive_overload_aborts, "get_compression_overload_streak", "compression overload streak", int, 0)
-
-    def _persist_consecutive_overload_aborts(self) -> None:
-        self._durable_write("set_compression_overload_streak", "compression overload streak", self._consecutive_overload_aborts)
-
     def _clear_terminal_summary_failures(self) -> None:
         """Clear every terminal summary-failure flag."""
         self._last_summary_auth_failure = self._last_summary_network_failure = False
@@ -649,48 +643,18 @@ class ContextCompressor(
             self._last_summary_server_failure,
         )
 
-    def _reset_consecutive_overload_aborts(self) -> None:
-        """Zero the sustained-overload budget and ALWAYS write the row: the in-memory count is not
-        authoritative when two agents share a session, so skipping the write would let another
-        agent's streak survive a success or runtime switch."""
-        self._consecutive_overload_aborts = 0
-        self._persist_consecutive_overload_aborts()
-
-    def _increment_consecutive_overload_aborts(self) -> None:
-        """Count one overload abort. The bound row is bumped atomically and is authoritative, so two
-        agents on one session cannot lose a strike; memory-only when unbound or the row is missing."""
-        found, streak = self._durable_read(
-            "increment_compression_overload_streak", "compression overload streak increment", int, 0,
-        )
-        self._consecutive_overload_aborts = streak if found and streak else self._consecutive_overload_aborts + 1
-
-    def _load_ineffective_compression_count(self) -> None:
-        """Load the durable anti-thrash strike count so a restart never disarms a guard."""
-        self._ineffective_compression_count = self._durable_value_or(
-            self._ineffective_compression_count, "get_compression_ineffective_count", "compression ineffective count", int, 0)
-
-    def _load_anti_thrash_recovery_deadline(self) -> None:
-        """Restore the durable recovery deadline (wall-clock epoch); missing storage leaves it disarmed.
-
-        See #100185.
-        """
-        self._anti_thrash_recovery_deadline = self._durable_value_or(
-            self._anti_thrash_recovery_deadline, "get_compression_recovery_deadline", "compression recovery deadline",
-            float, 0.0)
-
-    def _set_anti_thrash_recovery_deadline(self, deadline: float) -> None:
-        """Set the recovery deadline, persisting on change only (0 = disarmed)."""
-        if deadline == self._anti_thrash_recovery_deadline:
-            return
-        self._anti_thrash_recovery_deadline = deadline
-        self._durable_write("set_compression_recovery_deadline", "compression recovery deadline", deadline)
-
     def _record_ineffective_compression_verdict(self, count: int) -> None:
         """Set the anti-thrash strike counter; persists only on change."""
         if count == self._ineffective_compression_count:
             return
+        token = self._anti_thrash_probe_token if self._owns_anti_thrash_probe else ""
         self._ineffective_compression_count = count
-        self._persist_ineffective_compression_count()
+        if not _guard_is_tripped(count):
+            self._anti_thrash_recovery_deadline = 0.0
+        elif token:
+            self._anti_thrash_recovery_deadline = time.time() + self._ANTI_THRASH_RECOVERY_SECONDS
+        self._forget_recovery_probe()
+        self._persist_breaker_state(expected_token=token)
 
     def _record_structural_no_op(self, reason: str, n_messages: int = 0) -> None:
         """Defer retries after a structural no-op WITHOUT striking the anti-thrash breaker.
@@ -975,7 +939,7 @@ class ContextCompressor(
     # so another ineffective pass re-trips immediately). Long enough that a genuinely incompressible session
     # isn't compacting in a loop; short enough that a session which has since grown real compressible
     # material recovers well before it rides into the provider's hard context limit.
-    _ANTI_THRASH_RECOVERY_SECONDS = 300.0
+    _ANTI_THRASH_RECOVERY_SECONDS = 900.0
 
     # Structural no-op (nothing eligible) is not an ineffective attempt: defer retries instead of striking.
     _STRUCTURAL_NO_OP_BACKOFF_SECONDS = 300.0
@@ -1207,7 +1171,7 @@ class ContextCompressor(
     def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
         ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
-        ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
+        ``"recovery_probe:<s>"``, ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
@@ -1255,11 +1219,17 @@ class ContextCompressor(
         )
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
-        """Block reason: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``, ``"ineffective"``, or None (a cooldown the
-        gate's ``ignore_cooldown`` bypassed is never the reason)."""
-        return _guard_block_reason(
+        """Report the local latch or a busy recovery probe after a refused admission."""
+        reason = _guard_block_reason(
             self._guard_snapshot(), now_monotonic=time.monotonic(), ignore_cooldown=ignore_cooldown,
         )
+
+        # A sibling's bounded claim can lapse. Treating it as exhaustion on
+        # provider overflow would reset the session before the probe can finish.
+        if self._tripped() and (ignore_cooldown or self._anti_thrash_probe_until > time.time()):
+            remaining = max(0.0, self._anti_thrash_probe_until - time.time())
+            return f"recovery_probe:{remaining:.0f}"
+        return reason
 
     def _tripped(self) -> bool:
         """Only provider-confirmed ineffective compactions trip the breaker."""
@@ -1269,7 +1239,7 @@ class ContextCompressor(
         """Re-read durable cooldown + breaker state; called only when a gate is about to block."""
         for label, refresh in (
             ("cooldown", lambda: self.get_active_compression_failure_cooldown(refresh=True)),
-            ("ineffective-count", self._load_ineffective_compression_count),
+            ("breaker", lambda: self._load_breaker_state(load_streak=False)),
         ):
             try:
                 refresh()
@@ -1286,9 +1256,16 @@ class ContextCompressor(
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
+        now = time.time()
         decision = self._session_guard_decision(
-            ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=time.time(),
+            ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=now,
         )
+        if self._owns_anti_thrash_probe:
+            return not decision.allow or not self._validate_recovery_probe(now)
+        if decision.probe_released or decision.reason == "ineffective":
+            claimed = self._claim_recovery_probe(now=now, bypass_deadline=ignore_cooldown)
+            if claimed is not None:
+                return not claimed
         if decision.new_recovery_deadline is not None:
             self._set_anti_thrash_recovery_deadline(decision.new_recovery_deadline)
         if decision.new_ineffective_count is not None:

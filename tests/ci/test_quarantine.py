@@ -750,6 +750,43 @@ def test_e2e_desktop_core_workflow_replays_blocking_and_quarantine_steps(tmp_pat
     assert _run_step(blocking_step, "explicit-spec") == b_empty
 
 
+@pytest.mark.platforms("linux")
+def test_empty_desktop_shard_requires_proof_of_quarantine(tmp_path):
+    job = YAML(typ="safe").load(E2E_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["core"]
+    step = next(s for s in job["steps"] if s.get("id") == "run")
+    _seed_test_files(tmp_path)
+    (tmp_path / "scripts/ci").mkdir(parents=True)
+    shutil.copy2(CLI_SCRIPT, tmp_path / "scripts/ci/test_quarantine.py")
+    entry = _valid_entry(suite="desktop-core-e2e", test_id="apps/desktop/e2e/core/packaged-smoke.spec.ts")
+    (tmp_path / tq.DEFAULT_MANIFEST).write_text(json.dumps({"schema": 1, "entries": [entry]}), encoding="utf-8")
+    # A filtered run and a misspelled spec both fail with the same Playwright diagnostic.
+    stub = r'''
+    xvfb-run() { shift 2; "$@"; }
+    pnpm() {
+      if [[ " $* " == *" --list "* ]]; then
+        [[ " $* " == *" e2e/core/packaged-smoke.spec.ts "* && " $* " != *" --grep-invert "* ]]
+        return
+      fi
+      printf '{"suites":[],"errors":[{"message":"%s"}]}' "$DIAGNOSTIC" > "$PLAYWRIGHT_JSON_OUTPUT_NAME"
+      return 1
+    }
+    '''
+
+    def run(spec, requested="", diagnostic="Error: No tests found."):
+        env = {"PATH": os.environ["PATH"], "SPECS": spec, "REQUESTED_SPECS": requested,
+               "DIAGNOSTIC": diagnostic, "PLAYWRIGHT_JSON_OUTPUT_NAME": str(tmp_path / "out.json")}
+        return subprocess.run(
+            [locate_command("bash").command[0], "-eo", "pipefail", "-c", stub + step["run"]],
+            cwd=tmp_path / "apps/desktop", env=env, capture_output=True, text=True, timeout=30, check=False,
+        ).returncode
+
+    spec = "e2e/core/packaged-smoke.spec.ts"
+    assert run(spec) == 0
+    assert run("e2e/core/missing.spec.ts") != 0
+    assert run(spec, requested=spec) != 0
+    assert run(spec, diagnostic="Error: setup failed") != 0
+
+
 def test_repo_guards_and_watchdog_workflows_are_wired():
     guards = YAML(typ="safe").load(REPO_GUARDS_WORKFLOW.read_text(encoding="utf-8"))
     steps = guards["jobs"]["guards"]["steps"]

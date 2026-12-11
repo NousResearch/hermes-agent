@@ -1,0 +1,16 @@
+name: repowise-hook-bridge
+repo: https://github.com/SirEdvin/hermes-repowise-plugin
+sha: f98fcdfc4b40acd5c97fe3b085fb0214ea8dafff
+description: Bridges Hermes hooks to the RepoWise hook programs (session context, tool-result notes, terminal output distilling).
+maintainer: SirEdvin
+tier: community
+category: tools
+version: "0.1.0"
+platforms: [linux, macos]
+known_issues:
+  - Needs repowise 0.64.0+ on PATH (repowise-augment, repowise-rewrite); inactive otherwise.
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, pre_tool_call, transform_tool_result]
+  provides_middleware: []
+  requires_env: []

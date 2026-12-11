@@ -125,18 +125,20 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
   }
 }
 
-/** A withdrawn clarify. Another viewer's answer (`resolved`) reaches the open
- * card through the tool's own completion, so only the prompt comes down (as
- * with `clarify.settled`). Any other cancel may be the only word the clarify
- * gets (plugin timeout, stopped turn): settle the card now, provisionally, so
- * a following `tool.complete` still owns the row and replaces this result. */
+/** A withdrawn clarify. During a turn, another viewer's answer (`resolved`)
+ * reaches the open card through the tool's own completion, so only the prompt
+ * comes down (as with `clarify.settled`). Any other cancel, or an answer with
+ * no turn running (a plugin command's question has no tool behind it), may be
+ * the only word the clarify gets: settle the card now, provisionally, so a
+ * following `tool.complete` still owns the row and replaces this result. An
+ * answer is never guessed at: that card settles with no result. */
 function settleCancelledClarify(
   state: ClientSessionState,
   request: ClarifyRequest,
   reason: unknown,
   occurredAt: number
 ): ClientSessionState {
-  if (reason === 'resolved') {
+  if (reason === 'resolved' && state.busy) {
     return { ...state, needsInput: false }
   }
 
@@ -145,7 +147,7 @@ function settleCancelledClarify(
     pendingClarifyToolPayload(request),
     state.busy,
     occurredAt,
-    { outcome: reason === 'timeout' ? 'timed_out' : 'cancelled', provisional: true }
+    { outcome: reason === 'resolved' ? null : reason === 'timeout' ? 'timed_out' : 'cancelled', provisional: true }
   )
 
   return {

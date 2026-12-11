@@ -170,14 +170,28 @@ function hasToolMatchOverlap(left: string[], right: string[]): boolean {
 const awaitsResult = (part: ChatMessagePart, phase: 'running' | 'complete') =>
   !Object.hasOwn(part, 'result') || (phase === 'complete' && part.provisionalResult === true)
 
-const settledClarifyMatch =
-  (payload: GatewayEventPayload | undefined, matchValues: string[], provisionalOnly = false) =>
-  (part: ChatMessagePart) =>
+type ToolCallPart = Extract<ChatMessagePart, { type: 'tool-call' }>
+
+// How a completion that missed its call id may claim a clarify card by its
+// question: an open card first, then one a cancel settled provisionally, and a
+// repeated completion the card already shows.
+const CLARIFY_CLAIMS = {
+  open: (part: ToolCallPart) => !Object.hasOwn(part, 'result') && part.completedAt === undefined,
+  provisional: (part: ToolCallPart) => part.provisionalResult === true,
+  repeat: (part: ToolCallPart, payload?: GatewayEventPayload) =>
+    part.provisionalResult === true || sameJson(payload?.result, part.result)
+}
+
+const clarifyByQuestion = (payload: GatewayEventPayload | undefined, claim: keyof typeof CLARIFY_CLAIMS) => {
+  const matchValues = toolPayloadMatchValues(payload)
+
+  return (part: ChatMessagePart) =>
     part.type === 'tool-call' &&
     QUESTION_CARD_TOOLS.has(part.toolName) &&
     part.toolName === payload?.name &&
-    (part.provisionalResult === true || (!provisionalOnly && sameJson(payload?.result, part.result))) &&
+    CLARIFY_CLAIMS[claim](part, payload) &&
     hasToolMatchOverlap(matchValues, toolPartMatchValues(part))
+}
 
 function findToolPartIndex(
   parts: ChatMessagePart[],
@@ -370,7 +384,7 @@ function toolEventPartIndex(
 
   return found >= 0 || phase === 'running'
     ? found
-    : parts.findLastIndex(settledClarifyMatch(payload, toolPayloadMatchValues(payload)))
+    : parts.findLastIndex(clarifyByQuestion(payload, 'repeat'))
 }
 
 export function upsertToolPart(
@@ -531,9 +545,10 @@ export function toolCallOwnerMessageId(
     }
   }
 
-  const provisional = settledClarifyMatch(payload, toolPayloadMatchValues(payload), true)
+  const owner = (claim: keyof typeof CLARIFY_CLAIMS) =>
+    messages.findLast(message => message.parts.some(clarifyByQuestion(payload, claim)))?.id
 
-  return (phase === 'complete' && messages.findLast(message => message.parts.some(provisional))?.id) || null
+  return (phase === 'complete' && (owner('open') ?? owner('provisional'))) || null
 }
 
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
@@ -753,7 +768,7 @@ export function settlePendingClarifyToolCall(
   payload: GatewayEventPayload,
   keepMessageRunning: boolean,
   occurredAt = Date.now() / 1000,
-  { outcome = 'cancelled', provisional = false }: { outcome?: string; provisional?: boolean } = {}
+  { outcome = 'cancelled', provisional = false }: { outcome?: null | string; provisional?: boolean } = {}
 ): SettledClarifyProjection {
   const location = findPendingClarifyLocation(
     messages,
@@ -776,7 +791,7 @@ export function settlePendingClarifyToolCall(
   parts[location.partIndex] = {
     ...part,
     completedAt: occurredAt,
-    result: { ...skippedClarifyResult(part), outcome },
+    ...(outcome !== null && { result: { ...skippedClarifyResult(part), outcome } }),
     ...(provisional && { provisionalResult: true })
   }
 

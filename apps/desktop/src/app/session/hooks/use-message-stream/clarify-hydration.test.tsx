@@ -366,6 +366,48 @@ describe('clarify request stream hydration', () => {
     expect(clarifyParts()[0]).not.toMatchObject({ provisionalResult: true })
   })
 
+  it('settles a repeated missed-start question on its own card, not an older timed-out one', () => {
+    mountStream()
+
+    const questions = [{ choices: ['a'], question: 'Pick' }]
+    const card = { type: 'tool-call', toolName: 'clarify', args: { questions }, argsText: '' } as const
+    seedHydratedMessages([
+      {
+        id: 'assistant-a',
+        role: 'assistant',
+        parts: [{ ...card, completedAt: 1, provisionalResult: true, result: { outcome: 'timed_out' }, toolCallId: 'req-a' }]
+      },
+      { id: 'user-2', role: 'user', parts: [{ type: 'text', text: 'again' }] }
+    ])
+    clarifyRequest({ questions: [{ ...questions[0], qid: 'q0' }], request_id: 'req-b' })
+    toolComplete({ args: { questions }, name: 'clarify', result: { outcome: 'submitted' }, tool_id: 'call-b' })
+
+    expect(clarifyParts()).toMatchObject([
+      { result: { outcome: 'timed_out' }, toolCallId: 'req-a' },
+      { result: { outcome: 'submitted' }, toolCallId: 'call-b' }
+    ])
+  })
+
+  it('settles a question answered elsewhere with no turn running, without inventing an answer', () => {
+    mountStream()
+
+    const questions = [{ choices: ['a'], question: 'Pick' }]
+    clarifyRequest({ questions: [{ ...questions[0], qid: 'q0' }], request_id: 'req-1' })
+    stream.state().busy = false
+    act(() =>
+      stream.handleEvent({ payload: { id: 'req-1', method: 'clarify', reason: 'resolved' }, session_id: SID, type: 'request.cancel' })
+    )
+
+    expect(clarifyParts()[0]).toMatchObject({ completedAt: expect.any(Number) })
+    expect(clarifyParts()[0]).not.toHaveProperty('result')
+    expect(stream.state().messages.some(message => message.pending)).toBe(false)
+
+    toolComplete({ args: { questions }, name: 'clarify', result: { outcome: 'submitted' }, tool_id: 'call-provider' })
+
+    expect(clarifyParts()).toHaveLength(1)
+    expect(clarifyParts()[0]).toMatchObject({ result: { outcome: 'submitted' }, toolCallId: 'call-provider' })
+  })
+
   it.each(['message.complete', 'error'] as const)('keeps a live clarify card through a spurious %s', type => {
     mountStream()
     clarifyRequest({ questions: [{ choices: ['a', 'b'], qid: 'q0', question: 'Pick' }], request_id: 'req-live' })

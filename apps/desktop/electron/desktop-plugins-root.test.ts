@@ -10,7 +10,9 @@ import {
   migrateProfileScopedDesktopPlugins,
   PACKAGE_MARKER,
   reconcileDesktopHalvesReport,
-  reconcileUnifiedDesktopHalves
+  reconcileUnifiedDesktopHalves,
+  treeDigest,
+  type TreeEntry
 } from './desktop-plugins-root'
 
 const homes: string[] = []
@@ -184,12 +186,91 @@ describe('reconcileUnifiedDesktopHalves', () => {
     const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
     write(source, 'v1')
     await reconcileUnifiedDesktopHalves(home, appRoot)
-    const markerBefore = fs.readFileSync(path.join(appRoot, 'media', PACKAGE_MARKER), 'utf8')
+    const copyInode = fs.statSync(path.join(appRoot, 'media', 'plugin.js')).ino
 
     const future = new Date(Date.now() + 3_600_000)
     fs.utimesSync(source, future, future)
+    // Verified by content, so only the marker's stamp moves; the copy itself stays.
     expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
-    expect(fs.readFileSync(path.join(appRoot, 'media', PACKAGE_MARKER), 'utf8')).toBe(markerBefore)
+    expect(fs.statSync(path.join(appRoot, 'media', 'plugin.js')).ino).toBe(copyInode)
+  })
+
+  it.each(['1.0.0', '1.1.0'])(
+    'installs an update that changes only a stylesheet or chunk (version %s)',
+    async version => {
+      // plugin.js keeps its bytes (a git pull leaves an unchanged file alone); the copy must still
+      // take the new chunk and stylesheet, and never name a version whose files it does not hold.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'plugin.yaml'), 'name: media\nversion: 1.0.0\n')
+      write(path.join(pkg, 'desktop', 'plugin.js'), "import './chunk.js'; export default {}")
+      write(path.join(pkg, 'desktop', 'chunk.js'), 'export const v = 1')
+      write(path.join(pkg, 'desktop', 'assets', 'app.css'), 'body{color:red}')
+      await reconcileUnifiedDesktopHalves(home, appRoot)
+
+      write(path.join(pkg, 'plugin.yaml'), `name: media\nversion: ${version}\n`)
+      write(path.join(pkg, 'desktop', 'chunk.js'), 'export const v = 2')
+      write(path.join(pkg, 'desktop', 'assets', 'app.css'), 'body{color:#00f}')
+
+      const copy = path.join(appRoot, 'media')
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([copy])
+      expect(fs.readFileSync(path.join(copy, 'chunk.js'), 'utf8')).toBe('export const v = 2')
+      expect(fs.readFileSync(path.join(copy, 'assets', 'app.css'), 'utf8')).toBe('body{color:#00f}')
+      expect(JSON.parse(fs.readFileSync(path.join(copy, PACKAGE_MARKER), 'utf8')).version).toBe(version)
+    }
+  )
+
+  it('installs a same-size rewrite in the same tick', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
+    write(source, 'v1')
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    const kept = fs.statSync(source).mtime
+
+    write(source, 'v2')
+    fs.utimesSync(source, kept, kept)
+
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+    expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('v2')
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps a settled, verified half current without reading its bytes',
+    async () => {
+      // The steady state costs a listing, not a read of every file.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const desktop = path.join(home, 'plugins', 'media', 'desktop')
+      write(path.join(desktop, 'plugin.js'), 'v1')
+      write(path.join(desktop, 'chunk.js'), 'export const v = 1')
+      await reconcileUnifiedDesktopHalves(home, appRoot)
+      // A later pass verified it (files written this instant are inside the racy window).
+      const markerFile = path.join(appRoot, 'media', PACKAGE_MARKER)
+      const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'))
+      fs.writeFileSync(markerFile, JSON.stringify({ ...marker, sourceTreeVerifiedAtMs: marker.sourceTreeVerifiedAtMs + 60_000 }))
+      const unreadable = path.join(appRoot, 'media', 'chunk.js')
+      fs.chmodSync(unreadable, 0)
+
+      try {
+        expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+      } finally {
+        fs.chmodSync(unreadable, 0o600)
+      }
+    }
+  )
+
+  it('stamps the same tree digest as the gateway', () => {
+    // tests/hermes_cli/test_desktop_plugin_halves_content.py pins the same vector.
+    const listing = new Map<string, TreeEntry>([
+      ['plugin.js', ['file', 2, 1_700_000_000_123_456_789n, 9n]],
+      ['assets/app.css', ['file', 15, 7n, 9n]],
+      ['assets/\u00e9.svg', ['file', 0, 0n, 9n]],
+      ['img', ['link', 0, 0n, 0n]]
+    ])
+
+    expect(treeDigest(listing)).toBe('d089cead2ab42e773fef0c64ed3c60499d774e0fcf79a7d9eda3c9ffbd1a4cd8')
   })
 
   it('repairs an installed copy whose entry point went missing', async () => {

@@ -53,7 +53,7 @@ import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
 import { redialAfterNousSignIn } from './store/window-machine-redial'
-import { isAuxiliaryWindow } from './store/windows'
+import { installAuxWindowAttribute, isAuxiliaryWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -74,6 +74,9 @@ startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
 // <html data-shell> gates every redesign rule, including body-portalled surfaces;
 // set it before the first render and keep it in step with runtime toggles.
 installShellAttribute()
+// <html data-aux-window> for pop-outs, the HUD and the Browser window: stylesheets read the window
+// kind from the root instead of probing the shell's children with :has().
+installAuxWindowAttribute()
 // Paint the last sidebar page for this (machine, profile) as soon as the
 // window's descriptor lands, so a cold launch shows rows instead of a skeleton
 // while the first session list RPC is still in flight. Auxiliary renderers

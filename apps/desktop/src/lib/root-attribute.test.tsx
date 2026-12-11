@@ -55,17 +55,36 @@ function stylesheets(dir: string): string[] {
 // root compound, Chromium re-matches every :has() rule in the app across the whole document on each
 // DOM change: one such rule made a keystroke in a long chat restyle thousands of elements. Name the
 // fact on the root with useRootAttribute instead.
+//
+// The app shell container ([data-contrib-shell]) is the same hazard one level down: it holds every
+// pane and transcript, so a :has() anchored on it re-matches on every streamed token and keystroke
+// too. One such rule tripled frame times with five chat tiles streaming. Window-kind facts belong
+// on the root (store/windows.ts installAuxWindowAttribute).
 describe('stylesheets', () => {
-  it('never anchor :has() on the document root', () => {
-    const src = resolve(import.meta.dirname, '..')
+  const src = resolve(import.meta.dirname, '..')
+  // The anchor's own compound: attributes, classes and `:not()` wrappers that do not themselves
+  // contain `:has(`. A `:has(` inside `:not()` (`:not(:has(...))`) is the same invalidation, so it
+  // must reach the `:has\(` below rather than be swallowed as part of the compound.
+  const compound = String.raw`(?:\[[^\]]*\]|\.[\w-]+|:not\((?:(?!:has\()[^()]|\((?!:has\()[^()]*\))*\))*`
 
-    const offenders = stylesheets(src).flatMap(file => {
+  function offenders(anchor: string): string[] {
+    // The anchor may sit anywhere in its compound, after a type selector too (`div.x[data-contrib-shell]:has(`
+    // is the same anchor).
+    const pattern = new RegExp(String.raw`(?:^|[},\s])(?:[a-zA-Z][\w-]*)?${compound}${anchor}${compound}(?::not\()?:has\(`, 'gm')
+
+    return stylesheets(src).flatMap(file => {
       const css = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-      const selectors = css.match(/(?:^|[},])\s*(?::root|html)(?:\[[^\]]*\]|\.[\w-]+|:not\((?:[^()]|\([^()]*\))*\))*:has\(/gm)
+      const selectors = css.match(pattern)
 
       return selectors ? [`${file.slice(src.length + 1)} (${selectors.length})`] : []
     })
+  }
 
-    expect(offenders).toEqual([])
+  it('never anchor :has() on the document root', () => {
+    expect(offenders(String.raw`(?::root|html)`)).toEqual([])
+  })
+
+  it('never anchor :has() on the app shell container', () => {
+    expect(offenders(String.raw`\[data-contrib-shell\]`)).toEqual([])
   })
 })

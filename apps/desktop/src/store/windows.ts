@@ -118,6 +118,19 @@ export function windowBrowserTabId(): null | string {
 // install/onboarding overlays belong to the primary alone.
 export const isAuxiliaryWindow = (): boolean => isSecondaryWindow() || isHudWindow() || isBrowserWindow()
 
+/** `<html data-aux-window>` names an auxiliary window for stylesheets. The fact is fixed for the
+ *  window's life (the flag rides the URL before the hash), so it is set once at boot and never
+ *  changes. Rules key on it instead of asking the shell what it contains: a `:has()` anchored on
+ *  the shell container made Chromium re-match the selector on every DOM mutation in the window
+ *  (each streamed token, each keystroke), which tripled frame times in a multi-tile chat. */
+export const AUX_WINDOW_ATTRIBUTE = 'data-aux-window'
+
+export function installAuxWindowAttribute(): void {
+  if (isAuxiliaryWindow()) {
+    document.documentElement.setAttribute(AUX_WINDOW_ATTRIBUTE, '')
+  }
+}
+
 // A full peer window renders the ordinary app shell against the backend that
 // Electron already has running. It is not an auxiliary/specialized renderer,
 // but it must not replay the primary window's app-launch source restoration

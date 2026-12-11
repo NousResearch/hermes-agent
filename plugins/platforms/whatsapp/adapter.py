@@ -1461,28 +1461,27 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return next((kind for needle, kind in _MEDIA_NEEDLES if needle in media_type), MessageType.DOCUMENT)
 
     async def _collect_bridge_media(self, data: dict[str, Any], msg_type: MessageType) -> tuple[list, list]:
-        """``mediaUrls`` → ``(cached_urls, media_types)``: remote image/audio cached locally; absolute paths only inside a cache dir."""
+        """Collect cached files and HTTP(S) references for the gateway's unavailable-media notice."""
         accepted: list[tuple] = []  # (url_or_path, mime)
         label, default_mime = _MEDIA_INFO.get(msg_type, (None, ""))
         bridge_mime = str(data.get("mime") or "").strip()
         for url in data.get("mediaUrls", []):
             mime = bridge_mime or (SUPPORTED_DOCUMENT_TYPES.get(Path(url).suffix.lower(), "application/octet-stream") if msg_type == MessageType.DOCUMENT else default_mime)
-            if url.startswith(("http://", "https://")) and msg_type in {MessageType.PHOTO, MessageType.VOICE, MessageType.AUDIO}:
-                cacher, ext = (cache_image_from_url, ".jpg") if msg_type == MessageType.PHOTO else (cache_audio_from_url, ".ogg")
-                try:
-                    url = await cacher(url, ext=ext)
-                    print(f"[{self.name}] Cached user {label}: {url}", flush=True)
-                except Exception as e:
-                    print(f"[{self.name}] Failed to cache {label}: {e}", flush=True)
+            if url.startswith(("http://", "https://")):
+                if msg_type in {MessageType.PHOTO, MessageType.VOICE, MessageType.AUDIO}:
+                    cacher, ext = (cache_image_from_url, ".jpg") if msg_type == MessageType.PHOTO else (cache_audio_from_url, ".ogg")
+                    try:
+                        url = await cacher(url, ext=ext)
+                        print(f"[{self.name}] Cached user {label}: {url}", flush=True)
+                    except Exception as e:
+                        # HTTP client exceptions can contain the signed download URL.
+                        print(f"[{self.name}] Failed to cache {label} ({type(e).__name__})", flush=True)
+                accepted.append((url, mime or "unknown"))
+            elif label is not None and os.path.isabs(url) and _is_allowed_bridge_path(url):
                 accepted.append((url, mime))
-            elif label is not None and os.path.isabs(url):
-                if _is_allowed_bridge_path(url):
-                    accepted.append((url, mime))
-                    print(f"[{self.name}] Using bridge-cached {label}: {url}", flush=True)
-                else:
-                    print(f"[{self.name}] Rejected bridge {label} path outside cache dir: {url}", flush=True)
+                print(f"[{self.name}] Using bridge-cached {label}: {url}", flush=True)
             else:
-                accepted.append((url, "unknown"))
+                print(f"[{self.name}] Ignored {label or 'media'} entry outside the bridge cache", flush=True)
         return [u for u, _ in accepted], [m for _, m in accepted]
 
     def _inject_document_text(self, cached_urls: list, body: str, own: Optional[int] = None) -> tuple[str, list[bool]]:
@@ -1492,7 +1491,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         inlined = [False] * len(cached_urls)
         for i, doc_path in enumerate(cached_urls[:own]):
             p = Path(doc_path)
-            if p.suffix.lower() not in _TEXT_INJECT_EXTS:
+            if not p.is_absolute() or p.suffix.lower() not in _TEXT_INJECT_EXTS:
                 continue
             try:
                 file_size = p.stat().st_size

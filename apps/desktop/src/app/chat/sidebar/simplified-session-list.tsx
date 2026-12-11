@@ -972,6 +972,24 @@ function useFocusedOwner(activeSessionId: string | null) {
     (row.connection_id || activeScope.connectionId) === connection
 }
 
+/** Whether a row fronts the chat on screen: a stored chat by its focused owner, a draft
+ *  tab by its id, and the sessionless main draft while the main workspace shows it. */
+export function useOpenChatRow(activeSessionId: string | null) {
+  const isSelected = useFocusedOwner(activeSessionId)
+  const freshDraftReady = useStore($freshDraftReady)
+  const focusedPaneId = useStore($focusedTreePaneId)
+  const mainDraftSelected =
+    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+
+  return (row: SessionInfo) => {
+    if (!row.provisional) {
+      return isSelected(row)
+    }
+
+    return row.id === NEW_SESSION_DRAFT_ID ? mainDraftSelected : row.id === activeSessionId
+  }
+}
+
 /** Live age labels refresh each minute while the list shows them. */
 function useMinuteClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
@@ -1000,20 +1018,7 @@ export function SimplifiedSessionList({
   const { t } = useI18n()
   const branchCopy = usePortalBranchCopy()
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }))
-  const isSelected = useFocusedOwner(activeSessionId)
-  const freshDraftReady = useStore($freshDraftReady)
-  const focusedPaneId = useStore($focusedTreePaneId)
-  // The sessionless main draft has no stored id to match: it is selected while
-  // the fresh draft is the chat on screen (main workspace focused, no session).
-  const mainDraftSelected =
-    freshDraftReady && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
-  const isRowSelected = (row: SessionInfo) => {
-    if (!row.provisional) {
-      return isSelected(row)
-    }
-
-    return row.id === NEW_SESSION_DRAFT_ID ? mainDraftSelected : row.id === activeSessionId
-  }
+  const isRowSelected = useOpenChatRow(activeSessionId)
   const dots = useStore($sessionDotStateById)
   const now = useMinuteClock(true)
   const surface: ListSurface = props.searching ? 'search' : props.showAgent ? 'pinned' : 'agent'
@@ -1184,7 +1189,7 @@ export function SimplifiedSessionList({
       }
 
       const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isSelected)
+      const { hiddenCount, visible } = visibleBranchesForCluster(cluster.branches, branchesExpanded, isRowSelected)
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>
@@ -1197,7 +1202,7 @@ export function SimplifiedSessionList({
                 key={sessionRowKey(branch)}
                 now={now}
                 row={branch}
-                selected={isSelected(branch)}
+                selected={isRowSelected(branch)}
                 surface={surface}
               />
             ))}

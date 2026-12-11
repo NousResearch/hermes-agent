@@ -65,14 +65,14 @@ import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
-import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
+import { type SessionListCap, SimplifiedSessionList, useOpenChatRow } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
 import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
-import { bucketAgentSessions } from './agent-session-buckets'
+import { bucketAgentSessions, bucketedProjectOf } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
@@ -483,6 +483,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     pinned,
     agentHasMore
   } = useAgentSidebar(props)
+  const isOpenChatRow = useOpenChatRow(shared.activeSessionId)
   useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
@@ -744,8 +745,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const allAgentSessionsById = new Map(
                 sessions.filter(row => !row.provisional).map(row => [row.id, row])
               )
-              const { draftsByProject, loadedByProject, looseSessions } = showArchived
-                ? { draftsByProject: new Map<string, typeof ordered>(), loadedByProject: new Map<string, typeof ordered>(), looseSessions: ordered }
+              const buckets = showArchived
+                ? {
+                    draftsByProject: new Map<string, typeof ordered>(),
+                    loadedByProject: new Map<string, typeof ordered>(),
+                    looseSessions: ordered
+                  }
                 : bucketAgentSessions(ordered, {
                     agentProjects,
                     backendOwnerMap,
@@ -755,6 +760,15 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     owner,
                     resolvedMap
                   })
+              const { draftsByProject, loadedByProject, looseSessions } = buckets
+              const openRow = ordered.find(isOpenChatRow)
+              const openChat = openRow
+                ? {
+                    cwd: openRow.cwd ?? '',
+                    key: sessionRowKey(openRow),
+                    projectId: bucketedProjectOf(buckets, openRow)
+                  }
+                : null
 
               const sessionsByProject = new Map<string, typeof ordered>()
               const projectCounts = new Map<string, number>()
@@ -790,7 +804,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     searching
                   })
                   const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
-                  sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
+                  sessionsByProject.set(project.id, [
+                    ...(draftsByProject.get(project.id) ?? []),
+                    ...sortedProjectSessions
+                  ])
                   projectCounts.set(project.id, view.count)
                   projectHasMore.set(project.id, view.hasMore)
                   projectHydrated.set(project.id, view.hydrated)
@@ -814,6 +831,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       allAgentSessionIds={allAgentSessionIds}
                       gatewayOpen={gatewayState === 'open'}
                       onNewSessionSplit={props.onNewSessionSplit}
+                      openChat={openChat}
                       owner={owner}
                       projectCounts={projectCounts}
                       projectFailed={projectFailed}

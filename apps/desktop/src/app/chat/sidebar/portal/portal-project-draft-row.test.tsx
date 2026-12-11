@@ -4,14 +4,30 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
-import { $portalAgentProjects, $portalProjectExpanded, armPortalProjectNewChat } from '@/store/portal-projects'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import {
+  $portalAgentProjects,
+  $portalProjectExpanded,
+  armPortalProjectNewChat,
+  setPortalProjectExpanded
+} from '@/store/portal-projects'
 import type * as ProfileModule from '@/store/profile'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
-import { $freshDraftReady, $selectedStoredSessionId, $sessions, setNewChatWorkspaceTarget } from '@/store/session'
+import {
+  $freshDraftReady,
+  $selectedStoredSessionId,
+  $sessions,
+  setNewChatWorkspaceTarget,
+  setUnlistedSessionOwnerRows
+} from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { PortalSidebar } from './portal-sidebar'
 
@@ -85,6 +101,9 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     cleanup()
     $freshDraftReady.set(false)
     setNewChatWorkspaceTarget(undefined)
+    setUnlistedSessionOwnerRows([])
+    $sessionTiles.set([])
+    $layoutTree.set(null)
     $portalAgentProjects.set({})
     $portalProjectExpanded.set({})
     setPortalPreferred(false)
@@ -108,5 +127,52 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     })
     expect(draftRows(view.container)).toHaveLength(1)
     expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
+  })
+
+  it('opens a collapsed project when the open draft is moved into its folder, and stays shut once the user closes it', () => {
+    setPortalProjectExpanded('p_atlas', false)
+    setNewChatWorkspaceTarget(null)
+
+    const view = mount()
+
+    expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
+
+    // The status-bar folder chip on a sessionless draft (changeSessionCwd's no-session branch).
+    act(() => {
+      setNewChatWorkspaceTarget('/work/atlas')
+    })
+
+    expect(draftRows(view.container)).toHaveLength(1)
+    expect(projectOf(draftRows(view.container)[0]!)).toContain('Atlas')
+
+    // A collapse the user makes afterwards is theirs to keep.
+    act(() => {
+      setPortalProjectExpanded('p_atlas', false)
+    })
+
+    expect(draftRows(view.container)).toHaveLength(0)
+  })
+
+  it('opens a collapsed project when the focused draft tab is moved into its folder', () => {
+    setPortalProjectExpanded('p_atlas', false)
+    $freshDraftReady.set(false)
+    setUnlistedSessionOwnerRows([makeSessionInfo({ cwd: '/srv/launch', id: 'tab-1', profile: 'default' })])
+    $sessionTiles.set([{ runtimeId: 'rt-tab-1', storedSessionId: 'tab-1' }])
+    noteDraftTabFolder('rt-tab-1', '')
+    $layoutTree.set(group(['workspace', 'session-tile:tab-1'], { active: 'session-tile:tab-1', id: 'main' }))
+    noteActiveTreeGroup('main')
+
+    const view = mount()
+
+    expect(draftRows(view.container)).toHaveLength(1)
+    expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
+
+    // An accepted session.cwd.set on the tab (changeSessionCwd's session branch).
+    act(() => {
+      noteDraftTabFolder('rt-tab-1', '/work/atlas')
+    })
+
+    expect(draftRows(view.container)).toHaveLength(1)
+    expect(projectOf(draftRows(view.container)[0]!)).toContain('Atlas')
   })
 })

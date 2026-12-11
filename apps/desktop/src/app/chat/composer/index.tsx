@@ -67,6 +67,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { resolveEnterIntent } from './enter-intent'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -110,6 +111,7 @@ import {
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
+  insertComposerLineBreak,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -117,6 +119,7 @@ import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
+import { createTouchImeBreak, type TouchImeBreak } from './touch-ime-break'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
@@ -295,7 +298,10 @@ function useEditorBlurComposition({
   composingRef,
   flushEditorToDraft,
   inputDisabled,
+  recordUndoPoint,
+  scheduleFlushEditorToDraft,
   setComposing,
+  touchImeBreak,
   voiceConversationActive
 }: {
   activeQueueSessionKey: string | null
@@ -304,6 +310,11 @@ function useEditorBlurComposition({
   composingRef: { current: boolean }
   flushEditorToDraft: (target: HTMLDivElement) => void
   inputDisabled: boolean
+  /** A touch Return that arrived while the IME still held a word: the break lands
+   *  on compositionend, once the buffer is empty, so it cannot split the word. */
+  touchImeBreak: TouchImeBreak
+  recordUndoPoint: () => void
+  scheduleFlushEditorToDraft: (target: HTMLDivElement) => void
   setComposing: (next: boolean) => void
   voiceConversationActive: boolean
 }) {
@@ -343,6 +354,7 @@ function useEditorBlurComposition({
       // guard forever (#44135). Clear unconditionally: by the time blur
       // runs there is nothing left composing in this editor.
       clearComposing()
+      touchImeBreak.cancel()
 
       if (blurCloseTimer.current !== null) {
         window.clearTimeout(blurCloseTimer.current)
@@ -364,6 +376,16 @@ function useEditorBlurComposition({
       // `hasComposerPayload` stays false and the send button stays hidden
       // until an unrelated edit forces a sync (#39614).
       flushEditorToDraft(event.currentTarget)
+
+      // The ↵ that committed this composition asked for a line break too; the
+      // buffer is empty now, so it can land without splitting a word.
+      if (touchImeBreak.pending > 0) {
+        touchImeBreak.flush(() => {
+          recordUndoPoint()
+          insertComposerLineBreak(event.currentTarget)
+          scheduleFlushEditorToDraft(event.currentTarget)
+        })
+      }
     },
     onCompositionStart: (event: FormEvent<HTMLDivElement>) => {
       composingRef.current = true
@@ -534,6 +556,18 @@ export function ChatBar({
   // engine writes it — an explicit shared handle, not a back-reference.
   const queueEditRef = useRef<QueueEditState | null>(null)
   const composingRef = useRef(false) // true during IME composition (CJK input)
+  // A phone keyboard's ↵ is also the IME's commit key: pressed while a word is
+  // still in the composition buffer, it commits and the break we want would be
+  // swallowed — the first press read as inert and only a second (empty-buffer)
+  // press opened the line. `touchImeBreak` remembers the intent, compositionend
+  // lands it, and its fallback covers IMEs that never close the buffer.
+  const touchImeBreakRef = useRef<TouchImeBreak | null>(null)
+
+  if (touchImeBreakRef.current === null) {
+    touchImeBreakRef.current = createTouchImeBreak()
+  }
+
+  const touchImeBreak = touchImeBreakRef.current
   // Reactive mirror of `composingRef`: the Portal placeholder is a React
   // overlay, so only a state update can take it down.
   const [composing, setComposing] = useState(false)
@@ -586,6 +620,25 @@ export function ChatBar({
     syncDraftFromEditor,
     takeDraftRetry
   } = useComposerDraft({ activeQueueSessionKey, focusKey, inputDisabled, queueEditRef, sessionId })
+
+  // A coarse-pointer keyboard takes its action key from the field, and the default
+  // there reads as "send" — the opposite of this composer's contract, where Enter
+  // opens a line and only the button sends. `enterkeyhint` labels that key Return.
+  // Set as an attribute rather than a JSX prop: React 19 has no `enterKeyHint` DOM
+  // mapping, so the prop is dropped on the client without a warning.
+  useEffect(() => {
+    const editor = editorRef.current
+
+    if (!editor) {
+      return
+    }
+
+    if (touchPointer) {
+      editor.setAttribute('enterkeyhint', 'enter')
+    } else {
+      editor.removeAttribute('enterkeyhint')
+    }
+  }, [editorRef, touchPointer])
 
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
 
@@ -1003,6 +1056,36 @@ export function ChatBar({
       clearComposing()
     }
 
+    // Touch: ↵ doubles as the IME's commit key. Pressed with a word still in the
+    // composition buffer, the keydown arrives composing and the break would be
+    // swallowed — which read as "the first press does nothing, the second opens
+    // the line". Remember the intent; compositionend below lands the break.
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      touchPointer &&
+      (composingRef.current || event.nativeEvent.isComposing)
+    ) {
+      // Gboard can keep the composition open indefinitely, so waiting for
+      // compositionend alone left the key looking dead: the fallback inside
+      // `note` lands the break anyway. It does NOT touch `composingRef` — the
+      // buffer may still be open, and clearing the guard would let the next
+      // `input` of that same preedit flush half a word into the draft.
+      touchImeBreak.note(() => {
+        const editor = editorRef.current
+
+        if (!editor) {
+          return
+        }
+
+        recordUndoPoint()
+        insertComposerLineBreak(editor)
+        scheduleFlushEditorToDraft(editor)
+      })
+
+      return
+    }
+
     // IME composition: Enter confirms composed text, not a message submission.
     // We check both composingRef (set by compositionstart/compositionend, robust
     // across browsers) and nativeEvent.isComposing (Chromium fallback).  Without
@@ -1290,9 +1373,20 @@ export function ChatBar({
       return
     }
 
+    // Enter ownership is one decision, not three conditions: Cmd/Ctrl+Enter
+    // queues, a touch host always opens a line (plain or shifted Return), and a
+    // desktop Return sends.
+    const enterIntent = resolveEnterIntent({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      touch: touchPointer,
+    })
+
     // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
     // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+    if (enterIntent === 'queue') {
       event.preventDefault()
 
       if (busy && !disabled) {
@@ -1311,7 +1405,28 @@ export function ChatBar({
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    // Touch surfaces have no Shift to pair with Enter, so a phone keyboard's
+    // only "line break" key is plain Enter — and hardware keyboards and IMEs on
+    // the same host can deliver Shift+Enter, which must not fall through either.
+    // Chromium's own break for it is a block wrapper that
+    // normalizeComposerEditorDom strips as the phantom trailing line, so the key
+    // read as inert — insert the break ourselves in the shape the renderer emits
+    // ("\n" ⇒ <br>), which normalizes and round-trips through the draft.
+    if (enterIntent === 'break') {
+      event.preventDefault()
+
+      const editor = editorRef.current
+
+      if (editor) {
+        recordUndoPoint()
+        insertComposerLineBreak(editor)
+        scheduleFlushEditorToDraft(editor)
+      }
+
+      return
+    }
+
+    if (enterIntent === 'send') {
       event.preventDefault()
 
       // Decide from the DOM, not React state. `hasComposerPayload` is derived
@@ -1513,6 +1628,9 @@ export function ChatBar({
     composingRef,
     flushEditorToDraft,
     inputDisabled,
+    touchImeBreak,
+    recordUndoPoint,
+    scheduleFlushEditorToDraft,
     setComposing,
     voiceConversationActive
   })
@@ -1685,8 +1803,20 @@ export function ChatBar({
             onSubmit={e => {
               e.preventDefault()
 
-              if (composingRef.current) {
+              // A phone keyboard keeps the last word in its IME buffer, so
+              // `composingRef` is still true when the Send is tapped — the guard
+              // below then swallowed the send until the keyboard was dismissed
+              // (the exact "I have to hide the keyboard first" report). The DOM
+              // already holds the preedit characters, and submitDraft() reads the
+              // editor directly, so on touch the composition is not a reason to
+              // drop the message. Desktop/CJK keep the guard.
+              if (composingRef.current && !touchPointer) {
                 return
+              }
+
+              if (composingRef.current) {
+                composingRef.current = false
+                touchImeBreak.cancel()
               }
 
               // The send clears the text an open completion list was built

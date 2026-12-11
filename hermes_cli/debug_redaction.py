@@ -27,7 +27,16 @@ _EMAIL_ADDRESS_RE = re.compile(
 # kebab-case and camelCase match without widening ordinary tool-output redaction.
 _SENSITIVE_URL_PARAM_NAMES = frozenset(
     "".join(ch for ch in name if ch.isalnum()) for name in _SENSITIVE_QUERY_PARAMS
-) | {"authtoken", "privatekey", "secretkey", "xamzsecuritytoken", "securitytoken"}
+) | {
+    "authtoken",
+    "privatekey",
+    "secretkey",
+    "sessiontoken",
+    "ticket",
+    "wsticket",
+    "xamzsecuritytoken",
+    "securitytoken",
+}
 _RAW_URL_PARAM_RE = re.compile(
     r"(?P<sep>[?#&;])(?P<key>[A-Za-z0-9_.~+%\-]+)="
     r"(?P<value>[^?#&;\s\"'<>]*)"
@@ -49,6 +58,7 @@ _SENSITIVE_HEADER_NAMES = (
     "proxy-authorization",
     "cookie",
     "set-cookie",
+    "x-hermes-session-token",
     *SECRET_HEADER_NAME_LIST,
 )
 _HEADER_NAME_PATTERN = "|".join(re.escape(name) for name in _SENSITIVE_HEADER_NAMES)
@@ -129,6 +139,49 @@ _SUPPORT_BEARER_RE = re.compile(
     rf"[{_KEY_CHARS}=]+(?::[{_KEY_CHARS}=]+)*",
     re.IGNORECASE,
 )
+
+# Bare ``key=value`` / ``key: value`` anywhere in a line (``db password=<v>``, ``"secret": "<v>"``).
+# agent.redact masks these only at line start or for env-shaped names, and keeps a head/tail preview
+# of long values; a support upload must drop the whole value. The key is a whole word whose LAST
+# segment is a secret name, so ``token_count``, ``tokens``, ``max_tokens``, ``secret_scope``,
+# ``password_reset`` and ``passwordless`` are not keys. ``--password=`` argv flags are the argv
+# rule's (a leading ``-`` is not a key start).
+_SECRET_KEY_CORE = (
+    r"(?:password|passwd|passphrase|pwd|secret|client[_-]?secret|secret[_-]?key|token|"
+    r"access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|"
+    r"api[_-]?key|private[_-]?key)"
+)
+# A quoted value runs to its OWN closing quote (the other quote and backslash escapes inside it are
+# part of the value: ``password="can't guess"``); an unterminated one is masked to the line end.
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?P<kq>[\"']?)"
+    rf"(?P<key>(?:[A-Za-z0-9]+[_.\-])*{_SECRET_KEY_CORE})(?![A-Za-z0-9_])(?P=kq)"
+    r"(?P<sep>[ \t]*[:=][ \t]*)"
+    r"(?:(?P<vq>[\"'])(?P<qvalue>(?:\\.|(?!(?P=vq))[^\\\r\n])*)(?P=vq)|(?P<value>[\"'][^\r\n]*|[^\s,;&}\]\"']+))",
+    re.IGNORECASE,
+)
+# A value that names no secret: empties, null-likes, an already-masked value, a parenthesised
+# note (``(not set)``), a ``${VAR}`` / ``<placeholder>`` reference.
+_NOT_A_SECRET_VALUE_RE = re.compile(
+    r"(?:none|null|nil|true|false|undefined|unset|set)\Z|\*\*\*|\[REDACTED|[(<]|\$\{?[A-Za-z_]",
+    re.IGNORECASE,
+)
+
+
+def _redact_secret_assignments(text: str) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        quoted = match.group("vq") is not None
+        value = match.group("qvalue") if quoted else match.group("value")
+        if not value or _NOT_A_SECRET_VALUE_RE.match(value):
+            return match.group(0)
+        # ``PWD=/home/me`` in an environment dump is the working directory, not a password.
+        if match.group("key").lower() == "pwd" and value[:1] in "/~":
+            return match.group(0)
+        q = match.group("vq") or ""
+        return f"{match.group('kq')}{match.group('key')}{match.group('kq')}{match.group('sep')}{q}{_REDACTED}{q}"
+
+    return _SECRET_ASSIGN_RE.sub(_sub, text)
+
 
 def _decoded_compact_name(value: object) -> str:
     return "".join(ch for ch in _canonical_url_param_name(str(value or "")) if ch.isalnum())
@@ -213,6 +266,7 @@ def redact_debug_support_text(value: object, *, max_chars: int | None = None) ->
         text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
         text = _redact_url_params(text)
         text = _redact_headers_and_argv(text)
+        text = _redact_secret_assignments(text)
         text = _EMAIL_ADDRESS_RE.sub("[REDACTED_EMAIL]", text)
     except Exception:
         return REDACTION_UNAVAILABLE

@@ -66,7 +66,7 @@ def test_a_skill_installed_under_an_existing_category_subdir_is_served(tmp_path)
         (training / "existing" / "references").mkdir()
         (training / "existing" / "references" / "deep").mkdir()
         after = sc_mod._skill_dirs_signature()
-        assert [row for row in after[0] if "references" in row[0]] == []
+        assert [row for _root, walk in after[0] for row in walk if "references" in row[0]] == []
         assert before != after  # the skill dir itself gained a child name
 
 

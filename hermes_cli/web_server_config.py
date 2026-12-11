@@ -15,9 +15,11 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+from hermes_cli.plugins_cmd_toggle import _discover_context_engines
+from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
-from tools.transcription_common import STT_MODEL_CATALOG
-from tools.wake_word import _PROVIDER_PREFERENCE
+from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
 if TYPE_CHECKING:
@@ -143,7 +145,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
     "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
     "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
-    "context.engine": _select("Context management engine", "default", "custom"),
+    "context.engine": _select("Context management engine", "compressor"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
     "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
     "agent.service_tier": _select(
@@ -278,8 +280,8 @@ CONFIG_SCHEMA = _config_schema_with_virtual_fields()
 def _is_command_provider_block(value: Any) -> bool:
     """True when *value* declares a command-type voice provider.
 
-    Mirrors the runtime discriminators (``tools.tts_command_provider._is_command_provider_config`` /
-    ``tools.transcription_command._is_command_stt_provider_config``) and the desktop's
+    Mirrors the runtime discriminators (``speech.command_provider._is_command_provider_config`` /
+    ``speech.transcription.command._is_command_stt_provider_config``) and the desktop's
     ``isCommandProvider``: ``type`` is OPTIONAL and case/space-insensitive (absent or
     normalizing to ``"command"``); ``command`` MUST be a non-empty string.
     """
@@ -310,7 +312,7 @@ def _custom_provider_options(kind: str, builtin_names: list[str], cfg: dict[str,
     if kind == "tts":
         from tools.tts_tool import BUILTIN_TTS_PROVIDERS as _runtime_builtins
     else:
-        from tools.transcription_common import BUILTIN_STT_PROVIDERS as _runtime_builtins
+        from speech.transcription.settings import BUILTIN_STT_PROVIDERS as _runtime_builtins
 
     def _add(name: Any) -> None:
         stripped = name.strip() if isinstance(name, str) else ""
@@ -359,6 +361,17 @@ def _memory_provider_schema_options(cfg: dict[str, Any]) -> list[str]:
     return options
 
 
+def _context_engine_schema_options(cfg: dict[str, Any]) -> list[str]:
+    """The built-in compressor first, then every discovered engine (bundled, user-installed and
+    plugin-registered: the `hermes plugins` picker's list) the loader would run — a user engine parked in
+    ``plugins.disabled`` is left out — plus the configured one so an engine
+    whose plugin was removed never vanishes from the select."""
+    options = ["compressor", *(name for name, _desc in _discover_context_engines() if not is_turned_off(name))]
+    # The configured engine, normalized so a legacy ``default`` reads as the compressor already listed.
+    options.append(configured_engine(cfg))
+    return list(dict.fromkeys(options))
+
+
 def _schema_select_options(key: str) -> Optional[list[str]]:
     entry = CONFIG_SCHEMA.get(key)
     options = entry.get("options") if isinstance(entry, dict) else None
@@ -393,6 +406,7 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
             merge(f"{kind}.provider", _custom_provider_options(kind, list(existing), cfg))
 
     merge("memory.provider", _memory_provider_schema_options(cfg))
+    merge("context.engine", _context_engine_schema_options(cfg))
 
     tb_options = _schema_select_options("terminal.backend")
     if tb_options is not None:
@@ -547,7 +561,7 @@ def _apply_nous_gateway_defaults(cfg: dict) -> list:
     key or explicit backend are skipped. Failures never block saving the assignment."""
     try:
         from hermes_cli.nous_subscription import apply_nous_managed_defaults
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
         return sorted(apply_nous_managed_defaults(cfg, enabled_toolsets=enabled, force_fresh=True))
@@ -666,6 +680,7 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     from hermes_cli.model_assignment import (
         BARE_CUSTOM_SELECTORS, apply_main_model_assignment, entry_points_elsewhere, is_explicit_custom_endpoint,
     )
+    from hermes_cli.model_switch_providers import alias_credential_on_disk
     # Recorded from the SUBMITTED args, before preparation fills a URL from a named entry.
     explicit_endpoint = is_explicit_custom_endpoint(provider, base_url)
     base_url, result = prepared or _prepare_main_assignment(cfg, provider, model, base_url, api_key)
@@ -693,7 +708,11 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     model_cfg = apply_main_model_assignment(cfg.get("model", {}), result, stored_key)
-    if not (explicit_endpoint and entry_points_elsewhere(provider_entry, base_url)):
+    # A picked alias's own key pointer (applied by the canonical shape) outranks any entry's: another
+    # ``providers:`` block at the alias URL hydrating here would relaunch the pick on that account.
+    alias_credential = alias_credential_on_disk(None, result)
+    alias_owned = bool(alias_credential) and all(model_cfg.get(k) == v for k, v in alias_credential.items())
+    if not alias_owned and not (explicit_endpoint and entry_points_elsewhere(provider_entry, base_url)):
         # A submitted endpoint carries its own key (or none); a ``providers.custom`` block for
         # ANOTHER host shares the selector's name, and hydrating from it would pair the new URL with
         # that host's key. A block for the same host (its ``key_env``) still supplies the credential.
@@ -725,8 +744,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         "base_url": model_cfg.get("base_url", ""),
         "gateway_tools": gateway_tools,
         "stale_aux": _stale_aux_pins(cfg, new_provider),
-        # Window plans, Large model: the warning (never a confirm). Absent for everyone else.
-        **({"notice": result.usage_notice} if getattr(result, "usage_notice", "") else {}),
     }
 
 

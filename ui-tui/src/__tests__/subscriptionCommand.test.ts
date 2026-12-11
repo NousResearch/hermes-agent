@@ -16,9 +16,12 @@ const loggedInState = (overrides: Partial<SubscriptionStateResponse> = {}): Subs
   logged_in: true,
   is_admin: true,
   can_change_plan: true,
+  context: 'personal',
+  org_id: 'org_acme',
   org_name: 'Acme',
   role: 'OWNER',
   current: null,
+  tiers: [],
   portal_url: 'https://portal.nousresearch.com/billing',
   ...overrides
 })
@@ -90,7 +93,9 @@ describe('/subscription slash command', () => {
     expect(getOverlayState().subscription).toBeNull()
   })
 
-  it('/upgrade alias resolves to the same command', () => {
-    expect(findSlashCommand('upgrade')).toBe(subscriptionCommand)
+  it('its retired names are in no slash table: /billing upgrade is the only way in', () => {
+    expect(findSlashCommand('upgrade')).toBeUndefined()
+    expect(findSlashCommand('subscription')).toBeUndefined()
+    expect(findSlashCommand('billing')).toBeDefined()
   })
 })

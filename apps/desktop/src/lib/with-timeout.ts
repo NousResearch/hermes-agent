@@ -6,11 +6,11 @@
  * backend is not coming and the caller should fail instead of hanging.
  * Reconnect-class awaits against an already-spawned backend use the shorter
  * RECONNECT_ATTEMPT_TIMEOUT_MS below instead. */
-// Keep in lockstep with DEFAULT_BACKEND_READY_TIMEOUT_MS in
+// The same constant as DEFAULT_BACKEND_READY_TIMEOUT_MS in
 // electron/backend-health.ts: the renderer must out-wait the main process
 // cold-boot budget, or it flips to "not connected" and re-drives boot while
 // main is still mid-wait (#63454).
-export const BACKEND_BOOT_WAIT_TIMEOUT_MS = 180_000
+export { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 // desktop.getConnection() / getConnectionFor() / revalidateConnection() /
 // resolveGatewayWsUrl() are IPC round-trips into the main process with no
@@ -43,7 +43,7 @@ export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
  * then connected anyway (withTimeout does not cancel the dial), which read as a
  * failure the user had to retry. The per-IPC budget still catches the #93454
  * class from inside the dial; this one only has to outlast a legitimate dial. */
-export const SOURCE_SWITCH_DIAL_TIMEOUT_MS = 135_000
+export { CLOUD_WAKE_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 /** Rejection raised by withTimeout. The bounded work is NOT cancelled — the
  * caller decides what a straggler that settles later means. */
@@ -90,6 +90,134 @@ export function withTimeout<T>(
       },
       err => {
         clearTimeout(timer)
+        reject(err)
+      }
+    )
+  })
+}
+
+/** Like `withTimeout`, but suspends the countdown while `isPaused()` is true.
+ * Used for the initial backend boot wait so bounded main-process preflight
+ * stages (such as `backend.default-plugins`) do not consume the renderer's
+ * connect budget while they run; once the stage completes, the remaining budget
+ * resumes so a subsequent hang still times out cleanly. */
+export function withPausableTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+  watchPause: (onChange: () => void) => () => void,
+  isPaused: () => boolean,
+  onTimeout?: (error: TimeoutError) => void,
+  signal?: AbortSignal
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'))
+
+      return
+    }
+
+    let settled = false
+    let remainingMs = ms
+    let armedAt: number | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let unsubscribe: () => void = () => undefined
+
+    const onAbort = () => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      cleanup()
+      reject(signal?.reason ?? new Error('Aborted'))
+    }
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+
+      armedAt = null
+      unsubscribe()
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const arm = () => {
+      if (settled || timer !== null) {
+        return
+      }
+
+      armedAt = Date.now()
+      timer = setTimeout(() => {
+        if (settled) {
+          return
+        }
+
+        settled = true
+        cleanup()
+        const error = new TimeoutError(message)
+
+        try {
+          onTimeout?.(error)
+        } catch (onTimeoutError) {
+          reject(onTimeoutError)
+
+          return
+        }
+
+        reject(error)
+      }, Math.max(1, remainingMs))
+    }
+
+    const pause = () => {
+      if (timer === null) {
+        return
+      }
+
+      clearTimeout(timer)
+      timer = null
+
+      if (armedAt !== null) {
+        remainingMs = Math.max(1, remainingMs - (Date.now() - armedAt))
+        armedAt = null
+      }
+    }
+
+    const sync = () => {
+      if (settled) {
+        return
+      }
+
+      if (isPaused()) {
+        pause()
+      } else {
+        arm()
+      }
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+    unsubscribe = watchPause(sync)
+    sync()
+
+    Promise.resolve(promise).then(
+      value => {
+        if (settled) {
+          return
+        }
+
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      err => {
+        if (settled) {
+          return
+        }
+
+        settled = true
+        cleanup()
         reject(err)
       }
     )

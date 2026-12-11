@@ -14,6 +14,7 @@ from agent import relay_runtime
 from persistence.authority import coordination
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
+from terminal_backends.terminal_scope import bind_terminal_task, bound_terminal_task
 from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -88,6 +89,7 @@ def test_run_conversation_acquires_then_reloads_latest_tip(monkeypatch, signal):
     def fake_run(_agent, _message, _system, history, *_args, **_kwargs):
         observed["history"] = history
         observed["session_id"] = _agent.session_id
+        observed["terminal_task"] = bound_terminal_task()
         return {"final_response": "ok", "messages": history, "failed": False}
 
     def resolve_relay_cwds(_agent, _task_id, session_id, _platform):
@@ -103,14 +105,19 @@ def test_run_conversation_acquires_then_reloads_latest_tip(monkeypatch, signal):
 
     monkeypatch.setattr("agent.conversation_loop.run_conversation", fake_run)
     monkeypatch.setattr("agent.relay_cwd.resolve_relay_scope_cwds", resolve_relay_cwds)
-    result = AIAgent.run_conversation(
-        agent,
-        "new message",
-        conversation_history=[{"role": "user", "content": "stale"}],
-    )
+    with bind_terminal_task("parent-task"):
+        result = AIAgent.run_conversation(
+            agent,
+            "new message",
+            task_id="child-task",
+            conversation_history=[{"role": "user", "content": "stale"}],
+        )
+        assert bound_terminal_task() == "parent-task"
+    assert bound_terminal_task() is None
 
     assert result["final_response"] == "ok"
     assert observed == {
+        "terminal_task": "child-task",
         "history": [{"role": "user", "content": "durable latest"}],
         "session_id": "compressed-tip",
         "relay_cwd_session_id": "compressed-tip",

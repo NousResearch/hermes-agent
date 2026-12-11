@@ -269,3 +269,68 @@ def test_main_window_receipt_is_required(byte):
                     wait_window(ready, 5)
         finally:
             proc.wait(timeout=5)
+
+
+def test_check_payload_rejects_leaked_llamacpp_and_verifies_on_demand_runtime(tmp_path, monkeypatch):
+    """AppImage acceptance fails if any llamacpp-* package leaks into the payload store,
+    and otherwise verifies the packaged runtime leaves local engines unbundled."""
+    import json
+
+    work = tmp_path / "work"
+    work.mkdir()
+    payload = tmp_path / "payload"
+    tools = payload / "tools"
+    repo = payload / "hermes-agent"
+    site = payload / "venv/lib/python3.14/site-packages"
+    python_bin = tools / "python-3.14-linux-x64/bin/python3"
+    node_bin = tools / "node-26-linux-x64/bin/node"
+    for d in (tools, repo, site, python_bin.parent, node_bin.parent):
+        d.mkdir(parents=True, exist_ok=True)
+    for exe in (python_bin, node_bin):
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+
+    (payload / "manifest.json").write_text(json.dumps({
+        "target": "linux-x64",
+        "runtime": {
+            "storePython": "tools/python-3.14-linux-x64/bin/python3",
+            "repoDir": "hermes-agent",
+            "sitePackages": "venv/lib/python3.14/site-packages",
+            "toolsDir": "tools",
+        },
+    }), encoding="utf-8")
+
+    base_facts = {"packages": {
+        "node": {"entry": "node-26-linux-x64", "target": "linux-x64", "version": "26"},
+    }}
+
+    # 1. A leaked llamacpp-* entry in facts.json fails immediately.
+    leaked_facts = {"packages": {
+        **base_facts["packages"],
+        "llamacpp-cpu": {"entry": "llamacpp-cpu-12969-linux-x64", "target": "linux-x64", "version": "12969"},
+    }}
+    (tools / "facts.json").write_text(json.dumps(leaked_facts), encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpectedly bundled on-demand local engines"):
+        appimage_checks.check_payload(work, payload, floor=False)
+
+    # 2. An unrecorded leaked llamacpp-* directory in tools/ also fails.
+    (tools / "facts.json").write_text(json.dumps(base_facts), encoding="utf-8")
+    leaked_dir = tools / "llamacpp-cuda-12969-linux-x64"
+    leaked_dir.mkdir()
+    with pytest.raises(ValueError, match="unexpectedly bundled on-demand local engines"):
+        appimage_checks.check_payload(work, payload, floor=False)
+    leaked_dir.rmdir()
+
+    # 3. With no bundled engines, check_payload runs the traced smoke + runtime verification.
+    ran = []
+
+    def fake_run(cmd, **kwargs):
+        ran.append(cmd)
+        phase = Path(cmd[cmd.index("-o") + 1]).name
+        (work / f"{phase}.1").write_text(f'execve("{python_bin}", ["{python_bin}"], 0x0) = 0\n', encoding="utf-8")
+
+    monkeypatch.setattr(appimage_checks.subprocess, "run", fake_run)
+    appimage_checks.check_payload(work, payload, floor=True)
+    assert len(ran) == 2
+    assert "/smoke-payload.sh" in ran[0]
+    assert appimage_checks._RUNTIME_CHECK in ran[1]

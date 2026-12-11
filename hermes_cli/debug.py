@@ -376,14 +376,46 @@ def _capture_default_log_snapshots(
         for name in _REPORT_LOGS}
 
 
+# ``redirect_stdout`` rebinds the process-wide ``sys.stdout``, so two concurrent dumps (one gateway
+# serving several profiles, or overlapping dashboard debug-share calls) would write into each
+# other's buffers. Captures are serialized, and each one only keeps its own thread's writes.
+_DUMP_CAPTURE_LOCK = threading.Lock()
+
+
+class _ThreadStdoutCapture(io.TextIOBase):
+    """``sys.stdout`` stand-in that buffers writes from the capturing thread only and passes every
+    other thread's output through to the stream it replaced."""
+
+    def __init__(self, passthrough):
+        self._owner = threading.get_ident()
+        self._buffer = io.StringIO()
+        self._passthrough = passthrough
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        if threading.get_ident() == self._owner:
+            return self._buffer.write(text)
+        return self._passthrough.write(text)
+
+    def flush(self) -> None:
+        if threading.get_ident() != self._owner:
+            self._passthrough.flush()
+
+    def getvalue(self) -> str:
+        return self._buffer.getvalue()
+
+
 def _capture_dump(redact: bool = True) -> str:
     """Run ``hermes dump`` and return its stdout, force-redacted unless *redact* is False: the dump
     is upload-bound and quotes config values (e.g. ``fallback_providers``), so URL credentials are
-    redacted too, as in the uploaded logs."""
+    redacted too, as in the uploaded logs. Safe to call from concurrent threads."""
     from hermes_cli.dump import run_dump
-    capture = io.StringIO()
-    with contextlib.redirect_stdout(capture), contextlib.suppress(SystemExit):
-        run_dump(SimpleNamespace(show_keys=False))
+    with _DUMP_CAPTURE_LOCK:
+        capture = _ThreadStdoutCapture(sys.stdout)
+        with contextlib.redirect_stdout(capture), contextlib.suppress(SystemExit):
+            run_dump(SimpleNamespace(show_keys=False))
     text = capture.getvalue()
     return redact_debug_support_text(text) if redact else text
 
@@ -470,8 +502,9 @@ def build_debug_share(
         *, log_lines: int = 200, expiry: int = 1, redact: bool = True) -> DebugShareResult:
     """Upload the allowlisted public summary and return its URL.
 
-    Shared by ``hermes debug share`` and the dashboard ``POST /api/ops/debug-share``. The public
-    paste never carries log text (#46006), so ``redact`` has nothing to act on here and the result
+    Backs the CLI ``hermes debug share`` (the System page's ``POST /api/ops/debug-share`` sends
+    to Nous through :func:`share_debug_bundle_to_nous` instead). The public paste never carries
+    log text (#46006), so ``redact`` has nothing to act on here and the result
     always reports ``redacted=True``; full logs go only through ``--nous``. Blocking network I/O —
     callers inside an event loop must run it in a worker thread.
     """
@@ -484,6 +517,36 @@ def build_debug_share(
     _schedule_auto_delete(list(urls.values()))
     return DebugShareResult(urls=urls, failures=[], redacted=True,
                             auto_delete_seconds=_AUTO_DELETE_SECONDS, report=report)
+
+
+@dataclass(frozen=True)
+class NousShareResult:
+    """Outcome of a ``--nous`` upload: what support needs to find the bundle."""
+    view_url: Optional[str]  # staff-only viewer link (Google-login gated)
+    upload_id: Optional[str]  # reference id to quote when no view URL came back
+    expires_at: Optional[str]  # ISO timestamp of the 14-day auto-delete
+
+
+def share_debug_bundle_to_nous(*, log_lines: int = 200, redact: bool = True) -> NousShareResult:
+    """Collect the report + full logs and upload them to Nous-internal storage.
+
+    Shared by ``hermes debug share --nous`` and the Desktop / dashboard System page
+    (``POST /api/ops/debug-share``), so both send the same bundle. Raises on any upload failure
+    and on a response that names neither a view URL nor an id (support could not find it).
+    Blocking network I/O; callers inside an event loop run it in a worker thread.
+    """
+    from hermes_cli.diagnostics_upload import share_to_nous
+    _best_effort_sweep_expired_pastes()
+    bundle = collect_share_bundle(log_lines=log_lines, redact=redact)
+    if redact:
+        logger.info("hermes debug share --nous: applied force-mode redaction before upload")
+    res = share_to_nous(build_nous_bundle(bundle, redact=redact))
+    result = NousShareResult(view_url=res.get("viewUrl") or res.get("view_url"),
+                             upload_id=res.get("id"),
+                             expires_at=res.get("expiresAt") or res.get("expires_at"))
+    if not result.view_url and not result.upload_id:
+        raise RuntimeError("upload succeeded but returned no view URL or id")
+    return result
 
 
 def _confirm_upload(args) -> bool:
@@ -614,20 +677,14 @@ def run_debug_slash(cmd_original: str = "") -> None:
 
 def _run_debug_share_nous(args, *, log_lines: int, redact: bool) -> None:
     """``hermes debug share --nous``: gzip the same bundle into the Nous envelope → Nous-S3."""
-    from hermes_cli.diagnostics_upload import share_to_nous
     print(_NOUS_PRIVACY_NOTICE)
     if not _confirm_upload(args):
         return
     if not redact:
         print("⚠️  --no-redact is set: secrets in your logs will NOT be redacted before upload.\n")
-    print("Collecting debug report...")
-    _best_effort_sweep_expired_pastes()
-    bundle = collect_share_bundle(log_lines=log_lines, redact=redact)
-    if redact:
-        logger.info("hermes debug share --nous: applied force-mode redaction before upload")
-    print("Uploading to Nous diagnostics storage...")
+    print("Collecting debug report...\nUploading to Nous diagnostics storage...")
     try:
-        res = share_to_nous(build_nous_bundle(bundle, redact=redact))
+        res = share_debug_bundle_to_nous(log_lines=log_lines, redact=redact)
     except Exception as exc:
         from pm.network import edge_block
 
@@ -637,12 +694,10 @@ def _run_debug_share_nous(args, *, log_lines: int, redact: bool) -> None:
               "Run `hermes debug share --local` to print the report instead, "
               "or `hermes debug share` to upload to a public paste service.\n", file=sys.stderr)
         sys.exit(1)
-    view_url = res.get("viewUrl") or res.get("view_url")
-    expires_at = res.get("expiresAt") or res.get("expires_at")
     print("\nDebug bundle uploaded to Nous (private):")
-    print(f"  View URL  {view_url}" if view_url
-          else f"  (no view URL returned; upload id: {res.get('id', '?')})")
-    print(f"\n⏱  Auto-deletes at {expires_at} (14-day retention)." if expires_at
+    print(f"  View URL  {res.view_url}" if res.view_url
+          else f"  (no view URL returned; upload id: {res.upload_id})")
+    print(f"\n⏱  Auto-deletes at {res.expires_at} (14-day retention)." if res.expires_at
           else "\n⏱  Auto-deletes after 14 days.")
     print("\nShare this private link with the Nous team — only Nous staff "
           "(via Google login) can open it.\n"

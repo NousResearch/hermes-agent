@@ -190,11 +190,25 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
   }
 
   const selected = String(getNested(config, `${domain}.provider`) ?? '')
+    .trim()
+    .toLowerCase()
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
+  // The Nous subscription is served by the OpenAI audio path
+  // (`tools/tts_tool.py:_get_provider` and
+  // `speech/transcription/transcriber.py:_get_provider` both map ``nous`` to
+  // ``openai``), so the openai.* fields are the ones that actually configure it.
+  // The managed Nous gateway proxies only the REST audio API, not the OpenAI
+  // Realtime socket (`speech/transcription/streaming.py:_openai_credentials`),
+  // so the streaming model cannot run while Nous is selected.
+  if (key === 'stt.openai.streaming_model' && selected === 'nous') {
+    return false
+  }
 
-  return provider === (selected || fallback)
+  const effective = selected === 'nous' ? 'openai' : selected || fallback
+
+  return provider === effective
 }
 
 export function inferFieldSchema(value: unknown): ConfigFieldSchema {
@@ -320,12 +334,15 @@ function personalityOptions(config: HermesConfigRecord): string[] {
 //
 // These are deliberately NOT derived from `ENUM_OPTIONS`, which is a *display*
 // list and already drifts from the runtime sets: it omits `deepinfra` (TTS) and
-// `deepinfra`/`local_command` (STT). Filtering on the display list would offer
+// `deepinfra`/`local_command` (STT). It also includes `nous`, which the runtime
+// resolves to `openai` before any command-provider lookup, so it must never be
+// offered as a command provider. Filtering on the display list would offer
 // those names as command providers that the runtime would never honour.
 const BUILTIN_TTS_PROVIDERS = new Set([
   'edge',
   'elevenlabs',
   'openai',
+  'nous',
   'minimax',
   'xai',
   'mistral',
@@ -341,6 +358,7 @@ const BUILTIN_STT_PROVIDERS = new Set([
   'local_command',
   'groq',
   'openai',
+  'nous',
   'mistral',
   'xai',
   'elevenlabs',
@@ -448,6 +466,45 @@ export function enumOptionsFor(
   const current = asText(value)
 
   return current && !opts.includes(current) ? [...opts, current] : opts
+}
+
+// `context.engine` values that select the built-in compressor: unset, and the `default` placeholder older
+// pickers saved. Mirrors `_BUILTIN_ENGINE_NAMES` in plugins/context_engine/__init__.py.
+const BUILTIN_ENGINE_ALIASES = new Set(['', 'compressor', 'default'])
+
+function contextEngineValue(value: unknown): string {
+  const name = asText(value).trim()
+
+  return BUILTIN_ENGINE_ALIASES.has(name.toLowerCase()) ? 'compressor' : name
+}
+
+/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor. */
+export function fieldDisplayValue(key: string, value: unknown): unknown {
+  return key === 'context.engine' ? contextEngineValue(value) : value
+}
+
+// What an older backend's `context.engine` schema offered (it never listed the compressor): names no engine answers to.
+const PLACEHOLDER_ENGINE_OPTIONS = new Set(['default', 'custom'])
+
+/** The `context.engine` select: the built-in compressor first, then the engines the backend discovered,
+ * then the current value. A current backend lists `compressor` itself and its engines are taken as they
+ * come (one may be named `custom`); an older one sends only the placeholders, which leaves Built-in plus
+ * the current engine. */
+function contextEngineOptions(schemaOptions: readonly unknown[] | undefined, value: unknown): string[] {
+  const names = (schemaOptions ?? []).map(String)
+  const discovered = names.includes('compressor') ? names : names.filter(name => !PLACEHOLDER_ENGINE_OPTIONS.has(name))
+  const current = contextEngineValue(value)
+
+  return [...new Set(['compressor', ...discovered, ...(current ? [current] : [])])]
+}
+
+/** A select field's options from its schema; `context.engine` goes through `contextEngineOptions`. */
+export function schemaSelectOptions(key: string, schema: ConfigFieldSchema, value: unknown): string[] | undefined {
+  if (schema.type !== 'select') {
+    return undefined
+  }
+
+  return key === 'context.engine' ? contextEngineOptions(schema.options, value) : (schema.options ?? []).map(String)
 }
 
 // Built-in memory (MEMORY.md/USER.md) is controlled by memory_enabled, not

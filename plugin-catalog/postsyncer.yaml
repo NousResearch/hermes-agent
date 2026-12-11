@@ -1,0 +1,18 @@
+name: postsyncer
+title: PostSyncer
+repo: https://github.com/PostSyncer/agent-plugin
+sha: fbf533dc7a3168662018af4cc7810fe00b0c30e2
+version: "1.8.3"
+description: "Schedule, publish and analyze social media posts through PostSyncer's hosted MCP server (Streamable HTTP at https://postsyncer.com/mcp, OAuth 2.1 with PKCE and dynamic client registration, no keys in config) on X, Instagram, Facebook, LinkedIn, TikTok, YouTube, Threads, Bluesky, Mastodon, Pinterest, Telegram, Google Business Profile, Slack and Discord: brand voice, media, campaigns, labels, comments, Google reviews, webhooks, analytics, workspaces and team. Portable Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only, no code. Disclosure — every tool call goes to postsyncer.com and acts on the user's PostSyncer account with their workspace role; the tool set is served by that server at runtime and is not covered by the pinned sha. Published posts go out to the user's connected social accounts; other tools reply to, hide or delete comments, reply to Google reviews, delete posts and media, invite or remove team members and create webhooks; video and X post analysis, AI inbox reply drafts and AI blog feeds spend PostSyncer AI credits. The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs."
+maintainer: PostSyncer
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/PostSyncer/agent-plugin#install
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

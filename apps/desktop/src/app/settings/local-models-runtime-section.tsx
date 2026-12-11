@@ -9,7 +9,8 @@ import type { LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelDownloadActions, LocalModelDownloadProgress } from './local-model-download-progress'
 import { type LocalModelsActionScope, setServerRunning, useLocalModelsActionScope } from './local-models-actions'
-import { ListRow, Pill, SettingsSection } from './primitives'
+import { LocalModelsSectionFrame } from './local-models-section'
+import { ListRow, Pill } from './primitives'
 
 export interface LocalModelsRuntimeSectionProps {
   status: LocalModelsStatus
@@ -46,7 +47,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
   }
 
   return (
-    <SettingsSection
+    <LocalModelsSectionFrame
       aside={
         status.runtime_installed ? (
           <Pill tone="primary">
@@ -157,14 +158,16 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
           description={copy.upToDateDetail(status.tag, status.runtime_backend ?? 'cpu')}
           title={
             <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="size-4 text-ds-success" />
               {copy.upToDateTitle}
             </span>
           }
         />
       )}
 
-      {lastError?.kind === 'runtime-install' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
-    </SettingsSection>
+      {lastError?.kind === 'runtime-install' && (
+        <p className="global-settings-card-body text-[0.75rem] text-destructive">{lastError.error}</p>
+      )}
+    </LocalModelsSectionFrame>
   )
 }

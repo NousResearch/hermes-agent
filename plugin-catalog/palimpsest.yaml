@@ -1,6 +1,6 @@
 name: palimpsest
 repo: https://github.com/starhound/palimpsest-memory
-sha: "71bcd00165504acd5575cbd6892906f4fb24b808"
+sha: "487e3cd8b13f5dd25a4913a04c4d570370efe8e5"
 subdir: integrations/hermes/plugin
 version: "0.17.2"
 description: >-
@@ -12,7 +12,7 @@ maintainer: starhound
 tier: community
 category: memory
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/starhound/palimpsest-memory/tree/71bcd00165504acd5575cbd6892906f4fb24b808/integrations/hermes
+docs_url: https://github.com/starhound/palimpsest-memory/tree/487e3cd8b13f5dd25a4913a04c4d570370efe8e5/integrations/hermes
 capabilities:
   provides_tools:
     - memory_health

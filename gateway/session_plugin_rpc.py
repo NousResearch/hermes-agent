@@ -77,7 +77,7 @@ def ask_session_client(session_id, params, *, timeout):
     if found is None:
         return None
     key, live = found
-    return ask_viewer_result(live.event_stream, key, 'plugin.request', params, timeout=timeout,
+    return ask_viewer_result(live.event_stream, key, "plugin.request", params, timeout=timeout,
                              cancelled=is_interrupted, replay=False)
 
 

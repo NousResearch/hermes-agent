@@ -127,6 +127,19 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(await screen.findByRole('menuitemradio', { name: /Manual/i })).toBeTruthy()
   })
 
+  it('keeps a Simple-mode warning while the agent gateway is down and its mode is unread', () => {
+    // No socket is open in this harness: an agent once read as Off whose gateway dropped must
+    // not lose its warning to an assumed Smart.
+    setInterfaceMode('simple')
+    $approvalModes.set({})
+
+    const { container } = renderPortal()
+    const chip = container.querySelector<HTMLElement>('.portal-approvals-off')
+
+    expect(chip).toBeTruthy()
+    expect(chip!.textContent).toContain('Approvals unknown')
+  })
+
   it('renders nothing under the card in Simple mode while approvals are on', () => {
     setInterfaceMode('simple')
     $approvalModes.set({ 'local::default': 'smart' })

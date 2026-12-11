@@ -109,6 +109,16 @@ describe('ComposerWorkspaceControls', () => {
     await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
   })
 
+  it('labels an agent whose mode has not been read Unknown, never Smart', () => {
+    // Nothing read for this agent, or its gateway went away and the read was dropped.
+    $approvalModes.set({})
+    render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} profile="ops" />)
+
+    const trigger = screen.getByTestId('composer-approval-pill')
+    expect(trigger.textContent).toContain('Unknown')
+    expect(trigger.textContent).not.toContain('Smart')
+  })
+
   it('offers Rename and Add folder for the active explicit project', async () => {
     render(<ComposerWorkspaceControls busy={false} cwd="/home/user/hermes-desktop" disabled={false} />)
 

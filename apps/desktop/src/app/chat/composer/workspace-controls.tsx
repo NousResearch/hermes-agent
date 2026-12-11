@@ -27,6 +27,7 @@ import {
   $approvalModes,
   type ApprovalMode,
   approvalModeIn,
+  approvalModeRead,
   type ApprovalOwner,
   setApprovalModeForOwner
 } from '@/store/approval-mode'
@@ -280,6 +281,16 @@ export function useComposerApprovalOwner(profile?: null | string): ApprovalOwner
     : approvalOwnerOf(null, profile, activeConnectionId, activeProfile)
 }
 
+/** The composer's read of its agent's approval mode, or null while unread: never read yet, or
+ *  dropped because that agent's gateway went away. A safety indicator never shows a mode it has
+ *  not read, so callers label null as Unknown rather than as Smart. */
+export function useComposerApprovalMode(profile?: null | string): { mode: ApprovalMode | null; owner: ApprovalOwner } {
+  const owner = useComposerApprovalOwner(profile)
+  const modes = useStore($approvalModes)
+
+  return { mode: approvalModeRead(modes, owner) ? approvalModeIn(modes, owner) : null, owner }
+}
+
 export function ComposerApprovalPill({
   disabled,
   profile,
@@ -294,8 +305,7 @@ export function ComposerApprovalPill({
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const gatewayState = useStore($gatewayState)
-  const owner = useComposerApprovalOwner(profile)
-  const mode = approvalModeIn(useStore($approvalModes), owner)
+  const { mode, owner } = useComposerApprovalMode(profile)
   const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
@@ -327,7 +337,7 @@ export function ComposerApprovalPill({
     }
   }
 
-  const label = labels[mode]
+  const label = mode ? labels[mode] : copy.unread
   const title = `${copy.title}: ${label}`
   const shownLabel = triggerLabel ?? label
 
@@ -349,7 +359,7 @@ export function ComposerApprovalPill({
             ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
-              <Shield className="size-3 shrink-0 opacity-70" />
+              <Shield className={cn('size-3 shrink-0', mode ? 'opacity-70' : 'opacity-40')} />
             )}
             <span>{shownLabel}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
@@ -358,12 +368,17 @@ export function ComposerApprovalPill({
       </Tip>
       <DropdownMenuContent align="start" className="w-72 p-1" side="top" sideOffset={8}>
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+        {!mode && (
+          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+            {copy.unreadDescription}
+          </DropdownMenuLabel>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
             void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
           }}
-          value={mode}
+          value={mode ?? ''}
         >
           {(['manual', 'smart', 'off'] as const).map(value => (
             <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>

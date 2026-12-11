@@ -20,9 +20,9 @@ export interface ConfigSettingsDraft {
   /** Explicit removals not yet saved. Only these become `unset`: a key a snapshot merely lacks
    *  (an import that leaves a block out) stays on disk, as the merge keeps it. */
   removals: DraftRemoval[]
-  /** Keys the backend wrote itself (the STT provider pick), each with the draft version current
-   *  when it landed. A save whose snapshot is that old carries the written value, never the one
-   *  the snapshot still held. */
+  /** Keys the backend wrote itself (the STT provider pick). A save whose snapshot is no newer than
+   *  the write and still holds the value it replaced carries the written value instead; a later
+   *  choice the user made for that key stays theirs. */
   backendWrites: BackendWrite[]
   queue: Promise<void>
 }
@@ -30,8 +30,14 @@ export interface ConfigSettingsDraft {
 export interface BackendWrite {
   path: readonly string[]
   value: unknown
+  /** The draft's value for *path* when the write was asked for: what a stale snapshot still holds. */
+  previous: unknown
+  /** The draft version current when the write landed. */
   version: number
 }
+
+/** Same config value (plain JSON data). */
+export const sameConfigValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 /** The owner route retains one editor draft when its presentation changes. */
 export const ConfigSettingsDraftContext = createContext<RefObject<ConfigSettingsDraft | null> | null>(null)
@@ -82,7 +88,7 @@ export async function saveDraftSnapshot(
   // A snapshot taken before a backend write landed still holds the superseded value; diffing it
   // against the post-write baseline would send that value back.
   const committed = pending.backendWrites
-    .filter(write => write.version >= v)
+    .filter(write => write.version >= v && sameConfigValue(entryAt(snapshot, write.path)?.value, write.previous))
     .reduce((next, write) => withEntry(next, write.path, write.value), snapshot)
 
   const patch = unset.reduce(

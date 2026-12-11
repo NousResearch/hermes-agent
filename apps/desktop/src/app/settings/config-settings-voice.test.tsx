@@ -297,6 +297,47 @@ describe('ConfigSettings voice providers', () => {
     renderVoiceSettings()
     expect(await screen.findByText('XAI_API_KEY')).toBeTruthy()
   })
+  it('a provider chosen while an earlier pick is in flight is the one that stays', async () => {
+    const row = (name: string, sttProvider: string) => ({
+      name,
+      stt_provider: sttProvider,
+      status: 'ready',
+      env_vars: [],
+      post_setup: null,
+      is_active: false,
+      tag: ''
+    })
+
+    getHermesConfigRecord.mockResolvedValue({
+      stt: { enabled: true, provider: 'local', providers: { mycmd: { type: 'command', command: 'mycmd {input}' } } }
+    })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [row('Local Whisper', 'local'), row('Groq', 'groq')]
+    })
+    let release: (value: unknown) => void = () => {}
+    selectToolsetProvider.mockImplementation(() => new Promise(resolve => (release = resolve)))
+
+    renderVoiceSettings()
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toContain('Local Whisper'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('option', { name: /Groq/ }))
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalled())
+
+    // Change your mind while Groq's write is still running: the config.yaml command provider.
+    fireEvent.pointerDown(await fieldCombobox('stt.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('option', { name: /mycmd/i }))
+    await new Promise(resolve => setTimeout(resolve, 800))
+    release({ ok: true })
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 200))
+    const saved = saveHermesConfig.mock.calls.map(call => call[0] as { stt?: Record<string, unknown> })
+    expect(saved.at(-1)?.stt?.provider).toBe('mycmd')
+    await waitFor(async () => expect((await fieldCombobox('stt.provider')).textContent).toMatch(/mycmd/i))
+  }, 20_000)
 })
 
 async function fieldCombobox(key: string): Promise<HTMLElement> {

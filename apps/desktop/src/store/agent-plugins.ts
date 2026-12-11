@@ -1,6 +1,8 @@
 import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { agentPackageName } from '@/app/capabilities/plugins/plugin-packages'
+import { noteEnabledAgentPackages } from '@/contrib/plugins-store'
 import {
   agentPluginToggleDispatch,
   clearAgentPluginPendingRestart,
@@ -8,6 +10,8 @@ import {
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
 import { notifyError } from '@/store/notifications'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
 
 /**
  * Feature store for backend (agent) plugins — the native Hermes plugins plus
@@ -161,6 +165,7 @@ export const isCurrentAgentPluginRequest = (request: GatewayRequest) => request.
 // Bumped per load so a slow response from a previous profile scope can't
 // overwrite the newer scope's list (async results can land out of order).
 let loadGeneration = 0
+let inflightMayEnableDesktopHalf = false
 
 /** Scope a `plugins.manage` payload to a profile. Omitted (null) = the
  *  backend's launch profile — older backends ignore the extra param. */
@@ -175,8 +180,9 @@ const withProfile = (params: Record<string, unknown>, profile?: string | null) =
  *  when this load failed, and `undefined` when a newer load superseded it. */
 export function loadAgentPlugins(request: GatewayRequest, profile?: string | null): Promise<boolean | undefined> {
   const scope = profile ?? null
+  const mayEnableDesktopHalf = ownsLocalDesktopHalf(scope)
 
-  if (inflight && inflightProfile === scope && inflightOwnerKey === request.ownerKey) {
+  if (inflight && inflightProfile === scope && inflightOwnerKey === request.ownerKey && inflightMayEnableDesktopHalf === mayEnableDesktopHalf) {
     return inflight
   }
 
@@ -188,6 +194,7 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
 
   inflightProfile = scope
   inflightOwnerKey = request.ownerKey
+  inflightMayEnableDesktopHalf = mayEnableDesktopHalf
   inflight = (async () => {
     if ($agentPluginsStatus.get() !== 'ready') {
       $agentPluginsStatus.set('loading')
@@ -211,6 +218,7 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
       prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
+      noteBootDesktopHalves(normalizedRows, scope, mayEnableDesktopHalf)
 
       return true
     } catch (e) {
@@ -243,6 +251,30 @@ interface ToggleReply {
     missing_in?: ('gateway' | 'backend')[] | null
   } | null
   plugin?: AgentPluginRow | null
+}
+
+/** Desktop halves are app-wide copies on this machine. Only the active local
+ *  profile's enabled unified packages may turn one on, and only by the folder
+ *  identity Electron stamps as `packageName`. A remote list, another profile's
+ *  list, or an agent-only row must not flip a local half that shares a name.
+ *  Those lists also must not replace a catch-up already noted for the local
+ *  profile — a later scan would otherwise apply the wrong names. An explicit
+ *  Desktop off still wins inside `enablePackageDesktopHalf`. */
+function ownsLocalDesktopHalf(profile: string | null): boolean {
+  return (
+    $connection.get()?.mode === 'local' && normalizeProfileKey(profile) === normalizeProfileKey($activeGatewayProfile.get())
+  )
+}
+
+function noteBootDesktopHalves(rows: readonly AgentPluginRow[], profile: string | null, mayEnable: boolean): void {
+  const stillOwns = () => ownsLocalDesktopHalf(profile)
+
+  if (mayEnable && stillOwns()) {
+    noteEnabledAgentPackages(
+      rows.filter(row => row.status === 'enabled' && row.has_desktop_half).map(agentPackageName),
+      stillOwns
+    )
+  }
 }
 
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed

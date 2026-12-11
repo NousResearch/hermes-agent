@@ -2454,6 +2454,7 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 display:
   tool_progress: all      # off | new | all | verbose
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
+  tool_progress_comment_descriptions: false  # Gateway all/new: safe first-line code comments as labels
   focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
   interim_assistant_messages: true  # Gateway: send natural mid-turn assistant updates as separate messages
@@ -2575,6 +2576,10 @@ display:
 | `verbose` | Full args, results, and debug logs |
 
 In the CLI, cycle through these modes with `/verbose`. To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
+
+`display.tool_progress_comment_descriptions: true` opts gateway `all` and `new` progress into first-line comment labels for `terminal.command` and `execute_code.code`. For example, `# Check branch and status #` on the exact first line renders as `Running: Check branch and status` (or `Running code:` for Python). The comment must end with a whitespace-separated `#`; blank first lines, shebangs, malformed or punctuation-only comments, control characters, and first lines longer than 256 characters keep the ordinary preview. Leading ASCII spaces/tabs are allowed; no prologues are skipped.
+
+Labels are normalized before forced credential redaction, then stripped of markup, mention, HTML, and link punctuation and capped by `tool_preview_length` (40 characters in compact mode when the setting is zero). If redaction consumes the entire annotation, a generic `Redacted` label is kept instead of falling back to the original code. Unicode formatting controls and invisible selectors are removed before redaction. A label is an author-supplied annotation, not proof of what the code does. Only the display copy changes. Execution/stored arguments, CLI/TUI and live status, logs, and `verbose` progress retain their existing behavior. `friendly_tool_labels: false` uses the tool name instead of the friendly verb. Set `display.platforms.<platform>.tool_progress_comment_descriptions` to override the global default for a platform; the default is `false`.
 
 Tool progress requires a gateway adapter that can display progress updates safely. Platforms without message editing support, including Signal, suppress tool-progress bubbles even if `/verbose` saves a non-`off` mode.
 

@@ -155,6 +155,8 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
+
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
     def _schedule(self, coro, log_message: str, loop=None):
@@ -311,11 +313,9 @@ class GatewayTurnProgressMixin:
         except Exception as err:
             logger.debug("tool-progress onboarding hint failed: %s", err)
 
-    @staticmethod
-    def _preview_cap() -> int:
+    def _preview_cap(self) -> int:
         """tool_preview_length (default 40): the one-line preview budget for "all"/"new" modes."""
-        from agent.display import get_tool_preview_max_len
-        pl = get_tool_preview_max_len()
+        pl = self._ctx.tool_preview_length
         return pl if pl > 0 else 40
 
     def _progress_terminal_blocks(self, adapter, tool_name, args, emoji):
@@ -350,16 +350,23 @@ class GatewayTurnProgressMixin:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        if ctx.progress_mode in {"all", "new"} and ctx.tool_progress_comment_descriptions:
+            from agent.display import get_tool_verb, prepare_tool_comment_preview
+            comment = prepare_tool_comment_preview(tool_name, args, max_len=self._preview_cap())
+            if comment is not None:
+                ctx.last_was_terminal_block[0] = False
+                verb = get_tool_verb(tool_name, friendly=ctx.friendly_tool_labels) or tool_name
+                return f"{emoji} {verb}: {comment.text}"
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         code = code_full if verbose else code_short
         ctx.last_was_terminal_block[0] = code is not None
         if verbose:
             if code is None and args:
-                from agent.display import get_tool_preview_max_len, verbose_tool_args_text
+                from agent.display import verbose_tool_args_text
                 # tool_preview_length 0 (default) = no truncation in verbose mode; the user asked
                 # for full detail and platform message-length limits handle the rest.
-                args_str = verbose_tool_args_text(args, get_tool_preview_max_len(),
+                args_str = verbose_tool_args_text(args, ctx.tool_preview_length,
                                                   getattr(adapter, "supports_code_blocks", False))
                 code = t("gateway.progress.tool_verbose", emoji=emoji, tool=tool_name, keys=list(args.keys()), args=args_str)
             elif code is None:
@@ -376,7 +383,7 @@ class GatewayTurnProgressMixin:
         preview = adapter.format_tool_preview(prepared) if adapter is not None else prepared.text
         # Friendly labels: human-phrased line for built-in tools ("🔍 Searching the web for ...")
         # by prefixing the verb onto the computed preview, so the command/url/query is kept.
-        verb = get_tool_verb(tool_name)
+        verb = get_tool_verb(tool_name, friendly=ctx.friendly_tool_labels)
         if not verb:
             return t("gateway.progress.tool_preview", emoji=emoji, tool=tool_name, preview=preview)
         return f"{emoji} {verb}" if verb_drops_preview(tool_name) else f"{emoji} {verb}{tool_verb_connector(tool_name)}{preview}"

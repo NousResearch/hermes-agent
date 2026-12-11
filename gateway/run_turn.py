@@ -903,16 +903,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, disp: GatewayRunner._RunAgentDisplay, AIAgent: Any, *, message: str, source: SessionSource,
         session_key: Optional[str], run_generation: Optional[int], **turn_params,
     ) -> tuple[TurnContext, TurnRunner, Any]:
-        """Build the ``TurnContext`` and its ``TurnRunner``; ``turn_params`` (history, context_prompt,
-        session_id, persist_user_*, …) are stored verbatim. Returns ``(turn_ctx, turn_runner,
-        cleanup_adapter)``."""
+        """Store turn_params verbatim; return (TurnContext, TurnRunner, cleanup_adapter)."""
         from gateway.run_turn_runner import TurnRunner
         # Discord voice "verbal ack" on the FIRST tool call (discord.voice_fx.enabled): resolve the
         # guild whose voice connection is bound to this text channel (mirrors DiscordAdapter.play_tts).
         _voice_ack_guild: list[Optional[int]] = [self._voice_ack_guild_for(source)]
 
-        # Auto-cleanup of temporary progress bubbles needs a real ``delete_message`` (getattr on the
-        # adapter type, so a fake adapter without it means "can't delete", not a crash).
+        # Only a real adapter-type delete_message supports progress cleanup.
         _cleanup_progress = bool(
             disp.resolve_display_setting(disp.user_config, disp.platform_key, "cleanup_progress")
         )
@@ -929,6 +926,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             run_generation=run_generation, _cleanup_progress=_cleanup_progress, _cleanup_adapter=_cleanup_adapter,
             _run_still_current=self._run_still_current_fn(session_key, run_generation),
             progress_queue=queue.Queue() if disp.needs_progress_queue else None,
+            tool_progress_comment_descriptions=disp.resolve_display_setting(disp.user_config, disp.platform_key, "tool_progress_comment_descriptions"),
+            tool_preview_length=disp.resolve_display_setting(disp.user_config, disp.platform_key, "tool_preview_length", 0),
+            friendly_tool_labels=disp.resolve_display_setting(disp.user_config, disp.platform_key, "friendly_tool_labels", True),
             _voice_ack_guild=_voice_ack_guild, _voice_ack_loop=asyncio.get_running_loop(),
             **{name: getattr(disp, name) for name in self._DISPLAY_TO_TURN_CTX}, **turn_params,
         )

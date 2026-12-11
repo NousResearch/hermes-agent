@@ -909,8 +909,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # updates; false routes it to reasoning (visible only with show_reasoning).
         "show_commentary": True,
         "tool_progress_command": False,  # enable /verbose command in messaging gateway
-        # display.tool_progress_overrides is deprecated (use display.platforms); a user-set value is
-        # still honored at runtime and folded into platforms by migration.
+        # Legacy tool_progress_overrides still loads and migrates into display.platforms.
+        "tool_progress_comment_descriptions": False,  # gateway compact labels from first-line # label # comments
         "tool_preview_length": 0,  # max chars for tool call previews (0 = no limit)
         # Human-phrased status labels for built-in tools ("Reading <file>") in CLI spinner and
         # gateway/desktop tool-progress; custom/plugin/MCP tools use the raw preview.

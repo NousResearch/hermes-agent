@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field, replace
 from difflib import unified_diff
 from pathlib import Path
@@ -199,6 +200,51 @@ class ToolPreview:
     text: str
     truncated: bool = False
     url: str | None = None
+
+
+def _normalise_tool_comment(text: str) -> str:
+    """Normalize before redaction so invisible characters cannot split a credential."""
+    text = unicodedata.normalize("NFKC", text)
+    # Include reserved/default-ignorable Cn code points, not just assigned Cf controls.
+    text = "".join(c for c in text if not unicodedata.category(c).startswith("C") or c.isspace())
+    # Default-ignorables outside C include grapheme joiners, selectors and fillers.
+    text = re.sub(r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]", "", text)
+    return _oneline(text)
+
+
+def prepare_tool_comment_preview(tool_name: str, args: dict | None, *, max_len: int) -> ToolPreview | None:
+    """An inert annotation from an exact first-line ``# label #`` comment.
+
+    This is gateway-only metadata, never a summary trusted to describe the code.
+    None selects the ordinary preview; neither args nor shared preview policy changes.
+    """
+    key = {"terminal": "command", "execute_code": "code"}.get(tool_name)
+    code = args.get(key) if key and isinstance(args, dict) else None
+    if not isinstance(code, str):
+        return None
+    # Bound parsing as well as output. Do not trim the program or skip prologues.
+    first = re.split(r"\r\n?|\n", code[:257], maxsplit=1)[0]
+    if len(first) > 256:
+        return None
+    first = first.strip(" \t")
+    if not first.startswith("#") or first.startswith("#!"):
+        return None
+    if len(first) < 3 or not first.endswith("#") or first[-2] not in " \t":
+        return None
+    body = first[1:-1]
+    if any((unicodedata.category(c) == "Cc" and c != "\t") or c in "\u2028\u2029" for c in body):
+        return None
+    text = _normalise_tool_comment(body)
+    if not any(c.isalnum() for c in text):
+        return None
+    text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
+    # Neutralize markup, mentions, entities and URI/bare-host links after redaction.
+    text = _oneline("".join(c if c.isalnum() or unicodedata.category(c).startswith("M") or c in " -,';" else " " for c in text))
+    if not any(c.isalnum() for c in text):
+        # Redaction consumed the annotation; native fallback would expose the original.
+        text = "Redacted"
+    clipped = _tail_trunc(text, max_len)
+    return ToolPreview(clipped, truncated=clipped != text)
 
 
 # ── Shell command summarisation ──────────────────────────────────────────
@@ -577,10 +623,11 @@ def tool_row_emoji(tool_name: str, args: dict | None = None, default: str = "⚡
     return labels[0].emoji if labels else get_tool_emoji(tool_name, default)
 
 
-def get_tool_verb(tool_name: str) -> str | None:
+def get_tool_verb(tool_name: str, *, friendly: bool | None = None) -> str | None:
     """Friendly verb for a built-in tool, or None (labels disabled / no curated verb);
     callers compose ``f"{verb}{tool_verb_connector(tool)}{preview}"`` themselves."""
-    return _tool_verb(tool_name) if _friendly_tool_labels else None
+    enabled = _friendly_tool_labels if friendly is None else friendly
+    return _tool_verb(tool_name) if enabled else None
 
 
 def tool_verb_connector(tool_name: str) -> str:

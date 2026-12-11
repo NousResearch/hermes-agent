@@ -5,7 +5,9 @@ import type { HermesConnection } from '@/global'
 export function resolveDesktopGatewayWsUrl(
   desktop: Window['hermesDesktop'],
   connection: HermesConnection,
-  options?: { signal?: AbortSignal }
+  /** `wake`: the user's own reconnect, whose fresh ticket may re-ask a refused Cloud sign-in (main
+   *  parks every other mint behind the Sign in again prompt). */
+  options?: { signal?: AbortSignal; wake?: boolean }
 ): Promise<string> {
   // Only a registry-scoped descriptor may use the *For bridge (see
   // HermesConnection.registryScoped); an absent bridge fails closed rather
@@ -13,7 +15,7 @@ export function resolveDesktopGatewayWsUrl(
   const { connectionId, profile, registryScoped } = connection
 
   if (!registryScoped || !connectionId) {
-    if (!options?.signal) {
+    if (!options?.signal && !options?.wake) {
       return resolveGatewayWsUrl(desktop, connection)
     }
 
@@ -30,7 +32,11 @@ export function resolveDesktopGatewayWsUrl(
   return resolveGatewayWsUrl(
     {
       getGatewayWsUrl: mint
-        ? () => (options?.signal ? mint({ connectionId, profile }, options) : mint({ connectionId, profile }))
+        ? () => {
+            const payload = { connectionId, profile, ...(options?.wake && { wake: true }) }
+
+            return options?.signal ? mint(payload, options) : mint(payload)
+          }
         : undefined
     },
     connection

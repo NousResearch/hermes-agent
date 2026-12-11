@@ -3,9 +3,10 @@ import { type ChangeEvent, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { translateNow, useI18n } from '@/i18n'
-import { ChevronDown, ExternalLink, Loader2, Save, Trash2 } from '@/lib/icons'
+import { ChevronDown, ExternalLink, Eye, EyeOff, Loader2, Save, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { CONTROL_TEXT } from './constants'
@@ -18,11 +19,9 @@ export type KeyRowProps = Omit<EnvRowProps, 'info' | 'varKey'>
 /** Matches Advanced / config field controls (ListRow + Input). */
 export const CREDENTIAL_CONTROL_CLASS = cn('h-8', CONTROL_TEXT)
 
-// Resting credential field: chrome stripped so it reads as plain subtext.
-// Stacked (<@2xl) it collapses to zero box (flush under its label); at @2xl it
-// keeps the full control metrics (h-8 + px-2.5/py-1.5) so it centres on the
-// label and nothing shifts when focus/expand adds the border. `!` beats the
-// unlayered chrome CSS and the shared control sizing.
+// Classic only: the resting credential field reads as plain subtext (chrome stripped, zero box when
+// stacked). The redesign keeps every credential field on the one Portal field contract, so this is
+// never applied there — see the bare branch in KeyField.
 const CRED_BARE = 'border-0! bg-transparent! shadow-none! h-auto! p-0! @2xl:h-8! @2xl:px-2.5! @2xl:py-1.5!'
 
 export const isKeyVar = (key: string, info: EnvVarInfo) => info.is_password || /(?:_API_KEY|_TOKEN|_KEY)$/.test(key)
@@ -42,29 +41,43 @@ export const credentialPlaceholder = (key: string, info: EnvVarInfo, label: stri
       : translateNow('settings.credentials.optional')
 
 // A single credential field: a set key shows as a filled read-only input
-// (redacted value) that edits in place on click. Save appears once typed; a set
-// key also offers Remove, and Esc cancels without closing the overlay.
+// (redacted value) that edits in place on click. Save appears once typed; a
+// stored key also offers Remove, and Esc cancels without closing the overlay.
+// `revealable` adds an eye toggle that swaps the mask for the stored value.
 export function KeyField({
   expanded = false,
   info,
   placeholder,
+  removeControl = true,
+  revealable = false,
   rowProps,
+  stored = info.is_set,
   varKey,
   editKey = varKey
 }: {
   editKey?: string
+  /** Classic collapses an idle, collapsed field to plain subtext; the redesign never does. */
   expanded?: boolean
   info: EnvVarInfo
   placeholder?: string
+  /**
+   * Whether this field renders its own trailing Remove control. A row that already shows a Remove
+   * for the same key (ProviderKeyRows' name row) passes `false`, so a configured key offers exactly
+   * one trash icon instead of two.
+   */
+  removeControl?: boolean
+  revealable?: boolean
   rowProps: KeyRowProps
+  /** Whether the key exists on disk, so Remove has something to delete. A stored custom `NAME=`
+   * is unset (empty value) yet stored. */
+  stored?: boolean
   varKey: string
 }) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const { edits, onClear, onSave, saving, setEdits } = rowProps
   const editing = edits[editKey] !== undefined
-  // Bare (plain subtext) only while the group is collapsed and idle. Expanding
-  // the card counts as "focused in", so it gets full input chrome too.
-  const bare = !editing && !expanded
+  const bare = !redesign && !editing && !expanded
   const draft = edits[editKey] ?? ''
   const dirty = draft.trim().length > 0
   const busy = saving === varKey
@@ -87,11 +100,13 @@ export function KeyField({
 
   if (info.is_set && !editing) {
     return (
-      <Input
+      <StoredKeyValue
         className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE, 'cursor-pointer text-muted-foreground')}
-        onFocus={startEdit}
-        readOnly
-        value={masked}
+        masked={masked}
+        onEdit={startEdit}
+        revealable={revealable}
+        rowProps={rowProps}
+        varKey={varKey}
       />
     )
   }
@@ -115,9 +130,9 @@ export function KeyField({
       {/* Inline trailing controls — mirrors SearchField's inline clear button.
           No floating hint row that reflows the grid or overlaps the card body;
           Esc still cancels via keydown. */}
-      {editing && (info.is_set || dirty) && (
+      {editing && (dirty || (stored && removeControl)) && (
         <div className="flex items-center gap-1">
-          {info.is_set && (
+          {stored && removeControl && (
             <Button
               aria-label={t.settings.credentials.remove}
               className="text-muted-foreground hover:text-destructive"
@@ -138,6 +153,59 @@ export function KeyField({
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/** A stored key at rest: the mask (or, once revealed, the value) that edits in place on focus. */
+function StoredKeyValue({
+  className,
+  masked,
+  onEdit,
+  revealable,
+  rowProps,
+  varKey
+}: {
+  className: string
+  masked: string
+  onEdit: () => void
+  revealable: boolean
+  rowProps: KeyRowProps
+  varKey: string
+}) {
+  const { t } = useI18n()
+  const revealedValue = revealable ? rowProps.revealed[varKey] : undefined
+  // A revealed value stays put on focus so it can be selected and copied; Hide returns the
+  // field to its click-to-replace mask.
+  const stored = (
+    <Input
+      className={className}
+      onFocus={revealedValue === undefined ? onEdit : undefined}
+      readOnly
+      value={revealedValue ?? masked}
+    />
+  )
+
+  if (!revealable) {
+    return stored
+  }
+
+  const shown = revealedValue !== undefined
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+      {stored}
+      <Button
+        aria-label={shown ? t.settings.envActions.hideValue : t.settings.envActions.revealValue}
+        aria-pressed={shown}
+        className="text-muted-foreground"
+        onClick={() => rowProps.onReveal(varKey)}
+        size="icon-xs"
+        type="button"
+        variant="ghost"
+      >
+        {shown ? <EyeOff /> : <Eye />}
+      </Button>
     </div>
   )
 }
@@ -168,20 +236,31 @@ export function CredentialKeyCard({
   onToggle,
   placeholder,
   rowProps,
+  stored,
   varKey
 }: CredentialKeyCardProps) {
+  const redesign = usePortalShell()
   const docsUrl = info.url?.trim()
   const description = info.description?.trim()
   const expandable = Boolean(description || docsUrl)
+  // Nothing to expand (a custom key has no description or docs link) means no expanded state:
+  // an open ring with no way to collapse it would stick to the row.
+  const open = expandable && expanded
 
   return (
     <div
       className={cn(
-        '@container group/card rounded-[6px] p-3 transition-colors',
-        expandable && 'cursor-pointer',
-        expandable && !expanded && 'row-hover',
-        expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
+        '@container group/card transition-colors',
+        redesign
+          ? cn('portal-credential-row', expandable && 'cursor-pointer portal-row-bleed-hover')
+          : cn(
+              'rounded-[6px] p-3',
+              expandable && 'cursor-pointer',
+              expandable && !open && 'row-hover',
+              open && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
+            )
       )}
+      data-expanded={open ? '' : undefined}
       data-setting=""
       onClick={expandable ? onToggle : undefined}
       onKeyDown={
@@ -221,7 +300,7 @@ export function CredentialKeyCard({
             <ChevronDown
               className={cn(
                 'size-3.5 shrink-0 text-muted-foreground transition',
-                expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+                open ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
               )}
             />
           )}
@@ -236,10 +315,18 @@ export function CredentialKeyCard({
             }
           }}
         >
-          <KeyField expanded={expanded} info={info} placeholder={placeholder} rowProps={rowProps} varKey={varKey} />
+          <KeyField
+            expanded={open}
+            info={info}
+            placeholder={placeholder}
+            revealable
+            rowProps={rowProps}
+            stored={stored}
+            varKey={varKey}
+          />
         </div>
 
-        {expandable && expanded && (
+        {open && (
           <div className="grid gap-3 @2xl:col-span-2" onClick={e => e.stopPropagation()}>
             {description && (
               <p className="text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
@@ -258,6 +345,7 @@ export function CredentialKeyCard({
 /** Provider API key group — collapsible card; description, docs link, and advanced fields expand on click. */
 export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps }: ProviderKeyRowsProps) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const docsUrl = group.docsUrl?.trim()
   const description = group.description?.trim()
   const editKey = `${group.name}:${group.primary[0]}`
@@ -280,10 +368,17 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
     <div
       aria-expanded={expanded}
       className={cn(
-        '@container group/card cursor-pointer rounded-[6px] p-3 transition-colors',
-        !expanded && 'row-hover',
-        expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
+        '@container group/card transition-colors',
+        redesign
+          ? cn('portal-credential-row cursor-pointer portal-row-bleed-hover')
+          : cn(
+              'rounded-[6px] p-3',
+              'cursor-pointer',
+              !expanded && 'row-hover',
+              expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
+            )
       )}
+      data-expanded={expanded ? '' : undefined}
       data-setting=""
       onClick={open}
       onKeyDown={e => {
@@ -356,6 +451,9 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             expanded={expanded}
             info={group.primary[1]}
             placeholder={t.settings.credentials.pasteLabelKey(group.name)}
+            // The row's name line already carries the Remove button for this key; a second one
+            // trailing the field put two trash icons on the same row.
+            removeControl={false}
             rowProps={rowProps}
             varKey={group.primary[0]}
           />
@@ -401,6 +499,12 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
 }
 
 export function credentialRowLabel(varKey: string, info: EnvVarInfo): string {
+  // A custom key has no catalog entry to name it: its env var name is the only identity, and
+  // prettifying it merges MY_X_API_KEY / MY_X_TOKEN / MY_X into one label (or blanks `_TOKEN`).
+  if (info.category === 'custom') {
+    return varKey
+  }
+
   if (isKeyVar(varKey, info)) {
     return prettyName(varKey.replace(/(?:_API_KEY|_TOKEN|_KEY)$/i, ''))
   }
@@ -416,6 +520,8 @@ interface CredentialKeyCardProps {
   onToggle: () => void
   placeholder: string
   rowProps: KeyRowProps
+  /** See KeyField `stored`; defaults to `info.is_set`. */
+  stored?: boolean
   varKey: string
 }
 

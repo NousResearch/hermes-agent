@@ -210,8 +210,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(
@@ -1058,27 +1059,36 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp.lifecycle import shutdown_mcp_servers
-            from tools.mcp.discovery import discover_mcp_tools
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
             from agent.tool_snapshot import reprobe_tool_availability
-            from tools.mcp.client import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            from tools.registry import registry
+            mgr = get_mcp_manager()
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            shutdown_mcp_servers()
-            reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
-            new_tools = discover_mcp_tools()  # reads config.yaml fresh
-
-            with _lock:
-                connected_servers = set(_servers.keys())
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
+            reprobe_tool_availability()
+            connected_servers = connected_mcp_server_names()
+            new_tools = [
+                tool_name
+                for name in sorted(connected_servers)
+                for tool_name in registry.get_tool_names_for_toolset(f"mcp-{name}")
+            ]
+            restarted_names = (
+                (set(reconciled.get("added") or ()) & old_servers)
+                | (set(woken) & connected_servers)
+            )
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {
-                "Added": connected_servers - old_servers,
+                "Added": connected_servers - old_servers - restarted_names,
                 "Removed": old_servers - connected_servers,
-                "Reconnected": connected_servers & old_servers}
+                "Reconnected": restarted_names}
             for label, key in (("Reconnected", "cli.reload_mcp.reconnected"), ("Added", "cli.reload_mcp.added"),
                                ("Removed", "cli.reload_mcp.removed")):
                 if diff[label]:
@@ -1108,23 +1118,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

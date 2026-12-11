@@ -18,7 +18,8 @@
 import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
-  dropReceiptTurnsThePageHolds
+  dropReceiptTurnsThePageHolds,
+  swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
@@ -92,6 +93,27 @@ export function transcriptBackfillAvailable(
  * Preserves reference identity when nothing changes: handing React a fresh
  * array of the same messages re-renders the runtime for nothing.
  */
+function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
+  const storedSubmissions = new Set(
+    olderPage.flatMap(message =>
+      message.role === 'user' && message.submissionId ? [`user-${message.submissionId}`] : []
+    )
+  )
+  const retired = new Set<number>()
+
+  if (storedSubmissions.size === 0) {
+    return retired
+  }
+
+  existing.forEach((message, index) => {
+    if (message.role === 'user' && message.rowId === undefined && storedSubmissions.has(message.id)) {
+      retired.add(index)
+    }
+  })
+
+  return retired
+}
+
 export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
   // Backfill only makes sense under an already-hydrated tail. An empty store
   // here means the session was swapped or wiped mid-fetch; prepending would
@@ -99,6 +121,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   if (existing.length === 0 || olderPage.length === 0) {
     return existing
   }
+
+  const retired = retiredOptimisticUserIndices(existing, olderPage)
 
   const existingRowIndices = new Map<number, number>()
   const existingIdIndices = new Map<string, number>()
@@ -176,7 +200,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     insertions.set(position, [...(insertions.get(position) ?? []), ...pending])
   }
 
-  if (insertions.size === 0) {
+  if (insertions.size === 0 && retired.size === 0) {
     return existing
   }
 
@@ -189,7 +213,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
       merged.push(...additions)
     }
 
-    if (index < existing.length) {
+    if (index < existing.length && !retired.has(index)) {
       merged.push(existing[index])
     }
   }
@@ -251,7 +275,15 @@ function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage
         isError: part.isError,
         result: part.result,
         storedResultToolName: part.toolName,
-        toolResultMetadata: part.toolResultMetadata
+        toolResultMetadata: part.toolResultMetadata,
+        ...(part.resultTruncated
+          ? {
+              resultRowId: part.resultRowId,
+              resultTruncated: true,
+              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
+              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
+            }
+          : {})
       }
 
       joined[messageIndex] = {
@@ -532,20 +564,22 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return pending
   }
 
-  const previousTrailing = withoutLiveTurnsThePageStores(
-    place(
-      receiptDrop.window.filter(message => !anchorNotice(message)),
-      false
-    ),
-    refreshedTail
+  // A turn longer than the page: its live bubbles replace the page's partial copy.
+  const cut = swapPageRowsCutByTheBoundaryForLiveCopy(receiptDrop.window, refreshedTail)
+
+  const rawPreviousTrailing = place(
+    cut.window.filter(message => !anchorNotice(message)),
+    false
   )
 
-  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
+  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
   const refreshedTrailing = place(freshRows, true)
 
   const stored = [...byRowId.entries()]
     .sort((left, right) => left[0] - right[0])
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
+
+  const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
 
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)
@@ -631,8 +665,11 @@ export function olderPageReader(
       return []
     }
 
-    const older = await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
-    state = tailStateFromPage(older)
+    const usedCursor = Boolean(state.nextCursor)
+    const older = state.nextCursor
+      ? await getOlderSessionMessages(storedSessionId, scope, state.nextOffset, undefined, state.nextCursor)
+      : await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
+    state = tailStateFromPage(older, undefined, usedCursor ? state.nextOffset : undefined)
 
     return toChatMessages(older.messages)
   }
@@ -751,10 +788,13 @@ async function walkToOlderRows(
   let previousPage = ''
 
   while (tail?.possiblyTruncated) {
+    const usedCursor = Boolean(tail.nextCursor)
     let page
 
     try {
-      page = await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
+      page = tail.nextCursor
+        ? await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset, undefined, tail.nextCursor)
+        : await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
     } catch {
       // Non-fatal: the action stays available and the next click retries.
       return undefined
@@ -788,7 +828,7 @@ async function walkToOlderRows(
     // the paging query and returned the FULL transcript one-shot. The merge
     // prepends whatever prefix the store is missing, and the recorded state
     // marks the session fully loaded so the REST action retires.
-    recordTranscriptBackfillPage(storedSessionId, page, profile)
+    recordTranscriptBackfillPage(storedSessionId, page, profile, { usedCursor })
     const olderRows = unhideOpeningUserRows(page.messages)
     const added = request.applyOlderPage(toChatMessages(olderRows)) !== false
     // The same rows as the page before is a backend repeating itself.

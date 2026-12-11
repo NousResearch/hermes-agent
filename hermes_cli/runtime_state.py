@@ -88,10 +88,11 @@ def _recover_plugin_publication(project: Path, row: dict, journal: Path) -> None
             os.replace(backup, target)
         elif not row["target_existed"] and target.exists():
             rmtree_force(long_root(target))
-        if old is None:
-            metadata.unlink(missing_ok=True)
-        else:
-            _atomic_bytes(metadata, old)
+        if current != old:
+            if old is None:
+                metadata.unlink(missing_ok=True)
+            else:
+                _atomic_bytes(metadata, old)
     journal.unlink()
 
 
@@ -116,12 +117,16 @@ def recover_publication(project: Path) -> None:
             previous = base64.b64decode(entry["previous"], validate=True) if entry["previous"] is not None else None
             configs.append((config, previous, entry.get("config_after")))
         if not row.get("committed") and _digest(runtime_facts_path(project)) == row["facts_before"]:
+            rollback: list[tuple[Path, bytes | None]] = []
             for config, previous, after in configs:
+                current = _digest(config)
                 prior = hashlib.sha256(previous).hexdigest() if previous is not None else None
-                if _digest(config) not in (prior, after):
+                if current not in (prior, after):
                     raise ValueError("config changed after publication began; preserve it for manual recovery")
-            # No selection was published. Roll back before any plugin is loaded.
-            for config, previous, _after in configs:
+                if current != prior:
+                    rollback.append((config, previous))
+            # No selection was published. Roll back only files the failed publication changed.
+            for config, previous in rollback:
                 if previous is None:
                     config.unlink(missing_ok=True)
                 else:

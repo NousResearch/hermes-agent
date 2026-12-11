@@ -1,3 +1,4 @@
+import { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
 import type { DesktopTheme } from './types'
 
 // Portal /ds primitives and Figma Brand rev, adapted to readable desktop pairs.
@@ -57,7 +58,7 @@ export const portalTheme: DesktopTheme = {
     userBubbleBorder: '#131325'
   },
   typography: {
-    fontSans: '"Mona Sans", system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", emoji',
+    fontSans: `"Mona Sans", ${THAI_SANS_FALLBACK}, system-ui, sans-serif, ${EMOJI_FALLBACK}`,
     fontUrl: '',
     lineHeight: '1.5',
     letterSpacing: '0'

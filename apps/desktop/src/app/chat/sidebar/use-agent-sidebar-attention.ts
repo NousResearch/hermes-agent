@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
+import { useMemo } from 'react'
 
 import { jobDeliveryFailed, jobLastRunFailed } from '@/app/cron/job-state'
 import { jobRunInFlight } from '@/app/cron/run-control'
@@ -18,7 +19,7 @@ import {
   $vaultUnlockRequests,
   type ApprovalRequest
 } from '@/store/prompts'
-import { $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, sessionMatchesStoredId } from '@/store/session'
+import { $cronSessions, $messagingSessions, $unlistedSessionOwnerRows } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState, showsRunningArc } from '@/store/session-dot-state'
 import { $sessionStates, knownOwnerForSession, runtimeSessionOwner } from '@/store/session-states'
 import { $unreadFinishedMarkers } from '@/store/session-unread'
@@ -48,6 +49,8 @@ interface SessionAttentionSources {
   connectionId: string | null
   rows: SessionInfo[]
   ownersById: Map<string, Set<string>>
+  /** Each row by every owner-scoped alias it answers to, first row winning — replaces a scan per claim. */
+  rowsByOwnerAndId: Map<string, SessionInfo>
   signals: Readonly<Record<string, RuntimeSignal>>
   dots: Readonly<Record<string, SessionDotState>>
   approvals: Record<string, ApprovalRequest>
@@ -196,7 +199,7 @@ function runtimeAttention(
 }
 
 function collectRuntimeAttention(sources: SessionAttentionSources, claim: ClaimAttention): void {
-  const { signals, approvals, inputs, dots, rows, connectionId, ownersById } = sources
+  const { signals, approvals, inputs, dots, ownersById, rowsByOwnerAndId } = sources
 
   const ids = new Set([
     ...Object.keys(signals),
@@ -227,7 +230,7 @@ function collectRuntimeAttention(sources: SessionAttentionSources, claim: ClaimA
     const attention = runtimeAttention(signals[id], dot, Boolean(approvals[id]), inputs.has(id), inputs.get(id))
 
     if (attention) {
-      const session = rows.find(row => sessionAgentKey(row, connectionId) === key && sessionMatchesStoredId(row, storedId))
+      const session = rowsByOwnerAndId.get(`${key}\u0000${storedId}`)
       claim(key, { ...attention, session })
     }
   }
@@ -264,13 +267,28 @@ function collectUnreadAttention(
   markers: Record<string, string[]>,
   claim: ClaimAttention
 ): void {
+  const keysByProfile = new Map<string, Set<string>>()
+
+  for (const agent of agents) {
+    const profile = agent.targetProfile || agent.profile
+    const keys = keysByProfile.get(profile) ?? new Set<string>()
+    keys.add(agentKey(agent))
+    keysByProfile.set(profile, keys)
+  }
+
+  const storedIds = new Set<string>()
+
+  for (const row of rows) {
+    for (const id of sessionAliases(row)) {
+      storedIds.add(id)
+    }
+  }
+
   // Profile-only legacy markers are attributable only to a single machine.
   for (const [profile, ids] of Object.entries(markers)) {
-    const owners = new Set(
-      agents.filter(agent => (agent.targetProfile || agent.profile) === profile).map(agent => agentKey(agent))
-    )
+    const owners = keysByProfile.get(profile)
 
-    if (ids.length && owners.size === 1 && ids.some(id => !rows.some(row => sessionMatchesStoredId(row, id)))) {
+    if (ids.length && owners?.size === 1 && ids.some(id => !storedIds.has(id))) {
       claim([...owners][0], { kind: 'unread' })
     }
   }
@@ -326,52 +344,86 @@ export function useAgentSidebarAttention(
   const jobs = useStore($cronJobs)
   const markers = useStore($unreadFinishedMarkers)
   const unreadGuard = useStore($unreadWriteGuard)
-  const result = new Map<string, AgentSidebarAttention>()
-  const agentsByOwner = new Map<string, SimplifiedAgent[]>()
 
-  for (const agent of agents) {
-    const key = agentKey(agent)
-    const entries = agentsByOwner.get(key) ?? []
-    entries.push(agent)
-    agentsByOwner.set(key, entries)
-  }
+  // Rebuilt only when a store it reads or the roster moves: a sidebar re-render alone must not
+  // rescan every row for every claimed runtime.
+  return useMemo(() => {
+    const result = new Map<string, AgentSidebarAttention>()
+    const agentsByOwner = new Map<string, SimplifiedAgent[]>()
 
-  const rows = [...sessions, ...messaging, ...cron, ...unlisted]
-  const ownersById = new Map<string, Set<string>>()
-
-  for (const row of rows) {
-    for (const id of sessionAliases(row)) {
-      noteOwner(ownersById, id, sessionAgentKey(row, connectionId))
+    for (const agent of agents) {
+      const key = agentKey(agent)
+      const entries = agentsByOwner.get(key) ?? []
+      entries.push(agent)
+      agentsByOwner.set(key, entries)
     }
-  }
 
-  const claim: ClaimAttention = (key, attention) => {
-    for (const agent of agentsByOwner.get(key) ?? []) {
-      const previous = result.get(agent.id)
+    const rows = [...sessions, ...messaging, ...cron, ...unlisted]
+    const ownersById = new Map<string, Set<string>>()
 
-      if (
-        !previous ||
-        ATTENTION_PRIORITY[attention.kind] < ATTENTION_PRIORITY[previous.kind] ||
-        (attention.kind === previous.kind && !previous.session && attention.session)
-      ) {
-        result.set(agent.id, attention)
+    for (const row of rows) {
+      for (const id of sessionAliases(row)) {
+        noteOwner(ownersById, id, sessionAgentKey(row, connectionId))
       }
     }
-  }
 
-  const sources = { connectionId, rows, ownersById, signals, dots, approvals, inputs }
-  collectRuntimeAttention(sources, claim)
+    const rowsByOwnerAndId = new Map<string, SessionInfo>()
 
-  for (const row of rows) {
-    const attention = rowAttention(row, sources, unreadGuard)
+    for (const row of rows) {
+      const key = sessionAgentKey(row, connectionId)
 
-    if (attention) {
-      claim(sessionAgentKey(row, connectionId), attention)
+      for (const id of sessionAliases(row)) {
+        const ownedId = `${key}\u0000${id}`
+
+        // First row wins, exactly as the linear scan this replaces reported it.
+        if (!rowsByOwnerAndId.has(ownedId)) {
+          rowsByOwnerAndId.set(ownedId, row)
+        }
+      }
     }
-  }
 
-  collectUnreadAttention(agents, rows, markers, claim)
-  collectScheduleAttention(jobs, claim)
+    const claim: ClaimAttention = (key, attention) => {
+      for (const agent of agentsByOwner.get(key) ?? []) {
+        const previous = result.get(agent.id)
 
-  return result
+        if (
+          !previous ||
+          ATTENTION_PRIORITY[attention.kind] < ATTENTION_PRIORITY[previous.kind] ||
+          (attention.kind === previous.kind && !previous.session && attention.session)
+        ) {
+          result.set(agent.id, attention)
+        }
+      }
+    }
+
+    const sources = { connectionId, rows, ownersById, rowsByOwnerAndId, signals, dots, approvals, inputs }
+    collectRuntimeAttention(sources, claim)
+
+    for (const row of rows) {
+      const attention = rowAttention(row, sources, unreadGuard)
+
+      if (attention) {
+        claim(sessionAgentKey(row, connectionId), attention)
+      }
+    }
+
+    collectUnreadAttention(agents, rows, markers, claim)
+    collectScheduleAttention(jobs, claim)
+
+    return result
+  }, [
+    agents,
+    approvals,
+    connectionId,
+    cron,
+    dots,
+    inputs,
+    jobs,
+    markers,
+    messaging,
+    sessions,
+    signals,
+    unlisted,
+    unreadGuard
+  ])
 }

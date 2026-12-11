@@ -433,7 +433,7 @@ def _derive_responses_function_call_id(call_id: str, response_item_id: Optional[
     if sanitized:
         return f"fc_{sanitized[:48]}"
     seed = source or str(response_item_id or "") or uuid.uuid4().hex
-    return f"fc_{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:24]}"
+    return f"fc_{hashlib.sha1(seed.encode('utf-8'), usedforsecurity=False).hexdigest()[:24]}"
 
 
 # --- Schema conversion --------------------------------------------------------
@@ -814,7 +814,7 @@ def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
         return hostname == domain or hostname.endswith("." + domain)
     return ResponsesRouteFlags(
         is_codex_backend=provider == "openai-codex" or (_host_is("chatgpt.com") and "/backend-api/codex" in lower),
-        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname == "api.x.ai",
+        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname in {"api.x.ai", "cli-chat-proxy.grok.com"},
         endpoint=responses_endpoint_quirks(base_url),
     )
 

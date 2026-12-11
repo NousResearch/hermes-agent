@@ -9,18 +9,21 @@ import {
   VersionBundleNotice,
   VersionHero
 } from '@/components/update-status'
-import { VersionDetails } from '@/components/version-details'
+import { hasVersionDetailRows, VersionDetails } from '@/components/version-details'
 import type { DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
-import { shortVersion } from '@/lib/version-label'
+import { sameVersionLine, shortVersion } from '@/lib/version-label'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
+  $backendUpdateStatus,
   $desktopVersion,
   $prestageUpdates,
+  $updateStatus,
   checkBackendUpdates,
   openUpdateOverlayFor,
   refreshDesktopVersion,
@@ -29,6 +32,7 @@ import {
   startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
+import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
@@ -72,11 +76,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
   const { t } = useI18n()
   const redesign = usePortalShell()
   const version = useStore($desktopVersion)
+  const clientStatus = useStore($updateStatus)
   const connection = useStore($connection)
   const remote = connection?.mode === 'remote'
   // Hermes Cloud updates its agents itself: no checker, channel or Update button for what it owns.
   const cloudOwned = useStore($cloudOwnsUpdates)
   const showBackend = remote && !cloudOwned.backend
+  const hasClientChannel =
+    !cloudOwned.client &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
 
   // Refresh the running version when About opens or the active gateway changes.
   useEffect((): void => {
@@ -93,6 +102,7 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
       <RedesignAbout
         clientOwned={cloudOwned.client}
         includeUninstall={includeUninstall}
+        remote={remote}
         showBackend={showBackend}
         version={version}
       />
@@ -112,10 +122,16 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
               <PrestageUpdatesRow />
               {/* Client and remote backend updates are independent. Only the client has release notes. */}
               {showBackend && <UpdateStatusCard showReleaseNotes={false} target="backend" version={version} />}
+              {showBackend && (
+                <UpdateChannelRow
+                  target="backend"
+                  title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+                />
+              )}
             </div>
           </>
         )}
-        {version && <VersionDetails version={version} />}
+        {version && <VersionDetails target={detailsTarget} version={version} />}
         {includeUninstall && <UninstallSection />}
       </div>
     </SettingsContent>
@@ -125,15 +141,27 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
 interface RedesignAboutProps {
   clientOwned: boolean
   includeUninstall: boolean
+  remote: boolean
   showBackend: boolean
   version: DesktopVersionInfo | null
 }
 
-/** About & Updates (856:6778): one Version card (this app, the remote gateway, the update channel),
- *  build details under Advanced, then uninstall. Applying an update still runs in the updates overlay. */
-function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: RedesignAboutProps): ReactElement {
+/** About & Updates (856:6778): one Version card naming this app, this computer's agent or the
+ *  connected machine, and the update channel; build details under Advanced, then uninstall.
+ *  Applying an update still runs in the updates overlay. */
+function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
+  const clientStatus = useStore($updateStatus)
+  const backendStatus = useStore($backendUpdateStatus)
+  const detailsTarget: UpdateTarget = showBackend && version?.platform === 'browser' ? 'backend' : 'client'
+  const track = sourceUpdateTrack(detailsTarget === 'backend' ? backendStatus : clientStatus, detailsTarget)
+  const hasClientChannel =
+    !clientOwned &&
+    (sourceUpdateChannel(clientStatus, 'client') !== null || packagedUpdateChannel(clientStatus, version) !== null)
+  const showDetails = Boolean(
+    version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
+  )
 
   return (
     <SettingsContent>
@@ -143,14 +171,21 @@ function RedesignAbout({ clientOwned, includeUninstall, showBackend, version }: 
         <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
           <SettingsCard>
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
-            {showBackend && <GatewayVersionRow />}
+            {showBackend && <GatewayVersionRow version={version} />}
+            {!remote && <LocalAgentVersionRow version={version} />}
             {!clientOwned && <UpdateChannelRow />}
+            {showBackend && (
+              <UpdateChannelRow
+                target="backend"
+                title={hasClientChannel ? t.settings.about.channel.backendTitle : undefined}
+              />
+            )}
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
-        {version && (
+        {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
-            <VersionDetails version={version} />
+            <VersionDetails showVersions={false} target={detailsTarget} version={version} />
           </SettingsDisclosure>
         )}
         {includeUninstall && <UninstallSection />}
@@ -170,9 +205,26 @@ function UpdateRowAction({ canCheck, target }: UpdateRowActionProps): ReactEleme
   const pages = useSettingsPagesCopy()
   const { t } = useI18n()
   const { checking, handleCheck, view } = useUpdateStatusView(target)
+  const backendWait = useStore($backendUpdateWait)
 
-  if (view.applying || view.tone === 'unsupported') {
+  if (view.tone === 'unsupported') {
     return null
+  }
+
+  if (view.applying) {
+    if (target !== 'backend') {
+      return null
+    }
+
+    const label = backendWait.waitingForIdle
+      ? t.updates.wait.pillHint(backendWait.activeWork.length)
+      : t.updates.stages.update
+
+    return (
+      <Button onClick={() => openUpdateOverlayFor('backend')} size="sm" variant="secondary">
+        {label}
+      </Button>
+    )
   }
 
   if (view.updateAvailable) {
@@ -223,21 +275,46 @@ function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowP
         </div>
       }
       description={clientOwned ? lead : statusDescription(lead, view, lastChecked)}
-      title={u.appName}
+      title={pages.about.app}
     />
   )
 }
 
-function GatewayVersionRow(): ReactElement {
+/** This computer's Hermes agent, when it is a different build from the desktop app.
+ *  Its update is the desktop app's update on a local connection, so this row is version-only. */
+function LocalAgentVersionRow({ version }: { version: DesktopVersionInfo | null }): ReactElement | null {
+  const { t } = useI18n()
+  const pages = useSettingsPagesCopy()
+  const agentVersion = [version?.backendVersion, version?.clientVersion].find(
+    (value): value is string => !!value && value !== 'unknown'
+  )
+
+  if (!agentVersion || sameVersionLine(version?.appVersion, agentVersion)) {
+    return null
+  }
+
+  return (
+    <ListRow
+      description={t.updates.version(shortVersion(agentVersion))}
+      title={pages.about.agentThisComputer}
+    />
+  )
+}
+
+function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }): ReactElement {
   const pages = useSettingsPagesCopy()
   const { lastChecked, status, view } = useUpdateStatusView('backend')
-  const lead = status?.sourceVersion ? `v${status.sourceVersion}` : ''
+  // The check owns the truth; a failed or older backend check still names the version it reported.
+  const reported = [status?.currentVersion, version?.backendVersion].find(
+    (value): value is string => !!value && value !== 'unknown'
+  )
+  const lead = reported ? `v${shortVersion(reported)}` : ''
 
   return (
     <ListRow
       action={<UpdateRowAction canCheck target="backend" />}
       description={statusDescription(lead, view, lastChecked)}
-      title={pages.about.gateway}
+      title={pages.about.connectedMachine}
     />
   )
 }

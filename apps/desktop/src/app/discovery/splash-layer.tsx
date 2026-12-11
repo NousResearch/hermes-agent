@@ -5,6 +5,8 @@ import { type ComponentType, type ReactNode, useEffect } from 'react'
 import { existingUserVerdict, type ExistingUserVerdict } from '@/lib/existing-user'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplash, closeFirstTimeSplash, considerFirstTimeSplash } from '@/store/first-time-splash'
+import { observeIaState } from '@/store/ia-metrics'
+import type { IaAction } from '@/store/ia-metrics-contract'
 import { $onboardingPhase, $setupGuidePhase } from '@/store/onboarding-phase'
 import { $profiles } from '@/store/profile'
 import { $renameSplash, considerRenameSplash, dismissRenameSplash } from '@/store/rename-splash'
@@ -22,6 +24,8 @@ interface SplashDefinition {
   $open: ReadableAtom<null | 'reopened' | 'shown'>
   consider: (verdict: ExistingUserVerdict) => void
   closeByNav: () => void
+  /** Counted once per boot showing while it is the splash on screen (observeSplashesShown). */
+  shownAction?: IaAction
   Splash: ComponentType<{ reopened: boolean }>
 }
 
@@ -40,12 +44,14 @@ const SPLASHES: readonly SplashDefinition[] = [
     $open: $renameSplash,
     consider: considerRenameSplash,
     closeByNav: () => dismissRenameSplash('nav'),
+    shownAction: 'ia.splash.rename_shown',
     Splash: RenameSplash
   },
   {
     $open: $firstTimeSplash,
     consider: considerFirstTimeSplash,
     closeByNav: () => closeFirstTimeSplash('nav'),
+    shownAction: 'ia.splash.first_time_shown',
     Splash: FirstTimeSplash
   }
 ]
@@ -61,6 +67,29 @@ const $shownSplash = computed(
     return definition && reason ? { definition, reason } : null
   }
 )
+
+/** Count each boot showing from the splash this layer puts on screen, never from a splash that is
+ *  merely open behind another one ("Let's try signing in again" comes first). A showing counts once it
+ *  is on screen with collection on, even when the consent answer arrives after it opened, and a splash
+ *  that was never on screen never counts. A boot showing happens once per page load (the guidance
+ *  ledger settles it), so observeIaState's per-load latch keeps a remounted layer, or a showing that
+ *  was covered and uncovered, from counting it twice. Reopens count where the tray opens them.
+ *  Returns the unsubscribe. */
+export function observeSplashesShown(): () => void {
+  const stops = SPLASHES.flatMap(definition => {
+    const { shownAction } = definition
+
+    if (!shownAction) {
+      return []
+    }
+
+    const $onScreen = computed($shownSplash, shown => shown?.definition === definition && shown.reason === 'shown')
+
+    return [observeIaState(shownAction, $onScreen)]
+  })
+
+  return () => stops.forEach(stop => stop())
+}
 
 /** The navigation a splash gives way to: the rail (docked, or in the compact menu sheet) and the
  *  chat sidebar (docked, or as a sheet). */
@@ -122,6 +151,9 @@ interface SplashCoveredRoutesProps {
  */
 export function SplashCoveredRoutes({ chat, pages }: SplashCoveredRoutesProps) {
   const shown = useStore($shownSplash)
+
+  // Counted while this layer is mounted, the only place a splash is painted.
+  useEffect(observeSplashesShown, [])
 
   return (
     <>

@@ -56,6 +56,8 @@ class SourceTarget:
         return self.requested_channel != self.channel
 
     ahead: bool = False
+    # A forward-only pin to HEAD is kept on an unknown relation too; this says whether it was proven.
+    ahead_proven: bool = False
 
     @property
     def label(self) -> str:
@@ -88,11 +90,11 @@ def resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=No
     """
     target = _resolve_source_target(channel, git_cmd, cwd, repository=repository)
     if forward_only and target.commit and git_cmd is not None and cwd is not None:
-        head = _head_containing(git_cmd, cwd, target.commit, target.repository)
-        if head is not None and head != target.commit:
+        found = _head_containing(git_cmd, cwd, target.commit, target.repository)
+        if found is not None and found[0] != target.commit:
             from dataclasses import replace
 
-            return replace(target, commit=head, ahead=True)
+            return replace(target, commit=found[0], ahead=True, ahead_proven=found[1])
     return target
 
 
@@ -123,11 +125,11 @@ def _commit_is_local(git_cmd, cwd, commit: str) -> bool:
     return local_presence(read, commit, ()) != "absent"
 
 
-def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
-    """HEAD's sha unless HEAD is PROVEN not to contain ``commit``, then None.
+def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, bool] | None:
+    """(HEAD's sha, whether HEAD is proven to contain ``commit``), or None when HEAD is PROVEN not to.
 
     An unchosen default must never move a checkout backward on a guess, so an
-    unknown relation (shallow history, GitHub unreachable) keeps HEAD.
+    unknown relation (shallow history, GitHub unreachable) keeps HEAD, unproven.
     """
     from hermes_cli.source_check import _github_compare, source_git_env
 
@@ -142,14 +144,14 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> str | None:
     ancestry = _probe(git_cmd, cwd, "merge-base", "--is-ancestor", commit, head) if _commit_is_local(
         git_cmd, cwd, commit) else None
     if ancestry is not None and ancestry.returncode == 0:
-        return head
+        return head, True
     # A shallow boundary makes exit 1 a guess; full history makes it proof.
     if ancestry is not None and ancestry.returncode == 1:
         shallow = _probe(git_cmd, cwd, "rev-parse", "--is-shallow-repository")
         if shallow is not None and shallow.stdout.strip() == "false":
             return None
     status = (_github_compare(commit, head, repository) or {}).get("status")
-    return None if status in ("behind", "diverged") else head
+    return None if status in ("behind", "diverged") else (head, status in ("ahead", "identical"))
 
 
 def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=None) -> SourceTarget:

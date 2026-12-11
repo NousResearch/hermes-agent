@@ -35,12 +35,20 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
+from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
+from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
+
+
+class _IdentityKwargs(TypedDict, total=False):
+    session_id: str
+    turn_id: str
+    conversation_id: str
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -103,8 +111,17 @@ def _scan_edited_modules(report):
         return []
 
 
+def _starting_directory():
+    """Where this cell's relative paths resolve: an earlier cell may have moved or removed it."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return ""
+
+
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
+    started_in = _starting_directory()
     out, err = io.StringIO(), io.StringIO()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
@@ -125,7 +142,7 @@ def run_cell(request, execution_count):
         "id": request.get("id", ""), "status": status,
         "stdout": stdout_text, "stderr": stderr_text,
         "stdout_clipped": stdout_clipped, "stderr_clipped": stderr_clipped,
-        "traceback": trace, "execution_count": execution_count,
+        "traceback": trace, "execution_count": execution_count, "cwd": started_in,
     }, out.getvalue()
 '''
 
@@ -298,8 +315,6 @@ class CellAuthority:
         return self.ctx.run(self._invoke, tool_name, tool_args)
 
     def _invoke(self, tool_name: str, tool_args: dict) -> str:
-        from tools.calls import handle_function_call
-        from tools.file_tools_read_tracking import programmatic_file_read
         previous = None
         if self._callbacks:
             try:
@@ -309,15 +324,14 @@ class CellAuthority:
             except Exception:
                 previous = None
         try:
-            identity = {}
+            identity: _IdentityKwargs = {}
             if self.session_id is not None:
                 identity["session_id"] = self.session_id
             if self.turn_id is not None:
                 identity["turn_id"] = self.turn_id
             if self.conversation_id is not None:
                 identity["conversation_id"] = self.conversation_id
-            with programmatic_file_read():
-                return handle_function_call(tool_name, tool_args, task_id=self.task_id, **identity)
+            return dispatch_sandbox_call(tool_name, tool_args, self.task_id, **identity)
         finally:
             if previous is not None:
                 try:
@@ -564,8 +578,11 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
         if authority is None:
             return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
         return authority.dispatch(tool_name, tool_args)
+    sock = kernel.server_sock
+    if sock is None:
+        return
     while not kernel.stop_event.is_set():
-        _rpc_server_loop(kernel.server_sock, "", kernel.tool_call_log, kernel.tool_call_counter,
+        _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
                          dispatch=_dispatch)
 
@@ -575,6 +592,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
+    read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
         kernel.raw.append(data, MAX_STDOUT_BYTES)
@@ -582,7 +600,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
         # blocks until n bytes or EOF and would sit on a complete small frame forever.
-        chunk = stream.read1(4096)
+        chunk = read1(4096)
         if not chunk:
             if buf:
                 raw(buf)
@@ -614,7 +632,7 @@ def _stdout_reader(kernel: SessionKernel) -> None:
                 continue
             body = rest[newline + 1:]
             while len(body) < length:
-                more = stream.read1(length - len(body))
+                more = read1(length - len(body))
                 if not more:
                     kernel.response_q.put({"status": "kernel-eof"})
                     return
@@ -629,7 +647,8 @@ def _stdout_reader(kernel: SessionKernel) -> None:
 def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
-    while chunk := kernel.proc.stderr.read1(4096):
+    read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    while chunk := read1(4096):
         kernel.stderr.append(chunk, MAX_STDERR_BYTES)
 
 
@@ -656,6 +675,8 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
 def _parent_process_handle(child_env: dict[str, str]):
     """Windows: open an inheritable SYNCHRONIZE handle to this process for the kernel's parent-death
     watchdog. Returns (handle, CloseHandle, startupinfo) or (None, None, None); fails open."""
+    if sys.platform != "win32":
+        return None, None, None
     handle = close = startupinfo = None
     try:
         import ctypes
@@ -1016,10 +1037,23 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     return result
 
 
+def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
+    """The terminal tool's ``cwd_fallback`` notice for a cell whose expected directory is gone:
+    without it a script's relative paths silently read and write somewhere else. It names the
+    first known directory of *ran_in*: the one the runner reported for this cell (a session
+    kernel keeps an earlier cell's ``os.chdir``), else where the kernel was started."""
+    if not missing_cwd:
+        return {}
+    used = next((str(directory) for directory in ran_in if directory), "")
+    note = _cwd_fallback_note({"requested": missing_cwd, "used": used}, ran="script")
+    return {"cwd_fallback": note} if note else {}
+
+
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
+    missing_cwd: str = "",
 ) -> str:
     """Run one cell in the (owner, mode, python, cwd, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
@@ -1031,7 +1065,8 @@ def execute_in_session_kernel(
         return _run_cell(kernel, key, code, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                          sandbox_tools=sandbox_tools, timeout=timeout, max_tool_calls=max_tool_calls,
                          is_interrupted=is_interrupted, exec_start=exec_start, state_reset=state_reset,
-                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id)
+                         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                         missing_cwd=missing_cwd)
     finally:
         with _REGISTRY.lock:
             kernel.attached -= 1
@@ -1047,7 +1082,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
               child_cwd: str, sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
               is_interrupted, exec_start: float, state_reset: bool,
               session_id: str | None = None, turn_id: str | None = None,
-              conversation_id: str | None = None) -> str:
+              conversation_id: str | None = None, missing_cwd: str = "") -> str:
     reused = kernel.proc is not None
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
@@ -1058,6 +1093,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 _spawn(kernel, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
                        sandbox_tools=sandbox_tools, max_tool_calls=max_tool_calls)
             assert kernel.proc is not None and kernel.proc.stdin is not None
+            staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
             # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.
             kernel.tool_call_counter[0] = 0
             kernel.cell_log_start = len(kernel.tool_call_log)
@@ -1071,6 +1107,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,
                 state_reset=state_reset, exec_start=exec_start,
             )
+            result.update(_cwd_fallback_fields(missing_cwd, payload.get("cwd"), child_cwd, staging_dir))
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:  # pragma: no cover - defensive parity with per-call
             from tools.code_execution_tool import _error_result

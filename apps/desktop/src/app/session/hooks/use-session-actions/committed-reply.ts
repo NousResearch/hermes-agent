@@ -25,11 +25,51 @@ export function replyAfterLastTool(message: ChatMessage): string {
   return chatMessageText({ ...message, parts: message.parts.slice(lastTool + 1) })
 }
 
+/** Text of the response that follows a folded tool round, not the commentary before it. */
+export function lastFoldedResponseText(message: ChatMessage): string {
+  let afterTool = false
+  let text = ''
+
+  for (const part of message.parts) {
+    if (part.type === 'tool-call') {
+      afterTool = true
+      text = ''
+
+      continue
+    }
+
+    if (afterTool && part.type === 'text') {
+      text = textWithoutReferenceLines(part.text).trim()
+    }
+  }
+
+  return afterTool ? text : ''
+}
+
 const spokenText = (message: ChatMessage) =>
   message.parts
     .flatMap(part => (part.type === 'text' ? [part.text] : []))
     .join(' ')
     .replace(/\s+/g, ' ')
+
+/**
+ * The part of a committed bubble a live row is held to. A live row that opens
+ * on a tool call began where a seal (interim narration) cut the turn, while
+ * history folds narration, tools and answer into one bubble: read that bubble
+ * from the same call on (call ids are unique to the turn). Null when the
+ * bubble does not hold that call.
+ */
+function committedFrom(message: ChatMessage, live: ChatMessage): ChatMessage | null {
+  const opening = live.parts[0]
+
+  if (opening?.type !== 'tool-call') {
+    return message
+  }
+
+  const at = message.parts.findIndex(part => part.type === 'tool-call' && part.toolCallId === opening.toolCallId)
+
+  return opening.toolCallId && at >= 0 ? { ...message, parts: message.parts.slice(at) } : null
+}
 
 /**
  * Whether a committed bubble already holds the reply a stale live snapshot was
@@ -82,14 +122,12 @@ export function pageReplyCommittingLiveRow(
 
   const said = spokenText(live).trim()
 
-  return page.findIndex(
-    (message, index) =>
-      index > pagePrompt &&
-      message.role === 'assistant' &&
-      committedNew(message) &&
-      committedReplyCovers(message, said) &&
-      extendsBetweenWords(spokenText(message).trim(), said)
-  )
+  return page.findIndex((message, index) => {
+    const stored =
+      index > pagePrompt && message.role === 'assistant' && committedNew(message) ? committedFrom(message, live) : null
+
+    return stored !== null && committedReplyCovers(stored, said) && extendsBetweenWords(spokenText(stored).trim(), said)
+  })
 }
 
 const WORD_CHAR = /[\p{L}\p{N}_]/u

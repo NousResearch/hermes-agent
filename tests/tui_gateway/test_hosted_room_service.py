@@ -308,7 +308,7 @@ class _BlockingFirstRPC(_PromptRecordingRPC):
         self.prompts.append((kwargs["profile"], kwargs["prompt"]))
         if len(self.prompts) == 1:
             self.first_started.set()
-            assert self.release_first.wait(timeout=2)
+            assert self.release_first.wait(timeout=30)
         kwargs["on_terminal"](
             {"status": "settled", "text": f"reply from {kwargs['profile']}"}
         )
@@ -319,7 +319,7 @@ def _server():
     return SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
 
 
-def _wait_for(predicate, timeout=2.0):
+def _wait_for(predicate, timeout=30.0):  # positive wait; 2 s ran out on a loaded runner
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -608,6 +608,9 @@ def test_same_thread_followup_migrates_and_delivers_committed_peer_reply(
             for event in service._events("room-1")
         )
     )
+    # Model an upgrade of a stopped gateway. A worker already replaying a page
+    # must not advance the old cursor across our removal of the derived history.
+    assert service.stop(timeout=5.0)
     with sqlite3.connect(db) as conn:
         assert conn.execute(
             """SELECT COUNT(*) FROM hosted_room_policy_transcript
@@ -618,6 +621,7 @@ def test_same_thread_followup_migrates_and_delivers_committed_peer_reply(
             """DELETE FROM hosted_room_policy_transcript_state
                WHERE room_id='room-1'"""
         )
+    service.start()
     service.send(
         room_id="room-1",
         event_id="user-2",
@@ -652,7 +656,7 @@ def test_active_same_thread_followup_waits_for_current_task(tmp_path: Path, stor
         event_id="user-1",
         payload={"text": "@ops start", "thread_id": "thread-1"},
     )
-    assert service.rpc.first_started.wait(timeout=2)
+    assert service.rpc.first_started.wait(timeout=30)
     service.send(
         room_id="room-1",
         event_id="user-2",

@@ -219,6 +219,7 @@ export function ToggleRow({
   disabled,
   hint,
   id,
+  info,
   label,
   onChange,
   wide
@@ -230,6 +231,8 @@ export function ToggleRow({
   disabled?: boolean
   hint?: ReactNode
   id?: string
+  /** Trailing ⓘ (a `Tip`) beside the label, for a why that would otherwise be a caption. */
+  info?: ReactNode
   label: string
   onChange: (on: boolean) => void
   wide?: boolean
@@ -252,7 +255,16 @@ export function ToggleRow({
       description={description}
       hint={hint}
       id={id}
-      title={label}
+      title={
+        info ? (
+          <span className="inline-flex items-center gap-1.5">
+            {label}
+            {info}
+          </span>
+        ) : (
+          label
+        )
+      }
       wide={wide}
     />
   )

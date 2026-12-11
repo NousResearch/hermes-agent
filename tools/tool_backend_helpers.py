@@ -181,9 +181,38 @@ def resolve_provider_secret(env_var: str, provider_id: str, config_value: str = 
                       or "").strip()
             if key:
                 return key
+        # The Add-provider screen stores the key under ``providers.<name>.key_env``
+        # (``HERMES_PROVIDER_<NAME>_<HASH>_API_KEY``), never the canonical var (#166980).
+        from agent.custom_entry_pool import (  # health: allow PLC0415 -- same lazy credential_pool load as above
+            builtin_pool_address,
+            named_custom_entry,
+        )
+        from utils import same_base_url_origin  # health: allow PLC0415 -- same lazy credential_pool load as above
+        entry = (named_custom_entry(provider_id) or ("", {}))[1]
+        entry_url = str(entry.get("base_url") or "").strip()
+        builtin_url = builtin_pool_address(provider_id) or _AUDIO_PROVIDER_ORIGINS.get(provider_id.lower(), "")
+        if entry_url and (not builtin_url or not same_base_url_origin(entry_url, builtin_url)):
+            return ""
+        if (
+            (key_env := str(entry.get("key_env") or entry.get("api_key_env") or "").strip())
+            and not _env_source_suppressed(provider_id, key_env)
+            and not _env_source_suppressed(f"custom:{provider_id}", key_env)
+        ):
+            return resolve_provider_secret(key_env, "", env_getter=env_getter)
     except Exception as exc:
         logger.debug("Could not read %s credential pool for %s: %s", provider_id, env_var, exc)
     return ""
+
+
+_AUDIO_PROVIDER_ORIGINS: dict[str, str] = {
+    "deepinfra": "https://api.deepinfra.com",
+    "elevenlabs": "https://api.elevenlabs.io",
+    "gemini": "https://generativelanguage.googleapis.com",
+    "groq": "https://api.groq.com",
+    "mistral": "https://api.mistral.ai",
+    "openai-api": "https://api.openai.com",
+    "xai": "https://api.x.ai",
+}
 
 
 def resolve_openai_audio_api_key() -> str:

@@ -48,6 +48,8 @@ interface OverlayNavItemProps {
   // Renders as an indented child of another nav item: smaller icon and a
   // lighter active state so it never competes with the boxed parent item.
   nested?: boolean
+  /** The first row rides up under the classic overlay's titlebar drag band. */
+  carveBand?: boolean
   /** Presentational only (e.g. `CheckboxMark`); the row stays the one control. */
   leading?: ReactNode
   /** Toggle rows (multi-select facets) announce their state. */
@@ -121,6 +123,7 @@ export const OverlayNavItem = memo(function OverlayNavItem({
   active,
   current = active,
   icon: Icon,
+  carveBand = false,
   id,
   label,
   nested,
@@ -139,6 +142,9 @@ export const OverlayNavItem = memo(function OverlayNavItem({
         'row-hover flex w-full shrink-0 items-center justify-start gap-2 rounded-md border px-2 text-left text-[length:var(--conversation-text-font-size)] font-normal transition-colors',
         // Classic rows are main's fixed 28px; the redesign's grow with its row token and text size.
         !redesign ? 'h-7' : nested ? 'min-h-7' : 'min-h-(--page-nav-row-height,1.75rem)',
+        // The first row is the only one that overlaps the classic band at rest;
+        // carving every row would leak its rect over that band once scrolled.
+        carveBand && !redesign && '[-webkit-app-region:no-drag]',
         nested
           ? active
             ? current
@@ -191,6 +197,10 @@ export interface OverlayNavGroup extends OverlayNavLink {
   /** Visual break before this group — a spacer on the rail, a separator in
    *  the dropdown. */
   gapBefore?: boolean
+  /** True when `onSelect` opens the group's own overview page rather than its
+   *  first child (e.g. Settings ▸ Plugins). Absent/false means `onSelect` lands
+   *  on `children[0]`, so clicking the group crumb from that child is a no-op. */
+  hasOverview?: boolean
 }
 
 // Data-driven pane nav: one model renders a persistent left rail on wide
@@ -237,7 +247,7 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
 
   const rows = (
     <>
-      {groups.map(group => {
+      {groups.map((group, index) => {
         const hasChildren = Boolean(group.children?.length)
         const expanded = disclosures[group.id] ?? group.active
         const childrenId = `${navId}-${group.id}`
@@ -248,6 +258,7 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
             <div className="relative">
               <OverlayNavItem
                 active={group.active}
+                carveBand={index === 0}
                 current={group.active && !group.children?.some(child => child.active)}
                 icon={group.icon}
                 id={group.id}
@@ -275,7 +286,10 @@ export function OverlayNav({ footer, groups, related, title, titleAction }: Over
                   aria-controls={childrenId}
                   aria-expanded={expanded}
                   aria-label={`${expanded ? t.common.collapse : t.common.expand}: ${group.label}`}
-                  className="absolute right-0.5 top-1/2 -translate-y-1/2"
+                  className={cn(
+                    'absolute right-0.5 top-1/2 -translate-y-1/2',
+                    index === 0 && '[-webkit-app-region:no-drag]'
+                  )}
                   data-tour={`nav-toggle-${group.id}`}
                   onClick={() => setDisclosures(previous => ({ ...previous, [group.id]: !expanded }))}
                   size="icon-xs"

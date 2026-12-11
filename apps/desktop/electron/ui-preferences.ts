@@ -18,6 +18,9 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { rebaseWrite } from '../../shared/src/ui-preferences-merge'
+
 export const UI_PREFERENCES_FILE = 'ui-preferences.json'
 const KEY_PREFIXES = ['hermes.desktop.', 'hermes-desktop-', 'hermes-onboarding-']
 const MAX_KEY_CHARS = 256
@@ -38,6 +41,9 @@ export interface UiPreferencesSnapshot {
 }
 
 export interface UiPreferencesWrite {
+  /** Last store values the caller knew before editing JSON list/record keys, so
+   *  the lock holder can 3-way rebase against any peer write that landed meanwhile. */
+  bases?: Record<string, null | string>
   seed?: boolean
   values: Record<string, null | string>
 }
@@ -124,37 +130,12 @@ export function tryReadUiPreferences(file: string): null | UiPreferencesSnapshot
   }
 }
 
-function mergeValues(current: Record<string, string>, write: UiPreferencesWrite): Record<string, string> {
-  const values = { ...current }
-
-  for (const [key, value] of Object.entries(write.values)) {
-    if (write.seed) {
-      // A client's first contact: fill what the store lacks, never overwrite or delete.
-      if (value !== null && !(key in values)) {
-        values[key] = value
-      }
-    } else if (value === null) {
-      delete values[key]
-    } else {
-      values[key] = value
-    }
+function validateKeyValueMap(map: unknown, label: string): Record<string, null | string> {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) {
+    throw new Error(`ui preferences write needs a ${label} object`)
   }
 
-  return values
-}
-
-/** The IPC payload, validated: anything else from a renderer is refused whole. */
-export function parseUiPreferencesWrite(payload: unknown): UiPreferencesWrite {
-  const { seed, values } = (payload && typeof payload === 'object' ? payload : {}) as {
-    seed?: unknown
-    values?: unknown
-  }
-
-  if (!values || typeof values !== 'object' || Array.isArray(values)) {
-    throw new Error('ui preferences write needs a values object')
-  }
-
-  for (const [key, value] of Object.entries(values)) {
+  for (const [key, value] of Object.entries(map)) {
     if (!KEY_PREFIXES.some(prefix => key.startsWith(prefix)) || key.length > MAX_KEY_CHARS) {
       throw new Error(`unsupported preference key: ${key}`)
     }
@@ -164,7 +145,64 @@ export function parseUiPreferencesWrite(payload: unknown): UiPreferencesWrite {
     }
   }
 
-  return { seed: seed === true, values: values as Record<string, null | string> }
+  return map as Record<string, null | string>
+}
+
+function mergeValues(current: Record<string, string>, write: UiPreferencesWrite): Record<string, string> {
+  const values = { ...current }
+  const bases = write.bases
+
+  for (const [key, value] of Object.entries(write.values)) {
+    if (write.seed) {
+      // A client's first contact: fill what the store lacks, never overwrite or delete.
+      if (value !== null && !(key in values)) {
+        values[key] = value
+      }
+
+      continue
+    }
+
+    if (value === null) {
+      delete values[key]
+
+      continue
+    }
+
+    const next =
+      bases && Object.hasOwn(bases, key)
+        ? rebaseWrite(bases[key] ?? null, Object.hasOwn(values, key) ? values[key] : null, value)
+        : value
+
+    if (next === null) {
+      delete values[key]
+    } else {
+      if (next.length > MAX_VALUE_CHARS) {
+        throw new Error(`unsupported value for ${key}`)
+      }
+
+      values[key] = next
+    }
+  }
+
+  return values
+}
+
+/** The IPC payload, validated: anything else from a renderer is refused whole. */
+export function parseUiPreferencesWrite(payload: unknown): UiPreferencesWrite {
+  const { bases, seed, values } = (payload && typeof payload === 'object' ? payload : {}) as {
+    bases?: unknown
+    seed?: unknown
+    values?: unknown
+  }
+
+  const parsedValues = validateKeyValueMap(values, 'values')
+  const parsedBases = bases === undefined ? undefined : validateKeyValueMap(bases, 'bases')
+
+  return {
+    ...(parsedBases ? { bases: parsedBases } : {}),
+    seed: seed === true,
+    values: parsedValues
+  }
 }
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))

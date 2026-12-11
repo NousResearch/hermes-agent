@@ -61,6 +61,9 @@ class GoalGate:
     attempts: int = 0
     last_exit_code: Optional[int] = None
     last_output_tail: str = ""
+    # Add-time digests of ``/goal gate add --freeze`` paths; compression must carry them or the
+    # child session's gate would silently stop guarding its tests.
+    frozen: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,7 +72,9 @@ class GoalGate:
     def from_dict(cls, data: Optional[dict[str, Any]]) -> GoalGate:
         if not isinstance(data, dict):
             return cls(command="")
+        frozen = data.get("frozen")
         return cls(
+            frozen={str(k): str(v) for k, v in frozen.items()} if isinstance(frozen, dict) else {},
             command=str(data.get("command") or ""),
             timeout_seconds=int(data.get("timeout_seconds") or DEFAULT_GATE_TIMEOUT_SECONDS),
             max_retries=int(data.get("max_retries") or DEFAULT_GATE_MAX_RETRIES),

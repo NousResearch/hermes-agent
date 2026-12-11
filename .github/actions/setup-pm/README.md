@@ -26,7 +26,7 @@ publish an application selection. It does not enable plugins.
 
 Subsequent steps get `python`, `python3`, `node`, `pnpm`, `npm` and `npx`
 for the selected toolchain on PATH. The pinned npm precedes Node's bundled npm.
-pnpm installs the workspace; npm serves the standalone npm projects (website/ and
+pnpm installs the workspace; npm serves the standalone npm projects (apps/docs/ and
 the sidecars). `pnpm_config_store_dir` points pnpm's store into the runner's temp
 dir, on the checkout's drive, so pnpm can hard-link from it on Windows too.
 On Windows, PM selects the host architecture even if the bootstrap interpreter
@@ -69,7 +69,7 @@ that toolchain. `python-cache-dependency-glob` defaults to `pyproject.toml` and
 `uv.lock`. `node-package-manager` selects whose downloads the node cache holds:
 `pnpm` (default) for the workspace, `npm` for the standalone npm projects.
 `node-cache-dependency-path` defaults to `pnpm-lock.yaml` and `pnpm-workspace.yaml`;
-site jobs use `npm` with `website/package-lock.json`. Both accept multiline glob
+site jobs use `npm` with `apps/docs/package-lock.json`. Both accept multiline glob
 strings. A node cache without a matching lockfile fails, rather than caching an
 unversioned dependency set.
 
@@ -83,6 +83,19 @@ entries the project's `uv.lock` cannot resolve (the same exactness contract the
 bundle ship gate enforces) and keeps downloaded wheels the lock still needs —
 `uv cache prune --ci` would discard them, leaving a snapshot that warms almost
 nothing.
+
+`python-cache-contents: built` (default `lock`) is the opposite trade, for hosts where
+unpacking the cache costs more than downloading it: the teardown prune runs `uv cache
+prune --ci` before the lock-exact pass, so the cache keeps only wheels built from source
+and uv fetches every published wheel again. `built` always prunes before saving,
+whatever `prune-python-cache` says. Built caches live under their own key
+(`setup-pm-uv-v3-production-built-…`), so a `lock` consumer never restores one. The
+Windows ARM64 OS tests use it: the full cache took ~45 s to restore there, the
+published wheels ~5 s to fetch. On Windows ARM64 an exact hit, or in a restore-only
+run (`save-python-cache: 'false'`, the pull-request default) any restore including a
+prefix match, first tries the test-environment install without native build tools and
+falls back to them when an sdist still needs compiling. A saving run's `actions/cache`
+reports exact hits only, so there a prefix restore goes straight to the native tools.
 
 Outputs include `python-version`, `uv-version`, `node-version`, `npm-version`, `pnpm-version`,
 `python-path`, `venv`, `target`, and the three `*-cache-hit` flags.

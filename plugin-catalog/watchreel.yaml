@@ -1,0 +1,19 @@
+name: watchreel
+title: watchreel
+repo: https://github.com/chevgan/watchreel
+sha: bc2561473f5991034fc681100199303314fc13b4
+subdir: integrations/hermes
+version: "0.6.0"
+description: "Video analysis on the user's own machine through a local MCP server. Give it a YouTube, TikTok or Instagram link (anything yt-dlp supports) or a local file, and the agent gets the transcript with speech and music told apart, the text on screen (OCR), key frames it can open, and for reels and Shorts the hook, cuts, pace and calls to action. Bundles a skill that tells the agent how to run the analysis and read the report. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Needs uv and FFmpeg, and Deno, Node or Bun for YouTube links. Disclosure: the server is the watchreel package from PyPI (MIT), started as `uv tool run --python 3.12 --from watchreel==0.6.0 watchreel mcp`. uv downloads it with its dependencies on first start (about 800 MB on disk), and Python 3.12 from releases.astral.sh if it has none, so the pinned sha does not cover the server code; warm the uv environment before connecting. uv can contact PyPI again when the server starts. Tools download the video with yt-dlp from the URL the agent passes and run ffmpeg and ffprobe on it. For YouTube, yt-dlp runs YouTube's player code in Deno, Node or Bun. The server downloads a speech model from Hugging Face (and asks Hugging Face about it at each analysis) and OCR models from www.modelscope.cn, about 480 MB on a CPU and about 3 GB with a CUDA GPU, and with speakers=true two voice models (35 MB) from GitHub. It reads a local video, a report with its frames or a cookies file only at a path the agent passes, never a browser profile, and writes the video, frames and reports under ~/.cache/watchreel/runs or a folder the agent names. Tool results (transcript, on-screen text, frames) enter the session context and so reach the user's model provider. watchreel has no telemetry and makes no LLM or cloud API calls; it turns off ONNX Runtime's own telemetry to Microsoft when it starts, and mcp.json sets ORT_DISABLE_TELEMETRY=1 as well. Tested in Hermes on Linux and on macOS (Apple Silicon)."
+maintainer: chevgan
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/chevgan/watchreel/tree/main/integrations/hermes
+readme: true
+platforms: [macos, linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

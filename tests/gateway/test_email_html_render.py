@@ -269,6 +269,7 @@ class TestEmailCronSubjectRouting(unittest.TestCase):
             origin_user_id=None,
             is_relay=False,
             standalone_in_flight=False,
+            run_session_id=None,
         )
         _, route_meta, media_meta = scheduler_delivery._live_route_metadata(email_target)
         self.assertTrue(route_meta["subject"].startswith("Cronjob: "))

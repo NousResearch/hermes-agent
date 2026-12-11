@@ -1,0 +1,19 @@
+name: weeny-cloud
+title: Weeny Cloud
+repo: https://github.com/weeny-cloud/hermes-plugin
+sha: 267a408bb58665f5709071f28c7331f47a37dc08
+version: "0.1.0"
+maintainer: weeny-cloud
+tier: community
+category: platform
+requires_hermes: ">=0.23.6"
+docs_url: https://weeny.cloud/docs
+description: "Deploy and operate apps on your Weeny Cloud Linux server through Hermes. Uses Weeny's hosted MCP server at https://weeny.cloud/mcp. The native Hermes connection signs in with OAuth and is configured as untrusted so Hermes prompts before tool calls. The remote tools can run commands as root, deploy apps, and manage server resources on the signed-in account. Disclosure — hosted-only connector with no local code: every tool call, including shell commands, source snippets and app data, goes to Weeny Cloud's MCP server at weeny.cloud, signed in as the user with OAuth that Hermes stores. The remote tools can run a root shell, deploy apps and change or delete servers and resources on the signed-in account, and their output enters the session context. The package marks the server untrusted, so Hermes asks before each call and refuses them in unattended runs. The README's required config.yaml entry keeps this only because it sets trust: untrusted. The tool set is served by Weeny at run time and is not covered by the pinned commit."
+known_issues:
+  - The portable connection requires the native OAuth configuration in the README before its tools are available.
+  - "On Hermes v0.23.6, the hand-written `mcp_servers.weeny` entry from the setup steps replaces the package's ask-before-writing setting. Keep `trust: untrusted` in that entry so write tools still ask first; the next Hermes release keeps it automatically."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

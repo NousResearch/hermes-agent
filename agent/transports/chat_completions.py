@@ -11,8 +11,8 @@ import string
 from typing import Any
 
 from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_effort,
-    clamp_reasoning_config, kimi_supported_efforts, requested_effort, tokenhub_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
+    kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
@@ -164,7 +164,7 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_
     narrower sets clamp again downstream. A model on the managed local server is clamped onto the levels
     its chat template accepts: the template raises on any other level and llama-server answers HTTP 500.
     """
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
+    return clamp_chat_reasoning(reasoning_config, model, base_url)
 
 
 from agent.gemini_model_family import (
@@ -298,9 +298,12 @@ def _apply_max_tokens(api_kwargs: dict, model: str, reasoning_config: Any, param
     """Preserve internal task/recovery budgets and provider protocol exceptions."""
     max_tokens_fn = params.get("max_tokens_param_fn")
     for candidate in (params.get("ephemeral_max_output_tokens"), params.get("max_tokens"), profile_max or None):
-        if candidate is not None and (compat.max_tokens_param or max_tokens_fn):
+        if candidate is not None and (compat.max_tokens_param or callable(max_tokens_fn)):
             value = _raise_gemini_thinking_max_tokens(model, reasoning_config, candidate)
-            api_kwargs.update({compat.max_tokens_param: value} if compat.max_tokens_param else max_tokens_fn(value))
+            if compat.max_tokens_param:
+                api_kwargs[compat.max_tokens_param] = value
+            elif callable(max_tokens_fn):
+                api_kwargs.update(max_tokens_fn(value))
             return
 
 

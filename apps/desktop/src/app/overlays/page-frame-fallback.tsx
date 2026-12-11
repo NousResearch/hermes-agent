@@ -24,7 +24,7 @@ export function PageFrameFallback({ frame, onClose }: PageFrameFallbackProps) {
   }
 
   return (
-    <Panel contentClassName={cn('page-frame-fallback page-stage', page.eyebrow && 'page-frame-eyebrow')} onClose={onClose}>
+    <Panel contentClassName={cn('page-frame-fallback page-stage', page.breadcrumb && 'page-frame-breadcrumb')} onClose={onClose}>
       {page.hero && <PageHero art={page.hero} />}
       <PageHeaderSkeleton frame={page} />
     </Panel>

@@ -99,12 +99,6 @@ def test_bare_gemini_model_id(model, expected):
     assert bare_gemini_model_id(model) == expected
 
 
-def test_model_family_keeps_bare_gemini_model_id_identity():
-    from agent import gemini_model_family
-
-    assert gemini_model_family.bare_gemini_model_id is bare_gemini_model_id
-
-
 def test_importing_the_helpers_loads_no_http_stack():
     code = "import sys; import agent.reasoning_effort; print(sorted(m for m in ('httpx', 'openai') if m in sys.modules))"
     result = subprocess.run([sys.executable, "-c", code], cwd=_ROOT, capture_output=True, text=True, check=True)

@@ -32,15 +32,17 @@ def _is_registry_register_call(node: ast.AST) -> bool:
         and isinstance(func.value, ast.Name) and func.value.id == "registry")
 
 
-def module_registers_tools(module_path: Path) -> bool:
+def module_registers_tools(module_path: Path, *, read_text=None, parse_ast=None) -> bool:
     """True when the module body (or a module-level ``for``) calls ``registry.register(...)``.
     Only module-body statements count, so helpers registering inside a function are skipped;
     a text prefilter avoids ``ast.parse`` for files lacking both words."""
     try:
-        source = module_path.read_text(encoding="utf-8-sig")
-        if "registry" not in source or "register" not in source:
+        source = read_text(module_path) if read_text is not None else module_path.read_text(encoding="utf-8-sig")
+        if source is None or "registry" not in source or "register" not in source:
             return False
-        tree = ast.parse(source, filename=str(module_path))
+        tree = parse_ast(module_path) if parse_ast is not None else ast.parse(source, filename=str(module_path))
+        if tree is None:
+            return False
     except (OSError, SyntaxError):
         return False
     # Table-driven modules register several tools from one loop, still at import time.
@@ -58,16 +60,28 @@ def listed_tool_modules(registry_source: Path) -> tuple[str, ...]:
     raise SystemExit(f"check_tool_discovery: {registry_source} assigns no _TOOL_MODULES")
 
 
-def discovery_problems(tools_dir: Path, listed: Iterable[str]) -> list[str]:
+def discovery_problems(
+    tools_dir: Path,
+    listed: Iterable[str],
+    *,
+    tracked: list[str] | None = None,
+    read_text=None,
+    parse_ast=None,
+) -> list[str]:
     """One line per difference between *listed* (module names under the ``tools`` package) and the
     tracked modules under *tools_dir* that register a tool at import."""
-    tracked = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.py"],
-        cwd=tools_dir, capture_output=True, text=True, check=True, timeout=60,
-    ).stdout
+    if tracked is None:
+        raw = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            cwd=tools_dir, capture_output=True, text=True, check=True, timeout=60,
+        ).stdout
+        rels = [rel for rel in raw.split("\0") if rel]
+    else:
+        prefix = tools_dir.resolve().relative_to(ROOT.resolve()).as_posix().rstrip("/") + "/"
+        rels = [rel[len(prefix):] for rel in tracked if rel.startswith(prefix) and rel.endswith(".py")]
     registering = {
-        ".".join(("tools", *Path(rel).with_suffix("").parts)) for rel in tracked.split("\0")
-        if rel and module_registers_tools(tools_dir / rel)
+        ".".join(("tools", *Path(rel).with_suffix("").parts)) for rel in rels
+        if rel and module_registers_tools(tools_dir / rel, read_text=read_text, parse_ast=parse_ast)
     }
     listed = list(listed)
     problems = [f"{module}: registers a tool at import but is not in tools.registry._TOOL_MODULES"
@@ -84,16 +98,25 @@ def discovery_problems(tools_dir: Path, listed: Iterable[str]) -> list[str]:
     return problems
 
 
-def main() -> int:
+def run_check(*, tracked: list[str] | None = None, read_text=None, parse_ast=None) -> tuple[int, str]:
     tools_dir = ROOT / current_path("tools")
-    problems = discovery_problems(tools_dir, listed_tool_modules(tools_dir / "registry.py"))
+    problems = discovery_problems(
+        tools_dir,
+        listed_tool_modules(tools_dir / "registry.py"),
+        tracked=tracked,
+        read_text=read_text,
+        parse_ast=parse_ast,
+    )
     if problems:
-        print("The built-in tool modules and tools.registry._TOOL_MODULES differ:", file=sys.stderr)
-        for line in problems:
-            print(f"  {line}", file=sys.stderr)
-        return 1
-    print("check_tool_discovery: OK")
-    return 0
+        lines = ["The built-in tool modules and tools.registry._TOOL_MODULES differ:", *(f"  {line}" for line in problems)]
+        return 1, "\n".join(lines)
+    return 0, "check_tool_discovery: OK"
+
+
+def main() -> int:
+    rc, output = run_check()
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

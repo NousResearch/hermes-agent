@@ -217,10 +217,10 @@ def _resolve_inference_value(
 def _resolve_inference_base_url(cfg: Optional[dict[str, Any]], provider: str) -> str:
     """Best-effort base URL for the active inference provider; the runtime value is
     only trusted when it belongs to the requested provider (or none was requested)."""
-    requested = _clean_str(provider).lower()
+    requested = _canonical_provider(provider)
     return _resolve_inference_value(
         cfg, provider, "base_url",
-        runtime_ok=lambda _: not requested or requested == _runtime_main("provider").lower(),
+        runtime_ok=lambda _: not requested or requested == _canonical_provider(_runtime_main("provider")),
     )
 
 
@@ -305,14 +305,23 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
     # "unknown" would fall back to attempting the call and reintroduce the bug. This preserves the
     # historical network-on-cold-cache behavior for this one path; the fetch is cached (4h TTL) and
     # backoff-limited after failures.
-    if (provider or "").strip().lower() == "openai-codex":
-        # A VALID Codex ``-900k`` picker variant is a Hermes-side alias of its base slug; the catalog
-        # only knows the base, so look that up. The runtime model id stays untouched (the transport
-        # owns wire normalization) and ineligible ``-900k`` strings pass through unchanged (#102189).
+    raw = _clean_str(provider)
+    canonical = _canonical_provider(provider)
+    if canonical == "openai-codex":
+        # A Codex ``-900k`` id is a Hermes-side alias of its base slug; the catalog only knows the
+        # base, so look that up. The runtime model id stays untouched (the transport owns wire
+        # normalization); only the context budget needs evidence that the base extends (#102189).
         from agent.model_metadata import strip_codex_context_variant_suffix
 
         model = strip_codex_context_variant_suffix(model)
-    caps = get_model_capabilities(provider, model, allow_network=True)
+    # Keep the 3-argument call when no alias rewrite or inline model_overrides is present;
+    # forward ``override_provider`` / ``config`` when needed so overrides resolve against the exact match.
+    extra: dict[str, Any] = {}
+    if raw and raw != canonical:
+        extra["override_provider"] = raw
+    if isinstance(cfg, dict) and "model_overrides" in cfg:
+        extra["config"] = cfg
+    caps = get_model_capabilities(canonical, model, allow_network=True, **extra)
     return None if caps is None else caps.supports_vision
 
 
@@ -321,12 +330,14 @@ def _probe_nous_catalog(provider: str, model: str, cfg: Optional[dict[str, Any]]
     Nous catalog, so without this every Portal model reads as unknown and ``auto`` describes its
     images through the auxiliary vision model. Network on a cold cache for the same reason as
     :func:`_probe_models_dev`; the catalog is cached in memory and mirrored to disk."""
-    if _clean_str(provider).lower() != "nous":
+    if _canonical_provider(provider) != "nous":
         return None
     from hermes_cli.models_reasoning_caps import nous_catalog_url, nous_model_supports_vision
 
     # The catalog describes the Portal the saved credentials name; a run pointed at another
     # endpoint (``--base-url`` to staging or a proxy) gets no verdict from it, so it stays unknown.
+    # Pass the un-canonicalized ``provider`` so alias-keyed ``providers.<alias>.base_url`` and
+    # runtime entries still resolve to the live endpoint.
     base = _resolve_inference_base_url(cfg, provider).rstrip("/").removesuffix("/v1")
     if base and f"{base}/v1/models" != nous_catalog_url():
         return None
@@ -354,6 +365,37 @@ _VISION_PROBES: tuple[tuple[str, Callable[..., Optional[bool]]], ...] = (
     ("nous catalog lookup", _probe_nous_catalog),
     ("ollama vision probe", _probe_ollama),
 )
+
+
+_NOUS_PROVIDER_ALIASES = frozenset({"nous", "nous-portal", "nousresearch"})
+
+
+def _canonical_provider(provider: str) -> str:
+    """Resolve config/CLI provider aliases (``claude-oauth``, ``aws-bedrock``, ``google-vertex``,
+    ``commandcode-claude``, ``nous-portal``, mixed case) to the canonical Hermes provider id so
+    downstream capability probes do not silently return unknown."""
+    clean = _clean_str(provider)
+    if not clean:
+        return ""
+    low = clean.lower()
+    if low in _NOUS_PROVIDER_ALIASES:
+        return "nous"
+    # Providers already mapped directly in models.dev (e.g. "openai", "google", "kimi") must stay
+    # exact rather than being redirected through aggregator aliases ("openai" -> "openrouter").
+    with suppress(Exception):
+        from agent.models_dev import PROVIDER_TO_MODELS_DEV
+
+        if low in PROVIDER_TO_MODELS_DEV:
+            return low
+    with suppress(Exception):
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(clean)
+        # Never collapse local/runtime aliases (ollama, llamacpp, vllm) onto "custom":
+        # downstream probes (_probe_managed_runtime, _probe_ollama) dispatch on those names.
+        if profile is not None and profile.name and profile.name.lower() != "custom":
+            return profile.name.lower()
+    return low
 
 
 def _lookup_supports_vision(
@@ -387,7 +429,12 @@ def _lookup_supports_vision(
     override = _supports_vision_override(cfg, provider, model, requested_provider=requested_provider)
     if override is not None:
         return override
-    if not provider or not model:
+    canonical = _canonical_provider(provider)
+    if canonical and canonical != _clean_str(provider):
+        override = _supports_vision_override(cfg, canonical, model, requested_provider=requested_provider)
+        if override is not None:
+            return override
+    if not canonical or not model:
         return None
 
     for label, probe in _VISION_PROBES:

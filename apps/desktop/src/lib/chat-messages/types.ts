@@ -29,6 +29,14 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
+  resultRowId?: number
+  /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
+  resultTruncated?: boolean
+  /** Full UTF-8 byte length of the stored tool result before preview truncation. */
+  resultBytes?: number
+  /** Full character length of the stored tool result before preview truncation. */
+  resultChars?: number
   /** A clarify row's tie to the session's live request, set by the transcript re-arm
    *  (`restorePendingClarifyToolCall`): the id of the request it bound to this row, or `''` on every
    *  other open clarify row it saw. Only the row carrying the live request's id renders it. */
@@ -44,6 +52,16 @@ export interface PluginCard {
   pluginId: string
   cardId: string
   directive?: { name: string; attrs: Record<string, string> }
+}
+
+/** The original prompt a failed-turn notice offers to resend. Captured when the
+ *  boundary row is hydrated, before the notice is rendered, so the inline retry
+ *  never has to reconstruct it from the composer or a newer turn. */
+export interface FailedTurnRetry {
+  /** Visible prompt text (attachment refs lifted out). */
+  prompt: string
+  /** The original `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
 }
 
 export type ChatMessage = {
@@ -109,6 +127,8 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** The original prompt behind a failed-turn notice, offered for inline resend. */
+  failedTurnRetry?: FailedTurnRetry
 }
 
 export type GatewayEventPayload = {

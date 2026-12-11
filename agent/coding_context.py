@@ -551,10 +551,10 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
     if git_root is not None:
         # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
         # the filter overrides cannot be discovered rather than run it half-hardened.
-        from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-        status_env = noninteractive_repo_git_env(root)
-        status = "" if status_env is None else bounded_git_probe(
-            ["git", "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=status_env)
+        from hermes_cli._subprocess_compat import workspace_git
+        guarded = workspace_git(root)
+        status = "" if guarded is None else bounded_git_probe(
+            [guarded[0], "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=guarded[1])
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
@@ -578,9 +578,12 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
                 " PR if appropriate.")
 
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
-        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
+        # No porcelain output at all (refused, failed or timed out) is not a clean tree.
+        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}" if status else "- Status: unavailable")
 
-        recent = _git(root, "log", "-3", "--pretty=%h %s")
+        recent = "" if guarded is None else bounded_git_probe(
+            [guarded[0], "-C", str(root), "log", "--no-show-signature", "-3", "--pretty=%h %s"], timeout=_GIT_TIMEOUT,
+            env=guarded[1])
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 

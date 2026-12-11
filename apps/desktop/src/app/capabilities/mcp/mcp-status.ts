@@ -71,9 +71,9 @@ export function statusOf(server: McpServerEntry, probe: Probe | undefined): Serv
 }
 
 export const STATUS_DOT = {
-  ok: 'bg-emerald-500',
-  error: 'bg-red-500',
-  'needs-auth': 'bg-amber-500',
+  ok: 'bg-ds-success',
+  error: 'bg-ds-danger',
+  'needs-auth': 'bg-ds-warning',
   probing: 'animate-pulse bg-foreground/40',
   off: 'bg-foreground/20',
   unknown: 'bg-foreground/20'
@@ -87,7 +87,6 @@ export function canReauthenticate(server: McpServerEntry | undefined): boolean {
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' && (server.auth === 'oauth' || (!server.auth && !hasHeaderAuth))
   )
 }
@@ -98,7 +97,6 @@ export function canAuthenticate(server: McpServerEntry, status: ServerStatus): b
   const hasHeaderAuth = server.headers instanceof Object
 
   return (
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `server` is a hand-editable mcp.json entry; this is where its `url` becomes a string.
     typeof server.url === 'string' &&
     (server.auth === 'oauth'
       ? status === 'needs-auth' || status === 'error'

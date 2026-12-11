@@ -360,7 +360,7 @@ def start_continuous(
 
         if _continuous_recorder is None:
             _continuous_recorder = create_audio_recorder()
-        rec = _continuous_recorder
+        rec: Any = _continuous_recorder
         rec.on_live_partial = on_partial
         rec._silence_threshold = silence_threshold
         rec._silence_duration = silence_duration

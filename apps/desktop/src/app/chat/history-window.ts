@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { capabilityScoped, hermesApi, type ProfileScope, sessionReadOwnerPin } from '@/api/client'
+import { TOOL_OUTPUT_PREVIEW_CHARS } from '@/api/sessions'
 import {
   cachedTimelineIndex,
   previousPromptRowId,
@@ -60,7 +61,11 @@ export async function fetchHistoryWindow(
   signal.throwIfAborted()
 
   const route = historyRoute(storedId, scope)
-  const query = new URLSearchParams({ row_id: String(rowId), limit: String(HISTORY_WINDOW_LIMIT) })
+  const query = new URLSearchParams({
+    row_id: String(rowId),
+    limit: String(HISTORY_WINDOW_LIMIT),
+    tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
+  })
 
   if (route.profile) {
     query.set('profile', route.profile)
@@ -119,7 +124,8 @@ async function fetchNewerHistoryPage(
     order: 'oldest',
     offset: String(endOffset - 1),
     limit: String(HISTORY_WINDOW_LIMIT),
-    include_compacted: 'true'
+    include_compacted: 'true',
+    tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
 
   if (route.profile) {

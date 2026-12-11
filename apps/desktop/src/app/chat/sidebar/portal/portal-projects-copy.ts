@@ -29,6 +29,15 @@ export interface PortalProjectsCopy {
   creating: string
   createAndMove: string
   createProject: string
+  /** One-time import of chats filed into projects in this browser's `localStorage`. */
+  importPrompt: (count: number) => string
+  importSync: string
+  importSyncing: string
+  importDismiss: string
+  importRetry: (count: number) => string
+  importPartial: (imported: number, failed: number) => string
+  importDone: (count: number) => string
+  importNothing: string
 }
 
 const COPY: Record<BundledLocale, PortalProjectsCopy> = {
@@ -59,7 +68,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'New chats in this project start in this folder with Git and file tools attached.',
     creating: 'Creating…',
     createAndMove: 'Create and move',
-    createProject: 'Create project'
+    createProject: 'Create project',
+    importPrompt: count => `Sync ${count} local project filing${count === 1 ? '' : 's'} to this Hermes?`,
+    importSync: 'Sync',
+    importSyncing: 'Syncing…',
+    importDismiss: 'Dismiss',
+    importRetry: count => `Sync ${count} local project filing${count === 1 ? '' : 's'}…`,
+    importPartial: (imported, failed) =>
+      `Synced ${imported} chat${imported === 1 ? '' : 's'}; ${failed} failed and can be retried.`,
+    importDone: count => `Synced ${count} local project filing${count === 1 ? '' : 's'} to this Hermes.`,
+    importNothing: 'All local project filings were already synced or no longer apply.'
   },
   fr: {
     newChat: 'Nouvelle discussion',
@@ -88,7 +106,17 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'Les nouvelles discussions de ce projet démarrent dans ce dossier avec Git et les outils fichiers.',
     creating: 'Création…',
     createAndMove: 'Créer et déplacer',
-    createProject: 'Créer le projet'
+    createProject: 'Créer le projet',
+    importPrompt: count =>
+      `Synchroniser avec ce Hermes ${count} discussion${count > 1 ? 's' : ''} classée${count > 1 ? 's' : ''} localement ?`,
+    importSync: 'Synchroniser',
+    importSyncing: 'Synchronisation…',
+    importDismiss: 'Ignorer',
+    importRetry: count =>
+      `Synchroniser ${count} discussion${count > 1 ? 's' : ''} classée${count > 1 ? 's' : ''} localement…`,
+    importPartial: (imported, failed) => `Discussions synchronisées : ${imported} ; échecs à réessayer : ${failed}.`,
+    importDone: count => `Classements locaux synchronisés avec ce Hermes : ${count}.`,
+    importNothing: 'Tous les classements locaux sont déjà synchronisés ou ne s’appliquent plus.'
   },
   de: {
     newChat: 'Neuer Chat',
@@ -117,7 +145,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'Neue Chats in diesem Projekt starten in diesem Ordner mit Git- und Datei-Tools.',
     creating: 'Wird erstellt…',
     createAndMove: 'Erstellen & verschieben',
-    createProject: 'Projekt erstellen'
+    createProject: 'Projekt erstellen',
+    importPrompt: count => `Lokale Projektzuordnungen von Chats mit diesem Hermes synchronisieren (${count})?`,
+    importSync: 'Synchronisieren',
+    importSyncing: 'Wird synchronisiert…',
+    importDismiss: 'Ausblenden',
+    importRetry: count => `Lokale Projektzuordnungen synchronisieren (${count})…`,
+    importPartial: (imported, failed) =>
+      `Synchronisierte Chats: ${imported}; fehlgeschlagen (erneut versuchbar): ${failed}.`,
+    importDone: count => `Lokale Projektzuordnungen mit diesem Hermes synchronisiert: ${count}.`,
+    importNothing: 'Alle lokalen Projektzuordnungen sind bereits synchronisiert oder gelten nicht mehr.'
   },
   es: {
     newChat: 'Nuevo chat',
@@ -146,7 +183,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'Los nuevos chats de este proyecto empiezan en esta carpeta con Git y herramientas de archivo.',
     creating: 'Creando…',
     createAndMove: 'Crear y mover',
-    createProject: 'Crear proyecto'
+    createProject: 'Crear proyecto',
+    importPrompt: count => `¿Sincronizar con este Hermes las asignaciones locales de chats a proyectos (${count})?`,
+    importSync: 'Sincronizar',
+    importSyncing: 'Sincronizando…',
+    importDismiss: 'Descartar',
+    importRetry: count => `Sincronizar asignaciones locales a proyectos (${count})…`,
+    importPartial: (imported, failed) =>
+      `Chats sincronizados: ${imported}; con error (se pueden reintentar): ${failed}.`,
+    importDone: count => `Asignaciones locales sincronizadas con este Hermes: ${count}.`,
+    importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.'
   },
   ja: {
     newChat: '新しいチャット',
@@ -175,7 +221,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'このプロジェクトの新しいチャットは、Git とファイルツール付きでこのフォルダーから開始します。',
     creating: '作成中…',
     createAndMove: '作成して移動',
-    createProject: 'プロジェクトを作成'
+    createProject: 'プロジェクトを作成',
+    importPrompt: count => `ローカルでプロジェクトに整理したチャット ${count} 件をこの Hermes に同期しますか？`,
+    importSync: '同期',
+    importSyncing: '同期中…',
+    importDismiss: '閉じる',
+    importRetry: count => `ローカルで整理したチャット ${count} 件を同期…`,
+    importPartial: (imported, failed) =>
+      `${imported} 件のチャットを同期しました。${failed} 件は失敗しました（再試行できます）。`,
+    importDone: count => `ローカルで整理したチャット ${count} 件をこの Hermes に同期しました。`,
+    importNothing: 'ローカルのプロジェクト整理はすべて同期済みか、もう適用されません。'
   },
   zh: {
     newChat: '新建对话',
@@ -204,7 +259,15 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: '此项目中的新对话将从该文件夹启动，并附带 Git 和文件工具。',
     creating: '正在创建…',
     createAndMove: '创建并移动',
-    createProject: '创建项目'
+    createProject: '创建项目',
+    importPrompt: count => `将本地归入项目的 ${count} 个对话同步到此 Hermes？`,
+    importSync: '同步',
+    importSyncing: '正在同步…',
+    importDismiss: '忽略',
+    importRetry: count => `同步本地归入项目的 ${count} 个对话…`,
+    importPartial: (imported, failed) => `已同步 ${imported} 个对话；${failed} 个失败，可重试。`,
+    importDone: count => `已将本地归入项目的 ${count} 个对话同步到此 Hermes。`,
+    importNothing: '所有本地项目归类均已同步，或已不再适用。'
   },
   'zh-hant': {
     newChat: '新增對話',
@@ -233,7 +296,15 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: '此專案中的新對話會從該資料夾啟動，並附帶 Git 與檔案工具。',
     creating: '正在建立…',
     createAndMove: '建立並移動',
-    createProject: '建立專案'
+    createProject: '建立專案',
+    importPrompt: count => `要將本機歸入專案的 ${count} 個對話同步到此 Hermes 嗎？`,
+    importSync: '同步',
+    importSyncing: '正在同步…',
+    importDismiss: '略過',
+    importRetry: count => `同步本機歸入專案的 ${count} 個對話…`,
+    importPartial: (imported, failed) => `已同步 ${imported} 個對話；${failed} 個失敗，可重試。`,
+    importDone: count => `已將本機歸入專案的 ${count} 個對話同步到此 Hermes。`,
+    importNothing: '所有本機專案歸類皆已同步，或已不再適用。'
   },
   ru: {
     newChat: 'Новый чат',
@@ -262,7 +333,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'Новые чаты в проекте запускаются в этой папке с инструментами Git и файлов.',
     creating: 'Создание…',
     createAndMove: 'Создать и переместить',
-    createProject: 'Создать проект'
+    createProject: 'Создать проект',
+    importPrompt: count => `Синхронизировать с этим Hermes локальные привязки чатов к проектам (${count})?`,
+    importSync: 'Синхронизировать',
+    importSyncing: 'Синхронизация…',
+    importDismiss: 'Скрыть',
+    importRetry: count => `Синхронизировать локальные привязки к проектам (${count})…`,
+    importPartial: (imported, failed) =>
+      `Синхронизировано чатов: ${imported}; не удалось (можно повторить): ${failed}.`,
+    importDone: count => `Локальные привязки к проектам синхронизированы с этим Hermes: ${count}.`,
+    importNothing: 'Все локальные привязки к проектам уже синхронизированы или больше не действуют.'
   },
   ar: {
     newChat: 'محادثة جديدة',
@@ -291,7 +371,16 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     folderHint: 'تبدأ المحادثات الجديدة في هذا المشروع داخل هذا المجلد مع أدوات Git والملفات.',
     creating: 'جارٍ الإنشاء…',
     createAndMove: 'إنشاء ونقل',
-    createProject: 'إنشاء مشروع'
+    createProject: 'إنشاء مشروع',
+    importPrompt: count => `هل تريد مزامنة الروابط المحلية بين المحادثات والمشاريع (${count}) مع Hermes هذا؟`,
+    importSync: 'مزامنة',
+    importSyncing: 'جارٍ المزامنة…',
+    importDismiss: 'تجاهل',
+    importRetry: count => `مزامنة الروابط المحلية بين المحادثات والمشاريع (${count})…`,
+    importPartial: (imported, failed) =>
+      `المحادثات التي تمت مزامنتها: ${imported}؛ تعذّرت مزامنة ${failed} ويمكن إعادة المحاولة.`,
+    importDone: count => `تمت مزامنة الروابط المحلية بين المحادثات والمشاريع مع Hermes هذا: ${count}.`,
+    importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.'
   }
 }
 

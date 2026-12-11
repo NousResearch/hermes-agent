@@ -27,6 +27,7 @@ import {
 } from '@/store/onboarding'
 import type { OAuthProvider } from '@/types/hermes'
 
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
 
@@ -263,6 +264,7 @@ function ConfirmingModelPanel({
   // a familiar UI for users who'll see this picker again later.
   const [pickerOpen, setPickerOpen] = useState(false)
   const changeButton = useRef<HTMLButtonElement>(null)
+  const autostart = useGatewayAutostartOffer(ctx.scope?.connectionId)
 
   // Pull pricing + tier for the just-picked default so the confirm card
   // shows the same $/Mtok + Free/Pro info the picker and CLI do.
@@ -295,7 +297,7 @@ function ConfirmingModelPanel({
             {t.onboarding.defaultModel}
           </span>
           {freeTier === true && (
-            <span className="rounded-sm bg-emerald-500/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+            <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
               {t.onboarding.freeTier}
             </span>
           )}
@@ -327,7 +329,7 @@ function ConfirmingModelPanel({
 
       <div
         className={cn(
-          'transition duration-[360ms] ease-out',
+          'flex w-full flex-col items-center gap-5 transition duration-[360ms] ease-out',
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
@@ -335,8 +337,19 @@ function ConfirmingModelPanel({
           disabled={flow.saving}
           label={<GlyphText text={scrambledBegin} />}
           loading={flow.saving}
-          onClick={onBegin}
+          onClick={() => {
+            // Best-effort and not awaited: the login service never holds anyone out of chat.
+            void autostart.apply()
+            onBegin()
+          }}
         />
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            disabled={flow.saving}
+            onChange={autostart.setKeepRunning}
+          />
+        )}
       </div>
 
       {/*

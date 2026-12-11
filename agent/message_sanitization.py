@@ -19,6 +19,7 @@ from agent.message_metadata import DB_ROW_SNAPSHOT
 from agent.vision_message_prep import _provider_model_key
 from session_rules.turns import _tc_field, coalesce_tool_call_id
 from session_rules.turns import _IMAGE_PART_TYPES
+from persistence.workers.vocabulary import REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -602,9 +603,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
         try:
             # Keep a composite id's response-item half so the provider's fc_/item id survives.
             old = _tc_field(tc, "id")
-            _tc_set(tc, "id", f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id)
+            _set_provider_tool_id(
+                tc, "id",
+                f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+            )
             if _tc_field(tc, "call_id"):
-                _tc_set(tc, "call_id", new_id)
+                _set_provider_tool_id(tc, "call_id", new_id)
         except Exception:
             logger.warning("Could not uniquify duplicate tool call id %s", cid)
             continue
@@ -1068,7 +1072,6 @@ def reasoning_route_key(agent: Any) -> tuple[str, str, str]:
     )
 
 
-_REJECTION_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
 
 
 def rejected_reasoning_carriers(agent: Any) -> frozenset:
@@ -1085,7 +1088,7 @@ def rejected_reasoning_carriers(agent: Any) -> frozenset:
         store = agent_interface(agent)
         getter = (store.sessions.get_model_config_value if store is not None
                   else getattr(getattr(agent, "_session_db", None), "get_session_model_config_value", None))
-        stored = getter(session_id, _REJECTION_MODEL_CONFIG_KEY, []) if callable(getter) else []
+        stored = getter(session_id, REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY, []) if callable(getter) else []
         for entry in stored if isinstance(stored, list) else ():
             if isinstance(entry, list) and len(entry) == 4 and isinstance(entry[3], list):
                 routes.setdefault(tuple(entry[:3]), set()).update(k for k in entry[3] if k in _ALL_CARRIERS)
@@ -1118,7 +1121,7 @@ def record_reasoning_field_rejection(agent: Any, error_body: Any, sent_messages:
     patcher = (store.sessions.patch_model_config if store is not None
                else getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None))
     if callable(patcher) and getattr(agent, "session_id", None) and not getattr(agent, "_persist_disabled", False):
-        patcher(agent.session_id, {_REJECTION_MODEL_CONFIG_KEY: [[*key, sorted(v)] for key, v in sorted(routes.items())]})
+        patcher(agent.session_id, {REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY: [[*key, sorted(v)] for key, v in sorted(routes.items())]})
     return frozenset(new)
 
 

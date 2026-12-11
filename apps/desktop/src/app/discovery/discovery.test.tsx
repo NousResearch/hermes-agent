@@ -3,9 +3,11 @@ import { MemoryRouter, Route } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { $cronJobs } from '@/store/cron'
 import { bindDesktopMetrics, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { $firstTimeSplash } from '@/store/first-time-splash'
+import { $globalNavCollapsed } from '@/store/global-nav'
 import { $guidanceLedger } from '@/store/guidance-ledger'
 import { $itemIndex } from '@/store/item-index'
 import { $newVersionReady } from '@/store/new-version'
@@ -17,10 +19,12 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from './chat-discovery'
 import { discoveryCopy } from './discovery-copy'
+import { firstTimeCopy } from './first-time-copy'
 import { NotificationBell } from './notification-tray'
 import { SplashCoveredRoutes } from './splash-layer'
 
 const copy = discoveryCopy('en')
+const makeItYours = firstTimeCopy('en').splash.style.action
 const chat = { id: 'chat-1', title: 'Quarterly plan' } as SessionInfo
 
 /** The redesigned shell's pieces the splash deals with: the rail (with its bell) and the chat area
@@ -62,6 +66,7 @@ beforeEach(() => {
   $apiRequestScope.set({ connectionId: 'gateway', profile: 'default' })
   bindDesktopMetrics(null, 'gateway|default')
   $shellChoice.set(true)
+  $globalNavCollapsed.set(false)
   $guidanceLedger.set({})
   $traySeen.set([])
   $trayCleared.set([])
@@ -135,6 +140,25 @@ describe('the rename splash in the shell', () => {
     expect(splash()).toBeNull()
   })
 
+  it('gives Make it yours the splash surface, so the card keeps the splash card padding', () => {
+    renderShell()
+    act(() => {
+      $sessions.set([chat])
+      $sessionsLoading.set(false)
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: makeItYours }))
+
+    const card = window.document.querySelector('.discovery-theme-controls')
+    const surface = card?.closest('.discovery-splash')
+
+    // The 16 / 32 card padding is the splash's own inset, inherited from `.discovery-splash`; a
+    // style step rendered outside it loses the variable and the card's padding collapses to zero.
+    expect(card).not.toBeNull()
+    expect(surface).not.toBeNull()
+    expect(surface?.getAttribute('data-splash')).toBe('rename')
+  })
+
   it('never shows a Library count while the index is still reading its chats, only once it knows', () => {
     // The list was checked a moment ago (so no new check starts), but the chats' items are still being
     // read: the count so far is not the count.
@@ -195,6 +219,33 @@ describe('the notifications tray', () => {
     fireEvent.click(within(entry).getByRole('button', { name: copy.renameItem.action }))
     expect($renameSplash.get()).toBe('reopened')
     expect(splash()).not.toBeNull()
+  })
+
+  it('carries the open state on the bell while its tray is open, and drops it on close', () => {
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('carries the open state on the collapsed bell icon too', () => {
+    $globalNavCollapsed.set(true)
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('announces a newer deployed build with a way to load it now', () => {
@@ -281,5 +332,18 @@ describe('the notifications tray', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
 
     expect(screen.getByText(copy.tray.empty)).toBeTruthy()
+  })
+})
+
+describe('the rail bell in the compact width class', () => {
+  it('keeps its icon-only tooltip now the rail is collapsed for it too', async () => {
+    $widthClass.set('compact')
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+
+    fireEvent.pointerMove(bell, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(copy.tray.title)
+
+    $widthClass.set('wide')
   })
 })

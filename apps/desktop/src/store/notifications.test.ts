@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, expect, test, vi } from 'vitest'
 
@@ -42,6 +43,19 @@ test('provider invalid_api_key error maps to the OpenAI summary and deep-links t
   expect(lastMessage()).not.toMatch(/401|invalid_api_key/)
   $notifications.get()[0]?.action?.onClick()
   expect($routeRequest.get()?.path).toBe('/settings?tab=keys&key=OPENAI_API_KEY')
+})
+
+test('no ready speech-to-text provider toasts that reason, not a bare failure', () => {
+  notifyError(
+    new Error(
+      'No STT provider available. Install faster-whisper for free local transcription, configure ' +
+        'HERMES_LOCAL_STT_COMMAND or install a local whisper CLI, set GROQ_API_KEY for free Groq Whisper, ' +
+        'set MISTRAL_API_KEY for Mistral Voxtral Transcribe, or set OPENAI_API_KEY for the OpenAI Whisper API.'
+    ),
+    'Voice transcription failed'
+  )
+
+  expect(lastMessage()).toBe(en.notifications.errors.noSttProvider)
 })
 
 test('ELEVENLABS_API_KEY not set toasts plain copy with an Open Keys action for that key', () => {
@@ -266,4 +280,17 @@ test('a long object-detail message keeps the fallback toast and puts the sentenc
   notifyError(new Error(objectDetail(sshAuthFailed, 'auth-failed')), 'Test failed')
 
   expect($notifications.get()[0]).toMatchObject({ message: 'Test failed', detail: sshAuthFailed })
+})
+
+test('a proxy’s HTML error page toasts as one sentence with no markup detail; other errors keep their detail', () => {
+  const page = `502: <!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>${'<p>origin down</p>'.repeat(30)}</body></html>`
+  notifyError(new Error(`Error invoking remote method 'hermes:api': Error: ${page}`), 'Could not duplicate agent')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(en.notifications.errors.errorPage(502))
+  expect(shown?.detail).toBeUndefined()
+
+  const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
+  notifyError(new Error(reason), 'Could not duplicate agent')
+  expect($notifications.get()[0]?.detail).toBe(reason.trim())
 })

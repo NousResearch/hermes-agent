@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -85,6 +85,12 @@ async def display_ws(ws: WebSocket) -> None:
         return
     await ws.accept()
     info = _consume_display_ticket(ws)
+    relay = getattr(ws.app.state, "session_relay", None)
+    if info is None and relay is not None and ws.query_params.get("display_ticket"):
+        # A standalone serve that relays ``/api/ws``: ``display.observe`` ran on the gateway, which holds
+        # the ticket. A ticket this process minted (the attach-only local path) was consumed above.
+        await relay.relay_display(ws, ws.query_params["display_ticket"])
+        return
     if info is None:
         await ws.close(code=_CLOSE_BAD_TICKET, reason="display ticket missing, expired or used")
         return
@@ -161,7 +167,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
-    allowed = {"input": held["ever"], "at": loop.time()}
+    allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
 
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
@@ -172,7 +178,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     def _may_send_input() -> bool:
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
             _refresh_allowed()
-        return allowed["input"]
+        return bool(allowed["input"])
 
     def _on_lease(key: str, lease) -> None:
         if key != profile_key:

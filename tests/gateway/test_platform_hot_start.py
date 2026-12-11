@@ -16,12 +16,8 @@ from gateway.config import Platform, PlatformConfig
 from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, stop, tail
 from tests.waiting import wait_until
 from tests.fixtures.child_env import hermes_child_env
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from hermes_cli.profile_env import invalidate_env_file_cache
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _reconcile(root, params=None):
@@ -280,7 +276,6 @@ def test_build_print_tracks_env_only_credentials_and_typed_settings(tmp_path):
 
     def print_of(text, **settings):
         env.write_text(text, encoding="utf-8")
-        from agent.secret_scope import invalidate_env_file_cache
         invalidate_env_file_cache(env)
         return platform_build_print(Platform.SLACK, PlatformConfig(enabled=True, token="xoxb-1", **settings), tmp_path)
 

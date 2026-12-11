@@ -12,17 +12,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent.lsp import eventlog
+from agent.lsp.manager import ResolveResult
+from agent.lsp.servers import SERVERS
 
 
 @pytest.fixture(autouse=True)
 def _reset():
     eventlog.reset_announce_caches()
-
-
-
-
-
-
 
 
 def test_maybe_lsp_diagnostics_returns_empty_for_non_local(monkeypatch):
@@ -36,12 +32,12 @@ def test_maybe_lsp_diagnostics_returns_empty_for_non_local(monkeypatch):
     called = []
 
     class FakeService:
-        def enabled_for(self, path):
-            called.append(("enabled_for", path))
-            return True
-        def get_diagnostics_sync(self, path, **kw):
-            called.append(("get_diagnostics_sync", path))
-            return [{"severity": 1, "message": "should not see this"}]
+        def resolve_server(self, path):
+            called.append(("resolve_server", path))
+            raise AssertionError("service must not be queried for non-local backends")
+
+        def start_edit_check(self, path, **kw):
+            called.append(("start_edit_check", path))
 
     monkeypatch.setattr("agent.lsp.get_service", lambda: FakeService())
 
@@ -59,10 +55,11 @@ def test_edit_check_started_for_local_env(tmp_path, monkeypatch):
     started = []
 
     class FakeService:
-        def enabled_for(self, path):
-            return True
+        def resolve_server(self, path):
+            return ResolveResult(SERVERS[0], str(tmp_path))
 
-        def start_edit_check(self, path, *, pre_text, post_text=None, owner=None, carry=()):
+        def start_edit_check(self, path, *, pre_text, post_text=None, owner=None, carry=(), resolved=None):
+            assert resolved is not None and resolved.runnable
             started.append((path, pre_text, post_text))
 
     monkeypatch.setattr("agent.lsp.get_service", lambda: FakeService())

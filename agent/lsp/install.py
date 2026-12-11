@@ -1,12 +1,12 @@
-"""Auto-installation of LSP server binaries.
+"""Installation of LSP server binaries.
 
 Installs go to a Hermes-owned staging dir, ``<HERMES_HOME>/lsp/bin/``, so the
-user's global toolchain stays untouched.  Strategies: ``auto`` (install with
-the best available package manager), ``manual`` / ``off`` (probe only; a
-missing binary skips the server and ``hermes lsp status`` reports it).
-Installs run synchronously the first time a server is needed, serialized
-per-package; every failure path returns ``None`` so the tool layer falls
-back to its in-process syntax checker.
+user's global toolchain stays untouched.  Strategies: ``manual`` / ``off`` (the
+default: probe the staging dir and PATH only; a missing binary skips the server
+and ``hermes lsp status`` reports it), ``auto`` (install with the best available
+package manager the first time a server is needed).  ``hermes lsp install``
+always installs.  Installs are serialized per profile and package; every failure
+path returns ``None`` so the tool layer falls back to its other linters.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_constants import find_node_executable, with_hermes_node_path
+from hermes_constants import find_node_executable, hermes_home_key, with_hermes_node_path
 
 logger = logging.getLogger("agent.lsp.install")
 
@@ -81,8 +81,10 @@ INSTALL_RECIPES: dict[str, dict[str, Any]] = {
     "powershell": _manual("pwsh"),
 }
 
-_install_locks: dict[str, threading.Lock] = {}
-_install_results: dict[str, Optional[str]] = {}
+# Keyed by (hermes_home_key(), pkg): each profile stages into its own <HERMES_HOME>/lsp, so one profile's
+# install result must never answer for another multiplexed in the same process.
+_install_locks: dict[tuple[str, str], threading.Lock] = {}
+_install_results: dict[tuple[str, str], Optional[str]] = {}
 _install_lock_meta = threading.Lock()
 _WINDOWS_WRAPPER_SUFFIXES = (".cmd", ".exe", ".bat")
 
@@ -154,18 +156,26 @@ def try_install(pkg: str, strategy: str = "auto") -> Optional[str]:
     """Try to install ``pkg``; return the binary path or ``None``.
 
     Only ``"auto"`` installs; ``"manual"``/``"off"`` just probe for an existing
-    binary.  Results are cached per package and concurrent calls are serialized.
+    binary.  Results are cached per profile and package; concurrent calls are serialized.
     """
     if strategy != "auto":
         return _existing_binary(INSTALL_RECIPES.get(pkg, {}).get("bin", pkg))
-    if pkg in _install_results:
-        return _install_results[pkg]
+    key = (hermes_home_key(), pkg)
+    if key in _install_results:
+        return _install_results[key]
     with _install_lock_meta:
-        lock = _install_locks.setdefault(pkg, threading.Lock())
+        lock = _install_locks.setdefault(key, threading.Lock())
     with lock:
-        if pkg not in _install_results:
-            _install_results[pkg] = _do_install(pkg)
-        return _install_results[pkg]
+        if key not in _install_results:
+            _install_results[key] = _do_install(pkg)
+        return _install_results[key]
+
+
+def reset_install_cache() -> None:
+    """Forget every cached install result (test isolation; a later ``try_install`` probes again)."""
+    with _install_lock_meta:
+        _install_results.clear()
+        _install_locks.clear()
 
 
 def _do_install(pkg: str) -> Optional[str]:
@@ -330,4 +340,4 @@ def detect_status(pkg: str) -> str:
     return "manual-only" if recipe and recipe.get("strategy") == "manual" else "missing"
 
 
-__all__ = ["INSTALL_RECIPES", "detect_status", "hermes_lsp_bin_dir", "try_install"]
+__all__ = ["INSTALL_RECIPES", "detect_status", "hermes_lsp_bin_dir", "reset_install_cache", "try_install"]

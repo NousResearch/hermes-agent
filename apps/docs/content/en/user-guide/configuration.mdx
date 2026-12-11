@@ -1688,9 +1688,9 @@ The **Delegation** entry is special: it routes the model used by `delegate_task`
 
 The **Voice chat** entry picks the model that answers spoken voice-mode turns (tools included); typed turns stay on the main model. See [Voice chat model](features/voice-mode.md#voice-chat-model).
 
-With `auxiliary.voice_chat` unset or empty, voice turns inherit the **live session's model and thinking settings**, including session-scoped `/model` and `/reasoning` choices. With `provider: auto` or `main`, an empty model also follows the live session. If you route voice to a separate model but leave its `reasoning_effort` unset or empty, it still inherits the live session's thinking settings, not a freshly loaded disk default.
+With `provider: auto` (or `main`) and an empty model, voice turns run on the **live session's model**, including session-scoped `/model` choices. Their thinking defaults to **off** for speed (`auxiliary.voice_chat.reasoning_effort: none`; a model that cannot switch reasoning off gets its lowest accepted level), and the session's effort comes back on the next typed turn. Live-voice delegations, where GPT-Live, Grok Voice or Gemini Live hands a task to Hermes, take the same effort on the session's own model; they never use the voice chat model.
 
-Set `auxiliary.voice_chat.reasoning_effort: low` or `none` only as an explicit latency/cost opt-in. On Anthropic, changing thinking settings between typed and voice turns can split the message cache and require the conversation prefix to be written again. Existing saved `reasoning_effort: none` values remain explicit overrides; they are **not migrated** to inheritance. Remove the saved value or set it to `""` to inherit.
+The tradeoff: on native Anthropic, different thinking settings put voice and typed turns in different message-cache namespaces, so switching between them rewrites the conversation prefix. To keep one namespace at the cost of slower spoken replies, set `reasoning_effort: ""`: voice turns and delegations then inherit the live session's thinking, also when a separate voice model is selected.
 
 If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through

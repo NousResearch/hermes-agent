@@ -126,6 +126,8 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
     agent._voice_turn_pending = bool(voice_turn) or surface_voice_turn()
+    # A live-voice delegation keeps the session's model but takes the voice reasoning.
+    agent._voice_reasoning_only_pending = (_surface_turn.get() or {}).get('surface') == 'voice-live'
     # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
     agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._gateway_turn_context_notes = '\n\n'.join(

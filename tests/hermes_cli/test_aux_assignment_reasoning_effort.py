@@ -52,14 +52,15 @@ def test_unknown_level_is_rejected_and_reset_clears_overrides(saved):
     assert all("reasoning_effort" not in slot for slot in cfg["auxiliary"].values())
 
 
-def test_voice_chat_effort_inherits_unless_a_level_is_saved():
-    """#156822: an unconfigured voice slot inherits the session's thinking; a saved level persists."""
+def test_voice_chat_effort_defaults_off_and_inherit_is_saved():
+    """An unconfigured voice slot runs reasoning off; "Inherit" persists an explicit "" (#156822's
+    cache-friendly opt-out) so the shipped default does not come back."""
     from hermes_cli.config import load_config
 
     def voice_effort():
         return load_config()["auxiliary"]["voice_chat"]["reasoning_effort"]
 
-    assert voice_effort() == ""
+    assert voice_effort() == "none"
     _apply_aux_assignment_sync(load_config(), "auto", "", "voice_chat", "", "", reasoning_effort="none")
     assert voice_effort() == "none"
     _apply_aux_assignment_sync(load_config(), "auto", "", "voice_chat", "", "", reasoning_effort=None)

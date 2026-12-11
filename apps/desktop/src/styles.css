@@ -116,7 +116,8 @@
 /* Noto Sans Thai (SIL OFL 1.1, google/fonts 64fcce1) — bundled so Thai reads in a loopless sans on
    every host. THAI_SANS_FALLBACK (themes/font-stacks.ts) already names it first, but a stock Linux
    has none of the faces it lists and fontconfig drew Thai in a looped TLWG face (Loma, Norasi).
-   The unicode-range keeps it off Latin text and unloaded until a Thai character renders. */
+   The unicode-range keeps it off Latin text and unloaded until a Thai character renders. Its licence
+   text ships as public/licenses/fonts/NotoSansThai-OFL.txt (Vite copies public/ into dist/). */
 @font-face {
   font-family: 'Noto Sans Thai';
   font-style: normal;

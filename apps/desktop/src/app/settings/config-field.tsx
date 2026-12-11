@@ -1,7 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Input } from '@/components/ui/input'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
@@ -31,7 +30,6 @@ export interface ConfigFieldProps {
   descriptionOverride?: string
   /** Page-specific title (agent settings name rows as the Figma page draws them). */
   labelOverride?: string
-  segmented?: boolean
 }
 
 export function parseListFieldDraft(raw: string): string[] {
@@ -60,8 +58,7 @@ export function ConfigField({
   onChange,
   descriptionExtra,
   descriptionOverride,
-  labelOverride,
-  segmented = false
+  labelOverride
 }: ConfigFieldProps) {
   const { t } = useI18n()
   const c = t.settings.config
@@ -188,7 +185,6 @@ export function ConfigField({
         optionLabels={optionLabels}
         options={selectOptions}
         schemaKey={schemaKey}
-        segmented={segmented}
         value={value}
       />
     )
@@ -310,18 +306,9 @@ interface EnumControlProps {
   disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
   onChange: (value: unknown) => void
-  segmented: boolean
 }
 
-function EnumControl({
-  schemaKey,
-  value,
-  options,
-  disabledOptions,
-  optionLabels,
-  onChange,
-  segmented
-}: EnumControlProps) {
+function EnumControl({ schemaKey, value, options, disabledOptions, optionLabels, onChange }: EnumControlProps) {
   const { t } = useI18n()
   const c = t.settings.config
   const selected = String(value ?? '') || EMPTY_SELECT_VALUE
@@ -335,17 +322,6 @@ function EnumControl({
         : schemaKey === 'memory.provider'
           ? c.builtinOnly
           : c.noneParen
-
-  if (segmented) {
-    return (
-      <SegmentedControl
-        onChange={change}
-        options={options.map(option => ({ id: option || EMPTY_SELECT_VALUE, label: label(option) }))}
-        sizing="content"
-        value={selected}
-      />
-    )
-  }
 
   return (
     <Select onValueChange={change} value={selected}>

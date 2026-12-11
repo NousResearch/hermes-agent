@@ -579,14 +579,50 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # OLD is the published stable release, known at admit: plan the Windows legs from it now so
+  # each leg installs OLD while the builds run. Only its NEW half waits on transitions-win32.
+  windows-baseline:
+    name: Pin the published OLD Windows packages
+    needs: admit
+    if: fromJSON(needs.admit.outputs.jobs)['windows-baseline']
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      windows: ${{ steps.plan.outputs.windows }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - id: plan
+        run: python -m scripts.releases.stable windows-baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.admit.outputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
+          BASELINE_MANIFEST_URL: ${{ inputs.baseline-manifest }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+
   windows-packaged:
     name: Windows signed-package acceptance
-    needs: [admit, transitions-win32]
+    # Starts at admit time from the published OLD; the leg waits for transitions-win32 itself
+    # (by its check run) before it reads the NEW manifest that job stages at matrix.manifest.
+    needs: [admit, windows-baseline]
     # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && needs.transitions-win32.outputs.baseline != 'none'
+    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && needs.windows-baseline.outputs.baseline != 'none'
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.transitions-win32.outputs.windows) }}
+      matrix: ${{ fromJSON(needs.windows-baseline.outputs.windows) }}
     uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
@@ -595,8 +631,11 @@ jobs:
       install-ref: ${{ matrix.old }}
       leg-id: stable-${{ matrix.id }}
       bundle-manifest-url: ${{ matrix.manifest }}
-      bundle-manifest-sha256: ${{ matrix.manifest_sha256 }}
       bundle-arch: ${{ matrix.arch }}
+      baseline-row: ${{ toJSON(matrix.old_row) }}
+      await-check: Pin actual OLD and NEW signed packages (win32)
+      # Covers the builds and assembly it now overlaps (healthy ~40 min) plus the leg itself.
+      timeout-minutes: 120
 
   macos-packaged-arm64:
     name: macOS arm64 signed-package acceptance

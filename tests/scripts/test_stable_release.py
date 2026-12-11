@@ -1282,6 +1282,39 @@ def test_transitions_from_the_bundle_receipt_emit_two_windows_rows(tmp_path, r2_
     assert macos["include"] == []
 
 
+def test_windows_legs_are_planned_from_the_published_old_before_any_build(
+        tmp_path, r2_server, https_origin, monkeypatch):
+    """windows-baseline pins each leg's OLD at admit time and names where transitions stages NEW."""
+    from scripts.releases import stable
+
+    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
+    baseline = _local_baseline(https_origin.base)
+    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
+    monkeypatch.setattr(stable, "output", lambda argv: json.dumps(
+        {"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False}))
+    env = _transitions_env(tmp_path, https_origin.base, "win32-bundle", url, digest)
+    stable.main(["windows-baseline"], env)
+    early = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    (tmp_path / "output").unlink()
+    stable.main(["transitions"], env)
+    late = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert early["baseline"] == late["baseline"] == "published"
+    planned = json.loads(early["windows"])["include"]
+    staged = json.loads(late["windows"])["include"]
+    assert [row["arch"] for row in planned] == [row["arch"] for row in staged] == ["x64", "arm64"]
+    for plan, stage in zip(planned, staged):
+        # The leg waits on exactly the manifest transitions stages, and it upgrades from the OLD
+        # the leg installed before that manifest existed.
+        assert plan["manifest"] == stage["manifest"] and plan["id"] == stage["id"] and plan["old"] == stage["old"]
+        transition = read_manifest(stage["manifest"])
+        assert transition["old"] == plan["old_row"]
+    env["BASELINE_MANIFEST_URL"] = ""
+    (tmp_path / "output").unlink()
+    stable.main(["windows-baseline"], env)
+    none = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert none["baseline"] == "none" and json.loads(none["windows"]) == {"include": []}
+
+
 def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks(
         tmp_path, r2_server, https_origin, monkeypatch):
     from scripts.releases import stable

@@ -31,8 +31,20 @@ $Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
 # both multi-GB universal bundles. NEW is fresh on the CDN, so it downloads (SHA-256 checked while
 # streaming, ranged with retries) in the background while OLD installs and chats.
 $ManifestPath = Join-Path $Work 'bundle-inputs.json'
-Run-Node @($Helper, 'pin', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--out', $ManifestPath)
-$m = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+# Early start (stable release): the leg begins at admit time with only the published OLD row, and
+# installs and seeds OLD while the builds run. NEW is pinned once the job named by
+# BUNDLE_AWAIT_CHECK has staged its manifest, whose OLD must equal the row installed here.
+$EarlyStart = [bool]$env:BUNDLE_BASELINE_ROW
+if ($EarlyStart) {
+    if (-not $env:BUNDLE_AWAIT_CHECK) { throw 'An early-started leg needs BUNDLE_AWAIT_CHECK' }
+    $OldPinPath = Join-Path $Work 'bundle-old.json'
+    Run-Node @($Helper, 'pin-old', '--arch', $Arch, '--out', $OldPinPath)
+    $PinPath = $OldPinPath
+} else {
+    Run-Node @($Helper, 'pin', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--out', $ManifestPath)
+    $PinPath = $ManifestPath
+}
+$m = Get-Content -Raw -LiteralPath $PinPath | ConvertFrom-Json
 if (Get-AppxPackage -Name $m.old.identity) { throw 'Package identity is already installed; refusing to modify it' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # The download already proved the pinned SHA-256 and Windows enforces the signature at install;
@@ -50,7 +62,7 @@ function Assert-Bundle($Side, [string]$Artifact) {
 }
 function Start-Download([string]$Slot) {
     $target = Join-Path $Feed "$Slot.msixbundle"
-    $process = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'download', '--manifest', '"'+$ManifestPath+'"', '--slot', $Slot, '--out', '"'+$target+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof "download-$Slot.log") -RedirectStandardError (Join-Path $Proof "download-$Slot-error.log")
+    $process = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'download', '--manifest', '"'+$PinPath+'"', '--slot', $Slot, '--out', '"'+$target+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof "download-$Slot.log") -RedirectStandardError (Join-Path $Proof "download-$Slot-error.log")
     # Start-Process returns a process with no open handle; once it exits, ExitCode reads as $null.
     $null = $process.Handle
     return @{ process=$process; path=$target; slot=$Slot }
@@ -82,7 +94,7 @@ function Installed($Side) {
 }
 $Feed = Join-Path $Work 'feed'
 New-Item -ItemType Directory -Path $Feed | Out-Null
-$newDownload = Start-Download 'new'
+$newDownload = if ($EarlyStart) { $null } else { Start-Download 'new' }
 $PortFile = Join-Path $Work 'feed-url'
 $server = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'serve', '--feed', '"'+$Feed+'"', '--port-file', '"'+$PortFile+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof 'feed.log') -RedirectStandardError (Join-Path $Proof 'feed-error.log')
 $installed = $false
@@ -136,12 +148,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Plugin seed failed' }
     & $python $verifier snapshot --home $env:HERMES_HOME --out (Join-Path $Work 'plugins-before.json')
     if ($LASTEXITCODE -ne 0) { throw 'Plugin snapshot failed' }
+    if ($EarlyStart) {
+        # OLD is installed and seeded; everything from here needs NEW. Launching OLD only now keeps
+        # its lifetime (and the chat mock's) what it is on a leg that starts after the build.
+        $waitStart = Get-Date
+        Run-Node @($Helper, 'await-manifest', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--old', $OldPinPath, '--check', $env:BUNDLE_AWAIT_CHECK, '--minutes', '75', '--out', $ManifestPath)
+        Write-Host "  [early start] NEW manifest pinned after $([int]((Get-Date) - $waitStart).TotalMinutes) min of waiting for $($env:BUNDLE_AWAIT_CHECK)"
+        $PinPath = $ManifestPath
+        $m = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+        # NEW downloads now; it must be published before OLD launches (below).
+        $newDownload = Start-Download 'new'
+    }
     $mock = Start-DesktopJourneyMock $Node $Assets $Work $env:HERMES_HOME $Proof
     # Publish NEW before OLD launches, as a user meets it: v1.0.0 checks for updates passively
     # only at boot and on focus once a day. App Installer's own OnLaunch check is not due yet
     # (HoursBetweenUpdateChecks=12, last checked by the install above).
-    # NEW has downloaded while OLD installed (started at the top); the descriptor must name it
-    # before OLD launches.
+    # NEW has downloaded while OLD installed (or, on an early start, since its pin above); the
+    # descriptor must name it before OLD launches.
     Wait-Download $newDownload $m.new 30
     Descriptor $m.new @('--bundle', 'new.msixbundle')
     # Keep Playwright's actual OLD window alive across chat and the native UIA trigger.

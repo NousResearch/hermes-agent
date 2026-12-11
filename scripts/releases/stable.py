@@ -961,6 +961,15 @@ def verify(env: dict, run=output) -> None:
     emit(outputs, env)
 
 
+def transition_manifest_url(base: str, archive: str, target: str) -> str:
+    """Where transitions stages one target's OLD->NEW manifest (immutable per attempt archive).
+
+    windows-baseline names this URL before the build exists, so the early-started Windows leg
+    knows where its NEW half will appear.
+    """
+    return f"{base}/releases/tag/{archive}/acceptance-{target.replace('/', '-')}.json"
+
+
 def _stage_transition(env: dict, archive: str, base: str, row: dict) -> dict:
     from scripts.releases.r2 import put
 
@@ -969,7 +978,7 @@ def _stage_transition(env: dict, archive: str, base: str, row: dict) -> dict:
     file = Path(env["RUNNER_TEMP"]) / name
     file.write_text(json.dumps(transition), encoding="utf-8")
     put(tag=archive, key=name, file=str(file), immutable=True)
-    url = f"{base}/releases/tag/{archive}/{name}"
+    url = transition_manifest_url(base, archive, row["target"])
     if read_manifest(url) != transition:
         raise ValueError("Transition manifest read-back mismatch")
     return {"arch": transition["arch"], "manifest": url, "old": transition["old"]["tag"],
@@ -1033,6 +1042,29 @@ def transitions(env: dict) -> None:
         matrices[row["transition"]["platform"]]["include"].append(
             _stage_transition(env, archive, base, row))
     emit({**matrices, "baseline": "published"}, env)
+
+
+def windows_baseline(env: dict) -> None:
+    """Plan the Windows upgrade legs from the published baseline alone, right after admit.
+
+    OLD is an already-published release, so each leg can install it and seed its state while the
+    builds run; only NEW waits for transitions-win32, which stages each leg's manifest at the URL
+    emitted here. The same baseline rule as `transitions` decides whether there is an OLD at all,
+    and the leg refuses a staged manifest whose OLD differs from the row pinned here.
+    """
+    _tag, _commit, claim = stable_context(env)
+    base = env["CLOUDFLARE_R2_PUBLIC_URL"].rstrip("/")
+    archive = claim["claim_tag"]
+    previous = _published_baseline(env, base)
+    if previous is None or not baseline_covers(previous, "win32-bundle", base):
+        emit({"windows": {"include": []}, "baseline": "none"}, env)
+        return
+    old = validate_candidates(previous, previous["tag"], previous["commit"], base,
+                              archive=previous["archive"])
+    rows = [{"arch": old[target]["arch"], "id": target.replace("/", "-"), "old": old[target]["tag"],
+             "old_row": old[target], "manifest": transition_manifest_url(base, archive, target)}
+            for target in RECEIPT_TARGETS["win32-bundle"]]
+    emit({"windows": {"include": rows}, "baseline": "published"}, env)
 
 
 # The candidate manifest is written after the smokes (decision 23): each native
@@ -1312,9 +1344,11 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> None:
         stage_receipt(env, argv[2])
         return
     commands = {"admit": admit, "verify": verify, "transitions": transitions,
+                "windows-baseline": windows_baseline,
                 "candidate-manifest": candidate_manifest, "complete": complete}
     if len(argv) != 1 or argv[0] not in commands:
-        raise ValueError("Expected admit, verify, gate, transitions, candidate-manifest, stage-receipt or complete")
+        raise ValueError("Expected admit, verify, gate, transitions, windows-baseline, candidate-manifest, "
+                         "stage-receipt or complete")
     commands[argv[0]](env)
 
 

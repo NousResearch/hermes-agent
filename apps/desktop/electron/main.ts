@@ -15043,7 +15043,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
 
   // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
   // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
-  const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
+  const primaryOwner = await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned ?? '', readDesktopConnectionsRegistry)
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.

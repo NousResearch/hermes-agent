@@ -4583,6 +4583,8 @@ export const zhOverrides = {
       branchNewChat: '在新对话中分支',
       react: '回应',
       dismissError: '关闭错误',
+      responseStoppedByRestart: 'Hermes 重启时停止',
+      responseStoppedByHermes: '由 Hermes 停止，而非你',
       errorGenericProvider: 'AI 服务',
       ...zhErrorCard,
       errorCodes: {

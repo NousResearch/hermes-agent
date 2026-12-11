@@ -351,6 +351,19 @@ describe('stopped reply marker', () => {
     expect(await screen.findByText(en.assistant.thread.responseStopped)).toBeTruthy()
   })
 
+  it.each([
+    ['gateway_shutdown', en.assistant.thread.responseStoppedByRestart],
+    ['turn_liveness_watchdog', en.assistant.thread.responseStoppedByHermes]
+  ])('names who stopped a reply the user did not stop (%s)', async (stopCause, label) => {
+    const base = assistantMessage()
+    const custom = { interrupted: true, stopCause }
+    const stopped = { ...base, metadata: { ...base.metadata, custom } } as ThreadMessage
+    render(<Harness assistant={stopped} />)
+
+    expect(await screen.findByText(label)).toBeTruthy()
+    expect(screen.queryByText(en.assistant.thread.responseStopped)).toBeNull()
+  })
+
   it('leaves a finished reply unmarked', async () => {
     render(<Harness />)
     await screen.findByText('done')

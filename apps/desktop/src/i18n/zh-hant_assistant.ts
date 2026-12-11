@@ -72,6 +72,8 @@ export const zhHantAssistant = {
       branchNewChat: '在新聊天中分支',
       react: '回應',
       dismissError: '關閉錯誤',
+      responseStoppedByRestart: 'Hermes 重新啟動時停止',
+      responseStoppedByHermes: '由 Hermes 停止，而非你',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
         api_key: {

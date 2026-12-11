@@ -288,7 +288,7 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
     return "{}"
 
 
-def close_interrupted_tool_sequence(messages: list, final_response: Any = None, *, stopped: bool = False) -> bool:
+def close_interrupted_tool_sequence(messages: list, final_response: Any = None, *, stopped: bool | dict = False) -> bool:
     """Append a synthetic assistant turn when an interrupted tail is a tool result: a transcript
     ending on a raw ``tool`` message makes the next user message land as ``tool → user``, an
     alternation violation strict providers (Gemini, Claude) answer by hallucinating a
@@ -305,7 +305,9 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     ``stopped`` (an interrupted turn: a user stop or any other interrupt, not a truncation or
     overflow exit) puts the stopped mark and ``finish_reason="interrupted"`` on the closing row, as
     ``turn_api_call.py`` does on every interrupted partial reply: it is the turn's last stored row,
-    so a reopened transcript and the session's lifecycle status still say the turn was stopped."""
+    so a reopened transcript and the session's lifecycle status still say the turn was stopped.
+    A dict ``stopped`` is that row's ``display_metadata`` (``stopped_display_metadata``: it also
+    names who stopped the turn)."""
     last = messages[-1] if messages else None
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
@@ -319,7 +321,7 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
         row = {"role": "assistant", "content": stripped}
     if stopped:
         row["finish_reason"] = "interrupted"
-        row["display_metadata"] = {"interrupted": True}
+        row["display_metadata"] = dict(stopped) if isinstance(stopped, dict) else {"interrupted": True}
     append_message(messages, row)
     return True
 

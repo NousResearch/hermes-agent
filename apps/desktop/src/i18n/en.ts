@@ -4755,6 +4755,8 @@ export const en: Translations = {
       dismissError: 'Dismiss error',
       responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
+      responseStoppedByRestart: 'Stopped when Hermes restarted',
+      responseStoppedByHermes: 'Stopped by Hermes, not by you',
       contentRefusedNotice: "This message was refused by the model's safety filter — try a different query.",
       failedTurnRetry: {
         before: 'Your request was not processed. ',

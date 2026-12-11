@@ -5188,6 +5188,8 @@ export const frOverrides = {
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
       responseStopped: 'Réponse interrompue',
+      responseStoppedByRestart: 'Interrompue au redémarrage de Hermes',
+      responseStoppedByHermes: 'Interrompue par Hermes, pas par vous',
       ...frErrorCard,
       errorCodes: {
         ...frErrorCodes,

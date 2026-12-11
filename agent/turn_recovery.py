@@ -1422,7 +1422,8 @@ def abort_turn_on_interrupt(
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
-    close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    from agent.interrupt_control import stopped_display_metadata
+    close_interrupted_tool_sequence(messages, interrupt_text, stopped=stopped_display_metadata(agent))
     agent._persist_session(messages, conversation_history)
     result = {
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,

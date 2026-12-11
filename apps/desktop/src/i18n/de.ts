@@ -5176,6 +5176,8 @@ export const deOverrides = {
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
       responseStopped: 'Antwort gestoppt',
+      responseStoppedByRestart: 'Beim Neustart von Hermes gestoppt',
+      responseStoppedByHermes: 'Von Hermes gestoppt, nicht von dir',
       ...deErrorCard,
       errorCodes: {
         ...deErrorCodes,

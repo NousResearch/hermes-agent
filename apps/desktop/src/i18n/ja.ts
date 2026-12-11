@@ -3636,6 +3636,8 @@ export const jaOverrides = {
       branchNewChat: '新しいチャットでブランチ',
       react: 'リアクション',
       dismissError: 'エラーを閉じる',
+      responseStoppedByRestart: 'Hermes の再起動で停止しました',
+      responseStoppedByHermes: 'あなたではなく Hermes が停止しました',
       errorGenericProvider: 'AI サービス',
       ...jaErrorCard,
       errorCodes: {

@@ -89,6 +89,9 @@ export type ChatMessage = {
   interim?: boolean
   /** The user stopped this reply before it finished; its text is partial. */
   interrupted?: boolean
+  /** Who stopped it when Hermes did, not the user (`stop_cause` on the stored row): the backend's
+   *  issuer slug (`gateway_shutdown`, `turn_liveness_watchdog`, …). */
+  stopCause?: string
   /** A stopped reply that the next turn went on with (a hidden prompt, no visible row between): it
    *  did not end there, so its stopped mark is not drawn (use-message-stream/interrupted-reply.ts). */
   continued?: boolean

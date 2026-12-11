@@ -447,7 +447,10 @@ function failedTurnRetryMeta(
 
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
-const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
+const stoppedMark = (message: ChatMessage) =>
+  message.interrupted && !message.continued
+    ? { interrupted: true, ...(message.stopCause ? { stopCause: message.stopCause } : {}) }
+    : {}
 
 // Every stored row of the turn and its user rows (prompt, then steers), from its
 // completion receipt. The live copy of a turn binds stored ids to few of its
@@ -636,7 +639,9 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
               // The folded bubble is where the reply ends now, so a stop there is the reply's stop. It is not
               // lost when the bubble above was never stopped, and not hidden by that bubble's `continued`
               // (the reply went on after an earlier stop).
-              ...(message.interrupted ? { interrupted: true, continued: message.continued } : {}),
+              ...(message.interrupted
+                ? { interrupted: true, continued: message.continued, stopCause: message.stopCause }
+                : {}),
               completedAt: [prev.completedAt, message.completedAt, ...message.parts.map(part => part.completedAt)]
                 .filter((value): value is number => value !== undefined)
                 .reduce<number | undefined>(

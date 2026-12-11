@@ -15,6 +15,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.error_classifier import FailoverReason
+from agent.interrupt_control import stopped_display_metadata
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
@@ -209,7 +210,7 @@ def handle_api_interrupt(
     elif _partial:
         append_message(messages, {
             "role": "assistant", "content": _partial, "finish_reason": "interrupted",
-            "display_metadata": {"interrupted": True},
+            "display_metadata": stopped_display_metadata(agent),
         })
         final_response = _partial
     else:

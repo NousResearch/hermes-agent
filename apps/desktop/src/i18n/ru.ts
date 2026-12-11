@@ -3839,6 +3839,8 @@ export const ruOverrides = {
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
+      responseStoppedByRestart: 'Остановлено при перезапуске Hermes',
+      responseStoppedByHermes: 'Остановлено Hermes, а не вами',
       ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',

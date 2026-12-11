@@ -72,6 +72,8 @@ export const arAssistant = {
       branchNewChat: 'تفريع إلى محادثة جديدة',
       react: 'تفاعل',
       dismissError: 'تجاهل الخطأ',
+      responseStoppedByRestart: 'توقّف عند إعادة تشغيل Hermes',
+      responseStoppedByHermes: 'أوقفه Hermes وليس أنت',
       errorLayers: {
         auth: 'خطأ في المصادقة',
         billing: 'نفاد الرصيد',

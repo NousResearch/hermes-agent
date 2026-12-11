@@ -60,6 +60,7 @@ def test_config_get_browser_selection_keys_print_value_without_notice(hermes_hom
     ("browser.cloud_provider", "browserbase"),   # core: tools.tool_backend_helpers.read_selection
     ("web.use_gateway", "true"),                 # core: legacy managed-gateway flag, every category
     ("dashboard.kanban.default_tenant", "t1"),   # core: bundled kanban dashboard preferences
+    ("agent.personalities.demo", "x"),           # core: available_personalities() open dict
 ])
 def test_config_set_runtime_read_key_is_silent(key, value, hermes_home, capsys):
     assert not _set_notice(key, value, capsys)
@@ -133,6 +134,19 @@ def test_every_selection_category_key_set_is_what_read_selection_returns(hermes_
         _write_config(hermes_home, {})
         assert not _set_notice(f"{section}.{key}", f"vendor-{section}", capsys)
         assert read_selection(section) == f"vendor-{section}"
+
+
+def test_agent_personality_set_and_get_is_what_available_personalities_reads(hermes_home, capsys):
+    """Regression for #147685: the set was refused as a wrong-prefix ``personalities.<name>``."""
+    from hermes_cli.config import get_config_value, load_config
+    from hermes_cli.personality import available_personalities
+
+    assert not _set_notice("agent.personalities.demo", "Be terse.", capsys)
+    get_config_value("agent.personalities.demo", as_json=True)
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == "Be terse."
+    assert NOTICE not in captured.err
+    assert available_personalities(load_config())["demo"] == "Be terse."
 
 
 def test_computer_use_backend_set_is_what_the_selector_reads(hermes_home, capsys):

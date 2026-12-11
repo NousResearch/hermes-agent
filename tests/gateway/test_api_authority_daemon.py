@@ -4,15 +4,16 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import socket
 import sqlite3
 import threading
 
 import aiohttp
 
 from tests.gateway.fixtures.local_recovery_probe import daemon, websocket, rpc
+from tests.loopback_ports import listen_port
 from tests.gateway.fixtures.api_usage_peer import UsageModelPeer
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 def test_ordinary_daemon_api_ws_fifo_retry(tmp_path):
@@ -24,15 +25,13 @@ def test_ordinary_daemon_api_ws_fifo_retry(tmp_path):
     peer.requests, peer.metadata_requests = [], []
     peer.blocked, peer.release = threading.Event(), threading.Event()
     threading.Thread(target=peer.serve_forever, daemon=True).start()
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        api_port = sock.getsockname()[1]
+    api_port = listen_port()
     base = f'http://127.0.0.1:{peer.server_port}/v1'
     cfg = {'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
            'gateway': {'platforms': {'api_server': {'enabled': True, 'port': api_port, 'host': '127.0.0.1'}}, 'multiplex_profiles': False},
            'auxiliary': {'title_generation': {'enabled': False}}, 'terminal': {'cwd': str(home)}}
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=base, API_SERVER_KEY='ordinary-daemon-owned-secret',
                API_SERVER_ENABLED='true', API_SERVER_PORT=str(api_port), PYTHONUNBUFFERED='1')

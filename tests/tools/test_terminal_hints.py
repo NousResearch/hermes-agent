@@ -6,7 +6,7 @@ from unittest.mock import patch as mock_patch
 
 import pytest
 
-from tools.environments.base_session_env import _wrap_command_script
+from terminal_backends.environment_session_env import _wrap_command_script
 from tools.terminal_hints import annotate_failure, annotate_masked_success
 
 

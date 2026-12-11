@@ -53,6 +53,23 @@ export function isCardTool(toolName: string): boolean {
   return isCardToolName(toolName) || toolName === CONNECTION_CARD_KEY || isFileEditTool(toolName)
 }
 
+// Cards a finished turn keeps on screen when its work folds into one line: an
+// image the user asked for, and the cards they answered or set something up
+// through. Everything else (reads, commands, edits, questions, subagents) is the
+// work itself and folds with it; the changed-files card still sums the edits.
+const VISIBLE_WHEN_WORK_FOLDED = new Set<string>([
+  'image_generate',
+  'manage_catalog',
+  'manage_connections',
+  CONNECTION_CARD_KEY,
+  'set_theme',
+  'setup_beat'
+])
+
+export function isVisibleWhenWorkFolded(toolName: string): boolean {
+  return VISIBLE_WHEN_WORK_FOLDED.has(toolName)
+}
+
 // Activity tools that render nothing at all: `todo` parts are hoisted to a
 // dedicated panel above the message content, and a reaction's UI is the emoji
 // landing on the bubble. Both still render when they FAIL, which is a bounded

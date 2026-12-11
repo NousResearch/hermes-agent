@@ -136,7 +136,7 @@ def test_verify_skips_bad_secondary_but_admission_refuses_it(homes, caplog):
     default_home, profile_home = homes
     plugin = default_home / "plugins" / "working"
     plugin.mkdir(parents=True)
-    (plugin / "plugin.yaml").write_text("name: working\npython_dependencies: [requests]\n", encoding="utf-8")
+    (plugin / "plugin.yaml").write_text("name: working\npython_dependencies: [fixturedep]\n", encoding="utf-8")
     _write_config(default_home, ["working"])
     bad = profile_home / "config.yaml"
     bad.write_text("plugins: [invalid]\n", encoding="utf-8")
@@ -177,8 +177,8 @@ def test_member_discovery_uses_real_enabled_config(homes):
     from pm.workspace import enabled_member_dirs
     home, _ = homes
     manifests = {
-        "modern/pyproject.toml": '[project]\ndependencies = ["requests>=2"]\n',
-        "legacy/plugin.yaml": 'name: legacy\npip_dependencies: ["requests>=2"]\n',
+        "modern/pyproject.toml": '[project]\ndependencies = ["fixturedep>=1"]\n',
+        "legacy/plugin.yaml": 'name: legacy\npip_dependencies: ["fixturedep>=1"]\n',
         "plain/plugin.yaml": "name: plain\n",
         "orphan/pyproject.toml": "[project]\n",
     }
@@ -190,6 +190,61 @@ def test_member_discovery_uses_real_enabled_config(homes):
     assert enabled_member_dirs() == [home / "plugins/legacy", home / "plugins/modern"]
     _write_config(home, [])
     assert enabled_member_dirs() == []
+
+
+def _moved_keys():
+    """``(catalog plugin, core-era key)`` for every bundled key that left core on this tree."""
+    from hermes_cli.left_core_migration import LEFT_CORE
+    from pm import paths
+    return [(f.plugin, key) for f in LEFT_CORE if f.plugin_key for key in (f.plugin_key, *f.plugin_names)
+            if not (paths.repo_root() / "plugins" / key).is_dir()]
+
+
+@pytest.mark.parametrize(("plugin", "key"), _moved_keys(), ids=[key for _p, key in _moved_keys()])
+def test_a_core_era_key_selects_the_catalog_copy_for_its_dependencies(homes, plugin, key):
+    """``plugins.enabled`` naming a plugin by the bundled key it had in core (``platforms/qqbot``) loads the
+    catalog copy (``plugins_discovery.gate_manifest``), so its Python dependencies join the workspace too:
+    a tree the default pass keeps for that enable is never left without them."""
+    from pm.workspace import enabled_member_dirs
+    home, _ = homes
+    path = home / "plugins" / plugin / "plugin.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'name: {plugin}\npip_dependencies: ["fixturedep>=1"]\n')
+    _write_config(home, [key])
+    assert enabled_member_dirs() == [home / "plugins" / plugin]
+
+
+def _moved_spellings():
+    """``(catalog plugin, enabled spelling, disabled spelling)``: every pair of one moved plugin's names."""
+    from hermes_cli.left_core_migration import LEFT_CORE
+    rows = [f for f in LEFT_CORE if f.plugin_key]
+    return [(f.plugin, on, off) for f in rows for on in (f.plugin, f.plugin_key, *f.plugin_names)
+            for off in (f.plugin, f.plugin_key, *f.plugin_names) if on != off]
+
+
+@pytest.mark.parametrize(("plugin", "on", "off"), _moved_spellings())
+def test_a_moved_plugin_disabled_by_another_spelling_adds_no_dependencies(homes, plugin, on, off):
+    """The loader keeps a plugin off when ``plugins.disabled`` names it by any of its core-era or catalog names
+    (``gate_manifest``), so PM leaves its dependencies out of the build whichever spelling each list uses."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+    home, _ = homes
+    path = home / "plugins" / plugin / "plugin.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'name: {plugin}\npip_dependencies: ["fixturedep>=1"]\n')
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": [on], "disabled": [off]}}))
+    assert enabled_member_dirs() == []
+
+
+@pytest.mark.parametrize(("plugin", "key"), _moved_keys(), ids=[key for _p, key in _moved_keys()])
+def test_a_core_era_key_selects_the_catalog_copy_being_installed(homes, plugin, key):
+    """A first install of the catalog copy (not yet published) under a core-era enable counts as selected, so
+    its dependencies are built before it is published."""
+    from pm.workspace import enabled_plugin_dirs
+    home, _ = homes
+    _write_config(home, [key])
+    staged = home / "plugins" / plugin
+    assert enabled_plugin_dirs(installing=staged) == [staged]
 
 
 
@@ -213,3 +268,146 @@ def test_read_parses_config_once_per_home(homes, monkeypatch):
     monkeypatch.setattr(utils, "fast_safe_load", counting)
     pstate.enabled_plugins_ordered()
     assert len(calls) == 2  # one per home, not one per query
+
+
+def test_a_bundled_key_that_left_core_keeps_its_catalog_plugin_a_member(homes):
+    """``plugins.enabled: [google_meet]`` (core's key, kept as an alias) still selects ``plugins/google-meet``,
+    so a sync keeps Playwright for the plugin the loader loads under that key."""
+    from pm.workspace import enabled_member_dirs
+    home, _ = homes
+    plugin = home / "plugins" / "google-meet"
+    plugin.mkdir(parents=True)
+    (plugin / "pyproject.toml").write_text('[project]\ndependencies = ["playwright==1.64.0"]\n')
+    _write_config(home, ["google_meet"])
+    assert enabled_member_dirs() == [plugin]
+
+
+def test_an_install_in_flight_under_the_catalog_name_counts_for_the_old_key(homes):
+    """First install with only ``google_meet`` saved: the pending ``plugins/google-meet`` is the member."""
+    from pm.workspace import selected_plugin_dir
+    home, _ = homes
+    pending = home / "plugins" / "google-meet"
+    assert selected_plugin_dir(home / "plugins", "google_meet", installing=pending) == pending
+
+
+@pytest.mark.parametrize(("enabled", "disabled"), [
+    (["google_meet"], ["google-meet"]),   # core's key enabled, the catalog name disabled
+    (["google-meet"], ["google_meet"]),   # and the other way round: the loader honours both spellings
+])
+def test_a_left_core_plugin_disabled_under_either_name_adds_no_dependencies(homes, enabled, disabled):
+    """The loader keeps the plugin off, so its pins (Playwright) must not join the union where they could
+    block an unrelated install."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+    home, _ = homes
+    plugin = home / "plugins" / "google-meet"
+    plugin.mkdir(parents=True)
+    (plugin / "pyproject.toml").write_text('[project]\ndependencies = ["playwright==1.64.0"]\n')
+    with (home / "config.yaml").open("w", encoding="utf-8") as f:
+        yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}, f)
+    assert enabled_member_dirs() == []
+
+
+def test_a_local_plugin_under_an_old_bundled_key_keeps_its_own_dependencies(homes):
+    """A home's own ``plugins/google_meet`` is its own plugin to the loader: a disable of the catalog name
+    ``google-meet`` does not turn it off, so PM keeps its dependencies too."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+    home, _ = homes
+    local = home / "plugins" / "google_meet"
+    local.mkdir(parents=True)
+    (local / "pyproject.toml").write_text('[project]\ndependencies = ["requests==2.32.3"]\n')
+    with (home / "config.yaml").open("w", encoding="utf-8") as f:
+        yaml.safe_dump({"plugins": {"enabled": ["google_meet"], "disabled": ["google-meet"]}}, f)
+    assert enabled_member_dirs() == [local]
+
+
+def test_a_staged_catalog_update_never_replaces_a_local_plugin_under_the_old_key(homes):
+    """A staged ``plugins/google-meet`` replaces the tree at its own path. While the home's own
+    ``plugins/google_meet`` is what ``google_meet`` selects, the union keeps the local plugin, not the
+    staged catalog copy, whether or not ``google-meet`` is disabled."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_plugin_entries, selected_plugin_dir
+    home, _ = homes
+    local = home / "plugins" / "google_meet"
+    local.mkdir(parents=True)
+    staged = home / "plugins" / "google-meet"
+    assert selected_plugin_dir(home / "plugins", "google_meet", installing=staged) == local
+    with (home / "config.yaml").open("w", encoding="utf-8") as f:
+        yaml.safe_dump({"plugins": {"enabled": ["google_meet"], "disabled": ["google-meet"]}}, f)
+    assert [tree for _d, _n, tree in enabled_plugin_entries(installing=staged)] == [local]
+
+
+def test_default_on_model_providers_join_dependency_union_unless_disabled(homes):
+    """Regression for #166417 (B): default-on kind: model-provider plugins (flat and nested)
+    join PM's workspace union without a plugins.enabled entry, and plugins.disabled excludes them."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+
+    home, _ = homes
+    flat = home / "plugins" / "flat-prov"
+    nested = home / "plugins" / "model-providers" / "nested-prov"
+    for d, name in ((flat, "flat-prov"), (nested, "nested-prov")):
+        d.mkdir(parents=True)
+        (d / "plugin.yaml").write_text(
+            f"name: {name}\nkind: model-provider\npython_dependencies: [fixturedep>=1]\n", encoding="utf-8")
+    _write_config(home, [])
+    assert enabled_member_dirs() == [nested, flat]
+
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": [], "disabled": ["flat-prov", "model-providers/nested-prov"]}}),
+        encoding="utf-8")
+    assert enabled_member_dirs() == []
+
+
+def test_an_exact_key_entry_selects_only_that_copy_for_dependencies(homes):
+    """Regression for #166417: ``my-provider`` is the flat copy's exact key; a nested copy declaring the same
+    manifest name joins the union only by its own key, on either list."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+
+    home, _ = homes
+    flat, nested = home / "plugins" / "my-provider", home / "plugins" / "REPO" / "plugin"
+    for d in (flat, nested):
+        d.mkdir(parents=True)
+        (d / "plugin.yaml").write_text("name: my-provider\npython_dependencies: [fixturedep>=1]\n", encoding="utf-8")
+    _write_config(home, ["my-provider"])
+    assert enabled_member_dirs() == [flat]
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["REPO/plugin", "my-provider"], "disabled": ["my-provider"]}}),
+        encoding="utf-8")
+    assert enabled_member_dirs() == [nested]
+    nested_only = home / "plugins" / "OTHER" / "plugin"  # a name no other plugin keys still selects it
+    nested_only.mkdir(parents=True)
+    (nested_only / "plugin.yaml").write_text("name: lone-name\npython_dependencies: [fixturedep>=1]\n",
+                                             encoding="utf-8")
+    _write_config(home, ["lone-name"])
+    assert enabled_member_dirs() == [nested_only]
+
+
+@pytest.mark.platforms("posix")  # mode bits make a folder or file unreadable only on POSIX
+@pytest.mark.skipif(hasattr(__import__("os"), "geteuid") and __import__("os").geteuid() == 0,
+                    reason="root reads through mode bits")
+@pytest.mark.parametrize("broken", ["listing", "child-stat", "manifest"])
+def test_an_unreadable_default_on_provider_fails_selection_closed(homes, broken):
+    """Regression for #166417: a read failure on an active model provider raises instead of dropping its
+    packages from the next environment; only a missing plugins dir reads as no provider."""
+    from pm.workspace import enabled_member_dirs
+
+    home, _ = homes
+    _write_config(home, [])
+    assert enabled_member_dirs() == []  # no plugins dir at all
+    providers = home / "plugins" / "model-providers"
+    tree = providers / "prov"
+    tree.mkdir(parents=True)
+    (tree / "plugin.yaml").write_text("name: prov\nkind: model-provider\npython_dependencies: [fixturedep>=1]\n",
+                                      encoding="utf-8")
+    assert enabled_member_dirs() == [tree]
+    victim, mode = {"listing": (providers, 0o000), "child-stat": (providers, 0o444),
+                    "manifest": (tree / "plugin.yaml", 0o000)}[broken]
+    victim.chmod(mode)
+    try:
+        with pytest.raises(ValueError, match="could not|Could not"):
+            enabled_member_dirs()
+    finally:
+        victim.chmod(0o755)

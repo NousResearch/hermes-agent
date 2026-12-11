@@ -40,8 +40,6 @@ def hermes_env(tmp_path, monkeypatch, cron_owner):
 
     # Reload modules that cache get_hermes_home() at import time.
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.monitor

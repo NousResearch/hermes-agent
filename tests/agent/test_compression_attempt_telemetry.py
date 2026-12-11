@@ -8,8 +8,9 @@ import pytest
 
 from agent.conversation_compression import _emit_aborted_attempt_telemetry, compress_context
 from agent.context_compressor import ContextCompressor
+from tests.fakes.fake_llm_provider import Text
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 class _TodoStore:
@@ -67,17 +68,17 @@ def _extract_telemetry(caplog):
 
 
 def test_compression_attempt_telemetry_is_metadata_only(caplog):
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model",
-            provider="test-provider",
-            threshold_percent=0.50,
-            quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor.tail_token_budget = 10
     agent = _Agent(compressor)
 
+    # Bypass _call_summary_llm so aux phase timings stay None (tested by the next test).
     with patch.object(compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
         with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
             compressed, system_prompt = compress_context(
@@ -122,29 +123,27 @@ def test_compression_attempt_telemetry_is_metadata_only(caplog):
     assert "assistant reply" not in raw_log
 
 
-def test_aux_call_telemetry_records_durations_without_content(caplog):
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model",
-            provider="test-provider",
-            threshold_percent=0.50,
-            quiet_mode=True,
-            config_context_length=100_000,
-        )
+def test_aux_call_telemetry_records_durations_without_content(caplog, fake_llm):
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="custom",
+        base_url=fake_llm.base_url,
+        api_key="sk-fake-test",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor.tail_token_budget = 10
     agent = _Agent(compressor)
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="SANITIZED SUMMARY"))]
-    )
+    fake_llm.push_aux(Text("SANITIZED SUMMARY"))
 
-    with patch("agent.context_compressor.call_llm", return_value=response):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-            compress_context(
-                agent,
-                _messages(),
-                "system prompt",
-                approx_tokens=75_000,
-            )
+    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        compress_context(
+            agent,
+            _messages(),
+            "system prompt",
+            approx_tokens=75_000,
+        )
 
     payload = _extract_telemetry(caplog)
     assert payload["aux_prompt_tokens"] is not None
@@ -162,14 +161,13 @@ def test_aux_call_telemetry_records_durations_without_content(caplog):
 
 
 def test_aux_call_telemetry_records_content_free_phase_timings():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model",
-            provider="test-provider",
-            threshold_percent=0.50,
-            quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor._begin_compression_telemetry(current_tokens=75_000)
 
     compressor._record_aux_compression_call(
@@ -205,22 +203,26 @@ def test_aux_call_telemetry_records_content_free_phase_timings():
     assert "TOPSECRET_TRANSCRIPT_TEXT" not in json.dumps(payload)
 
 
-def test_automatic_compaction_counts_once_in_shared_metrics(monkeypatch):
+def test_automatic_compaction_counts_once_in_shared_metrics(monkeypatch, fake_llm):
     from hermes_cli.observability import shared_metrics_events
     from hermes_cli.observability.shared_metrics_fields import compression_fields
 
     calls = []
     monkeypatch.setattr(shared_metrics_events, "record_compression", lambda **kw: calls.append(kw))
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="custom",
+        base_url=fake_llm.base_url,
+        api_key="sk-fake-test",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor.tail_token_budget = 10
     agent = _Agent(compressor)
+    fake_llm.push_aux(Text("SANITIZED SUMMARY"))
 
-    with patch.object(compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
-        compress_context(agent, _messages(), "system prompt", approx_tokens=80_000)
+    compress_context(agent, _messages(), "system prompt", approx_tokens=80_000)
 
     assert [compression_fields(**kw) for kw in calls] == [
         {"trigger": "auto", "outcome": "success", "context_fill_bucket": "75_to_90", "failure_class": "none"}
@@ -236,11 +238,13 @@ def test_structural_no_op_is_counted_skipped_with_the_compressors_class(caplog, 
 
     recorded = []
     monkeypatch.setattr(shared_metrics_events, "record_compression", lambda **kw: recorded.append(kw))
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     agent = _Agent(compressor)
     messages = _messages()
 
@@ -287,55 +291,60 @@ def test_generic_caller_verdicts_defer_to_the_recorded_failure_class(caplog, mon
     assert _extract_telemetry(caplog)["failure_class"] == expected
 
 
-def test_in_place_commit_preserves_seeded_telemetry_fields(caplog):
+def test_in_place_commit_preserves_seeded_telemetry_fields(caplog, tmp_path, fake_llm):
     """#118580: the memory-flush session-end inside the commit must not wipe attempt telemetry."""
     import contextlib
-    import os
-    import tempfile
-    from pathlib import Path
 
     from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
 
-    with tempfile.TemporaryDirectory() as tmp:
-        from persistence_assembly import open_persistence, profile_scope
-        from run_agent import AIAgent
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid = "20260920_234956_0c74e527"
+    seed_session(db, sid, "cli", model="fake-model")
+    for idx in range(8):
+        seed_messages(
+            db, sid, {"role": "user" if idx % 2 == 0 else "assistant", "content": f"msg {idx}"},
+        )
+    agent = AIAgent(
+        api_key="sk-fake-test",
+        base_url=fake_llm.base_url,
+        provider="custom",
+        model="fake-model",
+        quiet_mode=True,
+        persistence=db,
+        session_id=sid,
+        skip_context_files=True,
+        skip_memory=True,
+    )
+    agent.compression_in_place = True
+    agent._compression_feasibility_checked = True
+    messages = [
+        {"role": "user" if idx % 2 == 0 else "assistant",
+         "content": f"turn message {idx} padding " * 20}
+        for idx in range(30)
+    ]
 
-        db = open_persistence(profile_scope(home=Path(tmp)))
-        sid = "20260920_234956_0c74e527"
-        seed_session(db, sid, "cli", model="test/model")
-        for idx in range(8):
-            seed_messages(
-                db, sid, {"role": "user" if idx % 2 == 0 else "assistant", "content": f"msg {idx}"},
+    def worker(fence):
+        return compress_context(
+            agent, messages, "system prompt",
+            approx_tokens=75_000, force=True, commit_fence=fence,
+        )
+
+    fake_llm.push_aux(Text("SUMMARY"))
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+            run_compress_context_with_progress_timeout(
+                worker=worker, messages=messages, system_prompt_fallback="system prompt",
+                idle_timeout_seconds=30, total_ceiling_seconds=120, fence=CompressionCommitFence(),
+                telemetry_agent=agent, stall_fallback=False,
             )
-        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-            agent = AIAgent(
-                api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
-                quiet_mode=True, persistence=db, session_id=sid,
-                skip_context_files=True, skip_memory=True,
-            )
-        agent.compression_in_place = True
-        agent._compression_feasibility_checked = True
-        messages = [
-            {"role": "user" if idx % 2 == 0 else "assistant",
-             "content": f"turn message {idx} padding " * 20}
-            for idx in range(30)
-        ]
-
-        def worker(fence):
-            return compress_context(
-                agent, messages, "system prompt",
-                approx_tokens=75_000, force=True, commit_fence=fence,
-            )
-
-        with patch.object(agent.context_compressor, "_generate_summary", return_value="SUMMARY"):
-            with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-                run_compress_context_with_progress_timeout(
-                    worker=worker, messages=messages, system_prompt_fallback="system prompt",
-                    idle_timeout_seconds=30, total_ceiling_seconds=120, fence=CompressionCommitFence(),
-                    telemetry_agent=agent, stall_fallback=False,
-                )
+    finally:
+        with contextlib.suppress(Exception):
+            agent.close()
         with contextlib.suppress(Exception):
             db.close()
+
     payload = _extract_telemetry(caplog)
     assert payload["commit_status"] == "committed"
     assert payload["split_status"] == "in_place_committed"
@@ -350,18 +359,18 @@ def test_in_place_commit_preserves_seeded_telemetry_fields(caplog):
 def test_an_overlapping_blocked_call_keeps_the_running_attempts_telemetry():
     """A call that stops at the automatic gate must not erase the record of an attempt still summarizing: the
     previous-attempt clear (#118580) happens only once an attempt owns the lease and dispatches its summary."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     running = {"event": "compression_attempt", "attempt_id": "running-attempt", "method": "llm_summary"}
     compressor._last_compression_telemetry = compressor._active_compression_telemetry = running
     compressor._compression_telemetry_seed = {"attempt_id": "running-attempt"}
     compressor._summary_failure_cooldown_until = time.monotonic() + 600
     agent = _Agent(compressor)
-
-    from agent.conversation_compression import compress_context
 
     with patch.object(type(compressor), "_refresh_durable_guards"):
         compress_context(agent, [{"role": "user", "content": "hi"}] * 4, "sys", approx_tokens=80_000)
@@ -371,21 +380,25 @@ def test_an_overlapping_blocked_call_keeps_the_running_attempts_telemetry():
     assert compressor._compression_telemetry_seed == {"attempt_id": "running-attempt"}
 
 
-def test_a_lock_contended_call_keeps_the_running_attempts_telemetry(tmp_path):
+def test_a_lock_contended_call_keeps_the_running_attempts_telemetry(tmp_path, fake_llm):
     """The lock sit-out shares the gate's rule: the holder's record on a shared compressor must survive, and the
     contender logs its own ``lock_contended`` record from its seed."""
-    import os
+    from run_agent import AIAgent
 
     db = storage_handle(tmp_path)
     seed_session(db, "S", "cli")
     assert db.coordination.try_acquire_compression_lock(session_id="S", holder="winner", ttl_seconds=60)
-    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-        from run_agent import AIAgent
-
-        agent = AIAgent(
-            api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-            persistence=db, session_id="S", skip_context_files=True, skip_memory=True,
-        )
+    agent = AIAgent(
+        api_key="sk-fake-test",
+        base_url=fake_llm.base_url,
+        provider="custom",
+        model="fake-model",
+        quiet_mode=True,
+        persistence=db,
+        session_id="S",
+        skip_context_files=True,
+        skip_memory=True,
+    )
     compressor = agent.context_compressor
     running = {"event": "compression_attempt", "attempt_id": "running-attempt", "method": "llm_summary"}
     compressor._last_compression_telemetry = compressor._active_compression_telemetry = running
@@ -400,11 +413,13 @@ def test_a_lock_contended_call_keeps_the_running_attempts_telemetry(tmp_path):
 
 def test_pool_saturation_emit_does_not_inherit_previous_attempt_telemetry(caplog):
     """The pool-refusal emit fires before any attempt begins: no previous attempt's numbers ride along."""
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor.tail_token_budget = 10
     compressor._last_compression_telemetry = {
         "event": "compression_attempt", "attempt_id": "prior-attempt", "session_id": "prior-session",
@@ -435,11 +450,13 @@ def test_late_unwinding_attempt_keeps_its_own_identity_after_a_newer_attempt_sta
     and trigger, not the newer attempt's (they overwrite the agent's current-attempt fields)."""
     import threading
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(
-            model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
-            config_context_length=100_000,
-        )
+    compressor = ContextCompressor(
+        model="test/main-model",
+        provider="test-provider",
+        threshold_percent=0.50,
+        quiet_mode=True,
+        config_context_length=100_000,
+    )
     compressor.tail_token_budget = 10
     agent = _Agent(compressor)
     agent.session_id = "session-A"

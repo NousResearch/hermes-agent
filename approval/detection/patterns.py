@@ -882,6 +882,18 @@ DANGEROUS_PATTERNS = [
     (_CMDPOS + r'brew\s+' + _PKG_OPTS + r'(?:uninstall|remove|rm)\b', "package manager uninstall"),
 ]
 
+from approval.detection.rm_effects import (
+    RM_DOTDOT_KEY, RM_GLOB_KEY, RM_MULTI_KEY, RM_PATTERN_ROWS,
+    _RM_EFFECT_KEYS, _rm_effect_keys_for, _rm_invocation_count,
+    _rm_verb_match_belongs_to_the_single_invocation, _scanned_patterns,
+)
+
+# The effect-based rm rows are LAST: they must never be the reported key for a command that also
+# runs something else. _scanned_patterns() drops them out of every scan and their keys come from
+# _rm_effect_keys_for(). They are listed here only so each rule has a pattern text to derive its
+# approval key from.
+DANGEROUS_PATTERNS += RM_PATTERN_ROWS
+
 
 _PIPE_REMOTE_TO_SHELL_DESCRIPTION = "pipe remote content to shell"
 _CUSTOM_MATCHERS = {
@@ -889,6 +901,8 @@ _CUSTOM_MATCHERS = {
     _WMIC_SHADOW_DELETE_DESCRIPTION: WmicShadowDeleteMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    # No entry for the effect-based rm rules: _scanned_patterns() drops those rows from every scan,
+    # and their keys come from _rm_effect_keys_for(), so a matcher here would never be consulted.
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
@@ -899,6 +913,9 @@ DANGEROUS_PATTERNS_COMPILED = [
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
     "find dynamic shell word may expand to destructive flag",
     "dynamic shell word may expand to arbitrary program execution flag", _DOWNLOAD_THEN_RUN_DESCRIPTION,
+    # The effect-based rm rules are NOT here: their walk reads quoting itself, because a quoted glob
+    # is a literal (`rm "*.log"`) while `rm '../secret'` and `rm "a" "b"` delete as their unquoted
+    # spellings do.
 })
 # A quoted `| ri -r` is prose (`Write-Host "run gci | ri -r"`), unless an unquoted launcher runs the
 # quoted text as a script: `ssh host "gci | ri -r"`, `cmd /c "..."`, `iex "..."`, `echo "..." | pwsh -`.
@@ -1827,9 +1844,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         # First, on the raw command: the osascript keys are manual-only, so they must lead the findings
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
-    patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
-        (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
-    ]
+    patterns = _scanned_patterns(only)
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
@@ -1852,12 +1867,19 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     yield description
             elif pattern_re.search(command_lower):
                 yield description
+    # Effect-based rm keys are a FALLBACK, yielded once here: _scanned_patterns drops their rows
+    # from the loop above. A delete must never be the reported key for a command that also runs an
+    # interpreter. The loop is variants OUTER, so matching them inline fired on the first variant
+    # and pre-empted later findings (`python -c ...; rm a b` reported the delete, and a stored
+    # delete grant then ran the interpreter unprompted).
+    rm_effect_keys = _rm_effect_keys_for(command, only)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:
         # The variation-selector check is a content rule too, so the content-only scan keeps it.
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
+        yield from rm_effect_keys
         return
     normalized = _normalize_command_for_detection(command)
     for description, _ in _execution_flag_findings(normalized):
@@ -1866,6 +1888,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
+    yield from rm_effect_keys
 
 
 def detect_dangerous_command(command: str) -> tuple:

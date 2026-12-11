@@ -44,8 +44,13 @@ def _native_metadata(event):
     metadata = event.metadata
     if not metadata:
         return {}
-    if (not isinstance(metadata, dict) or event.source.platform.value != 'whatsapp'
-            or not set(metadata) <= _WHATSAPP_METADATA):
+    if not isinstance(metadata, dict):
+        return None
+    metadata = {key: value for key, value in metadata.items()
+                if key not in ('_hermes_durable_inbound_path', '_hermes_durable_inbound_id')}
+    if not metadata:
+        return {}
+    if (event.source.platform.value != 'whatsapp' or not set(metadata) <= _WHATSAPP_METADATA):
         return None
     kind, native = metadata.get('whatsapp_native_type'), metadata.get('whatsapp_native')
     if (kind is not None and not (isinstance(kind, str) and 0 < len(kind) <= 64)
@@ -268,6 +273,10 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
                 'route': runner.session_store._generate_session_key(event.source),
                 'event': deepcopy({name: getattr(event, name) for name in _EVENT_FIELDS}),
                 'timestamp': event.timestamp.isoformat()}
+    from gateway.shutdown_flush import durable_inbound_obligation_id
+    if inbound_id := durable_inbound_obligation_id(event):
+        # Keep the stable transfer identity, not the spool's local arrival-order filename.
+        envelope['durable_inbound_id'] = inbound_id
     if event.source.platform.value == 'webhook':
         from gateway.platforms.webhook_delivery import route_digest, snapshot_destination
         adapter = runner._adapter_for_source(event.source)
@@ -368,6 +377,8 @@ def restore_native(payload, runner=None):
         event.metadata.update(automation_display_metadata(envelope['automation']))
         from gateway.session_automation import restore_origin
         restore_origin(event, envelope['automation'])
+    if inbound_id := envelope.get('durable_inbound_id'):
+        event.metadata['_hermes_durable_inbound_id'] = inbound_id
     return event
 
 

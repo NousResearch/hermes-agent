@@ -857,10 +857,8 @@ export interface SessionMessage {
   display_metadata?: string | TimelineDisplayMetadata
   role: 'assistant' | 'system' | 'tool' | 'user'
   /**
-   * Durable `messages.id` from the backend. The renderer's own message ids are
-   * ephemeral (derived from timestamp+index, and a different shape for live vs
-   * rehydrated vs optimistic rows), so anything addressing a specific persisted
-   * message — reactions — keys off this. Absent on a backend older than this app.
+   * Durable `messages.id` from the backend. Reactions address this row, not
+   * the renderer id (one bubble can represent several stored rows).
    *
    * The gateway resume path names it `row_id`; the REST transcript path
    * (`SELECT *`) ships the same value as a numeric `id`. Read both.
@@ -871,6 +869,7 @@ export interface SessionMessage {
   active?: boolean | number
   compacted?: boolean | number
   session_id?: string
+  message_uid?: string | null
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string

@@ -6,5 +6,7 @@ export const jaDesktopHalf: DesktopHalfMismatchTranslations = {
     `${agent} は ${agentVersion} · アプリは ${appVersion} を実行中`,
   useDesktopHalfInApp: version => `アプリで ${version} を使う`,
   desktopHalfInApp: (name, version) => `アプリは ${name} ${version} を実行しています`,
-  desktopHalfAdoptFailed: name => `アプリの ${name} を切り替えられませんでした`
+  desktopHalfAdoptFailed: name => `アプリの ${name} を切り替えられませんでした`,
+  desktopHalfRefused: (name, reason) =>
+    `アプリは ${name} の現在のコピーを維持しました: パッケージの新しいデスクトップ部分は拒否されました (${reason})`
 }

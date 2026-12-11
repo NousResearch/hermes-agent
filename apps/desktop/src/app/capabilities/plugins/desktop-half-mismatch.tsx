@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
@@ -104,6 +104,50 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
           {p.useDesktopHalfInApp(mismatch.agent)}
         </Button>
       )}
+    </span>
+  )
+}
+
+/** Why the app's copy of a package did not take that package's update, for the detail sheet: a copy
+ *  whose new half is refused stays as it is (ENGINEERING.md § Plugin scoping), so the refusal is the only
+ *  sign the package moved on. Asked for by the same reconcile an install runs, when the sheet opens. */
+export function DesktopHalfRefusalNotice({ desktop }: { desktop: null | PluginRecord | undefined }) {
+  const { t } = useI18n()
+  const packageName = desktop?.packageName
+  const [reason, setReason] = useState<null | string>(null)
+
+  useEffect(() => {
+    const report = window.hermesDesktop?.reconcileDesktopPluginsReport
+
+    setReason(null)
+
+    if (!packageName || !report) {
+      return
+    }
+
+    let live = true
+
+    report().then(
+      ({ refused }) => live && setReason(refused.find(entry => entry.name === packageName)?.reason ?? null),
+      () => undefined
+    )
+
+    return () => {
+      live = false
+    }
+  }, [packageName])
+
+  if (!reason || !desktop) {
+    return null
+  }
+
+  return (
+    <span
+      className="mt-1 block text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)"
+      data-testid={`desktop-half-refused-${packageName}`}
+      role="status"
+    >
+      {t.skills.plugins.desktopHalfRefused(desktop.name, reason)}
     </span>
   )
 }

@@ -13,6 +13,7 @@ from hermes_cli.desktop_plugin_halves import (
     PACKAGE_MARKER,
     adopt_desktop_half,
     reconcile_desktop_halves,
+    reconcile_desktop_halves_report,
 )
 from hermes_cli.plugins_cmd import _read_manifest_info
 from hermes_cli.plugins_manifest import parse_manifest_file
@@ -57,3 +58,23 @@ def test_the_marker_and_the_agent_row_read_an_unquoted_version_the_same_way(tmp_
     # The Desktop's agent row (``plugins.manage`` list) and the loader's manifest.
     assert marker["version"] == _read_manifest_info(package, "")[1] == loaded.version == "1.10"
 
+
+@pytest.mark.platforms("posix")
+def test_a_refused_update_of_a_picked_copy_keeps_it_and_says_so(tmp_path):
+    root = tmp_path / "hermes"
+    app_root = root / "desktop-plugins"
+    _package(root, "1.0.0", "v1")
+    work = root / "profiles" / "work"
+    _package(work, "2.0.0", "v2")
+    adopt_desktop_half(root, app_root, "work", "xpanel")
+
+    # work's package updates to a desktop half the plain-tree check refuses (a link inside it).
+    (work / "plugins" / "xpanel" / "plugin.yaml").write_text("name: xpanel\nversion: 2.1.0\n", encoding="utf-8")
+    (work / "plugins" / "xpanel" / "desktop" / "plugin.js").write_text("v2.1", encoding="utf-8")
+    (work / "plugins" / "xpanel" / "desktop" / "escape").symlink_to(tmp_path)
+
+    report = reconcile_desktop_halves_report(root, app_root)
+    copy = app_root / "xpanel"
+    assert (copy / "plugin.js").read_text(encoding="utf-8") == "v2"
+    assert json.loads((copy / PACKAGE_MARKER).read_text(encoding="utf-8"))["source"].startswith(str(work))
+    assert [entry["name"] for entry in report["refused"]] == ["xpanel"]

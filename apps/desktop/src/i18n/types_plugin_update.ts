@@ -61,4 +61,6 @@ export interface DesktopHalfMismatchTranslations {
   useDesktopHalfInApp: (version: string) => string
   desktopHalfInApp: (name: string, version: string) => string
   desktopHalfAdoptFailed: (name: string) => string
+  /** The app kept its copy because the package's new desktop half was refused. */
+  desktopHalfRefused: (name: string, reason: string) => string
 }

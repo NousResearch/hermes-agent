@@ -61,11 +61,27 @@ export function sanitizeFrameSandbox(sandbox: string | undefined): string {
  *  top navigation and modals stay shut. What it gains is its own cookies and
  *  storage (partitioned under the app by the browser), which web apps such as
  *  editors need to run at all. `data:`, `http:` and an app-origin `src` never
- *  get it. */
+ *  get it.
+ *
+ *  The check is on `src`: a site that later navigates its frame onto the app's
+ *  origin is blanked on that page's load, but its first scripts can run before
+ *  the load event. Use it only for a site you trust as much as a plugin. */
 export function frameSandboxFor(src: string, sandbox: string | undefined, siteOrigin: boolean | undefined): string {
   const tokens = sanitizeFrameSandbox(sandbox)
 
   return siteOrigin && keepsSiteOrigin(src) ? `${tokens} allow-same-origin` : tokens
+}
+
+/** The frame's document is readable from the app (same origin) and is a real page, not the blank
+ *  placeholder: only a navigation onto the app's own origin gets there for a cross-origin site. */
+function showsAppOrigin(frame: HTMLIFrameElement): boolean {
+  try {
+    const href = frame.contentWindow?.location.href
+
+    return Boolean(href) && href !== 'about:blank'
+  } catch {
+    return false
+  }
 }
 
 function keepsSiteOrigin(src: string): boolean {
@@ -159,15 +175,32 @@ export function SandboxedFrame({
     )
   }
 
+  const frameSandbox = frameSandboxFor(src, sandbox, siteOrigin)
+  const keepsOrigin = frameSandbox.split(' ').includes('allow-same-origin')
+
+  // A site keeping its origin that navigates the frame onto the app's own origin would be same-origin
+  // with the app while holding scripts + same-origin: blank it the moment that page loads.
+  const onFrameLoad: React.ReactEventHandler<HTMLIFrameElement> = event => {
+    if (keepsOrigin && showsAppOrigin(event.currentTarget)) {
+      event.currentTarget.src = 'about:blank'
+
+      return
+    }
+
+    onLoad?.(event)
+  }
+
   return (
     <iframe
       className={cn('size-full border-0 bg-transparent', className)}
+      // A sandbox applies at navigation: a changed posture remounts the frame so it holds at once.
+      key={frameSandbox}
       loading="lazy"
       onError={onError}
-      onLoad={onLoad}
+      onLoad={onFrameLoad}
       ref={ref}
       referrerPolicy="no-referrer"
-      sandbox={frameSandboxFor(src, sandbox, siteOrigin)}
+      sandbox={frameSandbox}
       src={src}
       style={style}
       title={title}

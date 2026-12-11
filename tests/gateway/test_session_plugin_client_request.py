@@ -54,58 +54,100 @@ async def test_request_client_returns_the_desktop_halfs_answer_and_raises_on_non
         await desktop.connection.close()
 
 
-def test_a_hosted_plugin_catches_the_same_error_with_its_reason():
-    """Under ``plugins.isolation: host`` the call runs in Hermes and the error crosses the wire."""
-    from hermes_cli.plugin_host_wire import error_payload, raise_remote
+def test_a_hosted_plugin_gets_the_same_error_and_the_same_json():
+    """Under ``plugins.isolation: host`` the call runs in Hermes: the error crosses the wire with its
+    reason, and a payload whose keys look like the wire's own tags arrives as the same dict."""
+    from hermes_cli.plugin_host_wire import decode, encode, error_payload, raise_remote
     from hermes_cli.plugin_rpc import PluginClientRequestError
 
     for reason in ("unanswered", "failed"):
         with pytest.raises(PluginClientRequestError) as crossed:
             raise_remote(error_payload(PluginClientRequestError("why", reason=reason)))
         assert (crossed.value.reason, str(crossed.value)) == (reason, "why")
+    for data in ({"__record__": "Note", "title": "review"}, {"nested": [{"__bytes__": "x"}]}, {"__dict__": 1}):
+        assert decode(encode(data)) == data
 
 
-def test_a_decline_leaves_the_request_to_the_viewer_that_acts():
-    """A bystander window or a terminal declines; the window showing the chat still answers, and once
-    every attached viewer declined the asker hears so at once, not at its deadline."""
+class _Viewer:
+    def __init__(self):
+        self.frames = []
+        self.closed = False
+
+    def write(self, frame):
+        self.frames.append(frame)
+        return True
+
+
+def _events(*viewers):
+    from types import SimpleNamespace
+
+    from tui_gateway.transport import FanoutTransport
+    return SimpleNamespace(fanout=FanoutTransport(*viewers), publish=lambda *a, **k: None)
+
+
+def test_one_call_runs_in_one_window_and_a_decline_passes_it_on(monkeypatch):
+    """Two windows that would both act get the request one at a time: the first declines, only the
+    second ever receives it, and the answer is that window's. With every window declining the asker
+    hears so at once, not at its deadline."""
     import threading
     import time
-    from types import SimpleNamespace
+
+    from gateway import session_plugin_rpc
+    from gateway.session_server_requests import resolve
+    from tui_gateway.server_requests import NOT_SHOWN_CODE
+
+    def ask(viewers):
+        events = _events(*viewers)
+        monkeypatch.setattr(session_plugin_rpc, "_find_live", lambda sid: (sid, type("L", (), {"event_stream": events})))
+        out = {}
+        worker = threading.Thread(target=lambda: out.setdefault("result", session_plugin_rpc.ask_session_client(
+            "s1", {"plugin": "p", "name": "n", "payload": None}, timeout=30)))
+        worker.start()
+        return worker, out
+
+    def answer(viewer, reply):
+        wait_until(lambda: viewer.frames, timeout=5)
+        assert resolve({"id": viewer.frames[-1]["id"], **reply}, transport=viewer)
+
+    bystander, owner, second = _Viewer(), _Viewer(), _Viewer()
+    worker, out = ask([bystander, owner, second])
+    answer(bystander, {"error": {"code": NOT_SHOWN_CODE, "message": "not here"}})
+    answer(owner, {"result": {"ok": True, "value": 7}})
+    worker.join(5)
+    assert out["result"] == {"ok": True, "value": 7}
+    assert [len(v.frames) for v in (bystander, owner, second)] == [1, 1, 0]
+
+    terminal, gone = _Viewer(), _Viewer()
+    worker, out = ask([terminal, gone])
+    started = time.monotonic()
+    answer(terminal, {"error": {"code": -32601, "message": "a terminal"}})
+    wait_until(lambda: gone.frames, timeout=5)
+    gone.closed = True
+    worker.join(5)
+    assert out["result"] is None and time.monotonic() - started < 5
+
+
+def test_a_broadcast_settles_once_every_recipient_declined_or_left():
+    """A window request written to every viewer: a viewer attaching after it went out never received
+    it and is not waited for; a recipient that disconnects after the others declined ends it too."""
+    import threading
+    import time
 
     from gateway.session_server_requests import ask_viewer_result, resolve
     from tui_gateway.server_requests import NOT_SHOWN_CODE
-    from tui_gateway.transport import FanoutTransport
 
-    class _Viewer:
-        def __init__(self):
-            self.frames = []
-
-        def write(self, frame):
-            self.frames.append(frame)
-            return True
-
-    def ask(viewers):
-        events = SimpleNamespace(fanout=FanoutTransport(*viewers), publish=lambda *a, **k: None)
-        out = {}
-        worker = threading.Thread(target=lambda: out.setdefault("result", ask_viewer_result(
-            events, "s1", "plugin.request", {"plugin": "p", "name": "n", "payload": None}, timeout=30, replay=False)))
-        worker.start()
-        wait_until(lambda: all(v.frames for v in viewers), timeout=5)
-        return viewers[0].frames[0]["id"], worker, out
-
-    terminal, bystander, owner = _Viewer(), _Viewer(), _Viewer()
-    rid, worker, out = ask([terminal, bystander, owner])
-    assert resolve({"id": rid, "error": {"code": -32601, "message": "a terminal"}}, transport=terminal)
-    assert resolve({"id": rid, "error": {"code": NOT_SHOWN_CODE, "message": "not here"}}, transport=bystander)
-    assert worker.is_alive()
-    assert resolve({"id": rid, "result": {"ok": True, "value": 7}}, transport=owner)
-    worker.join(5)
-    assert out["result"] == {"ok": True, "value": 7}
-
-    alone, other = _Viewer(), _Viewer()
-    rid, worker, out = ask([alone, other])
+    declines, leaves = _Viewer(), _Viewer()
+    events = _events(declines, leaves)
+    out = {}
+    worker = threading.Thread(target=lambda: out.setdefault("result", ask_viewer_result(
+        events, "s1", "preview.read", {}, timeout=30, replay=False)))
     started = time.monotonic()
-    resolve({"id": rid, "error": {"code": NOT_SHOWN_CODE, "message": "not here"}}, transport=alone)
-    resolve({"id": rid, "error": {"code": -32601, "message": "no handler"}}, transport=other)
+    worker.start()
+    wait_until(lambda: declines.frames and leaves.frames, timeout=5)
+    events.fanout.attach(_Viewer())  # attached later: never received it
+    assert resolve({"id": declines.frames[0]["id"], "error": {"code": NOT_SHOWN_CODE, "message": "no"}},
+                   transport=declines)
+    assert worker.is_alive()
+    leaves.closed = True
     worker.join(5)
     assert out["result"] is None and time.monotonic() - started < 5

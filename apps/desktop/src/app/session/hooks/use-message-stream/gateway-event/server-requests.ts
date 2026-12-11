@@ -1,5 +1,6 @@
 import type { SetupBeat } from '@hermes/shared'
 
+import { $apiRequestScope } from '@/api/client'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -23,8 +24,10 @@ import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import type { PreviewOwner } from '@/store/preview-ownership'
+import { normalizeProfileKey } from '@/store/profile'
 import {
   setSecretRequest,
   setSudoRequest,
@@ -836,10 +839,30 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
     return
   }
 
-  // windowHostsSession's rule: the primary view or an open session tile.
-  const windowShowsSession = isActiveSession || $sessionTiles.get().some(tile => tile.runtimeId === sessionId)
+  // windowHostsSession's rule (the primary view or an open session tile), and only for a chat of the
+  // (connection, profile) this window's requests go to: the handler's `ctx.rest` talks to that one, so a
+  // background profile's chat with a same-id tile must never act on the foreground profile's data.
+  const profile = normalizeProfileKey(request.profile)
 
-  void runPluginRequest(pluginId, name, { payload: p.payload ?? null, sessionId, windowShowsSession }).then(outcome => {
+  const inWindowScope =
+    (request.connectionId ?? null) === ($primaryGatewayRoute.get().connectionId ?? null) &&
+    profile === normalizeProfileKey($apiRequestScope.get().profile)
+
+  const windowShowsSession =
+    inWindowScope &&
+    (isActiveSession ||
+      $sessionTiles
+        .get()
+        .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
+
+  const outcome = runPluginRequest(pluginId, name, request.id, {
+    payload: p.payload ?? null,
+    sessionId,
+    windowServesProfile: inWindowScope,
+    windowShowsSession
+  })
+
+  void outcome.then(outcome => {
     if (outcome.kind === 'decline') {
       declineNotShown(request)
     } else {

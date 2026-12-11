@@ -958,12 +958,6 @@ class GatewayAgent:
             if frame.get("method") in _SERVER_REQUESTS and "id" in frame:
                 self._answer_request(frame)
                 continue
-            if "id" in frame and isinstance(frame.get("method"), str):
-                # A request for a window (a preview read, a plugin's desktop half): a terminal has none, so
-                # it declines at once and the gateway leaves it to the windows (or refuses it now).
-                self.connection.reply(frame["id"], error={"code": -32601,
-                                                          "message": f"a terminal does not answer {frame['method']}"})
-                continue
             kind, payload = params.get("type"), params.get("payload") or {}
             admission = params.get("admission_id") or (payload.get("admission_id") if isinstance(payload, dict) else None)
             if self._admission and admission and admission != self._admission:
@@ -1594,6 +1588,12 @@ _SERVER_REQUESTS = {
     "vault.code": GatewayAgent._ask_vault_code,
     "clarify": GatewayAgent._ask_clarify,
 }
+
+
+def terminal_answers(method: str) -> bool:
+    """Whether a terminal chat answers the server request *method* (its prompts); any other is a window's."""
+    return method in _SERVER_REQUESTS
+
 
 _HANDLERS = {
     "message.delta": GatewayAgent._on_delta,

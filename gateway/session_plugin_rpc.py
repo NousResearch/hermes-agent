@@ -68,17 +68,36 @@ def publish_session_event(session_id, event_type, payload) -> bool:
 
 def ask_session_client(session_id, params, *, timeout):
     """One ``plugin.request`` to the viewers of the live session ``session_id`` names in the caller's
-    profile: their ``PluginRequestResult`` dict, or None when no viewer answered (none attached, the
-    calling tool's turn was stopped, or the deadline passed). Never replayed to a reconnecting viewer:
-    a second delivery would run the plugin's action twice."""
-    from gateway.session_server_requests import ask_viewer_result
+    profile: their ``PluginRequestResult`` dict, or None when no viewer answered (none attached, every
+    one declined, the calling tool's turn was stopped, or the deadline passed).
+
+    Asked of ONE viewer at a time, in attach order, each alone (``ask_transport``): the plugin's
+    handler may change something (edit a document), so two windows showing the chat must never both
+    run it. A viewer that declines (not showing the chat, the plugin's desktop half off, a terminal)
+    or disconnects passes it to the next; the deadline is shared. Never replayed to a reconnecting
+    viewer, for the same reason."""
+    import time
+
+    from gateway.session_server_requests import _DECLINE_CODES, ask_transport
     from tools.context import is_interrupted
     found = _find_live(session_id)
     if found is None:
         return None
     key, live = found
-    return ask_viewer_result(live.event_stream, key, "plugin.request", params, timeout=timeout,
-                             cancelled=is_interrupted, replay=False)
+    deadline = time.monotonic() + timeout
+    for transport in list(live.event_stream.fanout.transports()):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or is_interrupted():
+            return None
+        result, error = ask_transport(live.event_stream, key, "plugin.request", params, target=transport,
+                                      cancelled=is_interrupted, timeout=remaining)
+        if result is not None:
+            return result
+        if error is not None and error.get("code") not in _DECLINE_CODES:
+            return {"ok": False, "error": str(error.get("message") or "the window refused the request")}
+        if error is None and not getattr(transport, "closed", False):
+            return None  # stopped or out of time with this viewer still holding it
+    return None
 
 
 def _find_live(session_id):

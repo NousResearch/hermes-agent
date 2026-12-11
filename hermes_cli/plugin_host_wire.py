@@ -137,6 +137,12 @@ class Opaque:
         return f"<opaque {self.type_name}>"
 
 
+# The keys decode() reads as a tag, and the wrapper that marks a plain dict carrying one of them.
+_PLAIN_DICT = "__dict__"
+_WIRE_TAGS = frozenset({"__record__", "__bytes__", "__opaque__", "__callable__", "__object__", "__handle__",
+                        _PLAIN_DICT})
+
+
 def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _depth: int = 0) -> Any:
     """JSON-safe form of ``value``; ``refs`` may turn callables/objects into reference dicts."""
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -150,7 +156,10 @@ def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _
     if isinstance(value, (bytes, bytearray)):
         return {"__bytes__": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, (dict, types.MappingProxyType)):  # a read-only mapping is plain data too
-        return {str(k): encode(v, refs, _depth + 1) for k, v in value.items()}
+        plain = {str(k): encode(v, refs, _depth + 1) for k, v in value.items()}
+        # A dict that happens to carry a tag key ({"__record__": ...} in a plugin's JSON) is data, not a
+        # tag: wrapped, so decode() hands it back as the same dict instead of a Record or a proxy.
+        return {_PLAIN_DICT: plain} if _WIRE_TAGS.intersection(plain) else plain
     if isinstance(value, (list, tuple, set, frozenset)):
         return [encode(v, refs, _depth + 1) for v in value]
     if isinstance(value, Opaque):
@@ -181,6 +190,8 @@ def decode(value: Any, resolve: Optional[Callable[[dict], Any]] = None) -> Any:
         return [decode(v, resolve) for v in value]
     if not isinstance(value, dict):
         return value
+    if set(value) == {_PLAIN_DICT} and isinstance(value[_PLAIN_DICT], dict):
+        return {k: decode(v, resolve) for k, v in value[_PLAIN_DICT].items()}
     if "__record__" in value:
         return Record(decode(value.get("fields") or {}, resolve))
     if "__bytes__" in value:
@@ -347,6 +358,7 @@ class Channel:
         self._pending: dict[int, Future] = {}
         self._pending_lock = threading.Lock()
         self._contexts: dict[int, contextvars.Context] = {}
+        self._threads: dict[int, int] = {}  # the thread that sent each in-flight request
         self._closed_reason: Optional[str] = None
         self._thread = threading.Thread(target=self._read_loop, name=f"{name}-reader", daemon=True)
 
@@ -362,6 +374,10 @@ class Channel:
         """Caller context recorded when THIS side sent ``request_id`` (still in flight)."""
         return self._contexts.get(request_id) if request_id is not None else None
 
+    def thread_of(self, request_id: Optional[int]) -> Optional[int]:
+        """The thread that sent ``request_id`` (still in flight), blocked until it is answered."""
+        return self._threads.get(request_id) if request_id is not None else None
+
     def request(self, method: str, params: dict[str, Any], *, timeout: Optional[float] = None) -> Any:
         if self._closed_reason is not None:
             raise PluginHostUnavailable(self._closed_reason)
@@ -370,6 +386,7 @@ class Channel:
         with self._pending_lock:
             self._pending[request_id] = future
         self._contexts[request_id] = contextvars.copy_context()
+        self._threads[request_id] = threading.get_ident()
         message = {"id": request_id, "method": method, "params": params,
                    "origin": _SERVING.get()}
         try:
@@ -379,6 +396,7 @@ class Channel:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
             self._contexts.pop(request_id, None)
+            self._threads.pop(request_id, None)
 
     def _send(self, message: dict[str, Any]) -> None:
         data = (json.dumps(message, separators=(",", ":"), allow_nan=True) + "\n").encode("utf-8")

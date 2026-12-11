@@ -306,8 +306,8 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
 
 
 def _installed_unit_uid() -> int | None:
-    """The uid of the installed system unit's account (``resolved_unit_account``: a numeric ``User=`` by
-    its entry); None when it names no account that exists here (a replacement is then a new unit)."""
+    """The uid of the installed system unit's account (``resolved_unit_account``: a numeric ``User=`` is
+    that uid); None when it names no account that exists here (a replacement is then a new unit)."""
     from hermes_cli import gateway as gw
     resolved = resolved_unit_account(gw.get_systemd_unit_path(system=True))
     return None if resolved is None else resolved[1]

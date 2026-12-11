@@ -205,17 +205,37 @@ def installed_unit_account(unit_path: Path) -> str | None:
     return (user or "root") if readable else None
 
 
-def resolved_unit_account(unit_path: Path) -> tuple[str, int] | None:
-    """``(name, uid)`` of ``installed_unit_account`` on this host: a numeric ``User=`` (which systemd
-    accepts as a uid) by its passwd entry. None when the account is unknown or has no entry here (a
-    retired name, a bare uid): such a unit is compared and kept as installed, never regenerated."""
+def account_identity(account: str) -> tuple[str, str, str, int]:
+    """``(User=, group, home, uid)`` for a service account as systemd reads ``User=``: a number is a uid
+    (looked up by uid and kept as written, never swapped for the name NSS gives it, whose own uid may
+    differ), anything else a name. One passwd lookup per account per service operation: the comparison,
+    the refresh and the generation of a unit all see the same answer. ``ValueError`` when none exists."""
+    import grp
     import pwd  # windows-footgun: ok — system units are Linux systemd only
 
+    from hermes_cli import gateway_service_owner as owner
+    operation = owner._operation.get()
+    memo = vars(operation).setdefault("account_identities", {}) if operation is not None else {}
+    if account not in memo:
+        try:
+            entry = pwd.getpwuid(int(account)) if account.isdigit() else pwd.getpwnam(account)
+        except KeyError:
+            memo[account] = None
+        else:
+            memo[account] = (account, grp.getgrgid(entry.pw_gid).gr_name, entry.pw_dir, entry.pw_uid)
+    if memo[account] is None:
+        raise ValueError(f"Unknown user: {account}")
+    return memo[account]
+
+
+def resolved_unit_account(unit_path: Path) -> tuple[str, int] | None:
+    """``(User= as written, uid)`` of ``installed_unit_account`` (``_system_service_identity``, so
+    ``account_identity``: a numeric ``User=`` stays numeric). None when the account is unknown or has
+    no entry here (a retired name, a bare uid): such a unit is kept as installed, never regenerated."""
     from hermes_cli import gateway as gw
     if (account := installed_unit_account(unit_path)) is None:
         return None
     try:
-        name = pwd.getpwuid(int(account)).pw_name if account.isdigit() else account
-        return name, gw._system_service_identity(name)[3]  # the lookup the generator makes
-    except (KeyError, ValueError):
+        return account, gw._system_service_identity(account)[3]
+    except ValueError:
         return None

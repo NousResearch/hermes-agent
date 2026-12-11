@@ -74,7 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
-from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, render_systemd_unit, resolved_unit_account, unit_service_user
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, render_systemd_unit, resolved_unit_account, unit_service_user
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -2596,8 +2596,6 @@ def _require_root_for_system_service(action: str) -> None:
 
 def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, str, int]:
     import getpass
-    import grp
-    import pwd
     username = (
         run_as_user or os.getenv("SUDO_USER") or os.getenv("USER") or os.getenv("LOGNAME") or getpass.getuser()
     ).strip()
@@ -2608,11 +2606,7 @@ def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, 
             "Refusing to install the gateway system service as root; pass --run-as-user root to override (e.g. in LXC containers)"
         )
 
-    try:
-        user_info = pwd.getpwnam(username)
-    except KeyError as e:
-        raise ValueError(f"Unknown user: {username}") from e
-    return username, grp.getgrgid(user_info.pw_gid).gr_name, user_info.pw_dir, user_info.pw_uid
+    return account_identity(username)  # a uid stays a uid; one lookup per account per operation
 
 
 def _read_systemd_user_from_unit(unit_path: Path) -> str | None:
@@ -3125,7 +3119,7 @@ def systemd_unit_is_current(system: bool = False) -> bool:
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
-    account = resolved_unit_account(unit_path) if system else None  # (name, uid); a numeric User= by its entry
+    account = resolved_unit_account(unit_path) if system else None  # (User= as written, uid)
     if not unit_path.exists() or (system and account is None):
         return False  # an installed account it cannot read or resolve here is not confirmed current
     installed = unit_path.read_text(encoding="utf-8-sig")

@@ -300,3 +300,54 @@ def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path
         command = command[2:]
     assert command == ["hermes", "gateway", "install", "--system", "--force", "--run-as-user", "daemon"]
     assert gw.get_systemd_unit_path(system=True) == unit
+
+
+def _nss(monkeypatch, tmp_path, forward_uid: int) -> None:
+    """NSS whose reverse lookup of uid 31415 gives ``shared-name``, whose forward lookup gives *forward_uid*."""
+    import os
+    import pwd
+
+    by_uid, by_name = pwd.getpwuid, pwd.getpwnam
+
+    def entry(name, uid):
+        return pwd.struct_passwd((name, "x", uid, os.getgid(), "", str(tmp_path), "/bin/false"))
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry("shared-name", uid) if uid == 31415 else by_uid(uid))
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: entry(name, forward_uid) if name == "shared-name" else by_name(name))
+
+
+@pytest.mark.parametrize("forward_uid", [31415, 27182], ids=["consistent", "reverse-name-is-another-uid"])
+def test_a_numeric_user_line_stays_that_uid(tmp_path, monkeypatch, forward_uid):
+    """systemd runs ``User=31415`` as uid 31415. Its identity, comparison, regeneration and the migration
+    guard keep that uid, never the uid of the name NSS gives it."""
+    from types import SimpleNamespace as NS
+
+    from hermes_cli import gateway_migrate_guards as guards
+
+    _nss(monkeypatch, tmp_path, forward_uid)
+    monkeypatch.setattr(gw, "_systemd_watchdog_seconds", lambda home, uid: 30)
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(gw.generate_systemd_unit(system=True, run_as_user="31415"), encoding="utf-8")
+
+    assert "User=31415\n" in unit.read_text(encoding="utf-8")
+    assert unit_text.resolved_unit_account(unit) == ("31415", 31415)
+    assert gw._system_service_identity("31415")[::3] == ("31415", 31415)
+    assert guards._system_unit_uid(unit) == 31415
+    plan = NS(default=NS(uid=27182, has_system_unit=True))
+    assert guards._guard_unix_user(plan, NS(name="secondary", uid=guards._system_unit_uid(unit), has_system_unit=True))
+    plan.default.uid = 31415
+    assert guards._guard_unix_user(plan, NS(name="secondary", uid=guards._system_unit_uid(unit), has_system_unit=True)) is None
+    # Refresh compares it as uid 31415 too: the unit it generated is current and stays byte-identical.
+    before = unit.read_bytes()
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda **k: None)
+    monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "_retire_hermes_replace_dropin", lambda **k: False)
+    import pwd
+    lookups = []
+    by_uid = pwd.getpwuid
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: lookups.append(uid) or by_uid(uid))
+    with gso.service_operation():
+        assert gw.refresh_systemd_unit_if_needed(system=True) is False
+    assert unit.read_bytes() == before
+    assert lookups == [31415]  # one lookup feeds the comparison and anything the refresh generates

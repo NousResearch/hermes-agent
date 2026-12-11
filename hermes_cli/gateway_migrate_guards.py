@@ -54,7 +54,7 @@ def _system_unit_uid(unit_path: Path) -> Optional[int]:
     """uid a system unit runs as (``installed_unit_account``: its ``User=``, root when absent); None
     when the name is unknown."""
     from hermes_cli.gateway_systemd_unit_text import resolved_unit_account
-    resolved = resolved_unit_account(unit_path)  # a numeric User= by its entry; unreadable or no entry: None
+    resolved = resolved_unit_account(unit_path)  # a numeric User= is that uid; unreadable or no entry: None
     return None if resolved is None else resolved[1]
 
 

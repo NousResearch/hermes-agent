@@ -233,9 +233,9 @@ def refuse_unknown_unit_account(unit_path: Path) -> bool:
 
 
 def account_to_regenerate(unit_path: Path) -> str | None:
-    """The account name to regenerate the installed system unit for (``resolved_unit_account``), or None,
-    with a note, when it is left as installed: its account cannot be read (``refuse_unknown_unit_account``)
-    or has no passwd entry here. The command goes on with the unit as installed."""
+    """The ``User=`` to regenerate the installed system unit for (``resolved_unit_account``: as written, so
+    a uid stays a uid), or None, with a note, when it is left as installed: its account cannot be read
+    (``refuse_unknown_unit_account``) or has no passwd entry here. The command goes on with the unit."""
     if refuse_unknown_unit_account(unit_path):
         return None
     if (resolved := resolved_unit_account(unit_path)) is not None:

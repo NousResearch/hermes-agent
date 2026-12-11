@@ -23,6 +23,7 @@ import hermes_cli
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_profile_lifecycle as lifecycle
 from hermes_cli import gateway_service_owner as owner
+from hermes_cli.gateway_systemd_unit_text import account_identity
 from tests.gateway.test_control_resolve_previous_release import PREVIOUS_OWNER
 from tests.hermes_cli import test_gateway_system_service_home as home_tests
 
@@ -203,19 +204,25 @@ def _uid_without_account() -> int:
         uid -= 1
 
 
-@pytest.mark.parametrize("resolves", [True, False], ids=["uid-with-account", "uid-without-account"])
-def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_account, monkeypatch, resolves):
+@pytest.mark.parametrize("resolves", [True, False, "aliased"],
+                         ids=["uid-with-account", "uid-without-account", "uid-whose-name-is-another-uid"])
+def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_account, monkeypatch, tmp_path,
+                                                                    resolves):
     """systemd accepts a uid as ``User=``. With the operator's home exported, restart adopts the unit's
-    home and compares the unit: a uid with a passwd entry regenerates for that account's name, one
-    without is left as installed. Either way restart goes on to the unit's MainPID."""
-    import pwd
-
+    home and compares the unit: a uid with a passwd entry is compared and regenerated as that uid (never
+    the name NSS gives it), one without is left as installed. Either way restart goes on to the MainPID."""
     home_tests._install(False)
-    uid = os.getuid() if resolves else _uid_without_account()
+    uid = {True: os.getuid(), False: _uid_without_account(), "aliased": 31415}[resolves]
+    if resolves == "aliased":
+        from tests.hermes_cli.test_gateway_installed_unit_account import _nss
+        _nss(monkeypatch, tmp_path, forward_uid=27182)  # NSS names uid 31415 "shared-name", which is 27182
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
     before = unit.read_text()
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))  # exported, not cleared by sudo
+    named = gw._system_service_identity  # the fixture's account; a uid is looked up for real
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: (
+        account_identity(run_as_user) if run_as_user and run_as_user.isdigit() else named(run_as_user)))
     accounts, signalled = [], []
     generate = gw.generate_systemd_unit
     monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: accounts.append(k.get("run_as_user")) or generate(**k))
@@ -228,7 +235,8 @@ def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_acc
 
     assert signalled == [5151]
     if resolves:
-        assert set(accounts) == {pwd.getpwuid(uid).pw_name}
+        assert set(accounts) == {str(uid)}
+        assert f"User={uid}" in unit.read_text().splitlines()
     else:
         assert accounts == [] and unit.read_text() == before
 

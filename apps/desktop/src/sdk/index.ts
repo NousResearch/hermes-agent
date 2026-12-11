@@ -1722,7 +1722,15 @@ export { frameSandboxFor, SandboxedFrame, type SandboxedFrameProps } from '@/com
 export { ScrollArea } from '@/components/ui/scroll-area'
 export { SearchField } from '@/components/ui/search-field'
 export { SegmentedControl } from '@/components/ui/segmented-control'
-export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+export {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 export { Separator } from '@/components/ui/separator'
 export { Skeleton } from '@/components/ui/skeleton'
 export { Switch } from '@/components/ui/switch'
@@ -1886,7 +1894,7 @@ export {
   setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
-export { setProfileColor } from '@/store/profile'
+export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
  *  resolves its owner through this scope (or the roster's `canonical_session`),

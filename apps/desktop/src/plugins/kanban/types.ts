@@ -162,6 +162,8 @@ export interface BoardMeta {
   /** First-class Project the board is scoped to (id) + resolved name. */
   project_id?: null | string
   project_name?: null | string
+  /** Agent (profile) whose projects hold project_id; absent on boards made before it was recorded. */
+  project_profile?: null | string
 }
 
 /** POST /boards/{slug}/export — the archive the backend wrote. */
@@ -183,14 +185,12 @@ export interface BoardImportResult {
   warnings: string[]
 }
 
-/** GET /projects — first-class Hermes projects available to scope a board. */
-export interface KanbanProject {
+/** A project in some agent's store (`GET /projects/all`): boards are shared by every agent. */
+export interface KanbanAgentProject {
   id: string
-  slug: string
   name: string
-  primary_path?: null | string
-  icon?: null | string
-  color?: null | string
+  /** Owning agent (canonical profile name). */
+  profile: string
 }
 
 /** POST /tasks/:id/estimate — rough auxiliary-model estimate (never dollars). */

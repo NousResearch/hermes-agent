@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
 def same_dir_workspace(
@@ -72,3 +72,25 @@ def project_from_source_task(
     project_repo = str(source_path.parent.parent)
     return _pdb.Project(id=project_id, slug=slug, name=slug, created_at=0,
                         primary_path=project_repo), project_repo
+
+
+def board_project_link(read_meta: Callable[[Optional[str]], dict], board: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """``(project_id, owning agent)`` a board scopes new tasks to; ``(None, None)`` when unscoped or
+    its metadata is unreadable. The owner is None on boards made before it was recorded."""
+    with contextlib.suppress(Exception):
+        meta = read_meta(board)
+        project_id = (meta.get("project_id") or "").strip() or None
+        return project_id, (project_id and (meta.get("project_profile") or "").strip()) or None
+    return None, None
+
+
+def lookup_project(_pdb: Any, project_id: str, owner: Optional[str]) -> Any:
+    """The Project for *project_id*: in the owning agent's store when the board recorded one (a
+    task added while any agent is active keeps the board's project), else the requesting agent's."""
+    if owner:
+        return _pdb.get_profile_project(owner, project_id)
+    try:
+        with _pdb.connect_closing() as conn:
+            return _pdb.get_project(conn, project_id)
+    except Exception:
+        return None

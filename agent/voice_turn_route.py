@@ -74,8 +74,8 @@ VOICE_TURN_NOTE = (
     "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
     "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
     "give the gist and say the details are in the chat. Do not announce what you are about to do or "
-    "narrate your tool calls: the app has already acknowledged the request out loud, so start with "
-    "the answer, and keep it a brief spoken answer, not a written report.]"
+    "narrate your tool calls: start with the answer, and keep it a brief spoken answer, not a "
+    "written report.]"
 )
 
 

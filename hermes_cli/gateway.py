@@ -3546,7 +3546,9 @@ def systemd_stop(system: bool = False):
 def systemd_restart(system: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
-    # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; it lasts for the PID/drain reads below.
+    # Adopted here, as stop does, not only in refresh's gate: a refused rewrite returns before it, and the
+    # PID/drain reads below must be the unit's.
+    _sync_hermes_home_from_systemd_unit(system=system)
     refresh_systemd_unit_if_needed(system=system)
     pid = gateway_service_writes.running_gateway_pid() or _systemd_main_pid(system=system)
     if pid is not None and probe_gateway_loop_liveness(pid) == GATEWAY_LOOP_WEDGED:

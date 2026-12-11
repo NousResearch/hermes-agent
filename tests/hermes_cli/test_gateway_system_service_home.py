@@ -901,6 +901,23 @@ def test_restart_of_a_unit_naming_no_account_still_clears_a_stale_pid_file(servi
     assert not pid_file.exists()
 
 
+@pytest.mark.parametrize("line", ["user=" + SERVICE_USER, "DynamicUser=yes\nUser=" + SERVICE_USER],
+                         ids=["unreadable-user-line", "dynamic-user"])
+def test_restart_of_a_unit_it_will_not_rewrite_reads_the_pid_in_that_units_home(service_account, monkeypatch, line):
+    """A refused rewrite must not leave the PID read in the caller's home (another gateway may run there)."""
+    _install(False)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={SERVICE_USER}\n", line + "\n"))
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    homes = []
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: homes.append(os.environ["HERMES_HOME"]))
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: None)
+
+    _cli("restart", "--system", "--yes")
+
+    assert homes and set(homes) == {str(service_account.target_home)}
+
+
 def test_an_adopted_home_keeps_its_account_when_its_link_is_retargeted(service_account, monkeypatch, tmp_path):
     """The service home is a link, pointed elsewhere after adoption: the skip stays with the home as
     adopted."""

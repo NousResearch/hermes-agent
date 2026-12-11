@@ -813,6 +813,9 @@ class BatchRunner:
         _banner("🚀 Starting Batch Processing")
 
         if resume and not self._apply_resume():
+            # The last worker may have finished before the parent published the export.
+            # No new work means there are no new statistics to write.
+            self._combine_batch_files()
             return
 
         # Load existing checkpoint (so resume doesn't clobber prior progress)

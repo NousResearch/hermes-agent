@@ -20,12 +20,16 @@ from pathlib import Path
 from hermes_cli.gateway_systemd_unit_text import repair_command_prefix, unit_service_user
 
 UNKNOWN_ACCOUNT = "the unit's account"  # systemd gave no usable account: never a name to run as
+# What 0eede3c076's owner records for a unit naming no account; a process may still hold that module.
+_PREVIOUS_UNKNOWN = frozenset({"the service's account"})
 
 
 def write_account_here() -> str | None:
-    """``gateway_service_owner.foreign_service_home_account`` for the process home."""
+    """``gateway_service_owner.foreign_service_home_account`` for the process home, with the previous
+    release's placeholder for an unknown account read as ``UNKNOWN_ACCOUNT``."""
     from hermes_cli import gateway_service_owner as owner
-    return owner.foreign_service_home_account(os.environ.get("HERMES_HOME", ""))
+    account = owner.foreign_service_home_account(os.environ.get("HERMES_HOME", ""))
+    return UNKNOWN_ACCOUNT if account in _PREVIOUS_UNKNOWN else account
 
 
 def skips_write(what: str, instead: str, command: tuple[str, ...] = ()) -> bool:

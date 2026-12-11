@@ -90,6 +90,18 @@ def test_user_service_verbs_with_the_previous_owner_held(tmp_path, capsys, argv)
     assert current[0] == 0, current[1]
 
 
+def _previous_operation(monkeypatch, foreign_homes: dict) -> None:
+    """Hold the previous owner with an open operation of its shape (``foreign_homes``: home -> account)."""
+    operation: ContextVar[types.SimpleNamespace | None] = ContextVar("gateway_service_operation", default=None)
+    operation.set(types.SimpleNamespace(foreign_homes=foreign_homes))
+
+    def foreign_service_home_account(h):  # 0eede3c076's lookup, verbatim
+        op = operation.get()
+        return op.foreign_homes.get(Path(h).resolve()) if op else None
+
+    _hold_previous_owner(monkeypatch, _operation=operation, foreign_service_home_account=foreign_service_home_account)
+
+
 @pytest.mark.parametrize("account", [None, "svc"], ids=["own-home", "adopted-foreign"])
 def test_skipped_writes_read_an_operation_opened_by_the_previous_owner(tmp_path, monkeypatch, capsys, account):
     """The previous owner's operation records adopted homes' accounts in ``foreign_homes`` and keeps no
@@ -100,14 +112,7 @@ def test_skipped_writes_read_an_operation_opened_by_the_previous_owner(tmp_path,
     monkeypatch.setenv("HERMES_HOME", str(home))
     from hermes_cli import gateway_service_writes as writes
 
-    operation: ContextVar[types.SimpleNamespace | None] = ContextVar("gateway_service_operation", default=None)
-    operation.set(types.SimpleNamespace(foreign_homes={home: account} if account else {}))
-
-    def foreign_service_home_account(h):  # 0eede3c076's lookup, verbatim
-        op = operation.get()
-        return op.foreign_homes.get(Path(h).resolve()) if op else None
-
-    _hold_previous_owner(monkeypatch, _operation=operation, foreign_service_home_account=foreign_service_home_account)
+    _previous_operation(monkeypatch, {home: account} if account else {})
     monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, cleanup_stale=True: None)
 
     skipped = [writes.skips_write("the planned-stop marker", "Run it as {account}.") for _ in range(2)]
@@ -117,3 +122,24 @@ def test_skipped_writes_read_an_operation_opened_by_the_previous_owner(tmp_path,
     out = capsys.readouterr().out
     assert out.count("Not writing the planned-stop marker") == (1 if account else 0)
     assert ("Not writing the stale gateway.pid removal" in out) is bool(account)
+
+
+def test_the_previous_owners_unknown_account_placeholder_never_becomes_a_command(tmp_path, monkeypatch, capsys):
+    """For a unit naming no account, 0eede3c076's owner records the phrase "the service's account". Read
+    as an account, it would print ``--run-as-user "the service's account"`` and ``sudo -u ...``: it
+    counts as unknown, so the notes ask for the account and print no command to run."""
+    home = (tmp_path / "svc-home").resolve()
+    home.mkdir()
+    (home / "gateway.pid").write_text("4242", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _previous_operation(monkeypatch, {home: "the service's account"})
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, cleanup_stale=True: None)
+    from hermes_cli import gateway_service_writes as writes
+
+    lifecycle.mark_planned_stop()
+    writes.running_gateway_pid()
+
+    out = capsys.readouterr().out
+    assert "Not writing the planned-stop marker" in out and "Not writing the stale gateway.pid removal" in out
+    assert "--run-as-user <account>" in out
+    assert "the service's account" not in out and "sudo -u" not in out and "--run-as-user '" not in out

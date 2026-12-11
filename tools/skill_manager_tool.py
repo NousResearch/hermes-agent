@@ -46,7 +46,8 @@ from tools.skill_manager_scan import (
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
 from tools.skill_linter import introduced_state_rules
 from tools.skill_provenance import (
-    BACKGROUND_REVIEW, record_curator_archive, reset_current_write_origin, set_current_write_origin)
+    BACKGROUND_REVIEW, capture_curator_archives, is_curator_consolidation, record_curator_archive,
+    reset_current_write_origin, set_current_write_origin)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -793,6 +794,7 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 # Batch dispatch also bypasses the generic gate, so that flag cannot prove user approval.
 _approved_skill_write: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "approved_skill_write", default=False)
+_CURATOR_CONSOLIDATION_KEY = "_curator_consolidation"
 
 
 def _run_write_gate(build_staging):
@@ -809,7 +811,10 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    origin = wa.current_origin()
+    if origin == BACKGROUND_REVIEW and is_curator_consolidation():
+        payload[_CURATOR_CONSOLIDATION_KEY] = True
+    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=origin)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 
@@ -854,6 +859,11 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
             from agent.curator_revision import apply_approved_revision  # health: allow PLC0415 -- only curator receipts load the curator workflow, which uses this manager to commit
 
             return apply_approved_revision(payload)
+        if background and payload.get(_CURATOR_CONSOLIDATION_KEY) is True:
+            # Approval authorizes this request. Pin and ownership checks use the
+            # current library, including any changes since the write was queued.
+            with capture_curator_archives():
+                return _skill_manage_from(payload)
         return _skill_manage_from(payload)
     finally:
         if origin_token is not None:
@@ -913,7 +923,7 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         # Foreground, user-directed deletes keep their existing hard-delete semantics.
         from tools.skill_provenance import is_background_review
         if action == "create":
-            record_created(name, agent_created=is_background_review(),
+            record_created(name, agent_created=is_background_review() or is_curator_consolidation(),
                            task_id=task_id, session_id=session_id)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
             bump_patch(name, action=action, task_id=task_id, session_id=session_id)

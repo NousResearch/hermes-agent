@@ -269,6 +269,80 @@ def test_consolidation_refuses_unmanaged_and_external_writes(curator_env, monkey
     assert (external / "references" / "guide.md").is_file()
 
 
+def _stage_consolidation_write(env, monkeypatch, request):
+    from approval import write_approval as approval
+    from model_tools import handle_function_call
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
+    curator = env["curator"]
+    monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: subsystem == approval.SKILLS)
+    staged = {}
+
+    def review(_prompt):
+        token = set_current_write_origin(BACKGROUND_REVIEW)
+        try:
+            staged.update(json.loads(handle_function_call("skill_manage", request)))
+        finally:
+            reset_current_write_origin(token)
+        return _make_llm_meta()
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, consolidate=True)
+    assert staged.get("staged"), staged
+    return staged["pending_id"]
+
+
+@pytest.mark.parametrize("change,error", [("pin", "pinned"), ("ownership", "only local, curator-managed")])
+def test_approving_consolidation_rechecks_current_skill_scope(curator_env, monkeypatch, change, error):
+    from approval import write_approval as approval
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    name = "report-procedure"
+    skill = _write_managed_skill(curator_env, name)
+    usage = curator_env["skill_usage"]
+    reference = {"action": "write_file", "name": name, "file_path": "references/guide.md",
+                 "file_content": "Keep the original report."}
+    request = reference if change == "pin" else {"operations": [reference]}
+    pending = _stage_consolidation_write(curator_env, monkeypatch, request)
+
+    if change == "pin":
+        assert usage.set_pinned(name, True)
+    else:
+        usage.forget(name)
+    rejected = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
+    assert error in rejected, rejected
+    assert approval.get_pending(approval.SKILLS, pending) is not None
+    assert not (skill / "references" / "guide.md").exists()
+
+    if change == "pin":
+        assert usage.set_pinned(name, False)
+    else:
+        usage.mark_agent_created(name)
+    approved = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
+    assert "Approved 1" in approved, approved
+    assert approval.get_pending(approval.SKILLS, pending) is None
+    assert (skill / "references" / "guide.md").read_text(encoding="utf-8") == reference["file_content"]
+
+
+def test_approved_consolidation_creates_managed_umbrella(curator_env, monkeypatch):
+    from approval import write_approval as approval
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+    _write_managed_skill(curator_env, "existing-procedure")
+    name = "new-umbrella"
+    pending = _stage_consolidation_write(curator_env, monkeypatch, {"operations": [
+        {"action": "create", "name": name,
+         "content": "---\nname: new-umbrella\ndescription: Example.\n---\n\nKeep the source report.\n"},
+        {"action": "write_file", "name": name, "file_path": "references/guide.md",
+         "file_content": "Keep the original report."},
+    ]})
+    approved = handle_pending_subcommand(approval.SKILLS, ["approve", pending])
+
+    assert "Approved 1" in approved, approved
+    assert curator_env["skill_usage"].is_curator_managed(name)
+    assert (curator_env["home"] / "skills" / name / "references" / "guide.md").is_file()
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_curator_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch, dry_run):
     curator = curator_env_with_cron["curator"]

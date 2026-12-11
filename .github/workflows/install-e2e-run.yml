@@ -104,6 +104,12 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
 
     steps:
+      # The leg's own timers (--budget) must fire before the job timeout, and setup runs on the
+      # job's clock first: the leg gets what is left, less 3 min for the evidence upload.
+      - name: Start the leg's job clock
+        shell: bash
+        run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
+
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to, and both OLD and HEAD must be reachable
       # in that clone. A shallow clone cannot serve either need.
@@ -179,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/hermes-installer-script-e2e"  # installer-script-e2e.sh's WORK_ROOT
-          python3 tests/install/e2e-assets/leg_retry.py --pass-timeout 900 --budget 1320 \
+          python3 tests/install/e2e-assets/leg_retry.py --pass-timeout 900 --budget 1320 --job-deadline "$LEG_JOB_DEADLINE" \
             --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
             --gateway-home "$work/home/.hermes" --archive "$work=$work-attempt-1" -- \
             tests/install/installer-script-e2e.sh \

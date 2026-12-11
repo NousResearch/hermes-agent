@@ -6,8 +6,10 @@
  * on routing.ts, for the owner descriptors it dispatches through.
  */
 
+import * as sdk from '@hermes/plugin-sdk'
 import { atom, host, queryClient, useQuery, useValue } from '@hermes/plugin-sdk'
 
+import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { displayName } from './labels'
 import {
@@ -501,6 +503,55 @@ export async function readBotMetaFromServer(owner: RosterRow | string): Promise<
  *  a delta such as "drop this one room" never writes back another edit's stale list. */
 export type BotMetaRebase = (server: StoredBotMeta) => StoredBotMeta
 
+const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
+const setPortalAgentAvatar =
+  typeof sdk !== 'undefined' && 'setPortalAgentAvatar' in sdk ? sdk.setPortalAgentAvatar : undefined
+const setProfileColor = typeof sdk !== 'undefined' && 'setProfileColor' in sdk ? sdk.setProfileColor : undefined
+
+/** Keep the Redesign sidebar, Overview, and Agent Settings in sync whenever a bot's orb,
+ *  mask color, or custom photo is saved through Bot Mode dialogs. `connectionId` scopes
+ *  the record to the bot's machine; omitting it keeps the legacy bare key. */
+export function mirrorOrbAppearanceToPortal(
+  name: string,
+  patch: Pick<BotMeta, 'color' | 'image' | 'shape'>,
+  connectionId?: null | string
+): void {
+  if (!name) {
+    return
+  }
+
+  const isLocalScope = !connectionId || connectionId === 'local'
+
+  if (patch.color !== undefined && isLocalScope && setProfileColor) {
+    setProfileColor(name, patch.color || null)
+  }
+
+  if (!setPortalAgentAvatar) {
+    return
+  }
+
+  const orb = parseOrbShape?.(patch.shape)
+  const hasImageUpdate = 'image' in patch
+  // A rasterized classic face is not a photo: when one arrives, leave any
+  // already-mirrored custom photo alone instead of clearing it.
+  const removeImage = hasImageUpdate && !patch.image
+  const cleanImage = patch.image && !isBackfilledFacePng(patch.image) ? patch.image : null
+  const imagePatch = removeImage ? { image: null } : cleanImage ? { image: cleanImage } : {}
+  const colorPatch = patch.color !== undefined ? { color: patch.color || null } : {}
+
+  if (orb || 'image' in imagePatch || 'color' in colorPatch) {
+    setPortalAgentAvatar(
+      name,
+      {
+        ...(orb ? { index: orb.index, inverted: orb.inverted } : {}),
+        ...colorPatch,
+        ...imagePatch
+      },
+      connectionId
+    )
+  }
+}
+
 export async function saveBotMeta(
   owner: RosterRow | string,
   patch: StoredBotMeta,
@@ -509,6 +560,7 @@ export async function saveBotMeta(
   const { bot, key, name, route } = botOwner(owner)
   const prevMeta = $botMeta.get()[key] || {}
   const localPersistence = writeLocalBotMeta(key, route, patch)
+  mirrorOrbAppearanceToPortal(name, patch, route?.connectionId || bot.connectionId || undefined)
 
   // Server-side (source of truth when supported): profile.yaml ui_meta,
   // namespaced under this plugin's id — every client machine sees the same
@@ -614,6 +666,36 @@ function hydrateBotMeta(snapshot: BotMetaSnapshot, remap: Map<string, string> | 
   }
 
   $botMeta.set(next)
+
+  // Boot hydration is the first chance Redesign has to see a synced custom
+  // photo or orb shape — before the first roster poll. Mirror only positive
+  // values: an absent image must never clear a photo chosen in Redesign.
+  for (const [key, meta] of Object.entries(next)) {
+    const separator = key.indexOf('::')
+    const connectionId = separator > 0 ? key.slice(0, separator) : undefined
+    const name = separator > 0 ? key.slice(separator + 2) : key
+
+    if (!name || connectionId === 'legacy') {
+      continue
+    }
+    const patch: Pick<BotMeta, 'color' | 'image' | 'shape'> = {}
+
+    if (meta.color) {
+      patch.color = meta.color
+    }
+
+    if (meta.shape) {
+      patch.shape = meta.shape
+    }
+
+    if (meta.image && !isBackfilledFacePng(meta.image)) {
+      patch.image = meta.image
+    }
+
+    if (Object.keys(patch).length > 0) {
+      mirrorOrbAppearanceToPortal(name, patch, connectionId)
+    }
+  }
 
   return next
 }
@@ -952,17 +1034,21 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number): Promise<v
   )
 }
 
-export function useRoster() {
-  const activeConnectionId = useValue(host.state.connectionId)
-
-  return useQuery({
+/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
+ *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
+export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+  return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
     queryFn: () => fetchRosterSnapshot(activeConnectionId),
     refetchInterval: 5000,
     staleTime: 5000,
     retry: ROSTER_QUERY_RETRY,
-    retryDelay: attempt => Math.min(15000, 1000 * 2 ** attempt)
-  })
+    retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
+  }
+}
+
+export function useRoster() {
+  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
 }
 
 /** Fill the live connection's roster cache entry without mounting the Bots
@@ -1038,6 +1124,35 @@ export function cachedUnionRoster(): RosterSnapshot | null {
  *  source label so BotRow can badge them, warm the captured agent, and route
  *  every open directly through that descriptor. Pure — exercised directly by
  *  the tests. */
+function activeSourceRosterRow(profile: RosterRow, name: string, activeId: string): RosterRow {
+  if (!activeId) {
+    return { ...profile, name }
+  }
+
+  const route = {
+    connectionId: activeId,
+    mode: activeId === 'local' ? ('local' as const) : ('remote' as const),
+    profile: name,
+    targetProfile: String(profile?.targetProfile || name).trim() || name
+  }
+
+  // Keep single-device local rows untagged on `connectionId` / `sourceScoped`
+  // when the union is empty (preserving legacy single-source roster identity),
+  // while still pinning `route.connectionId = 'local'` so background sweeps
+  // never drift onto another gateway if the window switches before they run.
+  if (activeId === 'local') {
+    return { ...profile, name, route }
+  }
+
+  return {
+    ...profile,
+    connectionId: activeId,
+    name,
+    route,
+    sourceScoped: true
+  }
+}
+
 export function mergeMultiSourceRoster(
   local: RosterSnapshot | null | undefined,
   union: UnionRoster | null | undefined,
@@ -1098,10 +1213,7 @@ export function mergeMultiSourceRoster(
     }
 
     if (!activeByName.has(name)) {
-      activeByName.set(name, {
-        ...profile,
-        name
-      })
+      activeByName.set(name, activeSourceRosterRow(profile, name, activeId))
     }
   }
 
@@ -1255,7 +1367,7 @@ function claimableRowHandle(bot: Partial<RosterRow>): string {
 
 /** Mark each default row whose source also lists a real `hermes` profile, so
  *  that profile keeps @hermes and the roster never shows two (the backend's
- *  `tools/bot_mode_probe._handle` applies the same rule). Rows group by
+ *  `bots/roster_probe._handle` applies the same rule). Rows group by
  *  connection; rows without one are the active source. */
 export function claimDefaultHandles<T extends Partial<RosterRow>>(rows: T[]): T[] {
   const taken = new Set(
@@ -1367,14 +1479,12 @@ export function isActiveRosterBot(
  *  load-bearing on the nullable overload — callers use it to CLEAR a
  *  selection, so it must never be coerced to a 'default' fallback the way
  *  botRosterKey does. A real row always yields a key (`name` is required). */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botSelectionKey(bot: RosterRow): string
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined {
   return bot?.sourceScoped || bot?.remoteSource ? botRosterKey(bot) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function isDefaultBot(bot: Partial<RosterRow> | null | undefined): boolean {
   // Render-path read (bot-row context menu, hidden-bots selection over the whole roster):
@@ -1393,7 +1503,7 @@ export function newBotChat(bot: RosterRow) {
     host.notify?.({
       kind: 'error',
       message:
-        getPluginCtx()?.i18n?.t('bot.openAnotherChatUnsupported') ?? 'Update Hermes Desktop to open another Bot chat.'
+        getPluginCtx()?.i18n?.t('bot.openAnotherChatUnsupported') ?? 'Update Hermes Desktop to open another bot chat.'
     })
 
     return
@@ -1405,7 +1515,7 @@ export function newBotChat(bot: RosterRow) {
     host.notify?.({
       kind: 'error',
       message:
-        getPluginCtx()?.i18n?.t('bot.openAnotherChatUnsupported') ?? 'Update Hermes Desktop to open another Bot chat.'
+        getPluginCtx()?.i18n?.t('bot.openAnotherChatUnsupported') ?? 'Update Hermes Desktop to open another bot chat.'
     })
 
     return
@@ -1549,7 +1659,6 @@ export function botRosterKey(bot: Partial<RosterRow> | null | undefined): string
 /** The key a bot's persisted appearance/meta lives under. Same nullable
  *  contract as botSelectionKey: a real row always resolves to a key, a
  *  partial/absent one may not. */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botMetaKey(bot: RosterRow): string
 export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
@@ -1564,7 +1673,6 @@ export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string |
 
   return resolved.route ? botRouteKey(resolved.route) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
   try {

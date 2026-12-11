@@ -213,6 +213,7 @@ class TestTelegramApprovalCallback:
         """
         adapter = _make_adapter()
         adapter._approval_state[5] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[5] = "req-5"
         adapter.pause_typing_for_chat("12345")
         assert "12345" in adapter._typing_paused
 
@@ -231,7 +232,7 @@ class TestTelegramApprovalCallback:
         context = MagicMock()
 
         with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False):
-            with patch("tools.approval.resolve_gateway_approval", return_value=1):
+            with patch("approval.gate.resolve_gateway_approval", return_value=1):
                 await adapter._handle_callback_query(update, context)
 
         assert "12345" not in adapter._typing_paused
@@ -241,6 +242,7 @@ class TestTelegramApprovalCallback:
     async def test_approval_callback_escapes_dynamic_user_name(self):
         adapter = _make_adapter()
         adapter._approval_state[3] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[3] = "req-3"
 
         query = AsyncMock()
         query.data = "ea:once:3"
@@ -257,7 +259,7 @@ class TestTelegramApprovalCallback:
         query.from_user.id = "12345"
 
         with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False):
-            with patch("tools.approval.resolve_gateway_approval", return_value=1):
+            with patch("approval.gate.resolve_gateway_approval", return_value=1):
                 await adapter._handle_callback_query(update, context)
 
         edit_kwargs = query.edit_message_text.call_args[1]
@@ -283,7 +285,7 @@ class TestTelegramApprovalCallback:
         update.callback_query = query
         context = MagicMock()
 
-        with patch("tools.approval.resolve_gateway_approval") as mock_resolve:
+        with patch("approval.gate.resolve_gateway_approval") as mock_resolve:
             with patch("hermes_constants.get_hermes_home", return_value=tmp_path):
                 # Allow the caller — the new fail-closed allowlist gate
                 # (#24457) rejects empty TELEGRAM_ALLOWED_USERS, but this
@@ -367,6 +369,7 @@ async def test_resolved_approval_keeps_the_request_and_appends_the_decision():
     for edit_fails in (False, True):
         adapter = _make_adapter()
         adapter._approval_state[7] = "agent:main:telegram:group:12345:99"
+        adapter._approval_request_ids[7] = "req-7"
         query = AsyncMock()
         query.data = "ea:once:7"
         query.message = MagicMock()
@@ -376,7 +379,7 @@ async def test_resolved_approval_keeps_the_request_and_appends_the_decision():
         query.from_user = MagicMock(first_name="Ana & Bo", id="12345")
         query.edit_message_text = AsyncMock(side_effect=[BadRequest("Message is too long"), None] if edit_fails else None)
         with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
-                patch("tools.approval.resolve_gateway_approval", return_value=1):
+                patch("approval.gate.resolve_gateway_approval", return_value=1):
             await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
         final = query.edit_message_text.call_args.kwargs
         assert final["reply_markup"] is None
@@ -395,12 +398,13 @@ async def test_resolved_approval_network_error_does_not_overwrite_the_prompt():
     from telegram.error import TimedOut
     adapter = _make_adapter()
     adapter._approval_state[7] = "agent:main:telegram:group:12345:99"
+    adapter._approval_request_ids[7] = "req-7"
     query = AsyncMock()
     query.data = "ea:once:7"
     query.message = MagicMock(chat_id=12345, text_html="<b>Dangerous command</b>\n<pre>rm -rf ./build</pre>")
     query.from_user = MagicMock(first_name="Ana", id="12345")
     query.edit_message_text = AsyncMock(side_effect=[TimedOut("timed out"), None])
     with patch.dict(os.environ, {"TELEGRAM_ALLOWED_USERS": "*"}, clear=False), \
-            patch("tools.approval.resolve_gateway_approval", return_value=1):
+            patch("approval.gate.resolve_gateway_approval", return_value=1):
         await adapter._handle_callback_query(MagicMock(callback_query=query), MagicMock())
     assert query.edit_message_text.await_count == 1

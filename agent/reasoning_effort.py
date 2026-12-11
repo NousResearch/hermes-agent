@@ -12,8 +12,9 @@ rejects a level fix its declared set, never a predicate.
 
 from __future__ import annotations
 
+import logging
 import re
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
@@ -35,6 +36,7 @@ CODEX_LEGACY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh
 # wire level; callers normalize those requests to ``low`` at the transport boundary.
 CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
+GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 #: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
 GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
@@ -92,6 +94,42 @@ META_AI_EFFORTS: tuple[str, ...] = ("minimal", "low", "medium", "high", "xhigh")
 #: Gemini 4 (``gemini-4-argon``) ``thinkingLevel``: thinking cannot be disabled, ``minimal`` and
 #: ``thinkingBudget`` 400 (live on Vertex global, 2026-10-13).
 GEMINI4_THINKING_LEVELS: tuple[str, ...] = ("low", "medium", "high")
+#: Gemini 4 models with a fourth ``xhigh`` level (Argon and Carbon answer 400 to it), on AI Studio and Vertex.
+GEMINI4_XHIGH_MODELS: tuple[str, ...] = ("gemini-4-hydrogen", "gemini-4-neon")
+
+
+def gemini_top_thinking_level(model: Optional[str], reasoning_config: object, thinking_config: dict) -> dict:
+    """``thinking_config`` with ``xhigh`` for the efforts above ``high`` on the models that take it (the shared
+    Gemini 4 mapping stops at ``high``). The gemini and vertex profiles both apply it before shaping the wire."""
+    name = (model or "").strip().lower().removeprefix("google/")
+    effort = str(reasoning_config.get("effort") or "").strip().lower() if isinstance(reasoning_config, dict) else ""
+    above_high = effort in EFFORT_LADDER and EFFORT_LADDER.index(effort) >= EFFORT_LADDER.index("xhigh")
+    if name.startswith(GEMINI4_XHIGH_MODELS) and above_high and thinking_config.get("thinkingLevel") == "high":
+        return {**thinking_config, "thinkingLevel": "xhigh"}
+    return thinking_config
+
+
+def bare_gemini_model_id(model: Optional[str]) -> str:
+    """Strip Gemini's own provider prefix from an aggregator-style model id. The native Gemini client puts
+    this id in the request URL, so thinking rules keyed on the model must see the same one. Import-light
+    (no HTTP stack), for provider plugins that load before the app's HTTP client."""
+    name = (model or "").strip()
+    for prefix in ("google/", "gemini/"):
+        if name.lower().startswith(prefix):
+            return name[len(prefix):].strip() or name
+    return name
+
+
+def gemini_thinking_config(model: Optional[str], reasoning_config: object) -> Optional[dict]:
+    """Native Gemini ``thinkingConfig`` (camelCase) for a Hermes reasoning config, or ``None`` when the model
+    takes no such field or no reasoning config is set. Published for provider plugins on the native Gemini
+    wire: the shared effort mapping plus the ``xhigh`` lift, keyed on :func:`bare_gemini_model_id` (the id
+    the native client sends); the caller picks the request format."""
+    from agent.gemini_model_family import build_gemini_thinking_config
+
+    bare = bare_gemini_model_id(model)
+    raw = build_gemini_thinking_config(bare, reasoning_config if isinstance(reasoning_config, dict) else None)
+    return gemini_top_thinking_level(bare, reasoning_config, raw) if raw else None
 
 
 def is_astra_model(model: Optional[str]) -> bool:
@@ -101,10 +139,16 @@ def is_astra_model(model: Optional[str]) -> bool:
     return (model or "").strip().lower().rsplit("/", 1)[-1] in ASTRA_MODEL_IDS
 
 
+def is_gpt62_model(model: Optional[str]) -> bool:
+    """A GPT-6.2 wire slug or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``.
+    Request-contract checks key off this; pricing keys off the wire slugs in ``GPT62_MODEL_IDS``."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT62_MODEL_IDS
+
+
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
-    if is_astra_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
+    if is_astra_model(model) or is_gpt62_model(model) or bare.startswith(NO_DISABLE_TIER_PREFIXES):
         return CODEX_ASTRA_EFFORTS
     return (
         CODEX_GPT56_EFFORTS
@@ -157,30 +201,239 @@ def clamp_effort(
     return max(below, key=EFFORT_LADDER.index) if below else min(candidates, key=EFFORT_LADDER.index)
 
 
+def _normalize_declared_efforts(raw: Any) -> tuple[str, ...]:
+    """Declared levels normalized onto the canonical ladder: lowercase, deduped, order kept.
+
+    Entries outside the wire vocabulary (:data:`OPENAI_COMPAT_WIRE_EFFORTS`) are ignored: a typo, or
+    Hermes-internal ``ultra``, must never become a wire level.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    seen: set[str] = set()
+    levels: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        level = item.strip().lower()
+        if level in OPENAI_COMPAT_WIRE_EFFORTS and level not in seen:
+            seen.add(level)
+            levels.append(level)
+    return tuple(levels)
+
+
+def _declared_model_efforts(entry: dict[str, Any], model: str) -> tuple[str, ...]:
+    """``models.<model>.reasoning_efforts`` of one normalized provider entry, or ``()``."""
+    models = entry.get("models")
+    if not isinstance(models, dict):
+        return ()
+    model_cfg = models.get(model)
+    if not isinstance(model_cfg, dict):
+        target = model.strip().lower()
+        model_cfg = next(
+            (cfg for key, cfg in models.items()
+             if str(key).strip().lower() == target and isinstance(cfg, dict)),
+            None,
+        )
+    if not isinstance(model_cfg, dict):
+        return ()
+    return _normalize_declared_efforts(model_cfg.get("reasoning_efforts"))
+
+
+def declared_reasoning_efforts(
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
+    """User-declared per-model effort vocabulary from config.yaml, or ``()`` when unset.
+
+    Mirrors ``agent.image_routing._supports_vision_override``: the live route (``base_url``)
+    wins, else the named route (``provider``), then ``providers.<name>.models.<model>`` and the
+    legacy ``custom_providers[].models.<model>`` are one normalized list. An explicit
+    ``reasoning_efforts: [...]`` is the only source here; absent/unreadable config stays ``()``
+    so every caller keeps its current behavior. ``config`` is a caller's already-loaded snapshot
+    (the picker payload reads config once for every model).
+    """
+    model = str(model or "").strip()
+    if not model:
+        return ()
+    try:
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+
+        cfg = config if config is not None else load_config_readonly()
+        entries = get_compatible_custom_providers(cfg)
+        if base_url:
+            from hermes_cli.config_providers import _entries_for_route
+
+            entries = list(_entries_for_route(base_url, entries, cfg))
+        elif provider and provider.strip().lower() != "custom":
+            from hermes_cli.providers import custom_provider_aliases
+
+            wanted = custom_provider_aliases(provider, "")
+            entries = [
+                e for e in entries
+                if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
+            ]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            levels = _declared_model_efforts(entry, model)
+            if levels:
+                return levels
+    except Exception:  # an unreadable config must never break a request or a menu
+        logging.getLogger(__name__).debug("reasoning_efforts lookup failed for %s", model, exc_info=True)
+        return ()
+    return ()
+
+
+def declared_route_efforts(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
+    """The user's per-model ``reasoning_efforts`` as a wire set, or ``()`` when undeclared.
+
+    ``none`` is the Thinking-off switch, not a template level: the server handles it before the
+    template sees an effort, so a declaration that omits it still lets the user turn thinking off.
+    """
+    declared = declared_reasoning_efforts(provider, model, base_url, config)
+    return declared if not declared or "none" in declared else ("none", *declared)
+
+
+def explicit_route_efforts(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None,
+) -> tuple[str, ...]:
+    """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
+    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
+    then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
+    read this one answer, so a menu never offers a level the wire would remap."""
+    declared = declared_route_efforts(provider, model, base_url, config)
+    if declared:
+        return declared
+    from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
+    local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
+    # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
+    return ("none", *local) if local else ()
+
+
+def offered_effort_levels(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+) -> tuple[str, ...]:
+    """Levels ``/reasoning`` offers for the route: ``none`` plus the model's explicitly declared
+    levels (:func:`explicit_route_efforts`), else ``none`` plus the full ladder."""
+    from hermes_constants import VALID_REASONING_EFFORTS
+    try:
+        explicit = explicit_route_efforts(provider, model, base_url)
+    except Exception:  # a menu must never break on a catalog read
+        logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
+        explicit = ()
+    return ("none", *(lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit))
+
+
 def route_supported_efforts(
     provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels the (provider, model) route's ENTRY clamp accepts: the Codex/OpenAI Responses set per
-    model generation, else the widest OpenAI-compatible vocabulary (narrower providers clamp again
-    downstream, never upward). On the Codex app-server runtime ``ultra`` is codex's own harness mode,
-    accepted wherever the model's ladder reaches ``max`` (codex runs it at ``max``; a model without
-    ``max`` rejects it), so it is sent verbatim there."""
+    """Levels the (provider, model) route's ENTRY clamp accepts: a user-declared per-model
+    ``reasoning_efforts`` list, else the Codex/OpenAI Responses set per model generation, the
+    levels a managed local model's chat template accepts, else the widest OpenAI-compatible
+    vocabulary (narrower providers clamp again downstream, never upward). On the Codex app-server
+    runtime ``ultra`` is codex's own harness mode, accepted wherever the model's ladder reaches
+    ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
+    there."""
     if (provider or "").strip().lower() == "openai-codex":
         supported = codex_supported_efforts(model)
         return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
-    return OPENAI_COMPAT_WIRE_EFFORTS
+    return explicit_route_efforts(provider, model, base_url) or OPENAI_COMPAT_WIRE_EFFORTS
+
+
+def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:
+    """Levels an OpenAI-compatible chat request to ``base_url`` may carry for ``model``. The endpoint
+    decides, whatever provider name the route carries: the managed local server answers with the
+    levels the model's chat template accepts, every other endpoint with the OpenAI-compatible set."""
+    return route_supported_efforts("custom", model, None, base_url)
+
+
+def route_effort_overrides(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+) -> Optional[dict[str, str]]:
+    """The route's own answer for a level it lacks, consulted before the nearest weaker level: a
+    managed local model whose catalog entry names one. None for every other route."""
+    from hermes_cli.local_runtime.capabilities import managed_reasoning_effort_overrides
+    return managed_reasoning_effort_overrides(provider or "", base_url or "", model or "")
+
+
+def route_effort(
+    effort: Optional[str], provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Optional[str]:
+    """The level the (provider, model) route is sent for a requested one."""
+    return clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url),
+                        route_effort_overrides(provider, model, base_url))
+
+
+# The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is
+# not supported by the chat template, supported levels: low, high, xhigh', #164122): the levels the
+# template renders distinctly. Closed-set enum wordings ("must be one of") keep the route default.
+_REJECTION_LEVEL_LIST_RE = re.compile(r"\bsupported levels?\s*:\s*([\w ,]+)")  # never "unsupported levels:"
+
+
+def rejection_listed_efforts(error_msg: str) -> tuple[str, ...]:
+    """Ladder levels a reasoning-level rejection lists as accepted (message order); empty if none."""
+    match = _REJECTION_LEVEL_LIST_RE.search((error_msg or "").lower())
+    words = re.findall(r"[a-z]+", match.group(1)) if match else ()
+    return tuple(dict.fromkeys(w for w in words if w in EFFORT_LADDER))
+
+
+def clamp_config_to_levels(cfg: Optional[dict], levels: Optional[Sequence[str]]) -> Optional[dict]:
+    """``cfg`` with an enabled effort clamped onto the levels a route said it accepts (unchanged when
+    no levels are known, the config is a disable, or the effort is already accepted)."""
+    effort = requested_effort(cfg)
+    if cfg is None or not effort or effort == "none":
+        return cfg
+    clamped = clamp_effort(effort, levels)
+    return cfg if clamped == effort else {**cfg, "effort": clamped}
 
 
 def effort_display_label(
     effort: Optional[str], provider: Optional[str] = None, model: Optional[str] = None,
-    api_mode: Optional[str] = None,
+    api_mode: Optional[str] = None, base_url: Optional[str] = None,
 ) -> str:
     """Picker / ``/reasoning`` status label for a ladder level: the level itself when the route sends
     it verbatim, else ``"<level> (sends <clamped> on this route)"`` so a Hermes-internal step such as
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
-    clamped = clamp_effort(requested, route_supported_efforts(provider, model, api_mode))
+    clamped = route_effort(requested, provider, model, api_mode, base_url)
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
+
+
+def session_effort_wire(
+    effort: Optional[str], provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> str:
+    """``session.info.reasoning_effort_wire``: the level the route sends for the session's effort.
+    An unset effort is the provider profile's default (``unset_reasoning_default``; custom: medium);
+    it reports only a real clamp of that default (a model declaring only low/high sends ``low``), so
+    the pill never claims Medium for it. Unset and verbatim stays ``""``, and Thinking off sends none."""
+    if effort == "none":
+        return ""
+    if effort:
+        return str(route_effort(effort, provider, model, api_mode, base_url) or "")
+    default = _profile_default_effort(provider, model)
+    sent = route_effort(default, provider, model, api_mode, base_url) if default else None
+    return sent if sent and sent != default else ""
+
+
+def _profile_default_effort(provider: Optional[str], model: Optional[str]) -> Optional[str]:
+    """The effort the provider profile sends for an unset one, or None when it sends none."""
+    try:
+        from providers import get_provider_profile
+        profile = get_provider_profile(str(provider or ""))
+        default = profile.default_reasoning_config(model) if profile is not None else None
+    except Exception:  # session info must never break on a profile read
+        logging.getLogger(__name__).debug("default effort lookup failed for %s", provider, exc_info=True)
+        return None
+    return requested_effort(default)
 
 
 def requested_effort(reasoning_config: Optional[dict]) -> Optional[str]:
@@ -195,7 +448,7 @@ def tokenhub_effort(requested: Optional[str]) -> str:
     """TokenHub's top-level ``reasoning_effort``: ``high`` when no level was chosen, else the
     request clamped to low/medium/high. Shared by the tencent-tokenhub profile and the host-based
     branch base_url-only agents take; callers handle thinking-off themselves."""
-    return "high" if requested is None else clamp_effort(requested, TOKENHUB_EFFORTS)
+    return "high" if requested is None else (clamp_effort(requested, TOKENHUB_EFFORTS) or "high")
 
 
 def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:
@@ -211,9 +464,12 @@ def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:
     return {"reasoning": {"enabled": True, "effort": reasoning_config.get("effort") or "medium"}}
 
 
-def clamp_reasoning_config(reasoning_config: Optional[dict], supported: Sequence[str] = OPENAI_COMPAT_WIRE_EFFORTS) -> Optional[dict]:
+def clamp_reasoning_config(
+    reasoning_config: Optional[dict], supported: Sequence[str] = OPENAI_COMPAT_WIRE_EFFORTS,
+    overrides: Optional[dict[str, str]] = None,
+) -> Optional[dict]:
     """Return ``reasoning_config`` with its ``effort`` clamped onto ``supported`` (non-dicts and
-    configs without an effort pass through untouched).
+    configs without an effort pass through untouched), ``overrides`` first as in ``clamp_effort``.
 
     The entry clamp for an OpenAI-compatible chat-completions request builder: Hermes-internal
     ``ultra`` never reaches a wire (#89503 main transport, #112010 aux/MoA), while provider
@@ -222,8 +478,15 @@ def clamp_reasoning_config(reasoning_config: Optional[dict], supported: Sequence
     if not isinstance(reasoning_config, dict):
         return reasoning_config
     effort = str(reasoning_config.get("effort") or "").strip().lower()
-    clamped = clamp_effort(effort, supported) if effort else effort
+    clamped = clamp_effort(effort, supported, overrides) if effort else effort
     return {**reasoning_config, "effort": clamped} if clamped != effort else reasoning_config
+
+
+def clamp_chat_reasoning(reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str]) -> Optional[dict]:
+    """``reasoning_config`` as an OpenAI-compatible chat request to ``base_url`` may carry it for
+    ``model``: the entry clamp of the main transport and of auxiliary calls."""
+    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url),
+                                  route_effort_overrides("custom", model, base_url))
 
 
 def thinking_toggle_extras(

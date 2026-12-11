@@ -613,7 +613,9 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     for item in before:
         fp = Path(str(item["path"]))
         fp.parent.mkdir(parents=True, exist_ok=True)
-        fp.write_bytes(read_blob(str(item["sha256"])))  # pre-checked above
+        blob = read_blob(str(item["sha256"]))
+        assert blob is not None  # pre-checked above
+        fp.write_bytes(blob)
     restored, removed = len(before), 0
     for item in after:
         p = str(item.get("path", ""))

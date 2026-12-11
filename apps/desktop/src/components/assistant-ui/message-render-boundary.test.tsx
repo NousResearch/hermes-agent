@@ -227,6 +227,59 @@ describe('MessageRenderBoundary', () => {
     spy.mockRestore()
   })
 
+  it('retries the keyed useClientLookup Key-not-found race and recovers', () => {
+    // After the Unstable_MessageById switch the store reports the same
+    // transient snapshot race with the key wording instead of the index one.
+    vi.useFakeTimers()
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    let failing = true
+
+    function MaybeBoom() {
+      if (failing) {
+        throw new Error('useClientLookup: Key "assistant-stream-1" not found')
+      }
+
+      return <div>turn content</div>
+    }
+
+    render(
+      <MessageRenderBoundary resetKey="a">
+        <MaybeBoom />
+      </MessageRenderBoundary>
+    )
+
+    expect(screen.queryByText('turn content')).toBeNull()
+
+    failing = false
+
+    act(() => {
+      vi.advanceTimersByTime(0)
+    })
+
+    expect(screen.getByText('turn content')).toBeTruthy()
+    spy.mockRestore()
+  })
+
+  it.each([
+    ['useClientLookup: Element has no key'],
+    ['Key "assistant-stream-1" not found'],
+    ['someOtherHook: Key "assistant-stream-1" not found'],
+    ['Cannot read properties of undefined (reading "message")']
+  ])('still re-throws the structural or non-store error %s', message => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    expect(() =>
+      render(
+        <MessageRenderBoundary resetKey="a">
+          <Boom error={new Error(message)} />
+        </MessageRenderBoundary>
+      )
+    ).toThrow(message)
+
+    spy.mockRestore()
+  })
+
   it('does not schedule a retry for non-transient errors', () => {
     vi.useFakeTimers()
     const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)

@@ -4,11 +4,14 @@ Ruamel's native schema includes bare y/n booleans and rejects duplicate keys.
 Every operation owns its parser/emitter; instances must not be shared by threads.
 """
 
+from contextlib import suppress
 from io import StringIO
 from typing import Any, IO, overload
 
 from ruamel.yaml import YAML
+from ruamel.yaml.emitter import RoundTripEmitter
 from ruamel.yaml.error import YAMLError
+from ruamel.yaml.events import MappingEndEvent
 from ruamel.yaml.resolver import VersionedResolver
 
 
@@ -19,10 +22,49 @@ class _Yaml11Resolver(VersionedResolver):
         return (1, 1)
 
 
+# Loader attributes that form the self-referencing graph ``YAML.load`` leaves behind (see
+# ``_release_loader``): the composer/parser/constructor/resolver aliases are the loader itself, the rest
+# are its per-document state. The attributes are deleted, not set to None, so the lazy properties that
+# rebuild them still work if a caller keeps the instance. Only names a loader declares are touched.
+_LOADER_GRAPH_ATTRS = (
+    "_parser", "_composer", "_constructor", "_resolver",  # C parser: aliases of the loader itself
+    "loader", "loadumper",                                # pure parser: the same aliases by their public names
+    "_reader", "_scanner", "_stream",                     # the stream the loader still shows
+    "constructed_objects", "recursive_objects", "state_generators",  # per-document construction state
+    "resolver_exact_paths", "resolver_prefix_paths",
+)
+# The loader is also parked on the ``YAML`` instance itself; delete those too.
+_YAML_LOADER_ATTRS = ("_scanner", "_stream", "_reader", "_parser", "_composer", "_constructor", "_resolver")
+
+
+def _release_loader(yaml: YAML) -> None:
+    """Unlink the loader graph ``YAML.load`` leaves behind so refcounting frees it with the call.
+
+    Ruamel parks the loader on ``yaml._scanner`` and gives the loader self-references
+    (``loader._parser = loader._composer = loader``, with the constructor and resolver pointing back at it
+    too), so no reference count ever reaches zero: the loader, the parsed document text and its libyaml
+    buffers all survive until a gen-2 cyclic collection. A process that re-reads configs — the gateway's
+    change watcher does ~590 reads/min across served homes — therefore accumulates them (#159451).
+    Nothing reads the loader once ``load`` returns (the result is plain dicts/lists), and deleting rather
+    than clearing the attributes keeps a reused instance working: the properties rebuild on next access.
+    """
+    loader = getattr(yaml, "_scanner", None)
+    if loader is not None:
+        for attr in _LOADER_GRAPH_ATTRS:
+            with suppress(AttributeError):  # slots class without that attribute
+                delattr(loader, attr)
+    for attr in _YAML_LOADER_ATTRS:
+        with suppress(AttributeError):
+            delattr(yaml, attr)
+
+
 def _load(document: str | bytes, *, pure: bool) -> Any:
     yaml = YAML(typ="safe", pure=pure)
     yaml.version = (1, 1)
-    return yaml.load(document)
+    try:
+        return yaml.load(document)
+    finally:
+        _release_loader(yaml)
 
 
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
@@ -70,6 +112,7 @@ def safe_dump(
     yaml.width = width
     yaml.sort_base_mapping_type_on_output = sort_keys
     yaml.indent(mapping=2, sequence=4, offset=2)
+    yaml.representer.add_multi_representer(dict, lambda dumper, d: dumper.represent_dict(dict(d)))
     if stream is not None:
         yaml.dump(data, stream)
         return None
@@ -86,9 +129,65 @@ def safe_dump(
 ROUNDTRIP_YAML_WIDTH = 2**31 - 1
 
 
+class _RoundTripEmitter(RoundTripEmitter):
+    """A comment that opens a block list (``key:  # note``, or a comment or blank line above the
+    items) leaves ruamel's ``no_newline`` set for the first item. A scalar or nested-list item
+    clears it; an empty ``{}`` item writes its line break but keeps it, so the NEXT item's line
+    break is skipped and two items fuse: ``- {}`` / ``- false`` / ``- 1`` reloads as
+    ``[{}, 'false - 1']`` on a no-op save. The line break is written, so the flag is spent."""
+
+    def expect_first_flow_mapping_key(self) -> None:
+        closes_empty = isinstance(self.event, MappingEndEvent)
+        super().expect_first_flow_mapping_key()
+        if closes_empty and self.flow_level == 0:
+            self.no_newline = False
+
+
+def _move_comments_above_empty_values(node: Any) -> None:
+    """Comment and blank lines between a mapping key and its first entry belong to no entry once
+    the value is an empty ``{}``/``[]``: ruamel writes them, then the empty value on its own line at
+    column 0, and the file no longer parses (#164823, where the shipped example's commented-out
+    ``delegation:`` options sat above the one key a migration removed). Every round-trip writer
+    reaches the dump, so the lines move here, after the value and its own comment, as written."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    if isinstance(node, CommentedSeq):
+        for value in node:
+            _move_comments_above_empty_values(value)
+    if not isinstance(node, CommentedMap):
+        return
+    for key, value in node.items():
+        if not isinstance(value, (dict, list)) or value:
+            _move_comments_above_empty_values(value)
+            continue
+        slots = node.ca.items.get(key)
+        if not (slots and slots[3]):
+            continue
+        above = "".join(" " * token.column + token.value for token in slots[3])
+        slots[3] = None
+        if getattr(value, "ca", None) is not None:
+            value.fa.set_flow_style()  # an emptied block node is otherwise written on a line of its own
+            if value.ca.comment:
+                value.ca.comment[1] = None  # the same lines, shared with the emptied node
+        if slots[2] is None:
+            slots[2] = CommentToken("\n" + above, CommentMark(0), None)
+        else:
+            own, _, after = slots[2].value.partition("\n")
+            slots[2].value = own + "\n" + above + after
+
+
+class _RoundTripYAML(YAML):
+    def dump(self, data: Any, stream: Any = None, **kw: Any) -> Any:
+        _move_comments_above_empty_values(data)
+        return super().dump(data, stream, **kw)
+
+
 def roundtrip_yaml() -> YAML:
     """Create a fresh comment/quote-preserving editor for user-authored YAML."""
-    yaml = YAML(typ="rt")
+    yaml = _RoundTripYAML(typ="rt")
+    yaml.Emitter = _RoundTripEmitter
     yaml.width = ROUNDTRIP_YAML_WIDTH
     yaml.Resolver = _Yaml11Resolver
     yaml.preserve_quotes = True

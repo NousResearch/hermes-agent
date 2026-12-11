@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  $freshSessionRequest,
+  $newChatConnectionId,
+  $newChatProfile,
+  $newChatRoute,
+  captureNewChatSource
+} from '@/store/profile'
+import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import { $activeSessionId, $selectedStoredSessionId, setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
+
+import { disconnectSavedConnection } from './disconnect-connection'
+
+const { selectConnection, setConnectionsRegistry } = vi.hoisted(() => ({
+  selectConnection: vi.fn().mockResolvedValue(undefined),
+  setConnectionsRegistry: vi.fn()
+}))
+
+vi.mock('@/store/connections', () => ({
+  selectConnection,
+  setConnectionsRegistry
+}))
+
+describe('disconnectSavedConnection', () => {
+  afterEach(() => {
+    selectConnection.mockClear()
+    setConnectionsRegistry.mockClear()
+    setActiveSessionId(null)
+    setSelectedStoredSessionId(null)
+    $projectScope.set(ALL_PROJECTS)
+    $newChatRoute.set(null)
+    $newChatProfile.set(null)
+    captureNewChatSource(null)
+  })
+
+  it('clears only the removed inactive connection draft binding without disturbing another active connection chat or project', async () => {
+    const nextRegistry = {
+      connections: [
+        { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
+        { id: 'conn-b', kind: 'cloud', label: 'Beta', tokenPreview: null, tokenSet: false, url: 'https://b.example' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2 as const
+    }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry: nextRegistry })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove } }
+    })
+
+    // User has an open conversation and active project on conn-b, while an older draft pin still points at conn-a.
+    setActiveSessionId('sess-b')
+    setSelectedStoredSessionId('stored-b')
+    $projectScope.set('proj-b')
+    $newChatRoute.set({ connectionId: 'conn-a', profile: 'work' })
+    $newChatProfile.set('work')
+    captureNewChatSource('conn-a')
+    const freshBefore = $freshSessionRequest.get()
+
+    await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-b' })
+
+    expect(remove).toHaveBeenCalledExactlyOnceWith('conn-a')
+    expect(selectConnection).not.toHaveBeenCalled()
+    expect($newChatRoute.get()).toBeNull()
+    expect($newChatConnectionId.get()).toBeNull()
+    expect($newChatProfile.get()).toBeNull()
+    expect($activeSessionId.get()).toBe('sess-b')
+    expect($selectedStoredSessionId.get()).toBe('stored-b')
+    expect($projectScope.get()).toBe('proj-b')
+    expect($freshSessionRequest.get()).toBe(freshBefore)
+  })
+
+  it('soft re-homes an active disconnected connection back to local with preserveRoute', async () => {
+    const nextRegistry = {
+      connections: [{ id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false }],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2 as const
+    }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry: nextRegistry })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove } }
+    })
+
+    $newChatRoute.set({ connectionId: 'conn-a', profile: 'default' })
+    captureNewChatSource('conn-a')
+
+    await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
+
+    expect(remove).toHaveBeenCalledExactlyOnceWith('conn-a')
+    expect(selectConnection).toHaveBeenCalledExactlyOnceWith('local', { preserveRoute: true })
+    expect($newChatRoute.get()).toBeNull()
+    expect($newChatConnectionId.get()).toBeNull()
+  })
+})

@@ -149,6 +149,18 @@ describe('describeRpcError', () => {
     expect(describeRpcError(new JsonRpcGatewayError('hash required', { code: 4014 }))).toBe('hash required')
   })
 
+  it("shows the owner's named reason under a bare refusal code", () => {
+    const refusal = new JsonRpcGatewayError('model_resolution_failed', {
+      code: 4001,
+      data: { reason: 'model_resolution_failed', field: 'model', detail: "Unknown provider 'nosuchprov'." }
+    })
+
+    expect(describeRpcError(refusal).split('\n')).toEqual([
+      'model_resolution_failed',
+      expect.stringContaining("Unknown provider 'nosuchprov'.")
+    ])
+  })
+
   it('does not treat every 4001 as a stale session: the backend reuses the code for other refusals', () => {
     for (const raw of ['no active session to retry', 'slug and api_key are required', 'session ownership changed']) {
       expect(describeRpcError(new JsonRpcGatewayError(raw, { code: 4001 }))).toBe(raw)

@@ -22,6 +22,17 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 logger = logging.getLogger(__name__)
 
 
+def _turn_failed(terminal):
+    """The failed prompt's error, with the turn's ``error_surface`` (layer, code such as ``usage_window``
+    or ``model_not_found``, ``retryable``, ``resets_at``) in ``error.data`` beside the same
+    ``details: admitted_turn_failed``, so an editor can tell a plan limit from a crash and fail over or
+    wait without parsing the reply text. The SDK turns a JSON ``str(exc)`` into ``error.data``."""
+    import json
+    surface = terminal.get("error_surface")
+    data = {"details": "admitted_turn_failed", **({"error_surface": surface} if isinstance(surface, dict) else {})}
+    return GatewayClientError(json.dumps(data, default=str))
+
+
 def _slash_command(text):
     """Canonical Hermes command name ``text`` invokes, or None for ordinary text.
 
@@ -731,7 +742,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             # Our own lost turn: the same refusal whether session.info or this completion woke us.
             raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
         if outcome == "failed":
-            raise GatewayClientError("admitted_turn_failed")
+            raise _turn_failed(terminal)
         from acp_adapter.gateway_session_meta import turn_usage
         # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
         return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",

@@ -56,6 +56,11 @@ async def admit_message(authority, event):
     except AuthorityRefusal as exc:
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
+        if exc.reason == 'permission_denied' and exc.field == 'user_not_authorized':
+            # The sender failed the re-check (``_validate_native``; ``_refuse`` logged the WARNING). Silent
+            # like the inbound gate's "Unauthorized user" drop: a reply would post a turn error into the
+            # chat for everyone in it. Nothing was committed, so there is nothing to answer or retry.
+            return None
         if exc.reason == 'invalid_params' and exc.field:
             # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance

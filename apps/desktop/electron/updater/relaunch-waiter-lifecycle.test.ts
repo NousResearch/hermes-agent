@@ -211,6 +211,35 @@ test('missing scripts refuse startup before spawning a waiter', async (): Promis
   assert.equal(spawned, false)
 })
 
+test('stages the waiter without fs.copyFile, which fails on EFS-encrypted resources', async (): Promise<void> => {
+  const copyFile = vi
+    .spyOn(fs.promises, 'copyFile')
+    .mockRejectedValue(Object.assign(new Error('UNKNOWN: unknown error, copyfile'), { code: 'UNKNOWN', errno: -4094 }))
+
+  try {
+    let staged: string = ''
+    const handle = await startRelaunchWaiter(
+      { processId: process.pid, processStartTimeMs: 1_000_000, identityName: 'disposable-waiter-test', scriptPath },
+      {
+        pollMs: 20,
+        spawn: (_command, args, options): ChildProcess => {
+          assert.ok(args.includes('-File'))
+          staged = args[args.indexOf('-File') + 1]
+          assert.deepEqual(fs.readFileSync(staged), fs.readFileSync(scriptPath))
+
+          return spawn(process.execPath, ['-e', 'process.exit(2)'], { ...options, stdio: 'ignore' })
+        }
+      }
+    )
+
+    assert.equal(handle, undefined, 'the fixture child exits before its handshake')
+    assert.equal(fs.existsSync(path.dirname(staged)), false, 'a failed start cleans its staging dir')
+    assert.equal(copyFile.mock.calls.length, 0)
+  } finally {
+    copyFile.mockRestore()
+  }
+})
+
 test('every failed start tells the log why it failed', async (): Promise<void> => {
   const logs: string[] = []
   const log = (message: string): void => void logs.push(message)

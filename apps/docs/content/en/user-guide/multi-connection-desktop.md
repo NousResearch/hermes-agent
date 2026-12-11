@@ -213,8 +213,11 @@ The union roster is what multi-machine surfaces (and the built-in
   bare name.
 - Every registered machine, SSH included, connects when Desktop starts and
   stays connected: its default agent holds one open connection for the life
-  of the window and is redialed every 30 seconds while it is down. An
-  unreachable machine reports per-row instead of breaking the roster. With a
+  of the window and is redialed every 30 seconds while it is down. The
+  machine's dot in the sidebar (and its status in the machine menu and on the
+  Machines page) follows that connection: green while it is open, orange while
+  it dials, grey once it drops. An unreachable machine reports per-row instead
+  of breaking the roster. With a
   remote primary, **This device** is kept connected too when Hermes is
   installed here, so its local gateway starts with Desktop. Terminals and
   running work on a machine keep going when you pick another one.

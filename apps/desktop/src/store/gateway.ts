@@ -22,6 +22,7 @@ import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-f
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import {
@@ -884,6 +885,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   entry.offState = gateway.onState(state => {
     reportGatewayState(scope, state)
     setConnectionAnswering(connectionId, state === 'open')
+    reportConnectionSocket(gateway, connectionId, state)
 
     if (state === 'open') {
       entry.stalledDials = 0
@@ -1947,6 +1949,9 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the
 // socket. Caller handles removal from the map.
 function disposeSecondary(entry: Secondary): void {
+  // Even a parked entry (wantOpen already off) leaves the map after this call.
+  retireConnectionSocket(entry.gateway)
+
   if (!entry.wantOpen) {
     return
   }

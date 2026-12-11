@@ -89,3 +89,23 @@ it('withholds "Use vX in the app" for the refused package, and still offers anot
   await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(2))
   expect((screen.getByRole('button', { name: 'Use v1.0.0 in the app' }) as HTMLButtonElement).disabled).toBe(false)
 })
+
+it('asks one reconcile for every notice on a page, and none for a row with nothing to act on', async () => {
+  let finish: (value: { published: string[]; refused: [] }) => void = () => undefined
+  const report = vi.fn(() => new Promise<{ published: string[]; refused: [] }>(resolve => (finish = resolve)))
+  vi.stubGlobal('hermesDesktop', { adoptDesktopHalf: vi.fn(), reconcileDesktopPluginsReport: report })
+  const row = (version: string) =>
+    ({ has_desktop_half: true, key: 'xpanel', name: 'xpanel', status: 'enabled', version }) as AgentPluginRow
+
+  render(
+    <>
+      <DesktopHalfMismatchNotice agent={row('2.1.0')} agentLabel="work" desktop={record} profile="work" />
+      <DesktopHalfMismatchNotice agent={row('2.0.0')} agentLabel="Hermes" desktop={record} profile="default" />
+      <DesktopHalfRefusalNotice agent={row('2.1.0')} desktop={record} />
+    </>
+  )
+  await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1))
+  finish({ published: [], refused: [] })
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Use v2.1.0 in the app' })).toBeTruthy())
+  expect(report).toHaveBeenCalledTimes(1)
+})

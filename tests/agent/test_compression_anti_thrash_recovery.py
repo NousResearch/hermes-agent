@@ -11,8 +11,8 @@ hard context limit, and only ``/new`` or ``/reset`` recovered it.
 The recovery contract pinned here:
 
 * After ``_ANTI_THRASH_RECOVERY_SECONDS`` of continuous block, the gate
-  grants exactly ONE probation probe: the tripped count drops to 1 strike
-  (persisted) and the gate reports unblocked once.
+  grants exactly ONE token-fenced probation probe. Durable counters stay
+  tripped to fence siblings; only the winning compressor mirrors one strike.
 * An ineffective probe re-trips the guard on the very next verdict, and the
   next recovery waits a FULL fresh window (no immediate re-probe loop).
 * An effective probe (or any fitting real-usage reading) fully clears the
@@ -28,11 +28,58 @@ The recovery contract pinned here:
   blocked exactly as before.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 from agent.context_compressor import ContextCompressor
+from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+
+
+def test_upstream_deadline_and_fenced_probe_share_one_state(tmp_path):
+    db = storage_handle(tmp_path)
+    seed_session(db, "cross-reader", "cli")
+    db.lineage.set_compression_breaker_state(
+        "cross-reader", ineffective_count=2, fallback_streak=0, recovery_at=1900.0,
+    )
+    assert db.lineage.compression_recovery_deadline("cross-reader") == 1900.0
+    db.lineage.set_compression_recovery_deadline("cross-reader", 2400.0)
+    assert db.lineage.get_compression_breaker_state("cross-reader")["recovery_at"] == 2400.0
+    assert not db.lineage.claim_compression_recovery_probe(
+        "cross-reader", now=2399.0, recovery_seconds=900.0,
+    )["claimed"]
+    claim = db.lineage.claim_compression_recovery_probe(
+        "cross-reader", now=2401.0, recovery_seconds=900.0,
+    )
+    assert claim["claimed"]
+    assert db.lineage.compression_recovery_deadline("cross-reader") == 0.0
+    assert db.lineage.release_compression_recovery_probe(
+        "cross-reader", probe_token=claim["probe_token"], now=2402.0,
+    )
+    assert db.lineage.compression_recovery_deadline("cross-reader") == 2402.0
+
+
+def test_pre_column_recovery_state_migrates_without_rearming(tmp_path):
+    db = storage_handle(tmp_path)
+    seed_session(db, "legacy-recovery", "cli")
+    db.lineage.set_compression_ineffective_count("legacy-recovery", 2)
+    db.sessions.patch_model_config(
+        "legacy-recovery", {"_compression_anti_thrash_recovery_at": 1900},
+    )
+    assert db.lineage.compression_recovery_deadline("legacy-recovery") == 1900.0
+    claim = db.lineage.claim_compression_recovery_probe(
+        "legacy-recovery", now=1901.0, recovery_seconds=900.0,
+    )
+    assert claim["claimed"]
+    assert db.lineage.compression_recovery_deadline("legacy-recovery") == 0.0
+    assert db.sessions.get_model_config_value(
+        "legacy-recovery", "_compression_anti_thrash_recovery_at",
+    ) is None
+    assert not db.lineage.claim_compression_recovery_probe(
+        "legacy-recovery", now=1902.0, recovery_seconds=900.0,
+    )["claimed"]
 
 
 def _compressor(threshold_tokens: int = 10_000) -> ContextCompressor:
@@ -56,13 +103,19 @@ def _trip(cc: ContextCompressor) -> None:
 
 class TestRecoveryWindow:
 
+    def test_recovery_window_is_fifteen_minutes(self):
+        assert _compressor()._ANTI_THRASH_RECOVERY_SECONDS == 900.0
 
     def test_effective_probe_clears_the_guard_completely(self):
         cc = _compressor()
-        _trip(cc)
         base = 1000.0
         with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(cc)
+            # The recovery interval begins when the guard first blocks, not
+            # when an earlier ineffective-compression verdict is recorded.
+            assert cc._anti_thrash_recovery_deadline == 0.0
             assert cc.should_compress(cc.threshold_tokens + 1) is False
+        assert cc._anti_thrash_recovery_deadline == base + cc._ANTI_THRASH_RECOVERY_SECONDS
         with patch(
             "agent.context_compressor.time.time",
             return_value=base + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
@@ -111,20 +164,46 @@ class TestRestartSemantics:
             return_value=base + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
         ):
             assert cc.should_compress(cc.threshold_tokens + 1) is True
-        # The probation reset is durable, so sibling agents on the same
-        # session row (gateway hygiene) unblock too.
-        assert db.lineage.compression_ineffective_count("sess-1") == 1
+        assert cc._owns_anti_thrash_probe is True
+        assert cc._ineffective_compression_count == 1
+        # Counters remain tripped durably while the single winner owns the
+        # probe; only its in-process mirror falls to one strike.
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["ineffective_count"] == 2
+        assert state["probe_token"]
+        sibling = _compressor()
+        sibling.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=base + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert sibling.should_compress(sibling.threshold_tokens + 1) is False
+        assert sibling._owns_anti_thrash_probe is False
 
-    def test_session_reset_disarms_the_recovery_clock(self):
+    def test_session_reset_disarms_the_recovery_clock_durably(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
         cc = _compressor()
-        _trip(cc)
+        cc.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
         base = 1000.0
         with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(cc)
             assert cc.should_compress(cc.threshold_tokens + 1) is False
-        assert cc._anti_thrash_recovery_deadline > 0.0
+            cc.record_completed_compaction(used_fallback=True)
+            cc.record_completed_compaction(used_fallback=True)
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
+        assert cc._anti_thrash_probe_until > 0.0
+        assert cc._anti_thrash_probe_token
         cc.on_session_reset()
         assert cc._anti_thrash_recovery_deadline == 0.0
         assert cc._ineffective_compression_count == 0
+        assert db.lineage.compression_ineffective_count("sess-1") == 0
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["fallback_streak"] == 0
+        assert state["recovery_at"] == 0.0
+        assert state["probe_until"] == 0.0
+        assert state["probe_token"] == ""
 
 
 class TestDurableDeadline:
@@ -144,7 +223,7 @@ class TestDurableDeadline:
         with patch("agent.context_compressor.time.time", return_value=base):
             assert first.should_compress(first.threshold_tokens + 1) is False
         # Deadline is durable, as a wall-clock epoch.
-        assert db.lineage.compression_recovery_deadline("sess-1") == (
+        assert db.lineage.get_compression_breaker_state("sess-1")["recovery_at"] == (
             base + first._ANTI_THRASH_RECOVERY_SECONDS
         )
         # Fresh compressor (gateway rebuilt the agent) well past the window:
@@ -158,7 +237,18 @@ class TestDurableDeadline:
             return_value=base + first._ANTI_THRASH_RECOVERY_SECONDS + 1,
         ):
             assert second.should_compress(second.threshold_tokens + 1) is True
-        assert db.lineage.compression_ineffective_count("sess-1") == 1
+        assert second._owns_anti_thrash_probe is True
+        assert second._ineffective_compression_count == 1
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["ineffective_count"] == 2
+        assert state["probe_until"] > 0.0
+        sibling = self._bound(db)
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=base + first._ANTI_THRASH_RECOVERY_SECONDS + 2,
+        ):
+            assert sibling.should_compress(sibling.threshold_tokens + 1) is False
+        assert sibling._owns_anti_thrash_probe is False
         assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
 
     def test_fresh_compressor_inside_window_stays_blocked(self, tmp_path):
@@ -174,17 +264,85 @@ class TestDurableDeadline:
             assert second.should_compress(second.threshold_tokens + 1) is False
         assert db.lineage.compression_ineffective_count("sess-1") == 2
 
-    def test_backward_clock_jump_is_bounded_to_one_window(self, tmp_path):
+    def test_replaced_probe_token_revokes_owner(self, tmp_path):
         db = storage_handle(tmp_path)
         seed_session(db, "sess-1", "telegram")
         db.lineage.set_compression_ineffective_count("sess-1", 2)
+        cc = self._bound(db)
+        now = 5000.0
+        with patch("agent.context_compressor.time.time", return_value=now):
+            assert cc.should_compress(cc.threshold_tokens + 1) is False
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
+        owned_token = cc._anti_thrash_probe_token
+        assert owned_token and cc._owns_anti_thrash_probe
+
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert db.lineage.set_compression_breaker_state(
+            "sess-1",
+            ineffective_count=state["ineffective_count"],
+            fallback_streak=state["fallback_streak"],
+            recovery_at=state["recovery_at"],
+            probe_until=state["probe_until"],
+            probe_token="replacement-token",
+        )
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 2,
+        ):
+            assert cc._automatic_compression_blocked_locally() is True
+        assert cc._owns_anti_thrash_probe is False
+        assert cc._anti_thrash_probe_token == "replacement-token"
+
+    def test_expired_probe_token_revokes_owner(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
+        db.lineage.set_compression_ineffective_count("sess-1", 2)
+        cc = self._bound(db)
+        now = 5000.0
+        with patch("agent.context_compressor.time.time", return_value=now):
+            assert cc.should_compress(cc.threshold_tokens + 1) is False
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
+        owned_token = cc._anti_thrash_probe_token
+        assert owned_token and cc._owns_anti_thrash_probe
+
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert db.lineage.set_compression_breaker_state(
+            "sess-1",
+            ineffective_count=state["ineffective_count"],
+            fallback_streak=state["fallback_streak"],
+            recovery_at=state["recovery_at"],
+            probe_until=now + cc._ANTI_THRASH_RECOVERY_SECONDS,
+            probe_token=owned_token,
+        )
+        with patch(
+            "agent.context_compressor.time.time",
+            return_value=now + cc._ANTI_THRASH_RECOVERY_SECONDS + 1,
+        ):
+            assert cc._automatic_compression_blocked_locally() is True
+        assert cc._owns_anti_thrash_probe is False
+
+    def test_backward_clock_jump_is_bounded_to_one_window(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
         window = ContextCompressor._ANTI_THRASH_RECOVERY_SECONDS
-        db.lineage.set_compression_recovery_deadline("sess-1", 1_000_000.0)
+        db.lineage.set_compression_breaker_state(
+            "sess-1", ineffective_count=2, fallback_streak=0, recovery_at=1_000_000.0,
+        )
         cc = self._bound(db)
         # Wall clock now far BEFORE the stored deadline (clock stepped back).
         with patch("agent.context_compressor.time.time", return_value=100.0):
             assert cc.should_compress(cc.threshold_tokens + 1) is False
-        assert db.lineage.compression_recovery_deadline("sess-1") == 100.0 + window
+        assert db.lineage.get_compression_breaker_state("sess-1")["recovery_at"] == 100.0 + window
+        with patch("agent.context_compressor.time.time", return_value=100.0 + window + 1):
+            assert cc.should_compress(cc.threshold_tokens + 1) is True
 
     def test_clearing_the_guard_disarms_the_durable_deadline(self, tmp_path):
         db = storage_handle(tmp_path)
@@ -193,11 +351,11 @@ class TestDurableDeadline:
         cc = self._bound(db)
         with patch("agent.context_compressor.time.time", return_value=5000.0):
             assert cc.should_compress(cc.threshold_tokens + 1) is False
-        assert db.lineage.compression_recovery_deadline("sess-1") > 0.0
+        assert db.lineage.get_compression_breaker_state("sess-1")["recovery_at"] > 0.0
         cc._record_ineffective_compression_verdict(0)
         with patch("agent.context_compressor.time.time", return_value=5001.0):
             assert cc.should_compress(cc.threshold_tokens + 1) is True
-        assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
+        assert db.lineage.get_compression_breaker_state("sess-1")["recovery_at"] == 0.0
 
     def test_session_db_round_trip(self, tmp_path):
         db = storage_handle(tmp_path)
@@ -208,3 +366,155 @@ class TestDurableDeadline:
         db.lineage.set_compression_recovery_deadline("sess-1", 0.0)
         assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
         assert db.lineage.compression_recovery_deadline("missing") == 0.0
+
+
+class TestAtomicRecoveryProbe:
+    def test_fresh_agents_claim_exactly_one_probe(self, tmp_path):
+        setup = storage_handle(tmp_path)
+        seed_session(setup, "sess-1", "telegram")
+        owner = _compressor()
+        owner.bind_session_state(setup, "sess-1", persistence=setup)
+        base = 10_000.0
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+
+        barrier = Barrier(2)
+
+        def attempt() -> bool:
+            db = open_persistence(profile_scope(home=tmp_path))
+            try:
+                compressor = _compressor()
+                compressor.bind_session_state(db, "sess-1", persistence=db)
+                barrier.wait()
+                return compressor.should_compress(compressor.threshold_tokens + 1)
+            finally:
+                db.close()
+
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0), ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: attempt(), range(2)))
+
+        assert sorted(results) == [False, True]
+        state = setup.lineage.get_compression_breaker_state("sess-1")
+        assert state["ineffective_count"] == 2
+        assert state["probe_until"] == base + 1801.0
+        assert state["probe_token"]
+
+    def test_abandoned_probe_can_be_reclaimed_after_one_full_window(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        base = 20_000.0
+        first = _compressor()
+        first.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(first)
+            assert first.should_compress(first.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert first.should_compress(first.threshold_tokens + 1) is True
+
+        replacement = _compressor()
+        with patch("agent.context_compressor.time.time", return_value=base + 1802.0):
+            replacement.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+            assert replacement.should_compress(replacement.threshold_tokens + 1) is True
+
+    def test_reclaimed_probe_fences_the_stale_owner(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        base = 40_000.0
+        old_owner = _compressor()
+        old_owner.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(old_owner)
+            assert old_owner.should_compress(old_owner.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert old_owner.should_compress(old_owner.threshold_tokens + 1) is True
+        old_token = old_owner._anti_thrash_probe_token
+
+        new_owner = _compressor()
+        with patch("agent.context_compressor.time.time", return_value=base + 1802.0):
+            new_owner.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+            assert new_owner.should_compress(new_owner.threshold_tokens + 1) is True
+        assert new_owner._anti_thrash_probe_token != old_token
+
+        with patch("agent.context_compressor.time.time", return_value=base + 1803.0):
+            assert old_owner.should_compress(old_owner.threshold_tokens + 1) is False
+            assert new_owner.should_compress(new_owner.threshold_tokens + 1) is True
+
+    def test_stale_release_cannot_clear_replacement_probe(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "telegram")
+        old = _compressor()
+        old.bind_session_state(db, "sess-1", persistence=db)
+        base = 20_000.0
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(old)
+            assert old.should_compress(old.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert old.should_compress(old.threshold_tokens + 1)
+        stale_token = old._anti_thrash_probe_token
+
+        replacement = _compressor()
+        replacement.bind_session_state(db, "sess-1", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=base + 1802.0):
+            assert replacement.should_compress(replacement.threshold_tokens + 1)
+        replacement_token = replacement._anti_thrash_probe_token
+
+        assert not db.lineage.release_compression_recovery_probe("sess-1", probe_token=stale_token, now=base + 1803.0)
+        state = db.lineage.get_compression_breaker_state("sess-1")
+        assert state["probe_token"] == replacement_token
+        assert state["probe_until"] == base + 2702.0
+
+    def test_forward_clock_jump_grants_one_bounded_probe(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "sess-1", "cli")
+        owner = _compressor()
+        owner.bind_session_state(session_db=db, session_id="sess-1", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=1_000.0):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=20_000.0):
+            assert owner.should_compress(owner.threshold_tokens + 1) is True
+
+    def test_rotation_carries_the_original_recovery_deadline(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "parent", "cli")
+        seed_session(db, "child", "cli", parent_session_id="parent")
+        owner = _compressor()
+        owner.bind_session_state(session_db=db, session_id="parent", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=7_000.0):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+        parent_deadline = owner._anti_thrash_recovery_deadline
+        assert parent_deadline == 7_900.0
+
+        owner.on_session_start(
+            "child", boundary_reason="compression", old_session_id="parent", session_db=db, persistence=db,
+        )
+
+        assert owner._anti_thrash_recovery_deadline == parent_deadline
+        assert db.lineage.get_compression_breaker_state("child")["recovery_at"] == parent_deadline
+
+    def test_rotation_copies_claim_but_only_winner_keeps_local_ownership(self, tmp_path):
+        db = storage_handle(tmp_path)
+        seed_session(db, "parent", "telegram")
+        seed_session(db, "child", "telegram", parent_session_id="parent")
+        owner = _compressor()
+        owner.bind_session_state(db, "parent", persistence=db)
+        base = 40_000.0
+        with patch("agent.context_compressor.time.time", return_value=base):
+            _trip(owner)
+            assert owner.should_compress(owner.threshold_tokens + 1) is False
+        with patch("agent.context_compressor.time.time", return_value=base + 901.0):
+            assert owner.should_compress(owner.threshold_tokens + 1)
+            owner.on_session_start(
+                "child", boundary_reason="compression", old_session_id="parent", session_db=db, persistence=db,
+            )
+
+        state = db.lineage.get_compression_breaker_state("child")
+        assert state["ineffective_count"] == 2
+        assert state["probe_token"] == owner._anti_thrash_probe_token
+        assert owner._owns_anti_thrash_probe
+        sibling = _compressor()
+        sibling.bind_session_state(db, "child", persistence=db)
+        with patch("agent.context_compressor.time.time", return_value=base + 902.0):
+            assert not sibling.should_compress(sibling.threshold_tokens + 1)

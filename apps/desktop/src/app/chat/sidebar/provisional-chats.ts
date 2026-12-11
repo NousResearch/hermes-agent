@@ -11,7 +11,7 @@ import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
-import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -148,7 +148,15 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
       continue
     }
 
-    rows.push({ ...stub, preview: null, provisional: true, title: input.untitledLabel })
+    // File the row by the folder the tab was opened in: a Home tab's stub carries
+    // the gateway's fallback folder, which can sit inside a project.
+    rows.push({
+      ...stub,
+      cwd: draftTabFolder(stub.id) ?? stub.cwd,
+      preview: null,
+      provisional: true,
+      title: input.untitledLabel
+    })
   }
 
   return rows

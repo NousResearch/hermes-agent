@@ -275,18 +275,27 @@ class PluginHost:
         with self._lock:
             proc, channel = self._proc, self._channel
             self._proc = self._channel = None
-        if channel is not None and channel.closed_reason is None:
-            try:
-                channel.call("shutdown", {}, timeout=_SHUTDOWN_GRACE_SECS)
-            except Exception:
-                pass
+        if channel is not None:
+            if channel.closed_reason is None:
+                try:
+                    channel.call("shutdown", {}, timeout=_SHUTDOWN_GRACE_SECS)
+                except Exception:
+                    pass
+            # A read error marks the channel closed without closing its pipes. EOF on stdin
+            # lets the interpreter exit even when we can no longer send it a shutdown RPC.
             channel.close("shutdown")
         if proc is not None:
             try:
                 proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
+                # The host ignored EOF. ``proc`` may be only its launcher (a Windows venv python.exe, a
+                # ``plugins.host.launcher`` wrapper): killing that alone would leave the interpreter running.
+                from hermes_cli._subprocess_compat import kill_process_tree  # the rare path pays the import
+                kill_process_tree(proc)
+                try:
+                    proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
+                except subprocess.TimeoutExpired:
+                    logger.warning("Plugin host for %s (pid %s) outlived its kill", self._home, proc.pid)
 
     # -- loading ------------------------------------------------------------------------------------
     def load(self, manifest: Any, ctx: Any, *, module_name: Optional[str], entrypoint: bool) -> str:

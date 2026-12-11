@@ -1128,6 +1128,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         Returns True when this call is the one that persisted the session."""
         with self._lock:
             was_running = session.id in self._running
+            # Read under the lock: arm_completion_notice flips the flag under it, so a spawn that
+            # races this exit either lands before it (published here) or after (published there).
+            publish = was_running and session.notify_on_complete
             if was_running:
                 session._finish_claimed = True
                 session.exited_at = time.time()
@@ -1147,7 +1150,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         # that was just killed. poll()/wait()/read_log() serve from the
         # buffered ``output_buffer``, never from the pipe.
         try:
-            self._publish_finished(session, was_running)
+            self._publish_finished(session, publish)
         finally:
             # The owner releases waiters only after its notice is queued (or its publish
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
@@ -1155,28 +1158,43 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 session._completion_event.set()
         return was_running
 
-    def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
+    def arm_completion_notice(self, session: ProcessSession) -> None:
+        """Turn on ``notify_on_complete`` for a session its caller just spawned. A command that already
+        exited (``echo``, a failed ``cd``) read the flag as off at its exit, so its completion is
+        queued here instead: the caller was promised a notice and gets exactly one."""
+        with self._lock:
+            if session.notify_on_complete:
+                return
+            session.notify_on_complete = True
+            exited_first = session._finish_claimed
+        if exited_first:
+            self._queue_completion(session)
+
+    def _publish_finished(self, session: ProcessSession, publish_completion: bool) -> None:
         self._release_finished_handles(session)
         self._write_checkpoint()
-        if was_running and session.notify_on_complete:
-            notification = {
-                "type": "completion",
-                "session_id": session.id,
-                "session_key": session.session_key,
-                "task_id": session.task_id,
-                "owner_task_id": session.owner_task_id,
-                **producer_fields(session.sandbox_key),
-                "command": session.command,
-                **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
-                **self._exit_fields(session),
-                # A consumer that relays the output (a bot DM's reply) must know it is not whole.
-                **_completion_output(session),
-                # Stable producer identity across checkpoint recovery (unlike a
-                # consumer-observed completion timestamp).
-                "started_at": session.started_at,
-            }
-            _redact_process_result(notification)
-            self.completion_queue.put(notification)
+        if publish_completion and session.notify_on_complete:
+            self._queue_completion(session)
+
+    def _queue_completion(self, session: ProcessSession) -> None:
+        notification = {
+            "type": "completion",
+            "session_id": session.id,
+            "session_key": session.session_key,
+            "task_id": session.task_id,
+            "owner_task_id": session.owner_task_id,
+            **producer_fields(session.sandbox_key),
+            "command": session.command,
+            **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
+            **self._exit_fields(session),
+            # A consumer that relays the output (a bot DM's reply) must know it is not whole.
+            **_completion_output(session),
+            # Stable producer identity across checkpoint recovery (unlike a
+            # consumer-observed completion timestamp).
+            "started_at": session.started_at,
+        }
+        _redact_process_result(notification)
+        self.completion_queue.put(notification)
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:

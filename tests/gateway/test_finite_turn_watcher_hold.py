@@ -84,3 +84,22 @@ def test_a_worker_that_outlives_its_turn_cannot_hold_the_watcher():
         worker_context = contextvars.copy_context()  # what a tool worker thread inherits
     worker_context.run(hold_for_finite_turn, late)
     assert not held_for_finite_turn(late.id)
+
+
+def test_the_gateway_drain_leaves_a_held_completion_for_its_turn():
+    """The gateway's periodic queue drain drops process completions (the per-process watcher owns
+    them). A one-shot turn's own process exiting while the model is still thinking must survive that
+    drain, or the stop gate finds nothing to deliver and the answer goes out without the result."""
+    from queue import Queue
+
+    from gateway.run import _drain_gateway_watch_events
+    held, other = SimpleNamespace(id="proc_turn_owned"), SimpleNamespace(id="proc_unheld")
+    queue = Queue()
+    for sid in (held.id, other.id):
+        queue.put({"type": "completion", "session_id": sid})
+    with finite_turn_scope(True):
+        hold_for_finite_turn(held)
+        assert _drain_gateway_watch_events(queue) == []
+        assert [evt["session_id"] for evt in list(queue.queue)] == [held.id]
+    _drain_gateway_watch_events(queue)  # the turn ended: the watcher owns it again
+    assert queue.empty()

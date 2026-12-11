@@ -35,6 +35,13 @@ _STOP_NOTE = (
     "status and report the result when the completion message arrives."
 )
 
+# A finite turn never gets a later turn: its own stop gate hands the model the exit before the run ends.
+_FINITE_STOP_NOTE = (
+    "The process is still running and has printed nothing new since your last check. This is a one-shot run: "
+    "when you end your turn, Hermes waits for {sid} and gives you its exit code and output before the run "
+    "finishes. Do NOT call process_manage wait or poll on it again; do other work or end your turn."
+)
+
 _POLL_TO_WAIT_NOTE = (
     "The process is still running and has printed nothing new since your last poll. Polling again will "
     "not help: block on it with process_manage(action=\"wait\", session_id=\"{sid}\", timeout=120), or do "
@@ -113,12 +120,15 @@ def finite_turn_delivers_completions() -> bool:
 
 def _can_deliver_completion() -> bool:
     """Whether a completion notice for this session can reach the agent that is waiting: a finite
-    turn that delivers its own (:func:`finite_turn_delivers_completions`), or a session that routes
-    one into a later turn."""
+    turn that delivers its own (:func:`finite_turn_delivers_completions`), or a non-finite session that
+    routes one into a later turn."""
     from agent.delegation_context import is_delegated_child_context  # health: allow PLC0415 -- lazy: process_manage stays import-light
     from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- same lazy gateway import as finite_turn_delivers_completions
+    from gateway.session_finite import is_finite_turn  # health: allow PLC0415 -- lazy like the imports above
     if finite_turn_delivers_completions():
         return True
+    if is_finite_turn():
+        return False  # a finite turn its stop gate does not serve (hosted, child, off) has no later turn
     return not is_delegated_child_context() and async_delivery_supported() and _notifications_on()
 
 
@@ -219,7 +229,7 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
             _forget(session.id)
             return process_registry.poll(session_id) if action == "poll" else process_registry.wait(session_id, timeout=5)
         _promote(process_registry, session)
-    note = _STOP_NOTE.format(sid=session.id)
+    note = _FINITE_STOP_NOTE.format(sid=session.id) if finite_turn_delivers_completions() else _STOP_NOTE.format(sid=session.id)
     result["notify_on_complete"] = True
     if action == "wait":
         clamp = result.get("timeout_note", "")

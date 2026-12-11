@@ -2822,6 +2822,7 @@ def _format_gateway_process_notification(evt: dict) -> str | None:
 def _drain_gateway_watch_events(completion_queue) -> list[dict]:
     """Drain gateway-owned watch events without spinning on requeued events.
     Foreign events requeued inside ``while not queue.empty()`` never terminate: detach, then requeue."""
+    from gateway.session_finite import held_for_finite_turn
     from terminal_backends.hosted_scope import event_visible
     watch_events: list[dict] = []
     requeue: list[dict] = []
@@ -2833,6 +2834,8 @@ def _drain_gateway_watch_events(completion_queue) -> list[dict]:
         evt_type = evt.get("type", "completion")
         if not event_visible(evt) or evt_type == "async_delegation":
             requeue.append(evt)  # hosted: only its own scope may deliver it; async_delegation: its own watcher does
+        elif evt_type == "completion" and held_for_finite_turn(str(evt.get("session_id") or "")):
+            requeue.append(evt)  # the one-shot turn that started it takes it from the queue itself
         elif evt_type in {"watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
                           "heartbeat"}:
             watch_events.append(evt)

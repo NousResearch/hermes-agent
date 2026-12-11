@@ -290,5 +290,12 @@ describe('ingestBackendSkin', () => {
 
     $activeGatewayProfile.set('default')
     expect(painted()).toBe('#101020')
+
+    // Apply baselines are per gateway too: A applying `neon` never swallows B's own activation.
+    ingestBackendSkin(colored('#101020'), { apply: true, profile: 'default', connectionId: 'a' })
+    $pendingSkinApply.set(null)
+    activateConnectionSkins('b')
+    ingestBackendSkin(colored('#ffffff'), { apply: true, profile: 'default', connectionId: 'b' })
+    expect($pendingSkinApply.get()).toBe('neon')
   })
 })

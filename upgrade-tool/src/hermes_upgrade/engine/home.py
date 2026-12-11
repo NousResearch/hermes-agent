@@ -303,6 +303,11 @@ class View:
         _, b = self._write(dst, leaf=False)
         overlay.move(a, b, self.home)
 
+    def copy(self, src: str, dst: str) -> None:
+        """Stream the visible source into a new staged file, preserving bytes and mode."""
+        overlay, target = self._write(dst)
+        overlay.copy(self._resolve(src), target, self.home)
+
     def store(self, rel: str) -> sqlite3.Connection:
         """Open only a staged copy, including all original recovery sidecars."""
         overlay, p = self._write(rel)

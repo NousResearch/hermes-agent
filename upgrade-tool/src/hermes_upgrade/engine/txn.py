@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from ruamel.yaml import YAML
+from ruamel.yaml import YAMLError
 
 from hermes_upgrade import __version__
 from hermes_upgrade.engine.api import (
@@ -24,9 +24,11 @@ from hermes_upgrade.engine.api import (
     UpgradeError,
     VerificationError,
 )
-from hermes_upgrade.engine.home import Installation, View
+from hermes_upgrade.engine.home import Installation, View, reader
 from hermes_upgrade.engine.journal import Journal, canonical
 from hermes_upgrade.engine.staging import Image, Operation, Overlay, destination, origin
+from hermes_upgrade.engine.versions import index_of
+from hermes_upgrade.lib import yamlio
 from hermes_upgrade.lib.fsx import (
     copy_file,
     copy_tree,
@@ -42,15 +44,17 @@ if TYPE_CHECKING:
     from hermes_upgrade.engine.recovery import History
 
 
-def stamp(path: Path) -> Image | None:
-    """Fingerprint the entry itself, hashing directory names and child fingerprints recursively."""
+def stamp(path: Path, known: dict[Path, Image] | None = None) -> Image | None:
+    """Fingerprint an entry, reusing verified final file images inside directory fingerprints."""
+    if known is not None and path in known:
+        return known[path]
     if path.is_symlink():
         data = os.fsencode(path.readlink())
         return {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'kind': 'link'}
     if path.is_file():
         return {'size': path.stat().st_size, 'sha256': sha256_file(path)}
     if path.is_dir():
-        entries = [(p.name, stamp(p)) for p in sorted(path.iterdir())]
+        entries = [(p.name, stamp(p, known)) for p in sorted(path.iterdir())]
         if any(v is None for _, v in entries):
             raise UpgradeError(f'unsupported or vanished directory entry in {path}')
         return {'size': sum(v['size'] for _, v in entries if v), 'sha256': hashlib.sha256(canonical(entries))
@@ -81,7 +85,7 @@ def save_move(path: Path, backup: Path) -> None:
     replace(tmp, backup)
 
 
-def forward(op: Operation, index: int) -> None:
+def forward(op: Operation, index: int, *, replay: bool = True) -> None:
     """Idempotently complete a commit rename, including a REPLACE interrupted after its backup."""
     kind = op['kind']
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
@@ -89,7 +93,7 @@ def forward(op: Operation, index: int) -> None:
         if 'image' not in op:
             raise UpgradeError(f'missing commit fingerprint: {path}')
         if present(stage):
-            if stamp(stage) != op['image']:
+            if replay and stamp(stage) != op['image']:
                 raise UpgradeError(f'staged content changed: {stage}')
             if kind == 'REPLACE' and not present(backup):
                 replace(path, backup)
@@ -118,32 +122,136 @@ def forward(op: Operation, index: int) -> None:
 
 
 def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collection[int],
-             watched: Collection[str] = ()) -> None:
+             watched: Collection[str] = (), *, replay: bool = True) -> None:
     """Apply unacknowledged operations, then seal the commit with post-state fingerprints."""
+    images: dict[Path, Image] = {}
     for i, op in enumerate(ops):
+        path = Path(op['path'])
+        if 'image' in op:
+            images[path] = op['image']
+        else:
+            # A directory DELETE/MOVE can invalidate previously installed descendant images.
+            roots = (path, destination(op)) if op['kind'] == 'MOVE' else (path,)
+            images = {p: v for p, v in images.items() if not any(p.is_relative_to(r) for r in roots)}
         if i not in done:
-            forward(op, i)
+            forward(op, i, replay=replay)
             journal.append(txn, 'OP_DONE', {'index': i})
     paths = {op['path'] for op in ops} | {op['dst'] for op in ops if 'dst' in op}
     paths.update(p for op in ops for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
-    journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p)) for p in sorted(paths)}})
+    journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p), images) for p in sorted(paths)}})
+
+
+class PreexistingStoreDamage(UpgradeError):
+    """The original store, not just its staged copy, fails SQLite integrity checking."""
+
+
+def _integrity_problem(db: sqlite3.Connection) -> str | None:
+    """Return SQLite's first diagnostic, including corruption preventing the check from running."""
+    try:
+        rows = db.execute('PRAGMA integrity_check').fetchall()
+    except sqlite3.DatabaseError as exc:
+        return str(exc)
+    return None if rows == [('ok',)] else str(rows[:1])
+
+
+def _check_original_integrity(overlay: Overlay, stage: Path) -> None:
+    """Classify a staged integrity failure without ever opening the original for writing."""
+    original = overlay.stages[stage]
+    if original is None:
+        return
+    try:
+        with closing(reader(original, overlay.work / 'probe' / overlay.txn)) as db:
+            problem = _integrity_problem(db)
+    except sqlite3.DatabaseError as exc:
+        problem = str(exc)
+    if problem is not None:
+        raise PreexistingStoreDamage(f'{original}: damaged before the upgrade: {problem}')
+
+
+def _identifier(name: str) -> str:
+    """Quote an identifier read from SQLite's schema, never an SQL fragment."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _primary_key(db: sqlite3.Connection, table: str) -> list[str]:
+    return [r[0] for r in db.execute('SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+                                     (table,))]
+
+
+def _orphan_keys(db: sqlite3.Connection, table: str, parent: str, fk: int) -> set[tuple]:
+    """SQLite reports NULL rowid for WITHOUT ROWID tables. Recover the actual orphan PKs."""
+    pairs = db.execute('SELECT "from", "to" FROM pragma_foreign_key_list(?) WHERE id=? ORDER BY seq',
+                       (table, fk)).fetchall()
+    child_columns = ['c.' + _identifier(c) for c, _ in pairs]
+    clauses = [f'{col} IS NOT NULL' for col in child_columns]
+    if db.execute('SELECT 1 FROM pragma_table_list WHERE name=? COLLATE NOCASE', (parent,)).fetchone():
+        parent_columns = [p for _, p in pairs] if pairs[0][1] is not None else _primary_key(db, parent)
+        # Parent collation and affinity govern FK comparisons. Unary + removes child column affinity.
+        match = ' AND '.join(f'p.{_identifier(p)} = +{c}' for p, c in zip(parent_columns, child_columns,
+                                                                          strict=True))
+        clauses.append(f'NOT EXISTS (SELECT 1 FROM {_identifier(parent)} AS p WHERE {match})')
+    keys = ', '.join('c.' + _identifier(k) for k in _primary_key(db, table))
+    return set(db.execute(f'SELECT {keys} FROM {_identifier(table)} AS c WHERE ' + ' AND '.join(clauses)))
+
+
+def _violations(db: sqlite3.Connection) -> set[tuple]:
+    """Compare row identities, not SQLite's constraint ordinal (which may change on rebuild)."""
+    result = set()
+    for table, rowid, parent, fk in set(db.execute('PRAGMA foreign_key_check')):
+        if rowid is None:
+            result.update((table, parent, key) for key in _orphan_keys(db, table, parent, fk))
+        else:
+            result.add((table, parent, rowid))
+    return result
+
+
+def _verify_store(overlay: Overlay, stage: Path) -> None:
+    """Require strict staged integrity and reject only newly introduced foreign-key violations."""
+    with closing(sqlite3.connect(stage.as_uri() + '?immutable=1', uri=True, autocommit=True)) as db:
+        problem = _integrity_problem(db)
+        if problem:
+            _check_original_integrity(overlay, stage)
+            raise VerificationError(f'{stage.name}: integrity check failed: {problem}')
+        new = _violations(db)
+    original = overlay.stages[stage]
+    if new and original is not None:
+        with closing(reader(original, overlay.work / 'probe' / overlay.txn)) as db:
+            new.difference_update(_violations(db))
+    if new:
+        violation = min(new, key=repr)
+        raise VerificationError(f'{stage.name}: new foreign key violation (child, parent, row): {violation}')
+
+
+def _verify_document(stage: Path, original: Path | None) -> None:
+    """Use the same parser for both images; a previously malformed document is exempt."""
+    suffix = stage.suffix.lower()
+    if suffix not in ('.json', '.yaml', '.yml'):
+        return
+
+    def parse(path: Path) -> None:
+        if suffix == '.json':
+            json.loads(path.read_bytes())
+        else:
+            yamlio.load(path.read_text(encoding='utf-8-sig'))
+
+    if original is not None:
+        try:
+            parse(original)
+        except (ValueError, YAMLError):
+            return
+    parse(stage)
 
 
 def verify(overlay: Overlay) -> None:
-    """Check every staged document/store and durably fingerprint files before COMMIT_INTENT."""
+    """Compare stages with their actual pre-images and durably fingerprint before COMMIT_INTENT."""
     try:
-        for p in sorted(overlay.stages):
+        for p, original in overlay.stages.items():
             if p in overlay.stores:
-                with closing(sqlite3.connect(p.as_uri() + '?immutable=1', uri=True, autocommit=True)) as db:
-                    if (db.execute('pragma integrity_check').fetchall() != [('ok',)]
-                            or db.execute('pragma foreign_key_check').fetchone() is not None):
-                        raise VerificationError(f'store integrity check failed: {p.name}')
-            if p.suffix.lower() == '.json':
-                json.loads(p.read_bytes())
-            if p.suffix.lower() in ('.yaml', '.yml'):
-                YAML(typ='safe', pure=True).load(p.read_text(encoding='utf-8-sig'))
+                _verify_store(overlay, p)
+            if p not in overlay.verbatim:
+                _verify_document(p, original)
             fsync_file(p)
             fsync_dir(p.parent)
         for op in overlay.ops:
@@ -152,6 +260,8 @@ def verify(overlay: Overlay) -> None:
                 if image is None:
                     raise VerificationError(f'missing stage: {op["rel"]}')
                 op['image'] = image
+    except UpgradeError:
+        raise
     except Exception as exc:
         raise VerificationError(str(exc)) from exc
 
@@ -216,7 +326,10 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
     try:
         for i, (step, n) in enumerate(units, 1):
             reporter.step_started(i, total, step.title, views[n].id)
-            needed = step.needed(context(readers, n))
+            level = evidence.level(views[n].id, step.datum) if step.datum is not None else None
+            needed = (level is None or index_of(level) <= index_of(migration.target)) and step.needed(
+                context(readers, n)
+            )
             if needed:
                 ctx = context(views, n)
                 step.apply(ctx)
@@ -224,6 +337,11 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                     checks.append((step.verify, ctx))
             journal.append(txn, 'STEP_DONE', dict(step=step.id, home=views[n].id, skipped=not needed))
             reporter.step_finished(i, total, skipped=not needed)
+        for notice in migration.notices:
+            for view in readers if notice.scope == 'each-home' else readers[:1]:
+                if notice.applies(view):
+                    owed.append(Owed(f'{migration.source}__{migration.target}', view.id,
+                                     notice.kind, notice.message))
         for view in (*readers, *views):
             view.close()
         overlay.close(checkpoint=True)
@@ -239,12 +357,20 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                 raise UpgradeError(f'path contains a live upgrade workspace: {op["rel"]}')
         journal.append(txn, 'VERIFIED', {})
         reporter.committing(len(overlay.ops))
-    except BaseException:
+    except BaseException as exc:
         for view in (*views, *readers):
             view.close()
         overlay.close()
-        cleanup_stage(overlay.work, journal, txn)
-        journal.append(txn, 'TXN_ROLLED_BACK', {})
+        try:
+            # SQLite may discover a broken page during apply/checkpoint, before verification.
+            if isinstance(exc, sqlite3.DatabaseError) and getattr(exc, 'sqlite_errorcode', 0) & 255 in (
+                sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+            ):
+                for stage in overlay.stores:
+                    _check_original_integrity(overlay, stage)
+        finally:
+            cleanup_stage(overlay.work, journal, txn)
+            journal.append(txn, 'TXN_ROLLED_BACK', {})
         raise
     previous = watched.baseline_ops()
     for op in overlay.ops:
@@ -252,5 +378,5 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
             op['keep_move'] = origin(Path(op['path']), previous) is not None
         previous.append(op)
     journal.append(txn, 'COMMIT_INTENT', {'operations': overlay.ops})
-    complete(journal, txn, overlay.ops, set(), watched.written)
+    complete(journal, txn, overlay.ops, set(), watched.written, replay=False)
     return owed

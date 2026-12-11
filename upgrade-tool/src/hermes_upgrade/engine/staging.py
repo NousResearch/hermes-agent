@@ -66,7 +66,9 @@ class Overlay:
         self.journal = journal
         self.txn = txn
         self.ops: list[Operation] = []
-        self.stages: set[Path] = set()
+        # Physical pre-images, including files reached through an earlier overlay MOVE.
+        self.stages: dict[Path, Path | None] = {}
+        self.verbatim: set[Path] = set()
         self.stores: set[Path] = set()
         self.connections: dict[Path, sqlite3.Connection] = {}
 
@@ -151,7 +153,8 @@ class Overlay:
                 op['parents'].append(str(parent))
         return op
 
-    def stage(self, p: Path, home: Home, *, create: bool, store: bool = False) -> Path:
+    def stage(self, p: Path, home: Home, *, create: bool, store: bool = False,
+              copy_from: Path | None = None) -> Path:
         """Copy on first write; aliases of a real file return the same staged path."""
         q = self.lookup(p)
         exists = self._exists(p)
@@ -160,6 +163,7 @@ class Overlay:
         if not create and not exists:
             raise FileNotFoundError(p)
         if q is not None and q in self.stages:
+            self.verbatim.discard(q)  # A further writable handle no longer promises a verbatim copy.
             return q
         op = self._op('REPLACE' if exists else 'CREATE', p, home)
         s = Path(op['stage'])
@@ -170,11 +174,23 @@ class Overlay:
             if q is None or not q.is_file():
                 raise IsADirectoryError(p)
             copy_file(q, s)
+        elif copy_from is not None:
+            copy_file(copy_from, s)
+            self.verbatim.add(s)
         else:
             s.touch(mode=0o600)
         self.ops.append(op)
-        self.stages.add(s)
+        self.stages[s] = q if exists else None
         return s
+
+    def copy(self, src: Path, dst: Path, home: Home) -> None:
+        """Record an ordinary CREATE; the verbatim parse exemption is verification-only state."""
+        source = self.lookup(src)
+        if self.is_dir(src):
+            raise IsADirectoryError(src)
+        if source is None or not source.is_file():
+            raise FileNotFoundError(src)
+        self.stage(dst, home, create=True, copy_from=source)
 
     def remove(self, p: Path, home: Home) -> None:
         """Hide an entry now; preserve the original until commit."""

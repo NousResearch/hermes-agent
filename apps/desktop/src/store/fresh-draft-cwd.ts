@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $projectScope } from '@/store/project-scope'
 import { resolveNewSessionCwd } from '@/store/projects'
@@ -24,16 +26,20 @@ export function resolveFreshDraftCwd(
   return liveCwd.trim() || resolveNewSessionCwd(profile)
 }
 
-// The folder each draft tab was opened in, as requested ('' = Home). The gateway
-// answers a Home create with its own fallback folder, which can sit inside a
-// project, so a tab's live cwd cannot tell a Home draft from a project draft.
-const requestedTabFolders = new Map<string, string>()
+// The folder the client last asked each tab to work in ('' = Home), by runtime id:
+// written when the tab is created and whenever its folder is changed. A Home
+// tab's live cwd is the gateway's fallback folder, which can sit inside a
+// project, so the live cwd alone cannot tell a Home draft from a project draft.
+export const $draftTabFolders = atom<Readonly<Record<string, string>>>({})
 
-export function noteDraftTabFolder(storedSessionId: string, cwd: string): void {
-  requestedTabFolders.set(storedSessionId, cwd.trim())
+export function noteDraftTabFolder(runtimeId: string, cwd: string): void {
+  $draftTabFolders.set({ ...$draftTabFolders.get(), [runtimeId]: cwd.trim() })
 }
 
-/** The folder a draft tab was opened in this run; undefined for a tab opened elsewhere. */
-export function draftTabFolder(storedSessionId: string): string | undefined {
-  return requestedTabFolders.get(storedSessionId)
+/** The folder a tab was last asked to use in this run; undefined for a tab set up elsewhere. */
+export function draftTabFolder(
+  runtimeId: string | undefined,
+  folders: Readonly<Record<string, string>> = $draftTabFolders.get()
+): string | undefined {
+  return runtimeId ? folders[runtimeId] : undefined
 }

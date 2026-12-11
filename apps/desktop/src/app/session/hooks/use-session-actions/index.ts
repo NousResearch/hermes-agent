@@ -1028,7 +1028,7 @@ export function useSessionActions({
         }
 
         markSessionCreatedThisRun(stored)
-        noteDraftTabFolder(stored, cwd)
+        noteDraftTabFolder(created.session_id, cwd)
 
         // Seed the per-runtime cache so the tile renders immediately without a
         // redundant resume. Only add the row to the SIDEBAR when `listed` — an

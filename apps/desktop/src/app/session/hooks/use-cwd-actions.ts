@@ -1,6 +1,7 @@
 import { type MutableRefObject, useCallback } from 'react'
 
 import { translateNow, useI18n } from '@/i18n'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $currentCwd,
@@ -111,12 +112,15 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           cwd: trimmed
         })
 
+        const nextCwd = info.cwd || trimmed
+
         if (primary) {
-          setCurrentCwd(info.cwd || trimmed)
+          setCurrentCwd(nextCwd)
           setCurrentBranch(info.branch || '')
         }
 
-        onSessionRuntimeInfo?.(sessionId, { branch: info.branch || '', cwd: info.cwd || trimmed })
+        noteDraftTabFolder(sessionId, nextCwd)
+        onSessionRuntimeInfo?.(sessionId, { branch: info.branch || '', cwd: nextCwd })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)
 
@@ -131,6 +135,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           setCurrentBranch('')
         }
 
+        noteDraftTabFolder(sessionId, trimmed)
         notify({
           kind: 'warning',
           title: copy.cwdStagedTitle,

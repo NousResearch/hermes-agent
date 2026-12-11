@@ -97,6 +97,7 @@ The command exits with status 1 when any entry is not ready, so cron jobs and CI
 | xAI Grok OAuth (SuperGrok) | `xai-oauth` (alias `grok-oauth`) | `hermes model` → xAI Grok OAuth (browser login; SuperGrok subscription) |
 | AWS Bedrock | `bedrock` | Standard boto3 auth (`AWS_REGION` + `AWS_PROFILE` or `AWS_ACCESS_KEY_ID`) |
 | Qwen Portal (OAuth) | `qwen-oauth` | Discontinued; existing `~/.qwen/oauth_creds.json` token only (optional: `HERMES_QWEN_BASE_URL`) |
+| Qwen Plus/Pro subscription | `qwen-subscription` (aliases `qwen-plus`, `qwen-pro`) | `hermes auth add qwen-subscription` — reuses the Qwen CLI login (optional: `HERMES_QWEN_SUBSCRIPTION_BASE_URL`) |
 | MiniMax (OAuth) | `minimax-oauth` | `hermes model` (MiniMax portal OAuth) |
 | OpenCode Zen | `opencode-zen` | `OPENCODE_ZEN_API_KEY` |
 | CommandCode | `commandcode` (alias `commandcode-chat`; Claude via `commandcode-anthropic`) | `COMMANDCODE_API_KEY` |

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the HERMES_QWEN_SUBSCRIPTION_BASE_URL registry row (3 lines) in the flat OPTIONAL_ENV_VARS data table; the provider logic lives in hermes_cli/auth_qwen_subscription.py
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -2740,6 +2741,9 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "HERMES_QWEN_BASE_URL": _prov(
         "Qwen Portal base URL override (default: https://portal.qwen.ai/v1)",
         "Qwen Portal base URL (leave empty for default)", None, password=False),
+    "HERMES_QWEN_SUBSCRIPTION_BASE_URL": _prov(
+        "Qwen Plus/Pro inference base URL override (default: the Qwen CLI login's own endpoint)",
+        "Qwen Plus/Pro base URL (leave empty for default)", None, password=False),
     "OPENCODE_ZEN_API_KEY": _prov("OpenCode Zen API key (pay-as-you-go access to curated models)",
         "OpenCode Zen API key", "https://opencode.ai/auth"),
     "COMMANDCODE_API_KEY": _prov(

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only the qwen-subscription auxiliary 401 retry re-resolution; the plugin OAuth client construction lives in agent/auxiliary_plugin_oauth.py
 """Shared auxiliary client router for side tasks (compression, search, vision, ...).
 
 Text auto chain: main provider+model → OpenRouter → Nous Portal → custom endpoint →
@@ -3512,9 +3513,17 @@ def _prepare_same_provider_retry(
             api_key=resolved_api_key, async_mode=async_mode,
         )
     else:
+        retry_api_key = resolved_api_key
+        # A plugin OAuth provider shares a rotating credential file: after a refresh the route-time
+        # bearer snapshot is stale, so re-resolve from the refreshed file (the resolver re-reads it
+        # when no explicit key is given) rather than re-pinning the refused bearer.
+        from providers import get_provider_profile
+        retry_profile = get_provider_profile(resolved_provider)
+        if retry_profile is not None and getattr(retry_profile, "auth_type", "") == "oauth_external":
+            retry_api_key = None
         retry_client, retry_model = _get_cached_client(
             resolved_provider, resolved_model, async_mode=async_mode, base_url=resolved_base_url,
-            api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime, task=task,
+            api_key=retry_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime, task=task,
         )
         effective_provider = _effective_provider_for_client(retry_client, resolved_provider)
     if retry_client is None:
@@ -3631,7 +3640,7 @@ def _refresh_provider_credentials(provider: str, *, failed_api_key: str = "") ->
         profile = get_provider_profile(normalized)
         if profile is None:
             return False
-        refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized")
+        refresher = lambda: profile.refresh_runtime_credentials(reason="auxiliary_unauthorized", rejected_token=failed_api_key)
     try:
         if not (refresher(failed_api_key) if normalized == "anthropic" else refresher()):
             return False
@@ -3846,7 +3855,7 @@ def _plan_fallback_auth_retry(
     """After an auth error on a fallback candidate: refresh credentials and rebuild the request.
     Returns ``(refresh_provider, retry)``; ``retry`` = ``(client, kwargs, destination)`` or None."""
     fb_provider = _auth_refresh_provider_for_route(destination.provider, destination.base_url)
-    refresh_kwargs = {"failed_api_key": failed_api_key} if fb_provider == "anthropic" else {}
+    refresh_kwargs = {"failed_api_key": failed_api_key}
     if fb_provider not in {"auto", "", None} and _refresh_provider_credentials(fb_provider, **refresh_kwargs):
         retry_client, retry_model = _get_cached_client(
             fb_provider, destination.model, **({"async_mode": True} if async_mode else {}),
@@ -5865,7 +5874,7 @@ def _builtin_provider_present(name: str) -> bool:
         return get_provider(name) is not None
     except Exception:
         # Catalog unavailable (early import/test paths): still keep the high-risk provider-backed routes.
-        return (name in {"anthropic", "minimax-oauth", "nous", "openai-codex", "qwen-oauth", "xai-oauth"}
+        return (name in {"anthropic", "minimax-oauth", "nous", "openai-codex", "qwen-oauth", "qwen-subscription", "xai-oauth"}
                 or _profile_credentials_bypass_custom(name))
 
 
@@ -7521,8 +7530,7 @@ def _ladder_credential_rungs(
         resolved_provider, route.base_info, _effective_provider_for_client(client, ""))
     if (aux_errors.auth_refresh(first_err.verdict) and auth_refresh_provider not in {"auto", "", None}
             and not client_is_nous):
-        refresh_kwargs = ({"failed_api_key": getattr(client, "api_key", "")}
-                          if auth_refresh_provider == "anthropic" else {})
+        refresh_kwargs = {"failed_api_key": getattr(client, "api_key", "")}
         if _refresh_provider_credentials(auth_refresh_provider, **refresh_kwargs):
             if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
                 # The stale client is cached under the route label (e.g. "auto"), not the

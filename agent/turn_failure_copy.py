@@ -516,7 +516,8 @@ def discontinued_login_remedy(provider: Any, *, command: str = "") -> str:
     *rest, last = (provider_label_for(slug) + (f" (`{slug}`)" if command else "") for slug in _QWEN_API_KEY_PROVIDERS)
     return (
         "Qwen OAuth sign-in was discontinued, so Hermes can't sign you in again: switch to an "
-        f"API-key Qwen provider with `{command or oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}."
+        f"API-key Qwen provider with `{command or oauth_relogin_command(provider)}`: {', '.join(rest)} or {last}. "
+        "Qwen Plus/Pro subscribers keep their working login with `hermes auth add qwen-subscription`."
     )
 
 

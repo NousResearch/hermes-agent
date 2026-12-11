@@ -109,6 +109,19 @@ XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 3600
 QWEN_OAUTH_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56"
 QWEN_OAUTH_TOKEN_URL = "https://chat.qwen.ai/api/v1/oauth2/token"
 QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
+# Qwen Plus/Pro subscription — the login the current Qwen Code CLI writes (#156945). Its
+# QwenSubscriptionOAuthClient speaks to auth.qwen.ai/api/oauth/* (device code + refresh),
+# and inference is served at api.qwen.ai/compatible-mode/v1 with the same Bearer token.
+QWEN_SUBSCRIPTION_AUTH_BASE_URL = "https://auth.qwen.ai"
+QWEN_SUBSCRIPTION_CLIENT_ID = "qwen-code-cli"
+QWEN_SUBSCRIPTION_WEB_ORIGIN = "https://chat.qwen.ai"
+QWEN_SUBSCRIPTION_SCOPE = "model:invoke profile:read"
+QWEN_SUBSCRIPTION_BASE_URL = "https://api.qwen.ai/compatible-mode/v1"
+QWEN_SUBSCRIPTION_TOKEN_URL = QWEN_SUBSCRIPTION_AUTH_BASE_URL + "/api/oauth/token"
+QWEN_SUBSCRIPTION_DEVICE_CODE_URL = QWEN_SUBSCRIPTION_AUTH_BASE_URL + "/api/oauth/device/code"
+# The CLI refreshes once the access token is within 30s of expiry (QwenSubscriptionSession).
+QWEN_SUBSCRIPTION_REFRESH_SKEW_SECONDS = 30
+QWEN_SUBSCRIPTION_DEFAULT_MODEL = "qwen3.8-max"
 # OpenRouter PKCE (https://openrouter.ai/docs/guides/overview/auth/oauth): the "token" endpoint
 # mints a plain user-controlled API key; there is no refresh token.
 OPENROUTER_AUTH_URL = "https://openrouter.ai/auth"
@@ -158,6 +171,7 @@ _nous_err = _provider_error_factory("nous")
 _xai_err = _provider_error_factory("xai-oauth")
 _codex_err = _provider_error_factory("openai-codex")
 _qwen_err = _provider_error_factory("qwen-oauth")
+_qwen_sub_err = _provider_error_factory("qwen-subscription")
 _minimax_err = _provider_error_factory("minimax-oauth")
 _openrouter_err = _provider_error_factory("openrouter")
 

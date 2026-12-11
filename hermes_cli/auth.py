@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- growth is only qwen-subscription facade re-exports and registry rows; the logic lives in hermes_cli/auth_qwen_subscription.py
 """Multi-provider authentication system for Hermes Agent.
 
 - ``ProviderConfig`` / ``PROVIDER_REGISTRY`` describe every known inference provider.
@@ -6,7 +7,7 @@
   only I/O primitives (cross-process flock, atomic 0o600 writes).
 - ``resolve_provider()`` picks the active provider via the documented priority chain.
 - ``OAUTH_PROVIDER_FLOWS`` maps each OAuth provider to its resolver/status builder; the flows live in
-  ``auth_nous``/``auth_codex``/``auth_xai``/``auth_qwen``/``auth_minimax``/``auth_openrouter`` and are
+  ``auth_nous``/``auth_codex``/``auth_xai``/``auth_qwen``/``auth_qwen_subscription``/``auth_minimax``/``auth_openrouter`` and are
   re-imported here so ``hermes_cli.auth.<name>`` stays the public/patchable surface."""
 
 from __future__ import annotations
@@ -93,6 +94,13 @@ from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
     _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
     resolve_qwen_runtime_credentials)
+from hermes_cli.auth_qwen_subscription import (
+    _login_qwen_subscription, _mark_qwen_subscription_active, _qwen_subscription_auth_path,
+    _qwen_subscription_base_url, _qwen_subscription_device_code_login,
+    _qwen_subscription_token_is_expiring, _read_qwen_subscription_credentials,
+    _refresh_qwen_subscription_tokens, _save_qwen_subscription_credentials,
+    get_qwen_subscription_auth_status, qwen_subscription_cached_models,
+    qwen_subscription_pool_seed, resolve_qwen_subscription_runtime_credentials)
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_STORE_VERSION, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
@@ -101,6 +109,7 @@ from hermes_cli.auth_constants import (
     DEFAULT_XAI_OAUTH_BASE_URL, MINIMAX_OAUTH_CLIENT_ID, MINIMAX_OAUTH_SCOPE,
     MINIMAX_OAUTH_GLOBAL_BASE, MINIMAX_OAUTH_CN_BASE, MINIMAX_OAUTH_GLOBAL_INFERENCE,
     MINIMAX_OAUTH_CN_INFERENCE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, DEFAULT_QWEN_BASE_URL,
+    QWEN_SUBSCRIPTION_BASE_URL,
     DEFAULT_OLLAMA_CLOUD_BASE_URL, DEFAULT_ACTUAL_BASE_URL, DEFAULT_ACTUAL_LOCAL_BASE_URL, STEPFUN_STEP_PLAN_INTL_BASE_URL,
     STEPFUN_STEP_PLAN_CN_BASE_URL, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, XAI_OAUTH_CLIENT_ID, XAI_OAUTH_SCOPE,
@@ -185,6 +194,9 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
         "xai-oauth", "xAI Grok OAuth (SuperGrok / Premium+)", "oauth_external",
         inference_base_url=DEFAULT_XAI_OAUTH_BASE_URL),
     ProviderConfig("qwen-oauth", "Qwen OAuth", "oauth_external", inference_base_url=DEFAULT_QWEN_BASE_URL),
+    ProviderConfig("qwen-subscription", "Qwen Plus/Pro (Qwen CLI login)", "oauth_external",
+                   inference_base_url=QWEN_SUBSCRIPTION_BASE_URL,
+                   base_url_env_var="HERMES_QWEN_SUBSCRIPTION_BASE_URL"),
     ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", ("LM_API_KEY",), "LM_BASE_URL"),
     ("zai", "Z.AI / GLM", "https://api.z.ai/api/paas/v4",
      ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY"), "GLM_BASE_URL"),
@@ -1426,6 +1438,8 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "aigateway": "ai-gateway", "vercel": "ai-gateway", "vercel-ai-gateway": "ai-gateway",
     "opencode": "opencode-zen", "zen": "opencode-zen",
     "qwen-portal": "qwen-oauth", "qwen-cli": "qwen-oauth", "qwen-oauth": "qwen-oauth",
+    "qwen-plus": "qwen-subscription", "qwen-pro": "qwen-subscription", "qwen-sub": "qwen-subscription",
+    "qwen-cli-subscription": "qwen-subscription", "qwen-subscription": "qwen-subscription",
     "hf": "huggingface", "hugging-face": "huggingface", "huggingface-hub": "huggingface",
     "mimo": "xiaomi", "xiaomi-mimo": "xiaomi",
     "tencent": "tencent-tokenhub", "tokenhub": "tencent-tokenhub",
@@ -1960,6 +1974,10 @@ OAUTH_PROVIDER_FLOWS: dict[str, OAuthProviderFlow] = {
         logout_from_config=True),
     "qwen-oauth": OAuthProviderFlow(
         "qwen-oauth", "resolve_qwen_runtime_credentials", "get_qwen_auth_status"),
+    "qwen-subscription": OAuthProviderFlow(
+        "qwen-subscription", "resolve_qwen_subscription_runtime_credentials", "get_qwen_subscription_auth_status",
+        terminal_refresh_codes=frozenset({
+            "qwen_subscription_refresh_invalid_grant", "qwen_subscription_refresh_token_missing"})),
     "minimax-oauth": OAuthProviderFlow(
         "minimax-oauth", "resolve_minimax_oauth_runtime_credentials", "get_minimax_oauth_auth_status"),
 }

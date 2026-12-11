@@ -31,6 +31,7 @@ sidebar_position: 1
 | **xAI Grok OAuth（SuperGrok）** | `hermes model` → "xAI Grok OAuth (SuperGrok / Premium+)"——浏览器登录，无需 API key。参见[指南](../guides/xai-grok-oauth.md) |
 | **Qwen Cloud（阿里 DashScope）** | `~/.hermes/.env` 中的 `DASHSCOPE_API_KEY`（provider: `alibaba`） |
 | **阿里云（Coding Plan）** | `DASHSCOPE_API_KEY`（provider: `alibaba-coding-plan`，别名：`alibaba_coding`）——独立计费 SKU，不同端点 |
+| **Qwen Plus/Pro** | `hermes model` → "Qwen Plus/Pro (Qwen CLI login)"（provider: `qwen-subscription`，别名：`qwen-plus`/`qwen-pro`/`qwen-sub`；复用 Qwen Code CLI 的订阅登录——参见 [Qwen Plus/Pro（Qwen CLI 登录）](#qwen-plusproqwen-cli-登录)） |
 | **Kilo Code** | `~/.hermes/.env` 中的 `KILOCODE_API_KEY`（provider: `kilocode`） |
 | **小米 MiMo** | `~/.hermes/.env` 中的 `XIAOMI_API_KEY`（provider: `xiaomi`，别名：`mimo`、`xiaomi-mimo`） |
 | **腾讯 TokenHub** | `~/.hermes/.env` 中的 `TOKENHUB_API_KEY`（provider: `tencent-tokenhub`，别名：`tencent`、`tokenhub`、`tencentmaas`） |
@@ -317,7 +318,7 @@ Bedrock 底层使用 **Converse API**——请求被转换为 Bedrock 的模型�
 ### Qwen Portal（OAuth）
 
 :::warning[已停用]
-Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus 订阅登录（`~/.qwen/subscription_credentials.json`）暂不支持（[#156945](https://github.com/NousResearch/hermes-agent/issues/156945)）。
+Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus/Pro 订阅登录（`~/.qwen/subscription_credentials.json`）使用下方的独立提供商 **Qwen Plus/Pro（Qwen CLI 登录）**。由于该 portal 已不存在，在 `hermes model` 中选择 **Qwen OAuth**（或运行 `hermes auth add qwen-oauth`）现在会转到该 Qwen CLI 登录而不是失败——它会复用已有的 CLI 登录，若没有则启动 Hermes 自己的浏览器登录。
 :::
 
 `qwen-oauth` 读取旧版 Qwen CLI 免费层登录写入的 token 文件（`~/.qwen/oauth_creds.json`），仅在该登录的已有 token 仍被接受时可用。Hermes 会原地刷新该 token，但无法创建新的登录。
@@ -333,6 +334,48 @@ model:
 
 :::tip[Qwen OAuth 与 Qwen Cloud（阿里 DashScope）]
 `qwen-oauth` 通过旧版 Qwen CLI 登录使用面向消费者的 Qwen Portal，该登录已停用。`alibaba` 提供商使用 Qwen Cloud（阿里 DashScope），需要 `DASHSCOPE_API_KEY`——适合程序化/生产工作负载。两者都路由到 Qwen 系列模型，但端点不同。
+:::
+
+### Qwen Plus/Pro（Qwen CLI 登录）
+
+当前 Qwen Code CLI 中的付费 **Qwen Plus/Pro** 订阅登录是一个独立的提供商：`qwen-subscription`（别名
+`qwen-plus`、`qwen-pro`、`qwen-sub`、`qwen-cli-subscription`）。**Qwen Pro** 套餐通过同一个 CLI 登录流程
+登录并写入同一个凭证文件，因此无论用哪个名称，都由该提供商覆盖。它读取
+`~/.qwen/subscription_credentials.json`——即 Qwen Plus/Pro 登录写入的文件——通过 `auth.qwen.ai` 以 CLI
+自身的协议刷新 token，并把推理请求路由到 `https://api.qwen.ai/compatible-mode/v1`。这**不是**已停用的
+免费层 `qwen-oauth` 登录；两者使用不同的文件、端点和计费。与阿里云 Token Plan / Coding Plan 分开计费的
+Qwen Plus/Pro 账号，在这里使用自己的订阅额度工作。
+
+在任一应用中登录一次：
+
+```bash
+# 方案 A —— 用你的 Qwen Plus 或 Pro 账号登录 Qwen Code CLI（运行 `qwen`，然后 /auth），
+# 然后让 Hermes 复用该登录：
+hermes auth add qwen-subscription
+
+# 方案 B —— 直接从 Hermes 登录（对 auth.qwen.ai 的设备码流程；
+# 写入与 CLI 兼容的 ~/.qwen/subscription_credentials.json，因此 CLI 也会复用它）：
+hermes auth add qwen-subscription   # 若当前没有 Qwen CLI 登录，这会启动登录流程
+```
+
+或在 `hermes model` 中选择 **Qwen Plus/Pro（Qwen CLI 登录）**。配置 `config.yaml`：
+
+```yaml
+model:
+  provider: "qwen-subscription"
+  default: "qwen4-max"
+```
+
+模型列表实时来自订阅端点的 `/models` 目录，若不可用则回退到 CLI 缓存在凭证文件中的 id。两者都没有时，
+选择器提供精选的静态列表（`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`）；`hermes model` 设置流程提供
+`qwen3.8-max`。仅在推理端点迁移时设置 `HERMES_QWEN_SUBSCRIPTION_BASE_URL`（默认：
+`https://api.qwen.ai/compatible-mode/v1`）。推理控制（`/reasoning`、`agent.reasoning_effort`）尚未接入
+该提供商；把它们映射到端点的 `enable_thinking` 字段是后续工作。
+
+:::note[共享登录，独立于免费层]
+Hermes 与 Qwen Code CLI 共享同一个订阅登录文件。在 Hermes 中刷新会更新 CLI 读取的同一个文件；而被拒绝的
+刷新 token（`invalid_grant`）会像 CLI 一样清除过期的登录文件，并要求你重新登录，而不是循环重试。上方已
+停用的免费层 `qwen-oauth` 提供商不受影响。
 :::
 
 ### 阿里云（Coding Plan）
@@ -997,7 +1040,7 @@ ClawRouter 需要在 Base 或 Solana 上有 USDC 充值的钱包用于支付。�
 
 ---
 
-### 其他兼容提供商
+### 其他兼容提供商 [#other-compatible-providers]
 
 任何具有 OpenAI 兼容 API 的服务均可使用。一些常用选项：
 
@@ -1361,7 +1404,7 @@ fallback_model:
 
 激活时，故障转移在不丢失对话的情况下中途切换模型和提供商。链按条目逐一尝试；每个会话激活一次。
 
-支持的提供商：`openrouter`、`nous`、`openai-codex`、`anthropic`、`gemini`、`qwen-oauth`、`huggingface`、`zai`、`kimi-coding`、`kimi-coding-cn`、`minimax`、`minimax-cn`、`minimax-oauth`、`deepseek`、`nvidia`、`xai`、`xai-oauth`、`ollama-cloud`、`bedrock`、`azure-foundry`、`opencode-zen`、`opencode-go`、`kilocode`、`xiaomi`、`arcee`、`gmi`、`stepfun`、`lmstudio`、`alibaba`、`alibaba-coding-plan`、`tencent-tokenhub`、`custom`。
+支持的提供商：`openrouter`、`nous`、`openai-codex`、`anthropic`、`gemini`、`qwen-oauth`、`qwen-subscription`（别名 `qwen-plus`、`qwen-pro`）、`huggingface`、`zai`、`kimi-coding`、`kimi-coding-cn`、`minimax`、`minimax-cn`、`minimax-oauth`、`deepseek`、`nvidia`、`xai`、`xai-oauth`、`ollama-cloud`、`bedrock`、`azure-foundry`、`opencode-zen`、`opencode-go`、`kilocode`、`xiaomi`、`arcee`、`gmi`、`stepfun`、`lmstudio`、`alibaba`、`alibaba-coding-plan`、`tencent-tokenhub`、`custom`。
 
 :::tip
 故障转移仅通过 `config.yaml` 配置——或通过 `hermes fallback` 交互式配置。有关触发时机、链推进方式以及与辅助任务和委托的交互，参见[故障转移提供商](../user-guide/features/fallback-providers.md)。

@@ -217,6 +217,24 @@ def _remove_codex_device_code(provider: str, removed) -> RemovalResult:
     return result
 
 
+def _remove_qwen_subscription_device_code(provider: str, removed) -> RemovalResult:
+    """Qwen Plus/Pro tokens also live in ~/.qwen/subscription_credentials.json (the CLI's file, kept).
+
+    Suppress the canonical ``qwen-cli-subscription`` key — not just ``removed.source`` — so a
+    ``manual:device_code`` removal still blocks the re-seed path, exactly as the Codex step does.
+    """
+    from hermes_cli.auth import suppress_credential_source
+
+    result = _remove_auth_store_oauth(provider, removed)
+    suppress_credential_source(provider, "qwen-cli-subscription")
+    result.hints.extend([
+        "Suppressed qwen-cli-subscription credential — it will not be re-seeded.",
+        "Note: Qwen Plus/Pro subscription credentials still live in ~/.qwen/subscription_credentials.json",
+        "Run `hermes auth add qwen-subscription` to re-enable if needed.",
+    ])
+    return result
+
+
 def _suppress_only(*hints: str) -> Callable[..., RemovalResult]:
     """remove_fn for sources whose backing file/config belongs to another tool
     (Claude Code, Qwen CLI, config.yaml): never delete it, just suppress and
@@ -273,6 +291,13 @@ _REGISTRY: list[RemovalStep] = [
             "Run `hermes auth add qwen-oauth` to re-enable if needed.",
         ),
         description="~/.qwen/oauth_creds.json",
+    ),
+    RemovalStep(
+        provider="qwen-subscription", source_id="qwen-cli-subscription",
+        match_fn=lambda src: src in ("qwen-cli-subscription", "device_code")
+        or src.endswith(":qwen-cli-subscription") or src.endswith(":device_code"),
+        remove_fn=_remove_qwen_subscription_device_code,
+        description="auth.json providers.qwen-subscription + ~/.qwen/subscription_credentials.json",
     ),
     RemovalStep(
         provider="minimax-oauth", source_id="oauth",

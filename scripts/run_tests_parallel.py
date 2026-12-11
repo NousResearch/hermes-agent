@@ -1497,6 +1497,25 @@ def _create_junit_collector(args: argparse.Namespace):
     return JUnitCollector(suite_name="hermes-python")
 
 
+def _empty_selection_failed(file_count: int, quarantine_emptied: bool) -> bool:
+    # A manifest alone doesn't prove that the user's selectors matched anything.
+    if quarantine_emptied:
+        print("All selected tests were excluded by quarantine.")
+        return False
+    print()
+    print(
+        "=== ✗ NO TESTS RAN — 0 collected across "
+        f"{file_count} file{'s' if file_count != 1 else ''}. "
+        "This is NOT a pass. ==="
+    )
+    print(
+        "  Common causes: the selected venv has no pytest; a -k/-m filter "
+        "matched nothing; or collection errored in every file."
+    )
+    print("  Check the per-file output above for the real error.")
+    return True
+
+
 def _print_time_distribution(
     file_times: list[tuple[Path, float]], elapsed: float, jobs: int, repo_root: Path,
 ) -> None:
@@ -1931,23 +1950,10 @@ def main() -> int:
                 f"SKIPPED on this host ({sys.platform}); they run on {lanes}."
             )
 
-    # A manifest alone doesn't prove that the user's selectors matched anything.
-    no_tests_ran_at_all = bool(files) and tests_collected == 0 and not files_crashed
-    if no_tests_ran_at_all and quarantine_emptied and not failures:
-        print("All selected tests were excluded by quarantine.")
-        no_tests_ran_at_all = False
-    if no_tests_ran_at_all:
-        print()
-        print(
-            "=== ✗ NO TESTS RAN — 0 collected across "
-            f"{len(files)} file{'s' if len(files) != 1 else ''}. "
-            "This is NOT a pass. ==="
-        )
-        print(
-            "  Common causes: the selected venv has no pytest; a -k/-m filter "
-            "matched nothing; or collection errored in every file."
-        )
-        print("  Check the per-file output above for the real error.")
+    empty_selection_failed = (
+        bool(files) and tests_collected == 0 and not files_crashed
+        and _empty_selection_failed(len(files), quarantine_emptied and not failures)
+    )
 
     # Flaky files: failed once, passed on the automatic retry. Green, but
     # loudly reported so they get fixed instead of silently re-flaking.
@@ -1980,7 +1986,7 @@ def main() -> int:
         _print_failure_report(failures, repo_root)
         return 1
 
-    if no_tests_ran_at_all or skips_fail_the_run:
+    if empty_selection_failed or skips_fail_the_run:
         return 1
 
     return 0

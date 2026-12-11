@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
 
+from agent.completion_notices.awaiting import release, take_ready
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
@@ -335,7 +336,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
             # inbound id, through the same adapter-owned bracket the completion path uses.
             await self._ledger_uncertain_streamed_final(
-                MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
+                self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, response, adapter)
         if not text_already_delivered:
             text_content = _strip_response_attachments_for_direct_send(response, adapter)
@@ -398,6 +399,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         )
         return True
 
+    def _queued_ledger_event(self, source: SessionSource, inbound_message_id: Optional[str],
+                             session_key: Optional[str]) -> MessageEvent:
+        """The ledger event of a queued-lane final stands for the turn running now, so it carries that
+        turn's private-reply verdict: a synthetic event has no reply owner of its own."""
+        event = MessageEvent(text="", source=source, ledger_message_id=inbound_message_id)
+        event._reply_private = bool(session_key) and self._running_turn_reply_is_private(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return event
+
     async def _send_queued_final_text(
         self, adapter, source: SessionSource, text_content: str, metadata: Optional[dict[str, Any]],
         event_message_id: Optional[str], session_key: Optional[str],
@@ -413,7 +422,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         the base contract and sends without a session key keep the plain send."""
         if session_key and isinstance(adapter, BasePlatformAdapter):
             result, _ = await adapter.send_final_ledgered(
-                MessageEvent(text="", source=source, ledger_message_id=inbound_message_id),
+                self._queued_ledger_event(source, inbound_message_id, session_key),
                 session_key, text_content, _mark_notify_metadata(metadata), reply_to=event_message_id)
         else:
             result = await adapter.send(source.chat_id, text_content, metadata=metadata)
@@ -1658,16 +1667,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
-                requeue = []
-                async_events = []
-                while not _pr.completion_queue.empty():
-                    try:
-                        evt = _pr.completion_queue.get_nowait()
-                    except Exception:
-                        break
-                    (async_events if evt.get("type") == "async_delegation" else requeue).append(evt)
-                for evt in requeue:
-                    _pr.completion_queue.put(evt)
+                # The rest goes back while take_ready still holds it: a stop gate never sees it gone.
+                ready = take_ready(_pr.completion_queue, 0)
+                try:
+                    async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
+                    for evt in ready:
+                        if evt.get("type") != "async_delegation":
+                            _pr.completion_queue.put(evt)
+                finally:
+                    release(ready)
                 # A fan-out finishing together yields N completions for one session; group by full route +
                 # parent session so each group becomes ONE consolidated turn.
                 # A same-tick drain often carries several completions for the SAME originating session (a
@@ -1870,6 +1878,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         if exit != 0) / off."""
         from terminal_backends.process_registry import process_registry
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
+        from gateway.session_finite import held_for_finite_turn
         session_id = watcher["session_id"]
         interval = watcher["check_interval"]
         platform_name = watcher.get("platform", "")
@@ -1905,6 +1914,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             current_output_len = len(session.output_buffer)
             has_new_output = current_output_len > last_output_len
             last_output_len = current_output_len
+            if session.exited and held_for_finite_turn(session_id):
+                continue  # the finite turn that started it takes the completion; recheck once it ends
             if session.exited:
                 # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                 # wait/log (poll() is read-only and deliberately does NOT mark consumed).

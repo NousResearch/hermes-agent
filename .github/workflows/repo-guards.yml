@@ -379,14 +379,7 @@ jobs:
 
       - name: Lint shell scripts (shellcheck)
         if: ${{ !cancelled() && inputs.docker_meta }}
-        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # v2.0.0
-        env:
-          # Severity = error: SC1091 (can't follow sourced script) is info-
-          # level and would otherwise fail when the venv activate script
-          # doesn't exist at lint time.
-          SHELLCHECK_OPTS: --severity=error
-        with:
-          scandir: ./docker
+        run: scripts/ci/lint_docker.sh shellcheck
 
       # ── Always: icon assets freshness (needs a Hermes runtime interpreter) ────────────────
 

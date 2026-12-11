@@ -11,6 +11,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -51,6 +52,7 @@ function SelectContent({
   children,
   collisionPadding = 8,
   position = 'popper',
+  ref,
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
@@ -59,6 +61,7 @@ function SelectContent({
   // when the dropdown is dismissed. Falls back to the browser portal host on
   // the Webapp and document.body on native Desktop.
   const container = usePopoverPortalContainer(undefined, 'select')
+  const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
     <SelectPrimitive.Portal container={container}>
@@ -71,9 +74,10 @@ function SelectContent({
             'max-h-[min(18rem,var(--radix-select-content-available-height))] origin-(--radix-select-content-transform-origin)',
           className
         )}
-        collisionPadding={position === 'popper' ? collisionPadding : undefined}
+        collisionPadding={position === 'popper' ? chrome.collisionPadding : undefined}
         data-slot="select-content"
         position={position}
+        ref={chrome.ref}
         sideOffset={position === 'popper' ? sideOffset : undefined}
         {...props}
       >

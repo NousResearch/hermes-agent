@@ -444,6 +444,23 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
 
 
+def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch):
+    """#165875: a Windows window driving a Linux backend reports its stutter as Windows. The resource keeps
+    the backend's OS; a value outside the closed set is left off the row, never recorded as sent."""
+    from hermes_cli.observability import shared_metrics_install
+
+    monkeypatch.setattr(shared_metrics_install, "client_os_name", lambda: "Linux")
+    frames = [{"bucket": "100ms_to_250ms", "count": 4}]
+    _rpc("shared_metrics.desktop_long_frames", day="2026-09-25", visible_ms=60_000, frames=frames, desktop_os="windows")
+    # The wire model refuses junk; the recorder is the privacy boundary, so feed it directly.
+    assert desktop.record_desktop_long_frames(day="2026-09-26", visible_ms=60_000, frames=frames, desktop_os="Windows 11 Pro")
+
+    rows = [r for r in SharedMetricsStore().counter_snapshot() if r["metric_name"] == contract.DESKTOP_LONG_FRAMES_METRIC]
+    assert [(r["period_start"], r["dimensions"].get("desktop_os"), r["resource"]["os_family"]) for r in rows] == [
+        ("2026-09-25", "windows", "linux"), ("2026-09-26", None, "linux")]
+    assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
+
+
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):
     params = {
         "day": "2026-09-26", "used_kinds": ["local", "ssh"], "used_count": 3,

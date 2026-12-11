@@ -9,6 +9,7 @@ import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
 import { frCronControl } from './fr_cron_control'
+import { frDesktopHalf } from './fr_desktop_half'
 import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
@@ -2414,6 +2415,9 @@ export const frOverrides = {
       nousAuthFailed: "La connexion au portail Nous n'a pas été terminée",
       nousAuthFailedMessage: 'Réessayez.',
       nousAuthTryAgain: 'Réessayer',
+      oauthAuthDoneTitle: provider => `${provider} connecté`,
+      oauthAuthDoneMessage: 'Connexion terminée. Ce backend est prêt à être utilisé.',
+      oauthAuthFailed: provider => `La connexion à ${provider} n’a pas abouti`,
       noApiKeyRequired: 'Aucune clé API requise.',
       postSetupHint: step =>
         `Ce backend nécessite une installation unique (${step}). S'exécute sur cette machine — peut prendre quelques minutes.`,
@@ -2646,6 +2650,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',
       uninstallTip: (name: string, profile: string) => `Désinstaller ${name} de ${profile}`,
@@ -4982,6 +4987,8 @@ export const frOverrides = {
       'La passerelle sur laquelle ce terminal tournait a été supprimée ; il ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
+    terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     addToChat: 'Ajouter à la conversation'
@@ -5152,6 +5159,14 @@ export const frOverrides = {
       loadingResponse: 'Hermes charge une réponse',
       loadingLocalModel: model => `Chargement de ${model} en mémoire`,
       processingPrompt: "Traitement de l'invite",
+      waitingForModel: model => `En attente de ${model}`,
+      waitingForResponse: 'En attente de réponse',
+      waitingFirstToken: model => `En attente de ${model} · premier jeton`,
+      waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
+      waitingSlowResponse: 'Plus long que d’habitude',
+      stillThinking: 'Toujours en réflexion',
+      reviewingToolOutput: 'Analyse de la sortie de l’outil',
+      continuingWithModel: model => `Reprise avec ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5453,6 +5468,16 @@ export const frOverrides = {
       toolCount: count => (count === 1 ? '1 outil' : `${count} outils`),
       launchCommand: target => `Exécute : ${target}`,
       launchRemote: target => `Se connecte à : ${target}`,
+      updateTitle: 'Mettre à jour des serveurs MCP',
+      updated: server => `${server} mis à jour`,
+      disableTitle: 'Désactiver des serveurs MCP',
+      removeTitle: 'Supprimer des serveurs MCP',
+      updateAction: 'Mettre à jour',
+      disableAction: 'Désactiver',
+      removeAction: 'Supprimer',
+      disabled: server => `${server} désactivé`,
+      removed: server => `${server} supprimé`,
+      launchPrevious: target => `Précédent : ${target}`,
       launchEnv: keys => `Environnement : ${keys}`,
       launchCwd: dir => `Dossier de travail : ${dir}`,
       envRequired: "Renseignez d'abord les identifiants requis",

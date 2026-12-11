@@ -213,16 +213,18 @@ async def deliver_resolved(authority, admission_id, *, owed):
     await deliver_settled(authority, admission_id)
 
 
-def _take_post_delivery(authority, admission_id, source, route):
-    """Move the turn's post-delivery slot off its adapter onto this admission. A native waiter (the
-    messaging adapter task that sends the reply) runs it after its own send instead. A runner or
-    adapter without the seam (a webhook sink, a bare test double) holds none."""
+def _take_post_delivery(authority, admission_id, event, route):
+    """Move the turn's post-delivery slot off its adapter onto this admission, with the turn's event
+    for its per-row scope (``_adapter_turn``). A native waiter (the messaging adapter task that sends
+    the reply) runs it after its own send instead. A runner or adapter without the seam (a webhook
+    sink, a bare test double) holds none."""
     resolve = getattr(authority.runner, '_adapter_for_source', None)
     native = admission_id in authority.native_waiters
-    slots = getattr(resolve(source), '_post_delivery_callbacks', None) if resolve and source and not native else None
+    adapter = resolve(event.source) if resolve and event.source and not native else None
+    slots = getattr(adapter, '_post_delivery_callbacks', None)
     entry = slots.pop(route, None) if slots is not None else None
     if entry is not None:
-        _registry(authority, 'post_delivery')[admission_id] = (slots, route, entry)
+        _registry(authority, 'post_delivery')[admission_id] = (slots, route, entry, adapter, event)
 
 
 def _hand_back_post_delivery(authority, admission_id):
@@ -230,7 +232,7 @@ def _hand_back_post_delivery(authority, admission_id):
     runs the slot, which goes back unless a newer turn's already took it."""
     taken = _registry(authority, 'post_delivery').pop(admission_id, None)
     if taken is not None:
-        slots, route, entry = taken
+        slots, route, entry = taken[:3]
         slots.setdefault(route, entry)
 
 
@@ -247,8 +249,10 @@ async def fire_post_delivery(authority, admission_id):
         return
     from gateway.platforms.base import _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS, _split_post_delivery_entry
     from gateway.platforms.base_post_delivery import run_post_delivery_callback
-    callback = _split_post_delivery_entry(taken[2])[1]
-    with await _execution_scope(authority, None):  # off-turn: the owning profile's scope
+    _slots, _route, entry, adapter, event = taken
+    callback = _split_post_delivery_entry(entry)[1]
+    # Off-turn: the owning profile's scope, and the row's own adapter scope, never the drain's.
+    with await _execution_scope(authority, None), _adapter_turn(adapter, event):
         await run_post_delivery_callback(callback, _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
 
@@ -299,6 +303,7 @@ def row_turn_author(policy, row):
 
 async def execute_admission(authority, ref, row):
     busy_turn_started(row['admission_id'])
+    raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
     if noted is not None:
@@ -334,6 +339,7 @@ async def execute_admission(authority, ref, row):
     # Only an adapter task awaiting a native waiter drains the adapter's pending slot after this turn;
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
+    event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
@@ -375,7 +381,8 @@ async def execute_admission(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            response = await authority.runner._handle_message(event)
+            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
+                response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:
                 # No TurnRunner result means the handler answered without executing the turn.
@@ -413,7 +420,7 @@ async def execute_admission(authority, ref, row):
         if not native:
             # No adapter task awaits this turn to run its post-delivery callbacks: the drain runs them
             # once the turn settled and its reply went out (``fire_post_delivery``).
-            _take_post_delivery(authority, row['admission_id'], event.source, route)
+            _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
         executing_admission.reset(token)
@@ -421,6 +428,16 @@ async def execute_admission(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+
+
+def _adapter_turn(adapter, event):
+    """The adapter's optional per-row scope (``claim_admission_turn``): one drain task runs every row
+    of its session, so per-turn adapter state (Slack's slash reply lane) is bound per row, for its turn
+    and its no-waiter reply, from the admitting event's ``raw_message`` published in the admission's
+    write (None for any other row, e.g. one recovered after a restart), never inherited from the
+    input whose admission started the drain."""
+    claim = getattr(type(adapter), 'claim_admission_turn', None)
+    return claim(adapter, event, event._admission_raw) if callable(claim) else nullcontext()
 
 
 def _launch_body_if_launch_owner(authority):
@@ -512,7 +529,7 @@ async def deliver_settled(authority, admission_id):
     adapter, event, session_key, response, home = delivery
     delivered = False
     try:
-        with await _execution_scope(authority, home):
+        with await _execution_scope(authority, home), _adapter_turn(adapter, event):
             delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)

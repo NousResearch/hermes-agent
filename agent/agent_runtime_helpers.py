@@ -833,9 +833,9 @@ def drop_thinking_only_and_merge_users(
 
 
 def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base_url, matches_primary, load_primary_pool):
-    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool reports a
-    future reset; fails open on any error/None. Returns ``(blocked, prefetched_pool, prefetched)``
-    so the rebind step reuses the loaded pool (one auth.json read at most)."""
+    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool's entries for the primary
+    endpoint (the ones the rebind step re-selects) report a future reset; fails open on any error/None. Returns
+    ``(blocked, prefetched_pool, prefetched)`` so the rebind step reuses the loaded pool (one auth.json read at most)."""
     prefetched_pool, prefetched = None, False
     try:
         pool = getattr(agent, "_credential_pool", None)
@@ -843,7 +843,7 @@ def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base
             prefetched_pool = pool = load_primary_pool()
             prefetched = True
         primary_model = str(rt.get("model") or "").strip()
-        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None)
+        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None, endpoint_url=primary_runtime_base_url or None)
         if next_at is not None and next_at > time.time():
             if not getattr(agent, "_restore_wait_logged", False):
                 agent._restore_wait_logged = True
@@ -871,8 +871,8 @@ def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
 def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
     """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
     fallback attaches its own pool, which would trip the provider-mismatch guard on the next
-    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after
-    rotation; re-select the pool's best entry, keeping the snapshot key when none is usable."""
+    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
+    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does)."""
     pool = getattr(agent, "_credential_pool", None)
     pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
     if pool is not None and pool_provider and not matches_primary(pool):
@@ -887,7 +887,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
             )
     agent._credential_pool_entry_id = None
     pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
@@ -908,7 +908,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
+def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool, endpoint_url) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
     A Codex 429 benches the entry, and arms ``_rate_limited_until``, until a ``resets_at`` that can be
@@ -935,10 +935,10 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         if pool is None:
             return False
         model = primary_model or None
-        benched_until = pool.next_available_at(model=model)
+        benched_until = pool.next_available_at(model=model, endpoint_url=endpoint_url)
         if benched_until is None or benched_until <= time.time():
             return False
-        return pool.lift_reopened_cooldowns(model=model)
+        return pool.lift_reopened_cooldowns(model=model, endpoint_url=endpoint_url)
     except Exception:
         logger.debug("Early quota-reopen check failed; keeping the cooldown", exc_info=True)
         return False
@@ -976,7 +976,7 @@ def restore_primary_runtime(agent) -> bool:
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
-    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
+    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
     if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback

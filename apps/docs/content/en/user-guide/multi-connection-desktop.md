@@ -218,6 +218,19 @@ The union roster is what multi-machine surfaces (and the built-in
   remote primary, **This device** is kept connected too when Hermes is
   installed here, so its local gateway starts with Desktop. Terminals and
   running work on a machine keep going when you pick another one.
+- **Terminals run on the machine you pick.** A new terminal opens on the
+  machine in front (the remote one when a remote is active); the chevron
+  beside **+** in the terminal rail, or a right-click on **+**, opens one on
+  This device or any other saved machine. Every tab on another machine carries
+  that machine's name, and once tabs run on more than one machine This device
+  tabs are named too. A tab keeps its machine for good. On an SSH machine the
+  shell is a login shell over that SSH connection. On a URL or Cloud machine it
+  is that gateway's own host terminal: the shell runs as the remote gateway's
+  user under its `terminal` settings, opened with a one-use ticket that the
+  connection's own sign-in mints and the socket presents outside its URL. A
+  remote whose Hermes predates host terminals says so in the tab instead of
+  opening a shell here. Removing a machine closes its terminals and ends their
+  shells on it first.
 - Opening an agent dials **its own machine** — chats, sessions, and memory
   live on the machine that owns the agent, exactly as if you were using
   that instance directly.

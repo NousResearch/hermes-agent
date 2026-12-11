@@ -9,6 +9,7 @@ import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
 import { esConnectorCard } from './es_connector_card'
 import { esCronControl } from './es_cron_control'
+import { esDesktopHalf } from './es_desktop_half'
 import { esErrorCard } from './es_error_card'
 import { esErrorCodes } from './es_error_codes'
 import { esFirstRun } from './es_first_run'
@@ -2399,6 +2400,9 @@ export const esOverrides = {
       nousAuthFailed: 'No se completó el inicio de sesión en Nous',
       nousAuthFailedMessage: 'Vuelve a intentarlo.',
       nousAuthTryAgain: 'Reintentar',
+      oauthAuthDoneTitle: provider => `${provider} conectado`,
+      oauthAuthDoneMessage: 'Inicio de sesión completado. Este backend está listo para usarse.',
+      oauthAuthFailed: provider => `No se completó el inicio de sesión en ${provider}`,
       noApiKeyRequired: 'No se requiere clave API.',
       postSetupHint: step =>
         `Este backend necesita una instalación única (${step}). Se ejecuta en esta máquina y puede tardar unos minutos.`,
@@ -2630,6 +2634,7 @@ export const esOverrides = {
       pinnedBadge: (sha: string) => `fijado @ ${sha}`,
       ...esPluginUpdate,
       ...esPluginUpdateAll,
+      ...esDesktopHalf,
       ...esPluginPreviewAccess,
       uninstall: 'Desinstalar',
       uninstallTip: (name: string, profile: string) => `Desinstalar ${name} de ${profile}`,
@@ -4956,6 +4961,8 @@ export const esOverrides = {
       'Se eliminó el gateway donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
       'Este gateway no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de este gateway es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus gateways guardados, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.',
     terminalDisconnectedBody:
       'Terminal desconectada. Pulsa Intro para iniciar una nueva shell; el historial se conserva.',
     addToChat: 'Añadir al chat'
@@ -5126,6 +5133,14 @@ export const esOverrides = {
       loadingResponse: 'Hermes está cargando una respuesta',
       loadingLocalModel: (model: string) => `Cargando ${model} en memoria`,
       processingPrompt: 'Procesando el prompt',
+      waitingForModel: model => `Esperando a ${model}`,
+      waitingForResponse: 'Esperando respuesta',
+      waitingFirstToken: model => `Esperando a ${model} · primer token`,
+      waitingSlowModel: model => `Esperando a ${model} · tarda más de lo habitual`,
+      waitingSlowResponse: 'Tarda más de lo habitual',
+      stillThinking: 'Sigue pensando',
+      reviewingToolOutput: 'Revisando resultado de la herramienta',
+      continuingWithModel: model => `Continuando con ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'
@@ -5428,6 +5443,16 @@ export const esOverrides = {
       toolCount: count => (count === 1 ? '1 herramienta' : `${count} herramientas`),
       launchCommand: target => `Ejecuta: ${target}`,
       launchRemote: target => `Se conecta a: ${target}`,
+      updateTitle: 'Actualizar servidores MCP',
+      updated: server => `${server} actualizado`,
+      disableTitle: 'Desactivar servidores MCP',
+      removeTitle: 'Eliminar servidores MCP',
+      updateAction: 'Actualizar',
+      disableAction: 'Desactivar',
+      removeAction: 'Eliminar',
+      disabled: server => `${server} desactivado`,
+      removed: server => `${server} eliminado`,
+      launchPrevious: target => `Anterior: ${target}`,
       launchEnv: keys => `Entorno: ${keys}`,
       launchCwd: dir => `Directorio de trabajo: ${dir}`,
       envRequired: 'Rellena primero las credenciales obligatorias',

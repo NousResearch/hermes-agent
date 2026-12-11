@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -501,6 +502,10 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * side-effect free, so editing Settings in another window never changes the
  * active workspace.
  */
+function hasExplicitStartupTarget(): boolean {
+  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
   const freshSessionRequest = $freshSessionRequest.get()
   // Counted from window start, not from here: a chat can be opened before boot
@@ -518,7 +523,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  if (!registry || !defaultLoaded || restoreAttempted || hasExplicitStartupTarget()) {
     return registry
   }
 

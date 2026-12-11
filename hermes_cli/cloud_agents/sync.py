@@ -80,9 +80,10 @@ def _label(machine: dict, team: str, taken: set[str]) -> str:
 _LINK = ("cloudAccountId", "cloudMachineId")
 
 
-def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str]) -> None:
+def _place(connections: list[dict], listing: Listing, machine: dict, released: dict[str, str],
+           retired: list[str]) -> None:
     """Save *machine* into *connections*; an auto row it no longer needs goes into *released*, mapped
-    to the row that took the machine over."""
+    to the row that took the machine over. A new row never takes a *retired* (just removed) row's id."""
     url = url_key(machine["dashboardUrl"])
     at_url = next((c for c in connections if c["id"] not in released and c.get("kind") in ("cloud", "remote")
                    and url_key(c.get("url")) == url), None)
@@ -108,7 +109,7 @@ def _place(connections: list[dict], listing: Listing, machine: dict, released: d
         return
     live = [c for c in connections if c["id"] not in released]
     label = _label(machine, listing.team_name, {label_key(c["label"]) for c in live})
-    connections.append({"id": connection_id_for_label(label, [c["id"] for c in connections]), "kind": "cloud",
+    connections.append({"id": connection_id_for_label(label, [c["id"] for c in connections] + retired), "kind": "cloud",
                         "label": label, "url": url, "authMode": "oauth", "name": machine.get("name") or machine["id"],
                         "cloudAccountId": listing.account_id, "cloudMachineId": machine["id"], "autoDiscovered": True})
 
@@ -171,8 +172,13 @@ def reconcile(
             unblock_accounts, unblock_mid = unblock
             if any(m.get("id") == unblock_mid and connectable(m) and m["id"] not in self_ids for m in listing.machines):
                 registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
-        registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
-                            == listing.account_id and c.get("cloudMachineId") in self_ids)
+        # Departed machines go before placement, so a replacement at the same address is saved now. Their
+        # ids stay taken in this write: a client or sign-in still naming one must not land on the replacement.
+        listed = {m["id"] for m in listing.machines}
+        retired = [c["id"] for c in registry["connections"] if c.get("autoDiscovered") and c.get("cloudAccountId")
+                   == listing.account_id and (c.get("cloudMachineId") in self_ids
+                   or (complete and c.get("cloudMachineId") not in listed))]
+        registry = _without(registry, lambda c: c["id"] in retired)
         suppressed = disconnected_links(registry)
         connections = [dict(c) for c in registry["connections"]]
         released: dict[str, str] = {}
@@ -182,13 +188,10 @@ def reconcile(
                 and machine["id"] not in self_ids
                 and (listing.account_id, machine["id"]) not in suppressed
             ):
-                _place(connections, listing, machine, released)
+                _place(connections, listing, machine, released, retired)
         # The launch choices follow the machine to the row that took it over, not back to local.
         launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
-        listed = {m["id"] for m in listing.machines}
-        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released or (
-            complete and bool(c.get("autoDiscovered")) and c.get("cloudAccountId") == listing.account_id
-            and c.get("cloudMachineId") not in listed)), None
+        return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
 
     return store.mutate_registry(change)
 

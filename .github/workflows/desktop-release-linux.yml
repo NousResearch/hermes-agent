@@ -190,7 +190,7 @@ jobs:
           cache: .cache/desktop-inputs
           producer: desktop
 
-      - name: Stage the x64 bootstrap Python and probe pinned GPU engines on Ubuntu 24.04
+      - name: Stage the x64 bootstrap Python and any high-glibc bundled tools on Ubuntu 24.04
         if: matrix.target.label == 'linux-x64'
         shell: bash
         run: bash scripts/ci/linux_x64_userland.sh stage-gpu

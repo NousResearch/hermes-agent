@@ -20,7 +20,7 @@ import hermes_yaml as yaml
 from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
-from agent.model_metadata_llamacpp import llamacpp_context
+from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
@@ -473,13 +473,13 @@ except Exception:
     pass
 
 
-def _infer_provider_from_url(base_url: str) -> Optional[str]:
-    """models.dev provider name for a base URL (custom endpoints need no explicit provider)."""
+def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
+    """Provider name for a base URL; opt out of catalog-only claims for inference routing."""
     host = base_url_hostname(base_url)
     if not host:
         return None
     from providers import profile_for_host
-    if (profile := profile_for_host(base_url, metadata=True)) is not None:  # profile claims beat table rows
+    if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
         return profile.name
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):
@@ -982,38 +982,6 @@ def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[st
         if isinstance(alt_id, str) and alt_id and alt_id != model_id:
             _add_model_aliases(cache, alt_id, entry)
     return cache
-
-
-def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: str, headers: dict[str, str], verify) -> None:
-    """Overwrite ``context_length`` with llama.cpp's allocated ``n_ctx`` from /props (``/v1/props``, then
-    ``/props`` for older builds). In router mode the bare endpoint 400s, so each LOADED child is read
-    via ``/props?model=``; unloaded children are skipped — probing could autoload them."""
-    base = request_candidate.rstrip("/").replace("/v1", "")
-    def _props(params=None):
-        resp = model_metadata_http.get(base + "/v1/props", params=params, headers=headers, timeout=5, verify=verify)
-        if resp.is_error:
-            resp = model_metadata_http.get(base + "/props", params=params, headers=headers, timeout=5, verify=verify)
-        return resp
-    def _n_ctx(props: dict[str, Any]) -> Any:
-        return (props.get("default_generation_settings") or {}).get("n_ctx")
-    props_resp = _props()
-    if not props_resp.is_error:
-        props = props_resp.json()
-        n_ctx, model_alias = _n_ctx(props), props.get("model_alias", "")
-        if n_ctx and model_alias and model_alias in cache:
-            cache[model_alias]["context_length"] = n_ctx
-        return
-    native = model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)
-    if native.is_error:
-        return
-    for child in (native.json() or {}).get("data", [])[:16]:
-        child_id = child.get("id") if isinstance(child, dict) else None
-        if not child_id or child_id not in cache or (child.get("status") or {}).get("value") not in ("loaded", "ready"):
-            continue
-        pr = _props({"model": child_id, "autoload": "false"})  # it may have unloaded since /models
-        child_ctx = _n_ctx(pr.json()) if not pr.is_error else None
-        if child_ctx:
-            cache[child_id]["context_length"] = child_ctx
 
 
 def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:

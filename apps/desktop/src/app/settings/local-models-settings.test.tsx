@@ -629,7 +629,7 @@ describe('BrowseSection', () => {
       expect(screen.getByText('Q4_K_M')).toBeTruthy()
       // A sub-4-bit build that fits memory still carries the quality warning; 4-bit builds do not.
       expect(screen.getAllByText('Below 4-bit')).toHaveLength(1)
-      expect(screen.getByText('Below 4-bit').closest('div')?.textContent).toContain('IQ1_S')
+      expect(screen.getByText('Below 4-bit').closest('[data-slot="local-model-quant-tile"]')?.textContent).toContain('IQ1_S')
       // Each tile has an explicit download button; the too-big quant's is
       // disabled, the fitting one is live and starts the download.
       const q4Btn = screen.getByRole('button', { name: 'Download Q4_K_M' })

@@ -71,6 +71,7 @@ _SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 # the labels). The catalog never offers these because the quality loss is too severe. A browsed one
 # can still fit in memory, so `fit` stays a memory verdict and this flags the quality cost apart.
 _LOW_BIT_RE = re.compile(r"^I?Q[123](?:_|$)")
+_COMPANION_RE = re.compile(r"(?:^|[-_.])(?:mmproj|dspark|mtp|draft|imatrix)(?:[-_.]|$)", re.IGNORECASE)
 
 
 def search_models(query: str, limit: int = 20) -> list[HFModelHit]:
@@ -105,9 +106,9 @@ def repo_files(repo: str) -> list[HFFileGroup]:
         if not path.lower().endswith(".gguf"):
             continue
         name = path.rsplit("/", 1)[-1].lower()
-        # An MTP head (unsloth's mtp-<model>-<quant>.gguf) drafts for its model; it cannot serve.
+        # Vision projectors (mmproj), MTP heads, and draft models are companions, not standalone models.
         # An importance matrix (imatrix_unsloth.gguf) is quantization calibration data, not weights.
-        if name.startswith(("mmproj", "dspark", "mtp-")) or "draft" in name or "imatrix" in name:
+        if _COMPANION_RE.search(name):
             continue
         size = int(f.get("size") or 0)
         m = _SPLIT_RE.search(path)

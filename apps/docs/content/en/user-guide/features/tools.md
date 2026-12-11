@@ -272,10 +272,17 @@ spending a model call on every unchanged check. New output, the process exiting,
 action on that process resets the count.
 
 This applies where a completion can reach the agent: the interactive CLI (including interactive
-`hermes chat -q`), the TUI and desktop app, and messaging chats. Non-interactive `hermes chat -q`,
-one-shot `hermes -z`, cron jobs, Kanban workers, stateless API requests and delegated subagents keep the
-previous behaviour because they cannot receive a later completion, as does any agent with
-`display.background_process_notifications: off` (completions never start an agent turn there). Checking
+`hermes chat -q`), the TUI and desktop app, messaging chats, and one-shot runs (non-interactive
+`hermes chat -q`, `hermes -z`). A one-shot run delivers the completion itself: when the model gives its
+final answer while a `notify_on_complete` process it started is still running, the turn waits for that
+process (bounded by `terminal.oneshot_completion_wait_seconds` and `--run-budget`), hands the model the
+exit code and output, and continues, so the result is never lost when the run exits. That allowance is
+one deadline for the turn, not a fresh wait each time the model ends its answer again, and a one-shot
+run sends no `heartbeat_seconds` updates. Cron jobs, Kanban
+workers, stateless API requests and delegated subagents keep the previous behaviour because they cannot
+receive a later completion, as does any agent with
+`display.background_process_notifications: off` (completions never start an agent turn there); there a
+second unchanged `poll` gets a note pointing at a blocking `wait` instead. Checking
 a process whose completion goes to someone else (another session's process, or a subagent's process
 that was not handed off) also stays plain polling. Admin-managed settings and `${VAR}` values count.
 To keep plain polling everywhere, set:

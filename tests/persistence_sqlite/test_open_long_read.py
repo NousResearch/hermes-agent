@@ -1,6 +1,6 @@
 """``open_long_read`` serves a long read of a writable store from a side read-only handle on the store's file, so the
 read never waits on the writer mutex, and falls back to the store's own handle where a side reader is unsafe (a
-DELETE-journal store or a file replaced since its holder opened it, too few spare descriptors for it and every side
+DELETE-journal store, a file replaced since its holder opened it or while the side reader opened, too few spare descriptors for it and every side
 reader still opening, four side readers already open on the file) or cannot open, in which case its slot frees before
 the fallback read. Its side reader never runs the schema-drift probe and never records a failed open as the store's
 init error, and a closed handle gets no side reader."""
@@ -21,7 +21,13 @@ from persistence.core.errors import PersistenceError
 from persistence.sqlite import _registry
 from persistence.sqlite._state import readpool
 from persistence_assembly import open_long_read, open_persistence, profile_scope
-from tests.fixtures.storage_holder import holder_type, raw_holder
+from tests.fixtures.storage_holder import (
+    count_reader_opens,
+    holder_type,
+    long_reads_held,
+    raw_holder,
+    while_writer_mutex_held,
+)
 from tests.fixtures.storage_seed import seed_session
 
 
@@ -46,52 +52,19 @@ def _open_store(tmp_path, monkeypatch, *, journal_mode=None):
     return db
 
 
-def _long_reads_held(db) -> int:
-    path = persistence_assembly.store_location(db.scope)
-    assert path is not None
-    return readpool._read_budget_for(path).long_reads()
-
-
-def _count_reader_opens(monkeypatch):
-    opens = []
-    real = persistence_assembly.open_persistence_reader
-
-    def counting(*args, **kwargs):
-        opens.append(kwargs)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", counting)
-    return opens
-
-
 @pytest.mark.requires_wal
 def test_a_long_read_does_not_wait_for_the_held_writer_mutex(store, monkeypatch):
-    holder = raw_holder(store)
-    monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
-    held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
-
-    def hold_writer():
-        with holder._lock:
-            held.set()
-            if not read_done.wait(10):
-                timed_out.set()
-
-    writer = threading.Thread(target=hold_writer, daemon=True)
-    writer.start()
-    try:
-        assert held.wait(10)
+    def long_read():
         with open_long_read(store) as reader:
             assert reader is not store
             assert reader.sessions.first_session_started_at() is not None
-    finally:
-        read_done.set()
-        writer.join(10)
-    assert not timed_out.is_set(), "the long read waited for the writer mutex"
+
+    while_writer_mutex_held(store, monkeypatch, long_read)
 
 
 @pytest.mark.requires_wal
 def test_low_descriptor_headroom_yields_the_store_without_opening_a_reader(store, monkeypatch):
-    opens = _count_reader_opens(monkeypatch)
+    opens = count_reader_opens(monkeypatch)
     monkeypatch.setattr(readpool, "_fd_usage_cache", (0.0, None))
     monkeypatch.setattr(readpool, "_open_fd_count", lambda: 100)
     monkeypatch.setattr(readpool, "_reclaim_idle_read_conn_anywhere", lambda: False)
@@ -108,14 +81,14 @@ def test_low_descriptor_headroom_yields_the_store_without_opening_a_reader(store
     with open_long_read(store) as reader:
         assert reader is not store
     assert len(opens) == 1
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
 
 
 def test_a_delete_journal_store_yields_the_store(tmp_path, monkeypatch):
     db = _open_store(tmp_path, monkeypatch, journal_mode="delete")
     try:
         assert raw_holder(db)._wal_active is False
-        opens = _count_reader_opens(monkeypatch)
+        opens = count_reader_opens(monkeypatch)
         with open_long_read(db) as reader:
             assert reader is db
             assert reader.sessions.first_session_started_at() is not None
@@ -137,7 +110,7 @@ def test_a_fifth_concurrent_long_read_yields_the_store_until_a_slot_frees(store)
         first.close()
         with open_long_read(store) as again:
             assert again is not store
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
 
 
 @pytest.mark.requires_wal
@@ -152,7 +125,7 @@ def test_a_failed_side_reader_open_yields_the_store_and_keeps_the_last_init_erro
         assert reader is store
         assert reader.sessions.first_session_started_at() is not None
     assert storage_user_copy.get_last_init_error() == "earlier: the real cause"
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
 
     # Control: a default reader's failed open does record it.
     path = persistence_assembly.store_location(store.scope)
@@ -180,14 +153,14 @@ def test_a_long_read_skips_the_schema_drift_probe(store, monkeypatch):
 
 @pytest.mark.requires_wal
 def test_an_error_raised_in_the_long_read_body_propagates_and_frees_the_reader_and_slot(store, monkeypatch):
-    opens = _count_reader_opens(monkeypatch)
+    opens = count_reader_opens(monkeypatch)
     with pytest.raises(sqlite3.OperationalError, match="caller body failed"), open_long_read(store) as reader:
         assert reader is not store
         side = raw_holder(reader)
         raise sqlite3.OperationalError("caller body failed")
     assert len(opens) == 1
     assert side._conn is None
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
 
 
 @pytest.mark.requires_wal
@@ -245,7 +218,7 @@ def test_a_burst_of_long_reads_never_opens_side_readers_into_the_descriptor_rese
     assert sorted(sides) == [False, False, False, True]
     assert max(peaks) == 1 and len(refusals) == 3
     assert soft - (base + readpool._LONG_READ_FDS * max(peaks)) >= readpool._FD_HEADROOM_RESERVE
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
     assert readpool._long_reads_opening == 0
 
 
@@ -263,13 +236,13 @@ def test_a_failed_side_reader_open_frees_its_slot_before_the_fallback_read(store
     with open_long_read(store) as fallback:
         assert fallback is store
         assert failures == []
-        assert _long_reads_held(store) == 0
+        assert long_reads_held(store) == 0
         with contextlib.ExitStack() as others:
             readers = [others.enter_context(open_long_read(store)) for _ in range(4)]
             assert all(reader is not store for reader in readers)
-            assert _long_reads_held(store) == 4
+            assert long_reads_held(store) == 4
         assert fallback.sessions.first_session_started_at() is not None
-    assert _long_reads_held(store) == 0
+    assert long_reads_held(store) == 0
 
 
 @pytest.mark.requires_wal
@@ -279,7 +252,7 @@ def test_a_closed_handle_gets_no_side_reader_while_a_peer_holds_the_store_open(t
     try:
         path = persistence_assembly.store_location(db.scope)
         assert path is not None
-        opens = _count_reader_opens(monkeypatch)
+        opens = count_reader_opens(monkeypatch)
         db.close()
         assert _registry.wal_active(path)
         with pytest.raises(RuntimeError, match="used after close"):
@@ -306,8 +279,61 @@ def test_a_store_file_replaced_by_a_delete_journal_file_gets_no_side_reader(stor
         conn.close()
     os.replace(replacement, path)
 
-    opens = _count_reader_opens(monkeypatch)
+    opens = count_reader_opens(monkeypatch)
     assert not _registry.wal_active(path)
     with open_long_read(store) as reader:
         assert reader is store
     assert opens == []
+
+
+@pytest.mark.requires_wal
+@pytest.mark.platforms("posix")
+def test_a_store_file_replaced_while_the_side_reader_opens_yields_the_store(store, tmp_path, monkeypatch):
+    path = persistence_assembly.store_location(store.scope)
+    assert path is not None and _registry.wal_active(path)
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    other = open_persistence(profile_scope(home=other_home), eager=True)
+    seed_session(other, "other", "cli")
+    other.close()
+    holder = raw_holder(store)
+    with holder._lock:
+        assert holder._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+
+    opens = count_reader_opens(monkeypatch)
+    counting_open, side_readers = persistence_assembly.open_persistence_reader, []
+    holder_cls = type(holder)
+    real_record = holder_cls._record_db_file_identity
+    restored = False
+
+    def record_after_restore(self):
+        nonlocal restored
+        if self.read_only and not restored and (tmp_path / "original.db").exists():
+            os.replace(tmp_path / "original.db", path)
+            restored = True
+        return real_record(self)
+
+    monkeypatch.setattr(holder_cls, "_record_db_file_identity", record_after_restore)
+
+    @contextlib.contextmanager
+    def open_while_replaced(*args, **kwargs):
+        os.link(path, tmp_path / "original.db")
+        os.replace(other_home / "state.db", path)
+        with counting_open(*args, **kwargs) as reader:
+            reader.ready()
+            side_readers.append(reader)
+            yield reader
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", open_while_replaced)
+    with open_long_read(store) as reader:
+        assert restored
+        assert _registry.wal_active(path)
+        assert reader is store
+        assert long_reads_held(store) == 0
+        assert reader.sessions.get("s1") is not None
+        assert reader.sessions.get("other") is None
+    assert len(opens) == 1 and len(side_readers) == 1
+    with pytest.raises(RuntimeError, match="used after close"):
+        side_readers[0].require_open()
+    assert long_reads_held(store) == 0
+    assert readpool._long_reads_opening == 0

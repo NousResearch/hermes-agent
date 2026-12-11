@@ -137,13 +137,15 @@ def test_browser_login_carries_configured_headers_on_every_oauth_request(tmp_pat
 
 @pytest.mark.asyncio
 async def test_configured_headers_never_leave_the_mcp_origin(tmp_path, monkeypatch):
-    """Never to an authorization server on another origin, and never a configured ``Authorization``."""
+    """Never to an authorization server on another origin, never a configured ``Authorization``, and
+    never along a redirect that leaves the origin (the OAuth client strips them as if strict)."""
     from mcp.shared.auth import OAuthClientMetadata
     from pydantic import AnyUrl
 
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, reset_manager_for_tests
     from tools.mcp.auth.storage import HermesTokenStorage
     from tools.mcp.connection import sdk_httpx
+    from tools.mcp.transport import _build_mcp_http_client
 
     httpx = sdk_httpx()
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -171,3 +173,11 @@ async def test_configured_headers_never_leave_the_mcp_origin(tmp_path, monkeypat
     assert "CF-Access-Client-Id" not in asm.headers and "CF-Access-Client-Secret" not in asm.headers
     assert asm.headers.get("user-agent")  # the default stamp still applies cross-origin
     await flow.aclose()
+
+    landed: list = []
+    with _serve(lambda h, path, raw: (landed.append(dict(h.headers)), h.reply(200, {}))) as elsewhere, \
+            _serve(lambda h, path, raw: h.reply(307, headers={"Location": f"{elsewhere}/as"})) as origin:
+        async with _build_mcp_http_client(httpx, f"{origin}/mcp", headers=dict(ACCESS_HEADERS), timeout=10,
+                                          ssl_verify=True, client_cert=None, oauth_auth=httpx.Auth()) as client:
+            assert (await client.get(f"{origin}/.well-known/oauth-authorization-server")).status_code == 200
+    assert landed and not {"cf-access-client-id", "cf-access-client-secret"} & {k.lower() for k in landed[0]}, landed

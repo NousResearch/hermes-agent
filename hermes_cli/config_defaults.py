@@ -381,7 +381,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
         "extract_backend": "",   # per-capability override for web_extract (e.g. "native")
-        # per-page char budget for web_extract; larger pages truncate, full text kept in cache/web
+        "max_depth": "standard",  # deepest per-call web search the user allows
         "extract_char_limit": 15000,
         # Keyless free-tier ring: with NO web backend configured or keyed, web_search/web_extract
         # rotate round-robin across exa, parallel, firecrawl, keenable public free tiers, failing

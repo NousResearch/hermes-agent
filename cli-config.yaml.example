@@ -9,6 +9,10 @@
 # has. Hermes manages it: do not copy it into another config.
 _config_version: 57
 
+# Maximum per-call web search depth. Set to "deep" to allow Exa Deep.
+web:
+  max_depth: "standard"  # quick | standard | deep
+
 # =============================================================================
 # Database Configuration
 # =============================================================================

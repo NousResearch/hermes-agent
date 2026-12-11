@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { extractReleaseHighlights, latestMergedPrTitles, updateNotesSource } from './update-notes'
+import { extractReleaseHighlights, latestMergedPrTitles, updateNotesSource, updateNotesUrl } from './update-notes'
 
 describe('update notes', () => {
   it('summarizes a release as its highlight headlines, and falls back to the first bullet list', () => {
@@ -61,6 +61,12 @@ describe('update notes', () => {
     expect(updateNotesSource({ branch: 'my-feature', channel: 'main' })).toBeNull()
     expect(updateNotesSource({ channel: 'main' })).toEqual({ kind: 'prs' })
     expect(updateNotesSource({ channel: 'stable', rollback: true, sourceVersion: '0.21.0' })).toBeNull()
+    // The fork's own repo: the popup's commit list comes from origin (fork),
+    // so its onward link and PR-title fetch must land on the fork too.
+    expect(updateNotesUrl({ kind: 'prs' }, {})).toBe('https://github.com/Abelion512/hermes-4gent/commits/main')
+    expect(updateNotesUrl({ kind: 'release', tag: 'v1.0.0' }, {})).toBe(
+      'https://github.com/Abelion512/hermes-4gent/releases/tag/v1.0.0'
+    )
   })
 
   it('never surfaces internal-only PR titles as user-facing update notes', () => {

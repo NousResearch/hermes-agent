@@ -8,7 +8,7 @@
 
 import { plainUserTitle } from '@/lib/commit-changelog'
 
-const REPOSITORY = 'NousResearch/hermes-agent'
+const REPOSITORY = 'Abelion512/hermes-4gent'
 const API = `https://api.github.com/repos/${REPOSITORY}`
 const SITE = `https://github.com/${REPOSITORY}`
 const MAX_ITEMS = 5

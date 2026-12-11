@@ -18,6 +18,7 @@ const draft = (baseline: Record<string, unknown>, removals: ConfigSettingsDraft[
   savedVersion: 0,
   removals,
   backendPicks: [],
+  pickBursts: {},
   queue: Promise.resolve()
 })
 

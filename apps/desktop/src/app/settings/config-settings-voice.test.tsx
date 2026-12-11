@@ -200,9 +200,9 @@ describe('ConfigSettings voice providers', () => {
 
     // While the backend write is in flight, edit Spoken Language and let its autosave fire.
     const language = await waitFor(() => {
-      const input = screen
-        .queryAllByRole('textbox')
-        .find(el => el.closest('[id="setting-field-stt.language"]')) as HTMLInputElement | undefined
+      const input = screen.queryAllByRole('textbox').find(el => el.closest('[id="setting-field-stt.language"]')) as
+        | HTMLInputElement
+        | undefined
 
       if (!input) {
         throw new Error('no language field yet')
@@ -409,6 +409,37 @@ describe('ConfigSettings voice providers', () => {
     await waitFor(async () => expect((await fieldCombobox('stt.provider')).textContent).toContain('Local Whisper'))
     expect(saveHermesConfig).not.toHaveBeenCalled()
   })
+  it('when every pick of a burst is refused, the picker returns to what the backend still runs', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'local' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [
+        { name: 'Local Whisper', stt_provider: 'local', status: 'ready', env_vars: [], post_setup: null },
+        { name: 'Groq', stt_provider: 'groq', status: 'ready', env_vars: [], post_setup: null },
+        { name: 'OpenAI', stt_provider: 'openai', status: 'ready', env_vars: [], post_setup: null }
+      ]
+    })
+    const refusals: ((err: Error) => void)[] = []
+    selectToolsetProvider.mockImplementation(() => new Promise((_resolve, reject) => refusals.push(reject)))
+
+    const pick = async (name: RegExp) => {
+      fireEvent.pointerDown(await fieldCombobox('stt.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('option', { name }))
+    }
+
+    renderVoiceSettings()
+    await waitFor(async () => expect((await fieldCombobox('stt.provider')).textContent).toContain('Local Whisper'))
+    await pick(/Groq/)
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalledTimes(1))
+    await pick(/OpenAI/)
+    refusals[0](new Error('refused'))
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalledTimes(2))
+    refusals[1](new Error('refused'))
+
+    await waitFor(async () => expect((await fieldCombobox('stt.provider')).textContent).toContain('Local Whisper'))
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  }, 20_000)
 })
 
 async function fieldCombobox(key: string): Promise<HTMLElement> {

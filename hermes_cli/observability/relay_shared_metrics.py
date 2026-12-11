@@ -285,12 +285,30 @@ class _Runtime:
             if relay_session is None:
                 return None
             session = self._sessions.get(session_id)
-            if session is None:
+            if session is None or session.relay_session is not relay_session:
+                previous = session
                 session = _MetricsSession(session_id=session_id, relay_session=relay_session)
+                if previous is not None:
+                    self._detach_closed_relay(previous, session)
                 self._sessions[session_id] = session
                 self._share_spent(session)
         with session.lock:
             return None if session.closing else session
+
+    def _detach_closed_relay(self, previous: _MetricsSession, replacement: _MetricsSession) -> None:
+        """Forget scopes the core host already closed; never close them through the new owner."""
+        with previous.lock:
+            previous.closing = True
+            replacement.retired_turn_ids.extend(previous.retired_turn_ids)
+            with self._task_sessions_lock:
+                for task_id, task in previous.tasks.items():
+                    _forget(self._task_sessions, (previous.session_id, task_id), previous)
+                    for turn_id in task.turn_ids:
+                        _forget(self._turn_sessions, (previous.session_id, turn_id), previous)
+                        replacement.retired_turn_ids.append(turn_id)
+            previous.tasks.clear()
+            previous.model_calls.clear()
+            previous.tool_calls.clear()
 
     def record_client_active(self, event: dict[str, Any]) -> None:
         """Emit one payload-free activation attempt under the session scope."""
@@ -340,10 +358,11 @@ class _Runtime:
                 with owner.lock:
                     if owner.closing:
                         return None
-                    task = owner.tasks.get(task_id)
-                    if task is not None and not self._admits(owner, task, event):
-                        return None
-                    return task
+                    if not owner.relay_session.closing:
+                        task = owner.tasks.get(task_id)
+                        if task is not None and not self._admits(owner, task, event):
+                            return None
+                        return task
 
             session = self.ensure_session(event)
             if session is None:

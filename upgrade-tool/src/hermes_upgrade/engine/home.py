@@ -1,0 +1,327 @@
+"""Installation discovery and the read/write boundary presented to steps."""
+
+import codecs
+import sqlite3
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from tempfile import mkdtemp
+from types import TracebackType
+from typing import TYPE_CHECKING, Self
+
+from hermes_upgrade.engine.api import ReadOnlyViewError
+from hermes_upgrade.lib.fsx import copy_file, mkdir, remove_tree
+
+if TYPE_CHECKING:
+    from hermes_upgrade.engine.staging import Overlay
+
+SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def reserved(name: str) -> bool:
+    """Hide engine workspaces even on case-insensitive filesystems."""
+    return name.casefold() == ".upgrade" or name.casefold().startswith(".hermes-upgrade-")
+
+
+def relative(rel: str) -> PurePosixPath:
+    """Validate migration input before following any actual filesystem links."""
+    p = PurePosixPath(rel)
+    if (
+        p.is_absolute()
+        or PureWindowsPath(rel).drive
+        or "\\" in rel
+        or ".." in p.parts
+        or any(reserved(n) for n in p.parts)
+    ):
+        raise ValueError(f"not a home-relative path: {rel!r}")
+    return p
+
+
+@dataclass(frozen=True, slots=True)
+class Home:
+    path: Path
+    profile: str | None
+
+    @property
+    def id(self) -> str:
+        """Stable logical id, independent of the installation location."""
+        return "root" if self.profile is None else f"profile:{self.profile}"
+
+    def resolve(self, rel: str) -> Path:
+        """Follow original links, including external targets, except into reserved state."""
+        p = (self.path / relative(rel)).resolve()
+        if any(reserved(n) for n in p.parts):
+            raise ValueError(f"reserved target: {rel!r}")
+        return p
+
+
+@dataclass(frozen=True, slots=True)
+class Installation:
+    root: Path
+    homes: tuple[Home, ...]
+
+
+def discover(root: Path) -> Installation:
+    """Discover existing homes in deterministic root-first order without creating state."""
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    profiles = root / "profiles"
+    homes = [Home(root, None)]
+    if profiles.is_dir():
+        homes.extend(
+            Home(p.resolve(), p.name)
+            for p in sorted(profiles.iterdir())
+            if not reserved(p.name) and not any(reserved(n) for n in p.resolve().parts) and p.is_dir()
+        )
+    return Installation(root, tuple(homes))
+
+
+class Probe(sqlite3.Connection):
+    directory: Path | None = None
+
+    def close(self) -> None:
+        """Release SQLite handles before deleting the private copy (also on Windows)."""
+        super().close()
+        if self.directory is not None:
+            remove_tree(self.directory)
+            self.directory = None
+
+
+def reader(path: Path, probe: Path) -> sqlite3.Connection:
+    """Recover a hot journal on a disposable writable copy; expose only a read-only connection."""
+    directory = None
+    if any(p.exists() and p.stat().st_size for p in (Path(f"{path}-wal"), Path(f"{path}-journal"))):
+        mkdir(probe)
+        directory = Path(mkdtemp(dir=probe))
+    try:
+        if directory:
+            for ext in ("", *SIDECARS):
+                src = Path(f"{path}{ext}")
+                if src.exists():
+                    copy_file(src, directory / ("db" + ext))
+            path = directory / "db"
+            with closing(sqlite3.connect(path, autocommit=True)) as recovery:
+                recovery.execute("select count(*) from sqlite_schema").fetchone()
+        uri = path.as_uri() + ("?mode=ro" if directory else "?mode=ro&immutable=1")
+        conn = sqlite3.connect(uri, uri=True, autocommit=True, factory=Probe)
+        conn.directory = directory
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("PRAGMA query_only=ON")
+        return conn
+    except BaseException:
+        if directory:
+            remove_tree(directory)
+        raise
+
+
+class View:
+    """A logical home; all path identity is canonicalized before addressing the shared overlay."""
+
+    def __init__(
+        self, home: Home, work: Path, overlay: Overlay | None = None, *, readonly: bool = True
+    ) -> None:
+        self.home = home
+        self.work = work
+        self.overlay = overlay
+        self.readonly = readonly
+        self.readers: list[sqlite3.Connection] = []
+
+    @property
+    def id(self) -> str:
+        """Stable home identifier."""
+        return self.home.id
+
+    @property
+    def profile(self) -> str | None:
+        """Profile name, or None for the root."""
+        return self.home.profile
+
+    @property
+    def is_root(self) -> bool:
+        """Whether this view denotes the root home."""
+        return self.profile is None
+
+    def _resolve(self, rel: str, *, follow_leaf: bool = True) -> Path:
+        """Interpret each link relative to its virtual parent, including after a directory MOVE."""
+        if not self.overlay:
+            return self.home.resolve(rel)
+        todo = list(relative(rel).parts)
+        here = self.home.path
+        hops = 0
+        while todo:
+            name = todo.pop(0)
+            if name == "..":  # Only readlink(), never a caller, can introduce this component.
+                here = here.parent
+                continue
+            if reserved(name):
+                raise ValueError(f"reserved path: {rel!r}")
+            child = here / name
+            q = self.overlay.lookup(child)
+            if q is None or not q.is_symlink() or (not todo and not follow_leaf):
+                here = child
+                continue
+            hops += 1
+            if hops > 40:
+                raise ValueError(f"symlink loop: {rel!r}")
+            target = q.readlink()
+            if target.is_absolute():
+                here = Path(target.anchor)
+                target = target.relative_to(here)
+            todo[:0] = target.parts
+        return here
+
+    def _read(self, rel: str) -> Path | None:
+        """Return the physical read location, or None for an overlay tombstone."""
+        p = self._resolve(rel)
+        return self.overlay.lookup(p) if self.overlay else p
+
+    def exists(self, rel: str) -> bool:
+        """Follow the leaf link; dangling links do not exist for content reads."""
+        return self.is_file(rel) or self.is_dir(rel)
+
+    def is_file(self, rel: str) -> bool:
+        """Test the currently visible file."""
+        p = self._read(rel)
+        return p is not None and p.is_file()
+
+    def is_dir(self, rel: str) -> bool:
+        """Include implicit parents of staged creates."""
+        p = self._resolve(rel)
+        return self.overlay.is_dir(p) if self.overlay else p.is_dir()
+
+    def read_bytes(self, rel: str) -> bytes:
+        """Read the most recent staged or original contents."""
+        p = self._read(rel)
+        if p is None:
+            raise FileNotFoundError(rel)
+        return p.read_bytes()
+
+    def read_text(self, rel: str) -> str:
+        """Read UTF-8 without its BOM and normalize line endings."""
+        return self.read_bytes(rel).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+    def iterdir(self, rel: str = "") -> Iterator[str]:
+        """Yield visible direct children in sorted home-relative order."""
+        p = self._resolve(rel)
+        names = self.overlay.children(p) if self.overlay else {q.name for q in p.iterdir()}
+        return iter((PurePosixPath(rel) / n).as_posix() for n in sorted(names) if not reserved(n))
+
+    def glob(self, pattern: str) -> Iterator[str]:
+        """Match logical paths without recursively descending through symlink cycles."""
+        parts = relative(pattern).parts
+        found: set[str] = set()
+
+        def visit(rel: str, i: int) -> None:
+            if i == len(parts):
+                if rel and (not pattern.endswith("/") or self.is_dir(rel)):
+                    found.add(rel)
+                return
+            if not self.is_dir(rel):
+                return
+            part = parts[i]
+            if part == "**":
+                visit(rel, i + 1)
+            for child in self.iterdir(rel):
+                if part == "**":
+                    node = self._resolve(rel) / PurePosixPath(child).name
+                    physical = self.overlay.lookup(node) if self.overlay else node
+                    if physical is None or not physical.is_symlink():
+                        visit(child, i)
+                elif PurePosixPath(child).match(part):
+                    visit(child, i + 1)
+
+        visit("", 0)
+        return iter(sorted(found))
+
+    def store_exists(self, rel: str) -> bool:
+        """Test the main file without opening SQLite."""
+        return self.is_file(rel)
+
+    def store_reader(self, rel: str) -> sqlite3.Connection:
+        """Return a view-owned read-only connection without mutating original sidecars."""
+        p = self._read(rel)
+        if p is None:
+            raise FileNotFoundError(rel)
+        probe = self.work / "probe"
+        if self.overlay:
+            probe /= self.overlay.txn
+        if probe.resolve() != probe:
+            raise ValueError(f"unsafe probe directory: {probe}")
+        conn = reader(p, probe)
+        self.readers.append(conn)
+        return conn
+
+    def close(self) -> None:
+        """Close all outstanding readers and erase their probe copies."""
+        for conn in self.readers:
+            conn.close()
+        self.readers.clear()
+
+    def _write(self, rel: str, *, leaf: bool = True) -> tuple[Overlay, Path]:
+        """Require a transaction; structural edits address the leaf entry, not its target."""
+        if self.readonly or self.overlay is None:
+            raise ReadOnlyViewError(self.id)
+        p = self._resolve(rel, follow_leaf=leaf)
+        if p == self.home.path or p == p.parent:
+            raise ValueError("cannot replace a home or filesystem root")
+        return self.overlay, p
+
+    def writable(self, rel: str) -> Path:
+        """Return the unique staged copy of an existing real file."""
+        overlay, p = self._write(rel)
+        return overlay.stage(p, self.home, create=False)
+
+    def create(self, rel: str) -> Path:
+        """Stage a new real file without replacing a dangling link to it."""
+        overlay, p = self._write(rel)
+        return overlay.stage(p, self.home, create=True)
+
+    def write_bytes(self, rel: str, data: bytes) -> None:
+        """Create or replace staged bytes."""
+        self._write(rel)
+        (self.writable(rel) if self.exists(rel) else self.create(rel)).write_bytes(data)
+
+    def write_text(self, rel: str, text: str) -> None:
+        """Preserve the visible file's BOM and first newline convention."""
+        self._write(rel)
+        old = self.read_bytes(rel) if self.is_file(rel) else b""
+        i = next((i for i, b in enumerate(old) if b in (10, 13)), len(old))
+        newline = "\r\n" if old[i : i + 2] == b"\r\n" else "\r" if old[i : i + 1] == b"\r" else "\n"
+        payload = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", newline).encode()
+        self.write_bytes(rel, (codecs.BOM_UTF8 if old.startswith(codecs.BOM_UTF8) else b"") + payload)
+
+    def remove(self, rel: str) -> None:
+        """Delete the directory entry itself at commit."""
+        overlay, p = self._write(rel, leaf=False)
+        overlay.remove(p, self.home)
+
+    def move(self, src: str, dst: str) -> None:
+        """Rename entries, never the objects named by leaf symlinks."""
+        overlay, a = self._write(src, leaf=False)
+        _, b = self._write(dst, leaf=False)
+        overlay.move(a, b, self.home)
+
+    def store(self, rel: str) -> sqlite3.Connection:
+        """Open only a staged copy, including all original recovery sidecars."""
+        overlay, p = self._write(rel)
+        return overlay.store(p, self.home)
+
+
+class ReadOnlyViews(tuple[View, ...]):
+    """Sequence-compatible resource scope for detection and planning."""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self, exc: type[BaseException] | None, value: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        for view in self:
+            view.close()
+
+
+def readonly_views(installation: Installation) -> ReadOnlyViews:
+    """Use as a context manager to deterministically close every detection probe."""
+    return ReadOnlyViews(View(h, installation.root / ".upgrade") for h in installation.homes)

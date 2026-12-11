@@ -1,0 +1,140 @@
+"""Lock-owning public entry points. The journal, never state.json, is authoritative."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+from hermes_upgrade.engine.api import Evidence, Migration, Owed, Reporter
+from hermes_upgrade.engine.home import Installation
+from hermes_upgrade.engine.journal import InstallationJournal, Journal
+from hermes_upgrade.engine.lock import installation_lock
+from hermes_upgrade.engine.recovery import History, maintain, recover_locked, rollback_locked
+from hermes_upgrade.engine.txn import execute
+from hermes_upgrade.lib.fsx import fsync_file, replace
+
+
+@dataclass(frozen=True, slots=True)
+class RunResult:
+    completed: int
+    total: int
+    owed: tuple[Owed, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RecoveryOutcome:
+    source: str
+    target: str
+    outcome: Literal['rolled-back', 'completed']
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    pending: str | None
+    committed: tuple[tuple[str, str], ...]
+    baseline_size: int
+
+
+def _status(journal: Journal) -> Status:
+    """Derive status from the validated log and retained pre-images, never the summary cache."""
+    h = History(journal)
+    n = 0
+    for op in h.baseline_ops():
+        p = Path(op['backup'])
+        if p.is_symlink() or p.is_file():
+            n += p.lstat().st_size
+        elif p.is_dir():
+            n += sum(f.lstat().st_size for f in p.rglob('*') if not f.is_dir())
+    return Status(h.undo[0] if h.undo else h.pending,
+                  tuple((h.begin[t]['source'], h.begin[t]['target']) for t in h.active), n)
+
+
+def _summary(journal: Journal) -> None:
+    """Atomically rebuild state.json when the journal has advanced."""
+    work = journal.path.parent
+    payload = json.dumps(dict(seq=len(journal.records), **asdict(_status(journal))), sort_keys=True) + '\n'
+    p = work / 'state.json'
+    if not p.exists() or p.read_bytes() != payload.encode():
+        tmp = work / 'state.new'
+        tmp.write_bytes(payload.encode())
+        fsync_file(tmp)
+        replace(tmp, p)
+
+
+def _recover(installation: Installation, journal: Journal, rollback: bool,
+             reporter: Reporter | None) -> RecoveryOutcome | None:
+    """Repair the tree before refreshing derived state and notifying observers."""
+    result = recover_locked(installation, journal, rollback)
+    _summary(journal)
+    if result:
+        if reporter:
+            reporter.recovered(*result)
+        return RecoveryOutcome(*result)
+    return None
+
+
+def run(installation: Installation, migrations: Sequence[Migration], *, reporter: Reporter,
+        evidence: Evidence) -> RunResult:
+    """Commit each migration independently. A step or verification failure rolls back that migration,
+    calls reporter.migration_failed, then propagates the exception. Earlier commits remain in place.
+    An I/O failure past COMMIT_INTENT is instead resolved by journal recovery.
+    """
+    total = len(migrations)
+    owed = []
+    with installation_lock(installation.root):
+        j = InstallationJournal(installation.root)
+        _recover(installation, j, False, reporter)
+        reporter.run_started(total, migrations[0].source if total else '',
+                             migrations[-1].target if total else '')
+        completed = 0
+        try:
+            for i, migration in enumerate(migrations, 1):
+                units = [(s, n) for s in migration.steps for n in
+                         (range(len(installation.homes)) if s.scope == 'each-home' else (0,))]
+                reporter.migration_started(i, total, migration.source, migration.target, len(units))
+                try:
+                    owed.extend(execute(installation, migration, units, reporter, evidence, j, History(j)))
+                except Exception as exc:
+                    reporter.migration_failed(i, total, str(exc))
+                    raise
+                maintain(installation, j)
+                _summary(j)
+                completed += 1
+                reporter.migration_committed(i, total)
+        finally:
+            reporter.run_finished(completed, total, tuple(owed))
+    return RunResult(completed, total, tuple(owed))
+
+
+def recover(installation: Installation, *, rollback: bool = False,
+            reporter: Reporter) -> RecoveryOutcome | None:
+    """Finish the pending commit/undo, or abandon an incomplete migration when requested."""
+    with installation_lock(installation.root):
+        return _recover(installation, InstallationJournal(installation.root), rollback, reporter)
+
+
+def rollback(installation: Installation, *, force: bool = False, reporter: Reporter) -> None:
+    """Return to the retained baseline; refuse later edits unless explicitly forced."""
+    with installation_lock(installation.root):
+        j = InstallationJournal(installation.root)
+        _recover(installation, j, False, reporter)
+        rollback_locked(j, force)
+        maintain(installation, j)
+        _summary(j)
+
+
+def finalize(installation: Installation) -> None:
+    """Durably release the baseline before deleting its remaining backups."""
+    with installation_lock(installation.root):
+        j = InstallationJournal(installation.root)
+        _recover(installation, j, False, None)
+        j.append('baseline', 'FINALIZED', {})
+        maintain(installation, j)
+        _summary(j)
+
+
+def status(installation: Installation) -> Status:
+    """Inspect the baseline and pending work without creating any installation state."""
+    with installation_lock(installation.root, create=False):
+        return _status(InstallationJournal(installation.root))

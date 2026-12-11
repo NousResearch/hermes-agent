@@ -1,0 +1,220 @@
+"""Ordered virtual filesystem edits. No migration writes an original."""
+
+import sqlite3
+from collections.abc import Sequence
+from contextlib import closing
+from pathlib import Path
+from typing import Literal, NotRequired, TypedDict
+
+from hermes_upgrade.engine.api import UpgradeError, VerificationError
+from hermes_upgrade.engine.home import SIDECARS, Home, Installation
+from hermes_upgrade.engine.journal import Journal
+from hermes_upgrade.lib.fsx import copy_file, existing_parent, mkdir, same_filesystem
+
+type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE']
+
+
+class Image(TypedDict):
+    size: int
+    sha256: str
+    kind: NotRequired[str]
+
+
+class Operation(TypedDict):
+    """Bound rename plan. keep_move saves a baseline copy in case the destination is edited;
+    pruned marks a superseded backup that inverse must not attempt to restore.
+    """
+
+    kind: Kind
+    path: str
+    home: str
+    rel: str
+    base: str
+    stage: str
+    backup: str
+    parents: list[str]
+    dst: NotRequired[str]
+    image: NotRequired[Image]
+    keep_move: NotRequired[bool]
+    pruned: NotRequired[bool]
+    force: NotRequired[bool]
+
+
+def destination(op: Operation) -> Path:
+    """Return the MOVE target; reject an incomplete plan rather than guessing a destination."""
+    if 'dst' not in op:
+        raise UpgradeError('MOVE has no destination')
+    return Path(op['dst'])
+
+
+def origin(p: Path, ops: Sequence[Operation]) -> Path | None:
+    """Trace moves back to a baseline identity; None means the pre-image is already covered."""
+    for op in reversed(ops):
+        a = Path(op['path'])
+        if op['kind'] == 'MOVE' and p.is_relative_to(b := destination(op)):
+            if op.get('keep_move'):
+                return None
+            p = a / p.relative_to(b)
+        elif p.is_relative_to(a) or str(p) in op['parents']:
+            return None
+    return p
+
+
+class Overlay:
+    def __init__(self, installation: Installation, journal: Journal, txn: str) -> None:
+        self.work = installation.root / '.upgrade'
+        self.journal = journal
+        self.txn = txn
+        self.ops: list[Operation] = []
+        self.stages: set[Path] = set()
+        self.stores: set[Path] = set()
+        self.connections: dict[Path, sqlite3.Connection] = {}
+
+    def lookup(self, p: Path) -> Path | None:
+        """Translate a virtual entry through pending renames, writes and tombstones."""
+        for op in reversed(self.ops):
+            a = Path(op['path'])
+            if op['kind'] == 'MOVE' and p.is_relative_to(b := destination(op)):
+                p = a / p.relative_to(b)
+            elif p.is_relative_to(a):
+                if op['kind'] in ('REPLACE', 'CREATE'):
+                    return Path(op['stage']) / p.relative_to(a)
+                return None
+        return p
+
+    def children(self, p: Path) -> set[str]:
+        """Reconstruct immediate children through renames, including implicit parents."""
+        edits = []
+        for op in reversed(self.ops):
+            a = Path(op['path'])
+            if op['kind'] == 'MOVE':
+                b = destination(op)
+                if p.is_relative_to(b):
+                    p = a / p.relative_to(b)
+                    continue
+                if b.is_relative_to(p):
+                    edits.append((b.relative_to(p).parts[0], True))
+            if p.is_relative_to(a):
+                names = set()
+                break
+            if a.is_relative_to(p):
+                rel = a.relative_to(p).parts
+                if op['kind'] in ('REPLACE', 'CREATE'):
+                    edits.append((rel[0], True))
+                elif len(rel) == 1:
+                    edits.append((rel[0], False))
+        else:
+            names = {q.name for q in p.iterdir()} if p.is_dir() else set()
+        for name, add in reversed(edits):
+            (names.add if add else names.discard)(name)
+        return names
+
+    def is_dir(self, p: Path) -> bool:
+        """Test directories in the virtual tree, including newly created empty parents."""
+        for op in reversed(self.ops):
+            a = Path(op['path'])
+            if str(p) in op['parents']:
+                return True
+            if op['kind'] == 'MOVE' and p.is_relative_to(b := destination(op)):
+                p = a / p.relative_to(b)
+            elif p.is_relative_to(a):
+                return False
+        return p.is_dir()
+
+    def _exists(self, p: Path) -> bool:
+        """Test the entry, not its target, for structural operations."""
+        q = self.lookup(p)
+        return bool((q and q.exists(follow_symlinks=False)) or self.is_dir(p))
+
+    def _op(self, kind: Kind, p: Path, home: Home, dst: Path | None = None) -> Operation:
+        """Allocate unique replay slots on the same filesystem as the real directory entry."""
+        base = self.work / f'txn-{self.txn}'
+        device_path = p.parent if p.is_symlink() else p
+        if not p.is_relative_to(self.work.parent) or not same_filesystem(self.work, device_path):
+            if not same_filesystem(device_path, p.parent):
+                raise UpgradeError(f'cannot rename a mount point: {p}')
+            base = existing_parent(p.parent) / f'.hermes-upgrade-{self.txn}'
+        label = 'root' if home.profile is None else 'profile-' + home.profile
+        rel = p.relative_to(home.path) if p.is_relative_to(home.path) else Path(p.name)
+        slot = Path(label) / str(len(self.ops)) / rel
+        op = Operation(kind=kind, path=str(p), home=home.id, rel=rel.as_posix(), base=str(base),
+                       stage=str(base / 'stage' / slot), backup=str(base / 'backup' / slot), parents=[])
+        if dst is not None:
+            op['dst'] = str(dst)
+        if kind in ('CREATE', 'MOVE'):
+            for parent in (dst or p).parents:
+                if self._exists(parent):
+                    q = self.lookup(parent)
+                    if q is not None and q.exists() and not q.is_dir():
+                        raise NotADirectoryError(parent)
+                    break
+                op['parents'].append(str(parent))
+        return op
+
+    def stage(self, p: Path, home: Home, *, create: bool, store: bool = False) -> Path:
+        """Copy on first write; aliases of a real file return the same staged path."""
+        q = self.lookup(p)
+        exists = self._exists(p)
+        if create and exists:
+            raise FileExistsError(p)
+        if not create and not exists:
+            raise FileNotFoundError(p)
+        if q is not None and q in self.stages:
+            return q
+        op = self._op('REPLACE' if exists else 'CREATE', p, home)
+        s = Path(op['stage'])
+        kind = 'store' if store else 'copy' if exists else 'create'
+        self.journal.append(self.txn, 'STAGED', dict(path=str(p), base=op['base'], stage=str(s), kind=kind))
+        mkdir(s.parent)
+        if exists:
+            if q is None or not q.is_file():
+                raise IsADirectoryError(p)
+            copy_file(q, s)
+        else:
+            s.touch(mode=0o600)
+        self.ops.append(op)
+        self.stages.add(s)
+        return s
+
+    def remove(self, p: Path, home: Home) -> None:
+        """Hide an entry now; preserve the original until commit."""
+        if not self._exists(p):
+            raise FileNotFoundError(p)
+        self.ops.append(self._op('DELETE', p, home))
+
+    def move(self, a: Path, b: Path, home: Home) -> None:
+        """Schedule an atomic entry rename without following a leaf link."""
+        if not self._exists(a):
+            raise FileNotFoundError(a)
+        if self._exists(b):
+            raise FileExistsError(b)
+        if b.is_relative_to(a) or not same_filesystem(a.parent, b.parent):
+            raise UpgradeError(f'invalid MOVE: {a} -> {b}')
+        self.ops.append(self._op('MOVE', a, home, b))
+
+    def store(self, p: Path, home: Home) -> sqlite3.Connection:
+        """Let SQLite recover all sidecars on a private copy; tombstone original sidecars together."""
+        s = self.stage(p, home, create=not self._exists(p), store=True)
+        if s not in self.stores:
+            for suffix in SIDECARS:
+                side = Path(f'{p}{suffix}')
+                q = self.lookup(side)
+                if q and q.exists():
+                    copy_file(q, Path(f'{s}{suffix}'))
+                    self.remove(side, home)
+            self.stores.add(s)
+        if s not in self.connections:
+            c = sqlite3.connect(s, autocommit=True)
+            self.connections[s] = c
+            c.execute('PRAGMA foreign_keys=OFF')
+            c.execute('PRAGMA temp_store=MEMORY')
+        return self.connections[s]
+
+    def close(self, *, checkpoint: bool = False) -> None:
+        """Release all stores, optionally requiring committed, checkpointed results."""
+        while self.connections:
+            _, conn = self.connections.popitem()
+            with closing(conn):
+                if checkpoint and (conn.in_transaction or conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+                                   .fetchone()[0] != 0):
+                    raise VerificationError('open transaction or busy WAL at verification')

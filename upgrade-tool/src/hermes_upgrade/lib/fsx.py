@@ -1,0 +1,106 @@
+"""Durable same-device filesystem operations."""
+
+import hashlib
+import os
+import shutil
+import sys
+from pathlib import Path
+
+
+def fsync_file(path: Path) -> None:
+    """Flush data; Windows cannot flush read-only handles or open a read-only file for write."""
+    try:
+        handle = path.open('r+b' if os.name == 'nt' else 'rb')
+    except PermissionError:
+        if os.name == 'nt' and not os.access(path, os.W_OK):
+            return
+        raise
+    with handle:
+        os.fsync(handle.fileno())
+
+
+def fsync_dir(path: Path) -> None:
+    """Flush directory entries on platforms with directory descriptors."""
+    if os.name != 'nt':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def mkdir(path: Path) -> None:
+    """Durably create each missing ancestor, private to the current user."""
+    if not path.is_dir():
+        mkdir(path.parent)
+        path.mkdir(mode=0o700, exist_ok=True)
+        fsync_dir(path.parent)
+
+
+def sha256_file(path: Path) -> str:
+    """Hash file bytes without loading the complete file into memory."""
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+def copy_file(src: Path, dst: Path) -> None:
+    """Create an independent, durable file copy preserving POSIX mode; never hard-link."""
+    mkdir(dst.parent)
+    with src.open('rb') as a, dst.open('wb') as b:
+        cloned = False
+        if sys.platform.startswith('linux'):
+            import fcntl
+
+            try:
+                fcntl.ioctl(b, 0x40049409, a.fileno())  # FICLONE
+                cloned = True
+            except OSError:
+                pass
+        if not cloned:
+            shutil.copyfileobj(a, b)
+        b.flush()
+        if os.name != 'nt':
+            dst.chmod(src.stat().st_mode & 0o7777)
+        os.fsync(b.fileno())
+    fsync_dir(dst.parent)
+
+
+def copy_tree(src: Path, dst: Path) -> None:
+    """Copy a directory pre-image without dereferencing any of its links."""
+    mkdir(dst.parent)
+    shutil.copytree(src, dst, symlinks=True, copy_function=lambda a, b: copy_file(Path(a), Path(b)))
+    for directory, _, _ in dst.walk(top_down=False):
+        fsync_dir(directory)
+    fsync_dir(dst.parent)
+
+
+def existing_parent(p: Path) -> Path:
+    """Find the existing location that determines the device of a future entry."""
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p
+
+
+def same_filesystem(a: Path, b: Path) -> bool:
+    """Compare devices even when a destination's final components do not yet exist."""
+    return existing_parent(a).stat().st_dev == existing_parent(b).stat().st_dev
+
+
+def replace(src: Path, dst: Path) -> None:
+    """Rename atomically and sync both affected directories; never emulate a cross-device rename."""
+    mkdir(dst.parent)
+    os.replace(src, dst)  # noqa: PTH105 -- the engine's specified rename primitive
+    fsync_dir(dst.parent)
+    if src.parent != dst.parent:
+        fsync_dir(src.parent)
+
+
+def remove_tree(path: Path) -> None:
+    """Durably remove a tree or a single entry; never follow its leaf symlink."""
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+    else:
+        return
+    fsync_dir(path.parent)

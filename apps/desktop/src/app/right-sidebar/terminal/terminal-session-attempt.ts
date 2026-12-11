@@ -25,7 +25,8 @@ const TERMINAL_EXIT_MESSAGES: Record<string, string> = {
 const TERMINAL_UNAVAILABLE_KEYS = {
   missing: 'rightSidebar.terminalGatewayRemovedBody',
   'no-shell': 'rightSidebar.terminalGatewayNoShellBody',
-  'too-old': 'rightSidebar.terminalGatewayTooOldBody'
+  'too-old': 'rightSidebar.terminalGatewayTooOldBody',
+  unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'
 } as const
 
 // True once the page/app is tearing down (Cmd+Q, Alt+F4, window close, reload).

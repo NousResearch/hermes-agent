@@ -4986,6 +4986,7 @@ export const frOverrides = {
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     addToChat: 'Ajouter à la conversation'

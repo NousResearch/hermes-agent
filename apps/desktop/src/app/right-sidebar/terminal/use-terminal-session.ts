@@ -19,7 +19,7 @@ import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
-import { terminalApiFor } from './remote-terminal-api'
+import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
 import {
@@ -30,6 +30,7 @@ import {
   terminalTheme
 } from './selection'
 import { createSnapshotPersister } from './snapshot-persister'
+import { useTerminalApiStage } from './terminal-api-stage'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
 import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
@@ -88,6 +89,8 @@ export function useTerminalSession({
   if (bootMark && bootMark.hook === undefined) {
     bootMark.hook = performance.now()
   }
+
+  const apiStage = useTerminalApiStage(id)
 
   // Key off renderedMode (the painted surface type), not resolvedMode (the
   // clicked switch) — a skin can keep a light surface in "dark" mode, and we
@@ -221,9 +224,23 @@ export function useTerminalSession({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
+
+    // A remote tab binds nothing until the connection list says what its machine is.
+    if (apiStage === 'pending') {
+      setStatus('starting')
+
+      return
+    }
+
     // The tab's machine picks the API: a URL or Cloud gateway's host terminal, else Electron's PTYs.
     const tab = $terminals.get().find(entry => entry.id === id)
-    const terminalApi = terminalApiFor(terminalGatewayOf(tab) ?? defaultTerminalGateway(), $connectionsRegistry.get())
+    const gateway = terminalGatewayOf(tab) ?? defaultTerminalGateway()
+
+    const terminalApi =
+      apiStage === 'unresolved' && gateway
+        ? unavailableTerminalApi('unresolved', gateway.connectionId)
+        : terminalApiFor(gateway, $connectionsRegistry.get())
+
     terminalApiRef.current = terminalApi
 
     if (!host || !terminalApi) {
@@ -746,7 +763,8 @@ export function useTerminalSession({
     // `id` is stable for the instance's life (keyed by tab id), so listing it
     // doesn't re-create the shell — it just satisfies the deps check for the
     // store writes keyed by it.
-  }, [addSelectionToChat, cwd, id, latestFontFamilyRef, mountedRef])
+    // `apiStage` re-runs it once: when the connection list arrives, or the machine is removed.
+  }, [addSelectionToChat, apiStage, cwd, id, latestFontFamilyRef, mountedRef])
 
   useEffect(() => {
     const term = termRef.current
@@ -823,19 +841,21 @@ export function useTerminalSession({
       return
     }
 
-    return $terminalInjection.subscribe(command => {
+    return $terminalInjection.subscribe(injection => {
       const sessionId = sessionIdRef.current
+      const tab = $terminals.get().find(entry => entry.id === id)
 
-      if (!command || !sessionId) {
+      // Only a shell on the command's own machine runs it: another machine's tab may be in front.
+      if (!injection || !sessionId || tab?.gatewayRemoved || tab?.connectionId !== injection.connectionId) {
         return
       }
 
       hasSessionActivityRef.current = true
-      void terminalApiRef.current?.write(sessionId, `${command}\r`)
+      void terminalApiRef.current?.write(sessionId, `${injection.command}\r`)
       $terminalInjection.set(null)
       termRef.current?.focus()
     })
-  }, [active, status])
+  }, [active, id, status])
 
   return {
     addSelectionToChat,

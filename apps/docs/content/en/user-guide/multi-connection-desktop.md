@@ -229,7 +229,8 @@ The union roster is what multi-machine surfaces (and the built-in
   user under its `terminal` settings, opened with a one-use ticket that the
   connection's own sign-in mints and the socket presents outside its URL. A
   remote whose Hermes predates host terminals says so in the tab instead of
-  opening a shell here.
+  opening a shell here. Removing a machine closes its terminals and ends their
+  shells on it first.
 - Opening an agent dials **its own machine** — chats, sessions, and memory
   live on the machine that owns the agent, exactly as if you were using
   that instance directly.

@@ -63,37 +63,44 @@ function fixture({
       vi.setSystemTime(Date.now() + 100)
     }
   }
+  // A Playwright-shaped locator over a function returning its matched elements, so
+  // page.getByRole(...), page.locator(css), scoped .getByRole, .and and .first compose.
+  // data-visible-at: an element paints only once the fake clock reaches it.
+  const painted = el => !(Number(el.dataset.visibleAt) > Date.now())
+  const byRole = (roots, role, name) => roots().flatMap(root => [...root.querySelectorAll('button, [role]')])
+    .filter(el => {
+      const elRole = el.getAttribute('role') || (el.tagName === 'BUTTON' ? 'button' : null)
+      const accessibleName = el.getAttribute('aria-label') || el.textContent || ''
+      return elRole === role && (!name || name.test(accessibleName)) && painted(el)
+    })
+  const makeLocator = (all, what) => {
+    const one = () => all()[0] || null
+    const locator = {
+      first: () => makeLocator(() => all().slice(0, 1), what),
+      and: other => makeLocator(() => { const keep = new Set(other.all()); return all().filter(el => keep.has(el)) }, what),
+      all,
+      getByRole: (role, { name } = {}) => makeLocator(() => byRole(all, role, name), `${what} role=${role}`),
+      isVisible: async () => Boolean(one()),
+      isEnabled: async () => Boolean(one()) && !one().disabled,
+      textContent: async () => one()?.textContent ?? null,
+      evaluate: async fn => fn(one()),
+      waitFor: ({ state = 'visible', timeout = 4_000 } = {}) =>
+        waitUntil(() => Boolean(one()) === (state === 'visible'), timeout, `${what} state=${state}`),
+      click: async () => {
+        const button = one()
+        if (!button || button.disabled) throw new Error('button not actionable')
+        button.click()
+      },
+    }
+    return locator
+  }
   const page = {
-    getByRole(role, { name }) {
-      const selected = () => {
-        return [...document.querySelectorAll('button, [role]')].find(el => {
-          const explicitRole = el.getAttribute('role')
-          const implicitRole = el.tagName === 'BUTTON' ? 'button' : null
-          const elRole = explicitRole || implicitRole
-          const accessibleName = el.getAttribute('aria-label') || el.textContent || ''
-          // data-visible-at: the element paints only once the fake clock reaches it.
-          const painted = !(Number(el.dataset.visibleAt) > Date.now())
-          return elRole === role && name.test(accessibleName) && painted
-        }) || null
-      }
-      const locator = {
-        first: () => locator,
-        isVisible: async () => Boolean(selected()),
-        waitFor: ({ state = 'visible', timeout = 4_000 } = {}) =>
-          waitUntil(() => Boolean(selected()) === (state === 'visible'), timeout, `role=${role} state=${state}`),
-        click: async () => {
-          const button = selected()
-          if (!button || button.disabled) throw new Error('button not actionable')
-          button.click()
-        },
-      }
-      return locator
-    },
+    getByRole: (role, { name } = {}) => makeLocator(() => byRole(() => [document], role, name), `role=${role}`),
+    locator: selector => makeLocator(() => [...document.querySelectorAll(selector)].filter(painted), selector),
     url: () => currentUrl,
     waitForURL: (pattern, { timeout = 4_000 } = {}) => waitUntil(() => pattern.test(currentUrl), timeout, `URL ${pattern}`),
     getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
-    locator: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     waitForTimeout: async ms => vi.setSystemTime(Date.now() + ms),
     evaluate: async fn => window.eval(`(${fn.toString()})()`),
   }
@@ -283,6 +290,11 @@ test('test-only source probe pins staged main without changing other Python invo
   expect(sourceBranchProbe.branchProbeArgs(cmd, root, '/real&git')).toBe(cmd)
 })
 
+// This test runs the real checker end to end: about 15 git processes plus two cold Python
+// interpreters importing hermes_cli (and compiling its bytecode on a fresh CI checkout). That
+// takes ~0.5 s warm and ~0.9 s cold on an idle box, but CI starts every tests-js file at once,
+// and that load pushed it past vitest's default 5 s. The budget below covers the spawns.
+
 test.skipIf(process.platform === 'win32')('probe Git reaches the staged main even with global Git config isolated', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-staged-git-'))
   const git = process.env.HERMES_E2E_REAL_GIT || process.env.PATH.split(path.delimiter)
@@ -330,7 +342,7 @@ test.skipIf(process.platform === 'win32')('probe Git reaches the staged main eve
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
-})
+}, 60_000)
 
 test.skipIf(process.platform === 'win32')('historical venv install without a PM launcher still checks staged Git main', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-legacy-branch-'))
@@ -430,6 +442,45 @@ test('preloaded Electron-style execFile transports explicit branch into the chec
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+// v1.0.0: the rail row (data-slot=global-nav-update) and About's action both read "Restart to
+// update" but only open the "New update available" dialog, whose own button starts the update.
+function v100AboutPage(f, { opensDialog = true } = {}) {
+  f.document.body.innerHTML = ''
+  const rail = f.addButton('Restart to update', () => {}, { 'data-slot': 'global-nav-update' })
+  const content = f.document.createElement('div')
+  content.dataset.slot = 'settings-content'
+  f.document.body.append(content)
+  const about = f.addButton('Restart to update', () => {
+    if (!opensDialog) return
+    const dialog = f.document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    f.document.body.append(dialog)
+    dialog.append(f.addButton('Restart to update', () => f.clicks.push('confirmed')))
+  })
+  content.append(about)
+  return { rail, about }
+}
+
+test('v1.0.0 About action opens the update dialog and clickUpdate confirms it there', async () => {
+  const f = fixture({ available: false })
+  const { about } = v100AboutPage(f)
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.evaluate(el => el === about)).toBe(true)
+  await updateUi.clickUpdate(f.page, update, f)
+  // About's action, then the dialog's own; the rail row is never pressed.
+  expect(f.clicks).toEqual(['Restart to update', 'Restart to update', 'confirmed'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '04b-update-dialog')
+})
+
+test('an update action that starts the update directly needs no dialog confirmation', async () => {
+  const f = fixture({ available: false })
+  v100AboutPage(f, { opensDialog: false })
+  const update = await updateUi.waitForUpdate(f.page, f)
+  await updateUi.clickUpdate(f.page, update, f)
+  expect(f.clicks).toEqual(['Restart to update'])
+  expect(f.shot).not.toHaveBeenCalledWith(f.page, '04b-update-dialog')
 })
 
 test('does not turn a completed check without an update into success', async () => {

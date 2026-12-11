@@ -48,6 +48,8 @@ def _probe_root(tmp_path):
     shutil.copy2(real / "run_tests_launch.py", scripts)
     shutil.copy2(real / "run_tests_fork_child.py", scripts)
     shutil.copy2(real / "run_tests_pooled.py", scripts)
+    shutil.copytree(real / "run_tests", scripts / "run_tests", ignore=shutil.ignore_patterns("__pycache__"),
+                    dirs_exist_ok=True)
     # The runner shares the platforms() spec resolver with the CI lane selector.
     shutil.copy2(real / "ci" / "list_os_marked_tests.py", scripts / "ci")
     return root
@@ -897,6 +899,28 @@ def test_slice_weights_normalize_windows_progress_paths() -> None:
     rtp = _load_runner("rtp_windows_progress")
     log = r"[100.0% |     1/~1 | ✓1 | ✗0] ✓ tests\tools\test_example.py (1✓, 17.0s)"
     assert rtp._slice_weights_from_logs([log]) == {"tests/tools/test_example.py": 16}
+
+
+def test_windows_runner_walls_never_become_linux_slice_weights(tmp_path, capsys) -> None:
+    """An install journey takes ~900 s on its Windows runner and is skipped in ~1.5 s on Linux:
+    the median of both was a Linux weight of ~1.5 s at best and the journey's 900 s at worst."""
+    rtp = _load_runner("rtp_windows_logs")
+    journey = "tests/e2e/core/windows_update/test_crash_cells.py"
+    linux = tmp_path / "linux.log"
+    linux.write_text(f"[ 82.3% |   330/~401 | ✓858 | ✗  1] ✓ {journey} (6 tests, 1.7s)\n"
+                     "[ 90.0% |   331/~401 | ✓859 | ✗  1] ✓ tests/tools/test_slow.py (3✓, 40.0s)\n",
+                     encoding="utf-8")
+    windows = [tmp_path / f"win{i}.log" for i in range(2)]
+    for path in windows:
+        path.write_text("2026-12-11T01:11:54.8948841Z [100.0% |     6/~6 | ✓6 | ✗0] ✓ "
+                        f"{journey.replace('/', chr(92))} (6✓, 908.3s)\r\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+
+    assert rtp._write_slice_weights([str(p) for p in (linux, *windows)], tmp_path) == 0
+
+    written = json.loads((tmp_path / "scripts" / "run_tests_slice_weights.json").read_text(encoding="utf-8"))
+    assert written == {"tests/tools/test_slow.py": 32}
+    assert "skipped 2 Windows runner log(s)" in capsys.readouterr().out
 
 
 def test_slice_weights_match_windows_paths_by_their_posix_form() -> None:

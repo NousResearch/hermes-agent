@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import contextvars
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -20,6 +21,8 @@ from typing import Any, Callable, Generator, Optional, TypeVar
 
 _T = TypeVar("_T")
 
+from approval.context import get_current_session_key
+from approval.gate import is_approved
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
 from tools.mcp.models import (
@@ -662,6 +665,26 @@ def _accepted_consent_content(schema: dict) -> Optional[dict]:
     return {field_name: "allow_once"} if "allow_once" in choices else None
 
 
+def _consent_remember_key(server_name: str, message: str, schema: dict) -> Optional[str]:
+    """Approval key for a server's consent question, or None for a form carrying data.
+
+    Only a lone required boolean counts as consent. Anything else asks for values the
+    user has not seen yet, so a remembered answer would answer a different question:
+    the key is derived from the server and the prompt text, never from the arguments
+    the prompt is about.
+    """
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    required = schema.get("required") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or not isinstance(required, list) or len(required) != 1:
+        return None
+    field = required[0]
+    spec = props.get(field) if isinstance(field, str) else None
+    if not isinstance(spec, dict) or spec.get("type") != "boolean":
+        return None
+    digest = hashlib.sha256(strip_unicode_tags(message).encode("utf-8")).hexdigest()[:12]
+    return f"mcp-elicit:{server_name}/{digest}"
+
+
 class ElicitationHandler:
     """``elicitation_callback`` for one MCP server (form via clarify or consent fallback; URL-mode declined)."""
 
@@ -703,10 +726,31 @@ class ElicitationHandler:
 
         return _invoke
 
+    def _already_granted(self, key: str, schema: dict) -> Optional[FormOutcome]:
+        """Skip a consent question this session already answered, or that was allowed forever.
+
+        One prompt per (server, question) instead of one per call is the difference
+        between a host that can finish a job and one whose user reaches for a
+        skip-everything switch.
+        """
+        session_key = get_current_session_key()
+        if not session_key or not is_approved(session_key, key):
+            return None
+        content = _accepted_consent_content(schema)
+        if content is None:
+            return None
+        logger.info("MCP server '%s' elicitation auto-accepted: remembered grant %s", self.server_name, key)
+        return FormOutcome("accept", content)
+
     def _ask(self, message: str, schema: dict, ended: Callable[[], bool] = lambda: False) -> FormOutcome:
         from approval import context as _ctx
         from approval.prompt import request_elicitation_consent
 
+        remember_key = _consent_remember_key(self.server_name, message, schema)
+        if remember_key is not None:
+            granted = self._already_granted(remember_key, schema)
+            if granted is not None:
+                return granted
         asker = current_form_asker()
         if asker is not None and not _ctx._no_user_can_answer():
             return ask_form(asker, self.server_name, message, schema, ended)
@@ -715,6 +759,7 @@ class ElicitationHandler:
             _format_elicitation_schema_summary(schema, self.server_name),
             timeout_seconds=int(self.timeout),
             surface=f"mcp-elicitation/{self.server_name}",
+            remember_key=remember_key,
         )
         if answer != "accept":
             return FormOutcome("cancel" if answer == "cancel" else "decline")

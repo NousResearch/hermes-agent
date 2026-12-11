@@ -5,6 +5,67 @@ Specs for pairs 0.22.0 to 0.23.4 predate SPEC-BRIEF.md: their section 3 also lis
 work, their sections 5 and 6 are Markers and Non-determinism, and they have no execution
 order.
 
+## 0.20.0__0.20.1.files.md
+  L3 ## 1. Verdict
+  L9 ## 2. Source and target shapes
+  L20 ## 3. Conversions introduced
+    L22 [3] ### `config-personality-reset`
+    L30 [3] ### `cron-honor-pause-markers`
+    L37 [3] ### `auth-suppressed-source-names`
+    L44 [3] ### `desktop-split-inflight-journal` (external notice)
+  L48 ## 4. Carried conversions whose code changed
+    L50 [4] - **Config pass/writer and final stamp** (`config.yaml`, marker 34): reload cached `config_defaults`, `config`, `config_migrations` before checking/ap
+    L51 [4] - **Writer to copy:** raw `fast_safe_load` (PyYAML); `_persist_migration` calls `save_config` with default stripping and **without** `merge_existing`.
+    L52 [4] - **Auth envelope reader** (`auth.json`, marker modern `providers` plus normalized Nous host on next save): switches UTF-8→UTF-8-sig; now a BOM-prefix
+    L53 [4] - **Credential-pool reconciliation** (`auth.json`, per-provider marker disk-safe rows and normalized auth type/priorities): `F:P:2279–2310,2960ff`, `T
+    L54 [4] - **Cron envelope writer** (`cron/jobs.json`, marker nonempty bare list wrapped). Same conversion predicate; T splits tolerant parse, records load sta
+    L55 [4] - **Gateway routing import/save** (`sessions/sessions.json`, completion valid route exists in primary, not deleting source): read missing keys only, D
+  L57 ## 5. Conversions dropped or narrowed
+  L61 ## 6. TO's execution order
+    L67 [6] - unchanged — missing named-profile `.env`: before active sanitation, sorted valid profile directories except `default`; `copy2` root dotenv if file e
+    L68 [6] - unchanged — active `.env` sanitation on entering `migrate_config`, before version check; marker normalized logical lines. `T:C:2230–2239,3849–3913`.
+    L69 [6] - unchanged — below floor: v12 custom providers, `T:M:729`.
+    L70 [6] - unchanged — below floor: v13 model env keys, `.env`, `T:M:730`.
+    L71 [6] - unchanged — below floor: v14 STT, `T:M:731`.
+    L72 [6] - unchanged — below floor: v15 interim messages, `T:M:732`.
+    L73 [6] - unchanged — below floor: v16 display platform progress, `T:M:733`.
+    L74 [6] - unchanged — below floor: v17 compression, `T:M:734`.
+    L75 [6] - unchanged — below floor: v21 plugins, `T:M:735`.
+    L76 [6] - unchanged — below floor: v23 curator, `T:M:736`.
+    L77 [6] - unchanged — below floor: v25 catalog TTL, `T:M:737`.
+    L78 [6] - unchanged — below floor: v29 write approval, `T:M:738`.
+    L79 [6] - unchanged — below floor: v31 verify-on-stop, `T:M:739`.
+    L80 [6] - unchanged — below floor: v32 verify-on-stop seeded true, `T:M:740`.
+    L81 [6] - unchanged — below floor: v33 delegation concurrency, `T:M:741`.
+    L82 [6] - new — `config-personality-reset`, `config.yaml`, explicit empty strings on matches; stamp after post-pass, `T:M:742,758–760`.
+    L83 [6] - unchanged — suspicious MCP stdio stanza: validate each dict; set `enabled:false`, do not delete; marker no flagged stanza still enabled. Outside lad
+    L84 [6] - changed — full-save normalization / stamp 34, also normalizes on every actual rung save; `T:C:2421–2435,3689–3744`.
+    L88 [6] - unchanged — Docker active-home pass only when enabled and `12 <= current < latest`; backup existing config/env before calling same pass, verify stam
+    L89 [6] - unchanged — legacy supervised container `gateway run`, absent `gateway_state.json`: write running/desired running with epoch and `migrated_from:'leg
+    L90 [6] - changed — auth load/next save: normalize systems envelope then stale Nous portal hostname; completion modern envelope/no stale hostname, `T:A:1301–1
+    L91 [6] - changed — pool open: sanitize borrowed payloads, normalize owning pool auth types, reconcile available sources and priorities, marker disk-safe orde
+    L92 [6] - new — auth suppression mutation: provider mapping→ordered source names; list persisted on successful mutating operation, `T:A:1769–1781,1804–1819`.
+    L93 [6] - unchanged — pairing store: alternate dict keys copied to active, active wins, alternate remains; marker no missing alternate keys, `T:gateway/pairin
+    L94 [6] - changed — gateway first routing load then save: DB plus missing valid JSON routes, optional JSON mirror (§4); `T:S:1374–1428,1572–1586`.
+    L95 [6] - unchanged — adopt eligible legacy Slack route on lookup/claim; marker old route moved to scoped key, not second copy. No workspace guess; `T:S:1831–
+    L96 [6] - unchanged — Matrix encrypted start discards obsolete `crypto_store.pickle`, does not import it; marker absent. Owe when SDK/feature prerequisites no
+    L98 [6] - unchanged — gateway voice-mode read projects only keys containing `:` with values `off`, `voice_only`, `all`; next normal save writes that map. Mark
+    L99 [6] - unchanged — skill sync-state first read (including local status): if `skills/.sync_state` absent and `.sync_manifest` parses to a dict, `setdefault(
+    L103 [6] - changed — cron load: nonempty array→envelope, marker §4, `T:J:1099–1118`.
+    L104 [6] - unchanged — ticker: falsy `id`→pop legacy `job_id` or UUID4 hex first 12; completion truthy id, `T:J:2645–2658`.
+    L105 [6] - unchanged — ticker: non-dict/missing `schedule`→`{}` on raw record, marker dictionary, `T:J:2663–2678`.
+    L106 [6] - unchanged — ticker: remove invalid non-null `next_run_at`, then invalid non-null `last_run_at`; marker absent/null/ISO parseable; missing next time 
+    L107 [6] - new — `cron-honor-pause-markers`, disabled before any claim/due work; `T:J:2756–2786`.
+    L108 [6] - unchanged — ticker cron timezone migration: only if stored instant due, offsets differ, stored wall clock still future; recompute from schedule and 
+    L109 [6] - unchanged — checkpoint first initialization while `store/` absent: move nonreserved direct children except `legacy-*` under `legacy-YYYYMMDD-HHMMSS/
+    L110 [6] - new — external Desktop journal before renderer housekeeping; v1 aggregate gone, `T:apps/desktop/src/lib/inflight-turn-journal.ts:109–132,147`.
+  L116 ## 7. Not conversions
+  L127 ## 8. Markers
+  L131 ## 9. Non-deterministic or environment-dependent output
+  L135 ## 10. Test fixtures
+  L146 ## 11. Unknowns and risks
+  L153 ## 12. Floor shapes at 0.20.0
+
 ## 0.20.0__0.20.1.stores.md
   L3 ## 1. Verdict
   L12 ## 2. Source and target shapes

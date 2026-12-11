@@ -44,6 +44,11 @@ def test_request_body_byte_cap_compresses(message, status, body):
      FailoverReason.payload_too_large),
     ("Rate limit exceeded: too many requests, try again in 20s", FailoverReason.rate_limit),
     ("prompt is too long: 250000 tokens > 200000 maximum", FailoverReason.context_overflow),
+    # Groq reports per-request TPM oversize as HTTP 413 with rate_limit_exceeded: waiting never shrinks
+    # a single oversized body (Requested > Limit), so it must compact rather than spin on backoff.
+    ("Request too large for model `llama-3.3-70b-versatile` on tokens per minute (TPM): "
+     "Limit 6000, Requested 7934, please reduce your message size (code: rate_limit_exceeded)",
+     FailoverReason.context_overflow),
     # A body echoing request fields names ``max_tokens``, which is not token wording on its own.
     ('Error code: 413 - {"error": "request too large", "max_tokens": 4096}', FailoverReason.payload_too_large),
 ])

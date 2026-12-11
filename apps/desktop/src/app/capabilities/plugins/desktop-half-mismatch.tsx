@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import type { PluginRecord } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import type { AgentPluginRow } from '@/store/agent-plugins'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -48,12 +49,14 @@ interface DesktopHalfMismatchNoticeProps {
 }
 
 /** The mismatch line and its one action. The action copies the agent's half over the app's through the
- *  same reconcile copy and marker, then reloads it: the app never switches copies by itself. A remote
- *  backend's packages are not on this machine, so it says so instead of offering the copy. */
+ *  same reconcile copy and marker, then reloads it: the app never switches copies by itself. A native
+ *  window's remote backend keeps its packages on another machine, so it says so instead. */
 export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile }: DesktopHalfMismatchNoticeProps) {
   const { t } = useI18n()
   const p = t.skills.plugins
-  const remote = useStore($connection)?.mode === 'remote'
+  // The Webapp's connection reads as remote, but its plugin folder and the agents' packages are on the
+  // host that serves it, so the copy works there.
+  const remote = useStore($connection)?.mode === 'remote' && !isBrowserHostedDesktop()
   const [busy, setBusy] = useState(false)
   const mismatch = desktopHalfMismatch(agent, desktop)
   const adopt = window.hermesDesktop?.adoptDesktopHalf

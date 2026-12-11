@@ -25,7 +25,7 @@ import { t } from '../i18n/runtime.js'
 
 import { mkdirUnderHome } from './profileHome.js'
 
-const directory = (home?: string) =>
+export const directory = (home?: string) =>
   join(home ?? process.env.HERMES_HOME ?? join(homedir(), '.hermes'), 'tui-pending-inputs')
 
 // A randomUUID: a record's name, and the token in a lock's temporary file (see createLock).

@@ -1,3 +1,5 @@
+import { dropLaunchSession } from "@/lib/launch-session";
+
 type StorageLike = Pick<Storage, "getItem" | "removeItem" | "setItem">;
 
 const TOKEN_RELOAD_STORAGE_KEY = "hermes.tokenReloadAttempted";
@@ -8,6 +10,7 @@ function dashboardAuthRequired(): boolean {
 
 function reloadDashboardWindow(): void {
   if (typeof window !== "undefined") {
+    dropLaunchSession();
     window.location.reload();
   }
 }

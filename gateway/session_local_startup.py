@@ -78,7 +78,7 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
     from gateway.session_history_mount import is_history_mount
     from gateway.session_runtime_workers import track_mutation
     from gateway.session_viewer_close import (
-        _PendingClose, arm_orphan_close, forget_persisted_close, settle_viewer_close,
+        _PendingClose, arm_orphan_close, forget_persisted_close, resume_stored_close,
     )
     for sid in published:
         rows = pending[sid]
@@ -95,9 +95,7 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
                 track_mutation(authority, asyncio.to_thread(forget_persisted_close, authority, sid, record))
             elif authority.pending_closes.get(sid) is previous_closes.get(sid):
                 authority.pending_closes.setdefault(sid, _PendingClose.from_record(record))
-                authority._schedule(SessionRef(authority.profile_id, sid))
-                if unknown:
-                    track_mutation(authority, settle_viewer_close(authority, sid))
+                resume_stored_close(authority, sid, rows)
         if sid in delays and sid not in authority.pending_closes and sid not in authority.orphan_closes:
             arm_orphan_close(authority, sid, 'startup_orphan_reap', delays[sid])
 
@@ -129,6 +127,8 @@ async def _prepare_operation(authority, schedule, initial):
     # This whole operation is tracked (or joined before an unpublished build can unwind).
     # Compression adoption retains the expected-receipt and owner-epoch fences.
     await adopt_local_compressions(authority, tracked=not initial)
+    from gateway.session_viewer_close import forget_finished_closes
+    await asyncio.to_thread(forget_finished_closes, authority)
     failed = set()
     while not _stopping(authority):
         bundle = await asyncio.to_thread(_prepare, authority, schedule)

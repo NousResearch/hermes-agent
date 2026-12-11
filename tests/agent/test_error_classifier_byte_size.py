@@ -16,6 +16,8 @@ class _APIError(Exception):
 # Verbatim bodies: a byte-capped gateway, Novita (20 MB) and Z.AI (code 1214).
 _NOVITA = {"code": 400, "reason": "INVALID_REQUEST_BODY", "message": "request body too large, must be less than 20MB"}
 _ZAI = {"code": 1214, "msg": "Request size exceeds the limit of {0}", "success": False}
+_OPENCODE_GO = ("Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes "
+                "(request_id: 01KB7Z3)")
 
 
 @pytest.mark.parametrize("message,status,body", [
@@ -27,6 +29,9 @@ _ZAI = {"code": 1214, "msg": "Request size exceeds the limit of {0}", "success":
     ("Error code: 400 - " + str(_ZAI), 400, _ZAI),
     ("Server received a request which exceeds maximum allowed content length. "
      "RequestSize(bytes): 34021227, Limit(bytes): 33554432.", None, None),
+    # OpenCode Go's 48 MiB cap: its "Upstream request failed" prefix also reads as a transient upstream error.
+    (_OPENCODE_GO, 400, None),
+    (_OPENCODE_GO, None, None),
 ])
 def test_request_body_byte_cap_compresses(message, status, body):
     result = classify_api_error(_APIError(message, status_code=status, body=body))
@@ -38,6 +43,8 @@ def test_request_body_byte_cap_compresses(message, status, body):
     "Invalid request body: temperature exceeds maximum allowed value",
     "tools[0].description content length exceeds maximum allowed",
     "response body size exceeds the maximum allowed",
+    "response body exceeds 50331648 bytes",
+    "response: body exceeds 50331648 bytes",
     "request size parameter page_size exceeds the maximum of 100",
     # Token cap in byte wording (GitHub Models / Azure AI Inference, code tokens_limit_reached).
     "Request body too large for gpt-4.1 model. Max size: 8000 tokens.",

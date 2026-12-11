@@ -7,15 +7,17 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _sql_json_extract
+from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.sqlite._schema_ddl import (
+    _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
+)
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _non_continuation_child_sql,
-    _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
+    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
+    _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
 )
@@ -104,6 +106,25 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
+# The message floor counts the whole compression lineage: a root that rotated before its first
+# message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+    WITH RECURSIVE _lin(id) AS (
+        SELECT s.id
+        UNION
+        SELECT child.id FROM _lin
+        JOIN sessions parent ON parent.id = _lin.id
+        JOIN sessions child ON child.parent_session_id = parent.id
+        WHERE parent.end_reason = 'compression'
+          AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
+          AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
+          AND NOT ({_RESET_CHILD_SQL.format(a='child')})
+          AND COALESCE(child.source, '') != 'tool'
+    )
+    SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
+
+
 def _session_filter_where(
     *, exclude_children: bool = False, source: str | None = None, sources: list[str] | None = None,
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
@@ -137,7 +158,7 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        ("s.message_count >= ?", [min_message_count] if min_message_count > 0 else []),
+        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 2 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
@@ -244,10 +265,14 @@ _ERROR_FINISH_REASONS = frozenset({"error", "agent_error", "content_filter"})
 
 
 def classify_session_status(role: Optional[str], has_tool_calls: bool, finish_reason: Optional[str]) -> str:
-    """Error finish → ``error``; assistant with pending tool_calls or a trailing user/tool row →
-    ``interrupted``; otherwise ``complete`` (benign default: pickers must not alarm on unknown shapes)."""
-    if (finish_reason or "").strip().lower() in _ERROR_FINISH_REASONS:
+    """Error finish → ``error``; an interrupted finish, pending tool_calls, or a trailing
+    user/tool row → ``interrupted``; otherwise ``complete`` (benign default: pickers must not
+    alarm on unknown shapes)."""
+    normalized_finish_reason = (finish_reason or "").strip().lower()
+    if normalized_finish_reason in _ERROR_FINISH_REASONS:
         return SESSION_STATUS_ERROR
+    if normalized_finish_reason == "interrupted":
+        return SESSION_STATUS_INTERRUPTED
     r = (role or "").strip().lower()
     if r in {"user", "tool"} or (r == "assistant" and has_tool_calls):
         return SESSION_STATUS_INTERRUPTED
@@ -299,6 +324,18 @@ _INHERIT_PARENT_META_SQL = (
 )
 
 
+_INHERIT_PARENT_PROJECT_SQL = (
+    "UPDATE sessions\n                       SET "
+    + _inherit_col_sql("project_id")
+    + "\n                     WHERE id = ? AND parent_session_id IS NOT NULL"
+    + "".join(
+        f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
+        "\n                           != parent_session_id"
+        for marker in ("_delegate_from", "_reset_from")
+    )
+)
+
+
 _FORK_EDGE_EXCLUSION_SQL = "".join(
     f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
     "\n                           != parent_session_id"
@@ -322,7 +359,12 @@ _INHERIT_PARENT_ROUTING_SQL = (
 )
 
 
-def _own_profile_name(holder: StoreHolder) -> Optional[str]:
+class _HasDbPath(Protocol):
+    @property
+    def db_path(self) -> Path | str: ...
+
+
+def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
     profile's store. None outside the profile tree — NULL beats a fabricated owner."""
@@ -340,15 +382,19 @@ def _own_profile_name(holder: StoreHolder) -> Optional[str]:
     return None
 
 
-def _inherit_parent_session_metadata(conn, session_id: str) -> None:
+def _inherit_parent_session_metadata(conn, session_id: str, *, inherit_project: bool) -> None:
     """NULL-fill a child's cwd/git/profile from its parent (profile_name only within the same
-    ``agent:<ns>:`` namespace). Gateway routing columns are inherited ONLY by compression forks
+    ``agent:<ns>:`` namespace). Project membership is NULL-filled only with ``inherit_project``,
+    by the write that adds the parent edge: afterwards NULL is the user's auto, not missing data.
+    Gateway routing columns are inherited ONLY by compression forks
     (a crash before the gateway re-records the peer would strand the child unroutable); delegate
     and branch children must NOT inherit them (peer recovery could repoint traffic into a
     subagent's session), including when their parent row itself ended on compression — a long
     batch outlives its coordinator's rotation, and two live rows holding one routing key is the
     shape reported in #92859."""
     conn.execute(_INHERIT_PARENT_META_SQL, (session_id,))
+    if inherit_project:
+        conn.execute(_INHERIT_PARENT_PROJECT_SQL, (session_id,))
     conn.execute(_INHERIT_PARENT_ROUTING_SQL, (session_id,))
 
 
@@ -575,7 +621,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance] = None,
+    provenance: Optional[ActivityProvenance | str] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -777,7 +823,7 @@ def session_yolo_enabled(session_meta: Optional[dict[str, Any]]) -> bool:
     return bool(_parse_model_config((session_meta or {}).get("model_config")).get("yolo_mode"))
 
 
-def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
+def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]:
     """Get a session by ID (drains queued token deltas first so cost readers see exact totals)."""
     holder.flush_for_read()
     row = holder._read_one(
@@ -1271,7 +1317,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_preview: bool = True,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1300,10 +1346,11 @@ def list_sessions_rich(
         heads = exclude_superseded_segments(holder, where_clauses, params)
     where_sql = _where_sql(where_clauses)
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
+    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
         f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {_sql_preview_raw()},\n                    "
+        + f",\n                    {preview_expr},\n                    "
     )
     prompt_join = (
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
@@ -1413,15 +1460,40 @@ def list_sessions_rich(
                 seen_ids.add(s["id"])
                 sessions.append(s)
     if project_compression_tips and not include_children:
-        from persistence.sqlite.conversation._store.session_list import project_compression_tips
-        sessions = project_compression_tips(holder, sessions, compact_rows)
+        from persistence.sqlite.conversation._store.session_list import (
+            project_compression_tips as _project_compression_tips,
+        )
+        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
+    if include_preview:
+        from persistence.sqlite.conversation._store.portability import hydrate_branch_first_messages
+        hydrate_branch_first_messages(holder, sessions)
     # last_read_at is lineage-stamped, so root and tip watermarks agree.
     for s in sessions:
         s["unread"] = session_unread(s)
     return sessions
+
+
+def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, str]:
+    """Return ``{session_id: preview}`` for the requested session ids only (batched under SQLite's variable cap)."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    if not unique:
+        return {}
+    from persistence.sqlite._state.common import _shape_preview
+    from persistence.sqlite.conversation._store.sql_common import _id_chunks
+
+    out: dict[str, str] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, {_sql_preview_raw('s.id')} FROM sessions s "
+            f"WHERE s.id IN ({_session_ids_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            out[str(row["id"])] = _shape_preview(row["_preview_raw"])
+    return out
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
@@ -1460,7 +1532,7 @@ def _is_explicit_branch_session(holder: StoreHolder, session_id: str) -> bool:
     return row is not None and bool(_parse_model_config(row[0]).get("_branched_from"))
 
 
-def _session_lineage_root_to_tip(holder: StoreHolder, session_id: str) -> list[str]:
+def _session_lineage_root_to_tip(holder: ReadHolder, session_id: str) -> list[str]:
     if not session_id:
         return [session_id]
     chain: list[str] = []
@@ -1552,7 +1624,8 @@ def session_count(
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)[0]
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
+    return int(row[0]) if row is not None else 0
 
 
 def session_count_ge(holder: StoreHolder, n: int = 1) -> bool:
@@ -1583,7 +1656,7 @@ def session_count_by_source(
     return {str(row["source"]): int(row["count"] or 0) for row in rows}
 
 
-def declared_scope_identity(holder: StoreHolder, session_id: str) -> tuple[bool, str]:
+def declared_scope_identity(holder: ReadHolder, session_id: str) -> tuple[bool, str]:
     """(is_fork_child, source) in ONE read (prompt_cache_scope needs both from the same row).
     Missing row → (False, ""); DB errors propagate (fail closed).
 
@@ -1691,12 +1764,12 @@ def delete_session(
             [*scope, *_collect_delegate_child_ids(conn, scope)]
             if exclude_active_write_guards or expected_ids is not None else None
         )
-        if exclude_active_write_guards and _guarded_ids(holder, conn, target_ids):
+        if exclude_active_write_guards and target_ids is not None and _guarded_ids(holder, conn, target_ids):
             # Delegate children cascade with the root, so a guard on any of them refuses too.
             raise SessionActiveWriteGuardError(
                 f"session '{session_id}' (or a delegate child) has an active turn lease or compression lock"
             )
-        if expected_ids is not None and expected_ids != set(target_ids):
+        if expected_ids is not None and target_ids is not None and expected_ids != set(target_ids):
             return False
         if expected_display_messages is not None and any(
             _display_messages_from_conn(holder, conn, covered_id) != expected
@@ -1781,7 +1854,8 @@ def delete_sessions(
 ) -> tuple[int, tuple[str, ...]]:
     """Bulk delete with :meth:`delete_session` semantics per row, in ONE transaction. Unknown ids
     are skipped (UI selection can race another tab's delete). With ``exclude_active_write_guards``, rows
-    protected by an active turn lease or compression lock are skipped and, when given, appended
+    protected by an active turn lease or compression lock, or whose admission/worker ledger holds live
+    (queued, started or unknown) work, are skipped and, when given, appended
     to ``skipped_ids`` so callers can tell the user. Returns the number deleted.
 
     With ``include_compression_chain=True``, each selected id is expanded to its full
@@ -1811,6 +1885,10 @@ def delete_sessions(
         # compression lock anywhere in it) keeps its selected root listed too.
         expanded = expand(existing)
         guard_pool = [*expanded, *_collect_delegate_child_ids(conn, expanded)]
+        from persistence.sqlite.conversation._store.retirement import _LIVE_LEDGER_SQL
+
+        def _guarded_or_busy(ids):  # queued/started/unknown ledger work would refuse the whole batch at retirement
+            return _guarded_ids(holder, conn, ids) or any(conn.execute(_LIVE_LEDGER_SQL, (x, x)).fetchone() for x in ids)
         if exclude_active_write_guards:
             # A root is skipped when it or any delegate child it would cascade is guarded, so the
             # cascade below never deletes a guarded row reported back as kept. When the chain
@@ -1818,18 +1896,18 @@ def delete_sessions(
             # a torn chain would re-surface it (the root re-projects onto a surviving link).
             # One batched check first; per-root attribution only when something is guarded.
             active_ids: set = set()
-            if _guarded_ids(holder, conn, guard_pool):
+            if _guarded_or_busy(guard_pool):
                 if include_compression_chain:
                     for sid in existing:
                         member_lineage = set(_expand_compression_lineage(holder, conn, [sid]))
                         member_lineage.add(sid)
-                        if _guarded_ids(holder, conn, [*member_lineage,
+                        if _guarded_or_busy([*member_lineage,
                                 *_collect_delegate_child_ids(conn, list(member_lineage))]):
                             active_ids.add(sid)
                 else:
                     active_ids = {
                         sid for sid in existing
-                        if _guarded_ids(holder, conn, [*(members := expand([sid])),
+                        if _guarded_or_busy([*(members := expand([sid])),
                                                     *_collect_delegate_child_ids(conn, members)])
                     }
             existing = [sid for sid in existing if sid not in active_ids]
@@ -1864,18 +1942,23 @@ _EMPTY_SESSION_WHERE = (
 )
 
 
+# The delete-empty sweep's rows: a pinned chat is kept even while empty, as every bulk prune keeps it.
+_EMPTY_SWEEP_WHERE = f"{_EMPTY_SESSION_WHERE} AND {_not_pinned_sql('sessions')}"
+
+
 def count_empty_sessions(holder: StoreHolder) -> int:
-    """Count of empty, ended, non-archived sessions; ended_at guards a fresh session's first message."""
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")[0]
+    """Count of empty, ended, non-archived, unpinned sessions; ended_at guards a fresh session's first message."""
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SWEEP_WHERE}")
+    return int(row[0]) if row is not None else 0
 
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:
-    """Delete every empty, ended, non-archived session in one transaction, orphaning (not cascading)
-    children; transcript files are swept too."""
+    """Delete every empty, ended, non-archived, unpinned session in one transaction, orphaning (not
+    cascading) children; transcript files are swept too."""
     removed_ids: list[str] = []
     def _do(conn):
         session_ids = {row["id"] for row in conn.execute(
-            f"SELECT id FROM sessions WHERE {_EMPTY_SESSION_WHERE}"
+            f"SELECT id FROM sessions WHERE {_EMPTY_SWEEP_WHERE}"
         ).fetchall()}
         from persistence.sqlite.conversation._store.retirement import retire_prunable
         session_ids = retire_prunable(conn, sorted(session_ids), media_root=media_root)

@@ -13,7 +13,7 @@ import shutil
 
 import pytest
 
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 
 
 def test_dead_cwd_runs_in_fallback_and_reports_it_once(tmp_path):
@@ -46,7 +46,7 @@ def test_terminal_tool_recovers_a_dead_session_cwd_with_a_model_notice(tmp_path,
     """The session record carries the dead path on every call; the tool must run, warn, then heal.
     An explicit ``workdir`` that does not exist is refused instead."""
     from tools.terminal_tool import terminal_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.lifecycle import cleanup_vm
 
     sub = tmp_path / "proj" / "sub"
     sub.mkdir(parents=True)

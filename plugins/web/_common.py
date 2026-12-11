@@ -1,7 +1,7 @@
 """Shared plumbing for the bundled web-search provider plugins.
 
 Every helper resolves patched-in-tests collaborators (``get_provider_env``,
-``tools.interrupt``, ``plugins.web.keyless_mcp``, ``tools.web_tools`` client
+``tools.context``, ``plugins.web.keyless_mcp``, ``tools.web_tools`` client
 slots) lazily at call time so monkeypatching the source module keeps working.
 """
 
@@ -31,7 +31,7 @@ def use_keyless(name: str, api_key: str) -> bool:
 
 
 def _interrupted() -> bool:
-    from tools.interrupt import is_interrupted
+    from tools.context import is_interrupted
     return is_interrupted()
 
 

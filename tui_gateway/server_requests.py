@@ -45,7 +45,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from tools.clarify_batch import settle_batch
+from approval.clarify_batch import settle_batch
 
 logger = logging.getLogger(__name__)
 
@@ -111,8 +111,9 @@ _open: dict[str, ServerRequest] = {}
 
 
 def can_replay_request(method: str, params: dict) -> bool:
-    """Secure page scripts belong only to the original live request, never a resume."""
-    return not (method == "preview.act" and params.get("action") == "vault")
+    """Secure page scripts belong only to the original live request, never a resume; nor does any ``device.*``
+    request (only the declaring socket may answer it, and its stdin can carry file content)."""
+    return not ((method == "preview.act" and params.get("action") == "vault") or method.startswith("device."))
 
 # Frame sinks, bound by ``bind_sinks`` from server.py at import time (like the method_ctx split
 # modules): importing server back from here would pick a different module object under the test
@@ -332,7 +333,7 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
             if req.qids:
                 # Batch clarify: answers locked early via clarify.lock belong to the final set even when
                 # the closing response only carries the tail the user answered last (one rule with the
-                # session owner's registry: ``tools.clarify_batch``).
+                # session owner's registry: ``approval.clarify_batch``).
                 req.result = settle_batch(req.locked, req.result)
             req.answered = True
     if "error" in frame:

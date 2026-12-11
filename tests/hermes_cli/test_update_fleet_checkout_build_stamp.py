@@ -5,17 +5,31 @@ pending-restart catch-up printed "every gateway already serves the checkout" and
 code" in the same run. The stamp IS the checkout there.
 """
 
+import json
+
 from hermes_cli import update_cmd_fleet_checkout as chk
+from hermes_cli import version_info as vi
 
 
-def _identity(monkeypatch, sha, source):
-    import hermes_cli.build_info as bi
-    monkeypatch.setattr(bi, "get_code_identity", lambda refresh=False: {"sha": sha, "short_sha": sha[:8], "source": source})
+def _write_stamp(tmp_path, monkeypatch, sha: str, *, source: str = "docker"):
+    stamp_path = tmp_path / "install-stamp.json"
+    stamp_path.write_text(
+        json.dumps({
+            "commit": sha,
+            "source": source,
+            "distribution": "docker" if source == "docker" else None,
+            "updateMechanism": "external",
+            "baseVersion": "0.1.0",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(vi, "_resolve_stamp_file", lambda: stamp_path)
+    vi._reset_version_info_cache()
 
 
-def test_build_stamped_image_contains_exactly_its_stamp(monkeypatch):
+def test_build_stamped_image_contains_exactly_its_stamp(tmp_path, monkeypatch):
     stamped = "b936546561aa0d2e6d0f7c3d1a9c5e8f2b4d6a70"
-    _identity(monkeypatch, stamped, "build-file")
+    _write_stamp(tmp_path, monkeypatch, stamped, source="docker")
     # no git call may be attempted on an image: make one blow up if it is
     monkeypatch.setattr(chk.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("git probe on a build-stamped image")))
     assert chk.checkout_contains(stamped) is True
@@ -25,7 +39,8 @@ def test_build_stamped_image_contains_exactly_its_stamp(monkeypatch):
 
 def test_git_checkout_still_walks_ancestry(monkeypatch):
     """Control: a source install keeps asking git, so a carried hotfix past the pulled SHA still counts."""
-    _identity(monkeypatch, "deadbeef" * 5, "git")
+    monkeypatch.setattr(vi, "_resolve_stamp_file", lambda: None)
+    vi._reset_version_info_cache()
     calls = []
 
     class _R:
@@ -62,7 +77,8 @@ def test_partial_clone_never_downloads_history_for_a_sha_it_lacks(monkeypatch, t
     git(origin, "commit", "-q", "--allow-empty", "-m", "newer")
     unseen = git(origin, "rev-parse", "HEAD")
     packs = sorted((clone / ".git" / "objects" / "pack").glob("*.pack"))
-    _identity(monkeypatch, git(clone, "rev-parse", "HEAD"), "git")
+    monkeypatch.setattr(vi, "_resolve_stamp_file", lambda: None)
+    vi._reset_version_info_cache()
     monkeypatch.setattr(update_cmd, "_m", lambda: SimpleNamespace(PROJECT_ROOT=str(clone)))
 
     assert chk.checkout_contains(unseen) is False

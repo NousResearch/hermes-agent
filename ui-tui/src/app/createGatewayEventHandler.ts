@@ -17,7 +17,7 @@ import type { UsageLimit } from '@hermes/shared/plan-usage'
 import { STARTUP_IMAGE, STARTUP_QUERY } from '../config/env.js'
 import { STREAM_BATCH_MS } from '../config/timing.js'
 import { buildSetupRequiredSections, setupRequiredTitle } from '../content/setup.js'
-import { usageFromTick } from '../domain/usage.js'
+import { mergeUsage, usageFromTick } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
@@ -108,10 +108,19 @@ export const mergeUsageStable = (prev: Usage, patch: Partial<Usage> | undefined)
     return prev
   }
 
-  const merged: Usage = { ...prev, ...patch }
+  // A complete payload drops the plan gauge / cache end it no longer carries (`mergeUsage`).
+  const merged = mergeUsage(prev, patch) as Usage
 
   return usageChanged(prev, merged) ? merged : prev
 }
+
+// Events whose payload text is printed as one system line in the transcript.
+// review.summary: the self-improvement background review's persistent summary
+// of what it saved to memory/skills, so it never gets lost to a transient
+// status flash (Python-side already formats it as "💾 Self-improvement
+// review: …"). plugin.card: a plugin posted a card (ctx.post_card, no model
+// turn); the terminal shows its text.
+const SYSTEM_LINE_EVENTS: ReadonlySet<string> = new Set(['review.summary', 'plugin.card'])
 
 const statusFromBusy = () => (getUiState().busy ? 'running…' : 'ready')
 
@@ -590,7 +599,7 @@ function applyUsageTick(payload: Extract<AnyGatewayEvent, { type: 'session.usage
   const usage = usageFromTick(payload) // canonical: the owner's counters at the top level
 
   if (usage) {
-    patchUiState(state => ({ ...state, usage: { ...state.usage, ...usage } }))
+    patchUiState(state => ({ ...state, usage: mergeUsageStable(state.usage, usage as Partial<Usage>) }))
   }
 }
 
@@ -697,7 +706,8 @@ function applySessionInfo(payload: unknown, { appendMessage, setHistoryItems, se
     info,
     status: state.status === t('session.status.startingAgent') ? 'ready' : state.status,
     storedSid,
-    usage: info.usage ? mergeUsageStable(state.usage, info.usage) : state.usage
+    // Only a frame that carries usage applies it: `info` also holds the previous snapshot's (stale) one.
+    usage: incoming.usage ? mergeUsageStable(state.usage, incoming.usage) : state.usage
   }))
 
   setHistoryItems(prev => prev.map(m => (m.kind === 'intro' ? { ...m, info } : m)))
@@ -733,7 +743,7 @@ function confirmBillingWall(
       detail: copy.detail,
       onConfirm: () => {
         if (block.is_nous) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
         } else if (block.billing_url) {
           openExternalUrl(block.billing_url)
         } else {
@@ -760,7 +770,7 @@ function confirmUsageLimit(usageLimit: UsageLimit, ctx: GatewayEventHandlerConte
       detail: dialog.detail,
       onConfirm: () => {
         if (!dialog.switchValue) {
-          submitRef.current('/topup')
+          submitRef.current('/billing topup')
 
           return
         }
@@ -1124,7 +1134,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       .then(cfg => {
         if (!cfg?.config?.display?.tui_auto_resume_recent) {
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
 
           return
@@ -1142,13 +1152,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           }
 
           patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-          newSession()
+          void newSession()
           scheduleStartupPrompt()
         })
       })
       .catch(() => {
         patchUiState({ status: t('gatewayMsg.status.forgingSession') })
-        newSession()
+        void newSession()
         scheduleStartupPrompt()
       })
   }
@@ -1199,6 +1209,16 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     }
 
     if (handleVoiceCapture(ev, ctx.voice)) {
+      return
+    }
+
+    if (SYSTEM_LINE_EVENTS.has(ev.type)) {
+      const text = String((ev.payload as { text?: unknown } | undefined)?.text ?? '').trim()
+
+      if (text) {
+        sys(text)
+      }
+
       return
     }
 
@@ -1673,20 +1693,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         sys(`[btw${ev.payload.question ? ` "${ev.payload.question}"` : ''}] ${ev.payload.text}`)
 
         return
-      case 'review.summary': {
-        // Self-improvement background review emitted a persistent summary
-        // of what it saved to memory/skills. Surface it as a system line
-        // in the transcript so it never gets lost to a transient status
-        // flash. Python-side already formats it as "💾 Self-improvement
-        // review: …".
-        const text = String(ev.payload?.text ?? '').trim()
-
-        if (text) {
-          sys(text)
-        }
-
-        return
-      }
 
       case 'subagent.spawn_requested':
         // Child built but not yet running (waiting on ThreadPoolExecutor slot).

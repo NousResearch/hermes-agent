@@ -352,3 +352,93 @@ def test_clone_all_drops_directory_shaped_channel_state(home):
     (home / "google_chat_user_tokens" / "u@x.json").write_text("{}", encoding="utf-8")
     profile_dir = create_profile("full", clone_all=True, no_alias=True)
     assert not (profile_dir / "google_chat_user_tokens").exists()
+
+
+# --- #144711: a credential every profile may share (push relay install key) is not a bot collision ---
+
+def _push_plugin(home: Path, exclusive) -> None:
+    plugin = home / "plugins" / "pushlane"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: pushlane\nkind: platform\nversion: 1.0.0\n", encoding="utf-8")
+    declared = "" if exclusive is None else f", credential_exclusive={exclusive}"
+    (plugin / "__init__.py").write_text(
+        "def register(ctx):\n"
+        "    ctx.register_platform(name='pushlane', label='Push', adapter_factory=lambda cfg: None,\n"
+        f"                          check_fn=lambda: True, required_env=['PUSHLANE_INSTALL_KEY']{declared})\n",
+        encoding="utf-8")
+
+
+@pytest.mark.parametrize(("exclusive", "warns"), [(False, False), (None, True)])
+def test_profile_list_and_clone_refuse_only_a_credential_the_platform_declares_single_owner(
+        home, monkeypatch, exclusive, warns):
+    """``hermes profile list`` and the live-multiplexer ``--clone-channels`` refusal name a shared
+    credential only for a platform whose credential has one owner; a platform declaring
+    ``credential_exclusive=False`` (one adapter per profile, nothing parked) is not named, and an
+    undeclared platform still is."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli import gateway_multiplex_served as served_mod
+    from hermes_cli.profile_channels import clone_channels_refusal
+    from hermes_cli.profiles import get_profile_dir
+    _push_plugin(home, exclusive)
+    env_text = "PUSHLANE_INSTALL_KEY=same-install-key\n"
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"}, "plugins": {"enabled": ["pushlane"]}}),
+        encoding="utf-8")
+    profile_dir = get_profile_dir("prenco")
+    profile_dir.mkdir(parents=True)
+    (profile_dir / ".env").write_text(env_text, encoding="utf-8")
+
+    monkeypatch.setattr(served_mod, "recorded_served_profiles", lambda root=None: ["default", "prenco"])
+
+    shared = shared_channel_credentials(profile_dir, home)
+    refusal = clone_channels_refusal(home, "default")
+
+    assert platform_registry.is_registered("pushlane")  # the plugin loaded: the verdict is not a refusal
+    assert shared == (["pushlane"] if warns else [])
+    assert (refusal is not None) is warns
+
+
+@pytest.mark.parametrize("exclusive", [False, True])
+def test_multiplexer_and_migrate_preflight_follow_the_same_exclusivity_declaration(home, exclusive):
+    """The gateway's credential claim on an adapter the registry built (what parks a second profile's
+    adapter) and the migrate / doctor / gateway-status duplicate finding both follow
+    ``credential_exclusive``, so the profile-list warning ("the gateway parks the duplicate and migrate
+    refuses") stays true for every platform it names."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+    platform_registry.register(PlatformEntry(
+        name="pushlane", label="Push", adapter_factory=lambda cfg: SimpleNamespace(token=cfg.token),
+        check_fn=lambda: True, credential_exclusive=exclusive))
+    try:
+        platform = Platform("pushlane")
+        pconfig = PlatformConfig(enabled=True, token="same-install-key")
+        cfg = GatewayConfig(platforms={platform: pconfig})
+        claim = GatewayRunner._adapter_credential_claim(platform, platform_registry.create_adapter("pushlane", pconfig))
+        findings = gm.duplicate_credential_lines([("default", cfg), ("prenco", cfg)])
+    finally:
+        platform_registry.unregister("pushlane")
+    assert (claim is not None) is exclusive
+    assert len(findings) == (1 if exclusive else 0)
+
+
+def test_a_shareable_first_holder_does_not_hide_two_exclusive_holders(home):
+    """Three profiles hold one credential; the first declares ``credential_exclusive=False`` in its own
+    plugin scope and takes no claim, so the next two still collide and the duplicate is reported
+    between them, as the multiplexer parks the third."""
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from hermes_cli.profiles import get_profile_dir
+    homes = {"default": home, "alpha": get_profile_dir("alpha"), "beta": get_profile_dir("beta")}
+    for name, profile_home in homes.items():
+        profile_home.mkdir(parents=True, exist_ok=True)
+        _push_plugin(profile_home, False if name == "default" else None)
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"default": "gpt-5", "provider": "openai"},
+                            "plugins": {"enabled": ["pushlane"]}}), encoding="utf-8")
+    platform = Platform("pushlane")
+    cfg = GatewayConfig(platforms={platform: PlatformConfig(enabled=True, token="same-install-key")})
+
+    findings = gm.duplicate_credential_lines([(name, cfg) for name in homes], homes)
+
+    assert len(findings) == 1 and "Profiles 'alpha' and 'beta'" in findings[0]

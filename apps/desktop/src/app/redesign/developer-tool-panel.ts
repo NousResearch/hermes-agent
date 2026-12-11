@@ -1,4 +1,4 @@
-import { computed } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
@@ -28,17 +28,23 @@ import {
   $userPlacedPanes,
   activateTreePane,
   closeTreePane,
+  displayedPaneInGroup,
   isCollapsePane,
   isPaneVisible,
   markActivePreset,
   moveTreePane,
   noteActiveTreeGroup,
   persistTree,
+  reopenTreePane,
   restoreTreePane,
   revealTreePane,
   setTreePaneHidden,
-  setTreeSideCollapsed
+  setTreeSideCollapsed,
+  treeSideOfPane
 } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
+import { registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
@@ -48,9 +54,9 @@ import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } 
 import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
-import { $lastApprovalContentPane } from '@/store/session-focus'
+import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
-import { isRegisteredToolPanelPane, registerToolPanelPreparer } from '@/store/tool-panel-panes'
+import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
 const TOOLS = ['files', 'review', 'terminal']
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
@@ -425,6 +431,29 @@ function hideTool(id: string): void {
   }
 }
 
+// On screen: visible, or the tab a zone paints in place of an active tab that can't show (hidden, as
+// Files is in a chat with no folder, or unregistered). The strip stands another tab in (the remembered
+// one, else the first shown), and the toggle must read that panel as shown, or its first press only
+// re-shows it (HADESK-447). `displayed` caches each zone's painted tab across one walk of the tree.
+function painted(id: string, displayed?: Map<GroupNode, string>): boolean {
+  if (isPaneVisible(id)) {
+    return true
+  }
+
+  const tree = $layoutTree.get()
+  const zone = tree ? findGroupOfPane(tree, id) : null
+  const side = treeSideOfPane(id)
+
+  if (!zone || zone.active === id || zone.minimized || (side && $collapsedTreeSides.get().has(side))) {
+    return false
+  }
+
+  const front = displayed?.get(zone) ?? displayedPaneInGroup(zone)
+  displayed?.set(zone, front)
+
+  return front === id
+}
+
 // The side's tools on screen: built-in tools inside the chat row, and Browser tabs in the side
 // panel. Dedicated bottom-band tools (Terminal deck, Quad) and user-tiled Browser zones own themselves.
 const shownTools = (): string[] => {
@@ -435,20 +464,36 @@ const shownTools = (): string[] => {
   }
 
   const panel = toolPanel(tree)
+  const displayed = new Map<GroupNode, string>()
 
   return allPaneIds(tree).filter(
     id =>
       !isOutsideChatRow(tree, id) &&
       (BUILT_IN_TOOLS.includes(id) || (isTool(id) && panel?.panes.includes(id))) &&
-      isPaneVisible(id)
+      painted(id, displayed)
   )
 }
 
 /** Whether a tool is on screen beside the chat: what the band's right sidebar button says and flips
  *  in the redesign, read from the pane tree as each tool's tile reads itself. False in classic,
  *  without a walk. */
+// Pane registrations change what a zone paints in place of a hidden tab (painted()).
+const $paneRegistrations = atom(0)
+registry.subscribeArea('panes', () => $paneRegistrations.set($paneRegistrations.get() + 1))
+
 export const $developerToolShown = computed(
-  [$portalShell, $layoutTree, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides],
+  [
+    $portalShell,
+    $layoutTree,
+    $dismissedPanes,
+    $hiddenTreePanes,
+    $collapsedTreeSides,
+    $narrowViewport,
+    $routeCollapsedPanes,
+    $workspaceMode,
+    $workspaceOwnerKey,
+    $paneRegistrations
+  ],
   portal => portal && shownTools().length > 0
 )
 
@@ -464,10 +509,140 @@ function openBrowserPane(): null | string {
   return paneId && (inDeveloperToolPanel(paneId) || $dismissedPanes.get().has(paneId)) ? paneId : null
 }
 
+// What the toggle last hid, per chat: every open tool it closed and the tab in front. The next Show in
+// that chat brings it back instead of landing on Overview (HADESK-447); visiting other chats meanwhile
+// keeps it. A tool shown in that chat any other way (the rail, a keybind, the agent) clears it: what
+// was hidden is no longer the last panel the user had there.
+type HiddenPanel = { front: string; tools: string[] }
+
+const hiddenByToggle = new Map<null | string, HiddenPanel>()
+const MAX_HIDDEN_PANELS = 64
+
+function rememberHidden(chat: null | string, panel: HiddenPanel): void {
+  hiddenByToggle.delete(chat)
+  hiddenByToggle.set(chat, panel)
+
+  for (const oldest of hiddenByToggle.keys()) {
+    if (hiddenByToggle.size <= MAX_HIDDEN_PANELS) {
+      break
+    }
+
+    hiddenByToggle.delete(oldest)
+  }
+}
+
+// Is a tab open? Files, Review and Terminal answer from their own stores (registerToolOpenState): they
+// can be open while hidden (a chat with no folder) or only collapsed. A closed Browser tab is hidden.
+const toolOpen = (id: string): boolean =>
+  toolOpenState(id) ?? (!$hiddenTreePanes.get().has(id) && !$dismissedPanes.get().has(id))
+
+/** A chat's stored id changed (a new chat's first send, or a compression rotation): what the toggle
+ *  hid there goes with it, and the old key no longer holds it. */
+export function moveHiddenPanel(from: null | string, to: string): void {
+  const panel = hiddenByToggle.get(from)
+
+  if (!panel) {
+    return
+  }
+
+  hiddenByToggle.delete(from)
+  rememberHidden(to, panel)
+}
+
+$developerToolShown.listen(shown => {
+  if (shown) {
+    hiddenByToggle.delete($focusedStoredSessionId.get())
+  }
+})
+
+// Show: what the toggle hid in this chat comes back with the same tab in front; with nothing recorded,
+// Overview (or an open Browser tab in Engineer mode).
+function showSidePanel(): void {
+  // A tool the toggle hid may have left the tree since (its Browser tab closed).
+  const current = $layoutTree.get()
+  const inTree = new Set(current ? allPaneIds(current) : [])
+  const chat = $focusedStoredSessionId.get()
+  const hidden = hiddenByToggle.get(chat)
+  const restored = (hidden?.tools ?? []).filter(id => inTree.has(id))
+  const front = hidden && restored.includes(hidden.front) ? hidden.front : null
+  hiddenByToggle.delete(chat)
+
+  // Per Figma M0 / J1 / M3: always ensure pinned Overview is present in the consolidated side panel.
+  // With nothing to bring back, Simple mode opens directly onto Overview; Engineer mode defaults to
+  // Overview (or fronts an open Browser tab if the user already had one in the panel).
+  const browser = openBrowserPane()
+  const target = front ?? ($interfaceMode.get() === 'advanced' && browser ? browser : OVERVIEW_PANE_ID)
+
+  openOverviewPane()
+  setTreeSideCollapsed('right', false)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
+  revealTreePane(OVERVIEW_PANE_ID)
+  restoreTreePane(OVERVIEW_PANE_ID)
+  prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
+
+  // A tool-panel plugin pane (Bot Screen) has no rail tile of its own, so hiding the side hid its
+  // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
+  const tree = $layoutTree.get()
+  const panel = tree ? toolPanel(tree) : null
+  const pluginPanes = (panel?.panes ?? []).filter(
+    id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
+  )
+
+  pluginPanes.forEach(restoreTreePane)
+
+  // The rest of what was hidden comes back behind the front tab. Through each tool's opener, so its
+  // open store (what the chat records) agrees with the screen.
+  for (const id of restored) {
+    if (id !== target && id !== OVERVIEW_PANE_ID) {
+      prepareDeveloperToolPanel(id)
+      reopenTreePane(id)
+    }
+  }
+
+  if (target !== OVERVIEW_PANE_ID) {
+    prepareDeveloperToolPanel(target)
+    reopenTreePane(target)
+    prepareDeveloperToolPanel(target)
+  } else {
+    if (!$overviewOpen.get()) {
+      openOverviewPane()
+    }
+
+    // Overview was in front: the tools brought back above fronted themselves on the way in.
+    if (restored.length > 0) {
+      revealTreePane(OVERVIEW_PANE_ID)
+    }
+  }
+}
+
+// Hide: every zone showing a tool, after recording what goes for the next Show in this chat.
+function hideSidePanel(shown: string[]): void {
+  const tree = $layoutTree.get()
+  const panel = tree ? toolPanel(tree) : null
+  // The panel's active tab; while that can't show, the stand-in its strip paints (not the first tool in
+  // the tree, which may stand in another zone).
+  const front = [panel?.active, panel && displayedPaneInGroup(panel)].find(id => id && shown.includes(id))
+  // Hide closes every tool in each zone it hides, the tabs behind the front one too.
+  const zones = tree ? shown.map(id => findGroupOfPane(tree, id)?.panes ?? []) : []
+  const behind = [...new Set(zones.flat())].filter(id => isTool(id) && !shown.includes(id) && toolOpen(id))
+  rememberHidden($focusedStoredSessionId.get(), {
+    front: front ?? shown[0]!,
+    tools: [...shown, ...behind]
+  })
+
+  // Every zone showing a tool, so one press leaves the side empty: the panel as a whole, and a tool
+  // standing alone in a zone of its own (not yet gathered) by itself.
+  for (const tool of shown) {
+    if (painted(tool) && !hideDeveloperToolPanel(tool)) {
+      hideTool(tool)
+    }
+  }
+}
+
 /** The band's right sidebar button and its keybind, on a wide redesign window: hide the tool panel,
- *  or show Files in it. Classic's button is positional (it folds the outermost column right of the
- *  chat), which here is whichever tool zone happens to stand last, not the panel. False where that
- *  positional toggle still applies (classic, and the medium layout's sheets). */
+ *  or show it again as it was hidden. Classic's button is positional (it folds the outermost column
+ *  right of the chat), which here is whichever tool zone happens to stand last, not the panel. False
+ *  where that positional toggle still applies (classic, and the medium layout's sheets). */
 export function toggleDeveloperToolPanel(): boolean {
   if (!panelDocked()) {
     return false
@@ -476,46 +651,9 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    // Per Figma M0 / J1 / M3: always ensure pinned Overview is present in the consolidated side panel.
-    // Simple mode opens directly onto Overview; Engineer mode defaults to Overview (or fronts an open
-    // Browser tab if the user already had one in the panel).
-    const browser = openBrowserPane()
-    const target = $interfaceMode.get() === 'advanced' && browser ? browser : OVERVIEW_PANE_ID
-
-    openOverviewPane()
-    setTreeSideCollapsed('right', false)
-    prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
-    revealTreePane(OVERVIEW_PANE_ID)
-    restoreTreePane(OVERVIEW_PANE_ID)
-    prepareDeveloperToolPanel(OVERVIEW_PANE_ID)
-
-    // A tool-panel plugin pane (Bot Screen) has no rail tile of its own, so hiding the side hid its
-    // tab too; re-showing the side must bring it back rather than strand it mounted-but-hidden.
-    const tree = $layoutTree.get()
-    const panel = tree ? toolPanel(tree) : null
-    const pluginPanes = (panel?.panes ?? []).filter(
-      id => isRegisteredToolPanelPane(id) && $hiddenTreePanes.get().has(id)
-    )
-
-    pluginPanes.forEach(restoreTreePane)
-
-    if (target !== OVERVIEW_PANE_ID) {
-      prepareDeveloperToolPanel(target)
-      revealTreePane(target)
-      prepareDeveloperToolPanel(target)
-    } else if (!$overviewOpen.get()) {
-      openOverviewPane()
-    }
-
-    return true
-  }
-
-  // Every zone showing a tool, so one press leaves the side empty: the panel as a whole, and a tool
-  // standing alone in a zone of its own (not yet gathered) by itself.
-  for (const tool of shown) {
-    if (isPaneVisible(tool) && !hideDeveloperToolPanel(tool)) {
-      hideTool(tool)
-    }
+    showSidePanel()
+  } else {
+    hideSidePanel(shown)
   }
 
   return true

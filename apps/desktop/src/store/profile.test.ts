@@ -263,6 +263,19 @@ describe('refreshProfiles shared rail list (#49289)', () => {
     expect($profiles.get().map(profile => profile.name)).toEqual(['default'])
   })
 
+  it('publishes the unfinished profile deletes the backend lists beside its profiles', async () => {
+    const { $unfinishedProfileDeletes, refreshProfiles } = await import('./profile')
+    const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)], unfinished_deletes: [gone] })
+
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([gone])
+
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)] })
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([])
+  })
+
   it('recovers from transient failures and writes the returned profile list (#70679)', async () => {
     // Global remote mode: the refresh fires while the remote HTTP proxy is still
     // routing, so the first attempts fail and a later one succeeds. The retry

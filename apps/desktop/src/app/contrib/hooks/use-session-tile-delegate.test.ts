@@ -8,7 +8,14 @@ import type * as HermesModule from '@/hermes'
 import { textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from '@/store/native-notifications'
 import { $notifications } from '@/store/notifications'
+import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
@@ -1565,5 +1572,79 @@ describe('resumeTile revision fence', () => {
     } finally {
       settleModelPick(pickKey, token, true)
     }
+  })
+})
+
+describe('a chat a tile opened or Quick Entry reached alerts on completion while Desktop is unfocused', () => {
+  const notify = vi.fn(async () => true)
+
+  const turnDone = (sessionId: string) => dispatchNativeNotification({ kind: 'turnDone', sessionId, title: 'done' })
+
+  beforeEach(() => {
+    setSessions([])
+    __resetTrackedDesktopChatSessionsForTests()
+    __resetNativeNotifyBaselineForTests()
+    setNativeNotifyEnabled(true)
+    setNativeNotifyKind('turnDone', true)
+    notify.mockClear()
+    window.hermesDesktop = { notify, notifySupported: () => Promise.resolve(true) } as never
+    // The main chat shows something else, and Desktop is behind another app.
+    $activeSessionId.set('rt-main')
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+    vi.mocked(getLatestSessionMessages).mockReset()
+    vi.mocked(getLatestSessionMessages).mockImplementation(async () => ({ messages: [], session_id: '' }))
+  })
+
+  afterEach(() => {
+    setSessions([])
+    __resetTrackedDesktopChatSessionsForTests()
+    $activeSessionId.set(null)
+    delete (window as { hermesDesktop?: unknown }).hermesDesktop
+    vi.restoreAllMocks()
+  })
+
+  it('resuming an already-running secondary tile tracks its runtime without touching the main chat', async () => {
+    const running = {
+      ...createClientSessionState('stored-tile', [{ id: 'u1', role: 'user', parts: [textPart('go')] }]),
+      busy: true
+    }
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-tile', 'rt-tile']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['rt-tile', running]]) }
+    })
+
+    expect(turnDone('rt-tile')).toBe(false)
+    expect(await sessionTileDelegate()!.resumeTile('stored-tile')).toBe('rt-tile')
+    expect($activeSessionId.get()).toBe('rt-main')
+    expect(turnDone('rt-tile')).toBe(true)
+    // A gateway session no tile or send of this window touched stays quiet.
+    expect(turnDone('busy-bot-session')).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('a Quick Entry send tracks the runtime that accepted it, including a recovered one', async () => {
+    setSessions([row({ id: 'stored-qe', profile: 'default' })])
+    const state = { busy: false, messages: [{ id: 'm1' }], storedSessionId: 'stored-qe' }
+    const routed = vi.mocked(requestGatewayForProfile)
+    routed.mockReset()
+    routed.mockImplementation(async (_profile: string, method: string) =>
+      method === 'session.resume' ? ({ session_id: 'rt-qe-recovered' } as never) : ({} as never)
+    )
+    routed.mockImplementationOnce(async () => {
+      throw new Error('session not found')
+    })
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-qe', 'rt-qe-dead']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['rt-qe-dead', state]]) }
+    })
+
+    const accepted = await sessionTileDelegate()!.submitToSession('rt-qe-dead', 'Send from Quick Entry')
+    expect(accepted.runtimeSessionId).toBe('rt-qe-recovered')
+    expect($activeSessionId.get()).toBe('rt-main')
+    expect(turnDone('rt-qe-recovered')).toBe(true)
+    expect(turnDone('busy-bot-session')).toBe(false)
+    expect(notify).toHaveBeenCalledTimes(1)
   })
 })

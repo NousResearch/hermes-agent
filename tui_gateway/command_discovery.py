@@ -4,8 +4,13 @@ Transport wrappers own authentication and profile binding before calling these
 builders. Keep the legacy catalog and completion semantics identical here.
 """
 import contextlib
+from dataclasses import dataclass
 from importlib import import_module
 import logging
+from pathlib import Path
+import threading
+import time
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +225,293 @@ def _catalog_skills(cat: _Catalog, skills: dict[str, dict], module_loader) -> st
     return "; ".join(filter(None, map(collision_note, names)))
 
 
-def command_catalog(load_cfg=None, module_loader=import_module, scope=None) -> dict:
+_CATALOG_REVALIDATE_FLOOR_S = 2.0
+_MAX_CATALOG_SCOPES = 64
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[tuple, "_CatalogCacheEntry"] = {}
+_CATALOG_INFLIGHT: set[tuple] = set()
+_skills_changed_epoch = 0
+_catalog_cache_gen = 0
+_catalog_build_seq = 0  # orders every build (sync or background) so an older one never overwrites a newer
+
+
+@dataclass(frozen=True)
+class _CatalogCacheEntry:
+    payload: dict
+    plugin_tag: tuple | None
+    config_stamp: tuple
+    skill_sig: Any
+    reload_gen: int
+    skills_epoch: int
+    built_at: float
+    degraded: bool = False
+    build_seq: int = 0
+
+
+@dataclass(frozen=True)
+class _CatalogScopeState:
+    scope_key: tuple | None
+    plugin_tag: tuple | None
+    config_stamp: tuple
+    skill_sig: Any
+    reload_gen: int
+    skills_epoch: int
+
+
+def note_skills_changed() -> None:
+    """Bump the skill-change epoch when the change watcher observes a disk move."""
+    global _skills_changed_epoch
+    with _CATALOG_LOCK:
+        _skills_changed_epoch += 1
+
+
+def clear_command_catalog_cache() -> None:
+    """Drop cached command catalogs (test isolation)."""
+    global _catalog_cache_gen
+    with _CATALOG_LOCK:
+        _CATALOG_CACHE.clear()
+        _catalog_cache_gen += 1
+
+
+def _stat_stamp(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _plugin_registration_tag(plugins_mod) -> tuple | None:
+    """In-memory tag of the active home's plugin registrations (zero discovery I/O)."""
+    get_mgr = getattr(plugins_mod, "get_plugin_manager", None)
+    if get_mgr is None:
+        return None
+    try:
+        mgr = get_mgr()
+        cmd_sig = tuple(
+            (k, str(v.get("description") or ""), v.get("busy_policy"), v.get("argument_mode"), v.get("args_hint"))
+            for k, v in sorted((getattr(mgr, "_plugin_commands", None) or {}).items())
+            if isinstance(v, dict)
+        )
+        skill_sig = tuple(str(m.get("name") or "") for m in mgr.list_plugin_skill_metadata())
+        return (bool(getattr(mgr, "_discovered", False)), cmd_sig, skill_sig)
+    except Exception:  # health: allow BLE001 -- degraded plugin manager falls back to uncached build
+        return None
+
+
+def _catalog_scope_state(load_cfg, module_loader) -> _CatalogScopeState:
+    from agent.skill_commands import (
+        _resolve_skill_commands_home,
+        _resolve_skill_commands_platform,
+        _resolve_skill_commands_project,
+        published_skill_signature,
+        skill_commands_reload_generation,
+    )
+    platform = _resolve_skill_commands_platform()
+    home = _resolve_skill_commands_home()
+    project = _resolve_skill_commands_project()
+    skill_key = (platform, home, project)
+    plugins_mod = None
+    with contextlib.suppress(Exception):
+        plugins_mod = module_loader("hermes_cli.plugins")
+    sc_mod = None
+    with contextlib.suppress(Exception):
+        sc_mod = module_loader("agent.skill_commands")
+    candidate = (
+        platform, home, project, load_cfg, module_loader,
+        getattr(plugins_mod, "get_plugin_commands", None),
+        getattr(sc_mod, "get_interactive_skill_commands", None),
+    )
+    try:
+        hash(candidate)
+        scope_key: tuple | None = candidate
+    except TypeError:
+        scope_key = None
+    home_path = Path(home) if home else None
+    config_stamp = (
+        (_stat_stamp(home_path / "config.yaml"), _stat_stamp(home_path / "skills" / ".usage.json"))
+        if home_path is not None else (None, None)
+    )
+    with _CATALOG_LOCK:
+        skills_epoch = _skills_changed_epoch
+    return _CatalogScopeState(
+        scope_key=scope_key,
+        plugin_tag=_plugin_registration_tag(plugins_mod),
+        config_stamp=config_stamp,
+        skill_sig=published_skill_signature(skill_key),
+        reload_gen=skill_commands_reload_generation(),
+        skills_epoch=skills_epoch,
+    )
+
+
+def _copy_command_meta(meta: dict) -> dict:
+    return {k: list(v) if isinstance(v, list) else dict(v) if isinstance(v, dict) else v for k, v in meta.items()}
+
+
+def _copy_catalog(payload: dict) -> dict:
+    return {
+        "pairs": [row[:] for row in payload["pairs"]],
+        "sub": {k: v[:] for k, v in payload["sub"].items()},
+        "canon": dict(payload["canon"]),
+        "commands": {k: _copy_command_meta(v) for k, v in payload["commands"].items()},
+        "categories": [{"name": c["name"], "pairs": [row[:] for row in c["pairs"]]} for c in payload["categories"]],
+        "skills": {k: dict(v) for k, v in payload["skills"].items()},
+        "skill_count": payload["skill_count"],
+        "warning": payload["warning"],
+        "plugin_discovery_error": payload["plugin_discovery_error"],
+        "plugin_commands": dict(payload["plugin_commands"]),
+        "plugin_busy_commands": list(payload["plugin_busy_commands"]),
+        "retired": dict(payload["retired"]),
+    }
+
+
+def _lookup_catalog_entry(scope_key: tuple) -> _CatalogCacheEntry | None:
+    with _CATALOG_LOCK:
+        entry = _CATALOG_CACHE.get(scope_key)
+        if entry is not None:
+            _CATALOG_CACHE.pop(scope_key, None)
+            _CATALOG_CACHE[scope_key] = entry
+        return entry
+
+
+def _next_build_seq() -> int:
+    global _catalog_build_seq
+    with _CATALOG_LOCK:
+        _catalog_build_seq += 1
+        return _catalog_build_seq
+
+
+def _store_catalog_entry_locked(scope_key: tuple, entry: _CatalogCacheEntry) -> bool:
+    current = _CATALOG_CACHE.get(scope_key)
+    if current is not None and current.build_seq > entry.build_seq:
+        return False  # a build that started later already published: never roll it back
+    _CATALOG_CACHE.pop(scope_key, None)
+    _CATALOG_CACHE[scope_key] = entry
+    while len(_CATALOG_CACHE) > _MAX_CATALOG_SCOPES:
+        _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+    return True
+
+
+def _store_catalog_entry(scope_key: tuple, entry: _CatalogCacheEntry) -> None:
+    with _CATALOG_LOCK:
+        _store_catalog_entry_locked(scope_key, entry)
+
+
+def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
+    cat = _Catalog()
+    _catalog_registry(cat, module_loader)
+    warning = plugin_error = ""
+    loader_failed = False
+    skills: dict[str, dict] = {}
+    # Each loader is a degrade boundary: user config, third-party plugin registration and skill
+    # files can raise anything, and one failing source must never blank the whole palette.
+    try:
+        _catalog_quick_commands(cat, load_cfg)
+    except Exception as e:
+        loader_failed = True
+        logger.debug("quick_commands discovery failed", exc_info=True)
+        warning = f"quick_commands discovery unavailable: {e}"
+    try:
+        _catalog_plugin_commands(cat, module_loader)
+    except Exception as e:
+        loader_failed = True
+        logger.debug("plugin command discovery failed", exc_info=True)
+        plugin_error = str(e) or type(e).__name__
+        warning = warning or f"plugin command discovery unavailable: {e}"
+    try:
+        collision_note = _catalog_skills(cat, skills, module_loader)  # always runs: skills must list even when a loader failed
+        warning = warning or collision_note
+    except Exception as e:
+        loader_failed = True
+        logger.debug("skill discovery failed", exc_info=True)
+        warning = f"skill discovery unavailable: {e}"
+    payload = {
+        "pairs": cat.pairs, "sub": {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()},
+        "canon": cat.canon,
+        "commands": cat.commands,
+        "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
+        "skills": skills, "skill_count": len(skills), "warning": warning, "plugin_discovery_error": plugin_error,
+        "plugin_commands": cat.plugin_commands, "plugin_busy_commands": cat.plugin_busy_commands,
+        # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching.
+        "retired": module_loader("hermes_cli.commands").retired_command_notices()}
+    return payload, loader_failed
+
+
+def _make_catalog_entry(
+    payload: dict, before: _CatalogScopeState, after: _CatalogScopeState, build_seq: int, *, degraded: bool = False,
+) -> _CatalogCacheEntry:
+    # Label with the registrations the build actually read: ``after`` only when nothing moved, or when
+    # this build's own first discovery moved them; a reload racing the build keeps ``before``, so the
+    # next lookup misses and rebuilds instead of serving the older plugin section under the new tag.
+    tag = before.plugin_tag
+    if tag is None or tag == after.plugin_tag or not tag[0]:
+        tag = after.plugin_tag
+    return _CatalogCacheEntry(
+        payload=payload, plugin_tag=tag, config_stamp=before.config_stamp,
+        skill_sig=after.skill_sig, reload_gen=before.reload_gen,
+        skills_epoch=before.skills_epoch, built_at=time.monotonic(), degraded=degraded, build_seq=build_seq,
+    )
+
+
+def _disk_skill_sig_moved(entry: _CatalogCacheEntry) -> bool:
+    """True when the live skill-dir signature differs from the one *entry* was built against."""
+    from agent.skill_commands import _skill_dirs_signature
+    try:
+        return _skill_dirs_signature() != entry.skill_sig
+    except Exception:  # health: allow BLE001 -- an unreadable signature must rebuild, not serve stale
+        return True
+
+
+def _schedule_catalog_refresh(scope_key: tuple, stale_payload: dict, load_cfg, module_loader, on_refresh) -> None:
+    """Single-flight background rebuild for *scope_key* (caller must hold the active profile/cwd context)."""
+    with _CATALOG_LOCK:
+        if scope_key in _CATALOG_INFLIGHT:
+            return
+        _CATALOG_INFLIGHT.add(scope_key)
+        cache_gen = _catalog_cache_gen
+    from agent.memory_provider import spawn_context_thread
+
+    def _refresh() -> None:
+        notify = False
+        baseline = stale_payload  # the palette clients hold once this flight retires
+        with _CATALOG_LOCK:
+            flight_epoch = _skills_changed_epoch
+        try:
+            build_seq = _next_build_seq()
+            before = _catalog_scope_state(load_cfg, module_loader)
+            payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
+            after = _catalog_scope_state(load_cfg, module_loader)
+            entry = _make_catalog_entry(payload, before, after, build_seq, degraded=loader_failed)
+            with _CATALOG_LOCK:
+                if cache_gen == _catalog_cache_gen and _store_catalog_entry_locked(scope_key, entry):
+                    notify = payload != stale_payload
+                    baseline = payload if notify else stale_payload
+        except Exception:  # health: allow BLE001 -- background refresh must never crash the daemon or clobber cached data
+            logger.debug("background command_catalog refresh failed", exc_info=True)
+        finally:
+            with _CATALOG_LOCK:
+                _CATALOG_INFLIGHT.discard(scope_key)
+                # A watcher event during the flight may have been answered from this older scan
+                # (the refetch joined it): rescan once more so that change still reaches clients.
+                follow_up = cache_gen == _catalog_cache_gen and flight_epoch != _skills_changed_epoch
+        if follow_up:
+            with contextlib.suppress(Exception):
+                _schedule_catalog_refresh(scope_key, baseline, load_cfg, module_loader, on_refresh)
+        if notify and on_refresh is not None:
+            try:
+                on_refresh()
+            except Exception:  # health: allow BLE001 -- notification failure must not escape daemon thread
+                logger.debug("command_catalog refresh notify failed", exc_info=True)
+
+    try:
+        spawn_context_thread(_refresh, name="catalog-revalidate", daemon=True).start()
+    except BaseException:
+        with _CATALOG_LOCK:
+            _CATALOG_INFLIGHT.discard(scope_key)
+        raise
+
+
+def command_catalog(load_cfg=None, module_loader=import_module, scope=None, on_refresh=None) -> dict:
     """Registry-backed slash metadata, categorized, no aliases. Discovery failures land in ``warning``
     (skills' message wins, then quick commands', then plugins'); only with no failure does it carry
     the built-in-name collision notice for skills that have no ``/<name>`` (empty when none). A plugin
@@ -230,43 +521,41 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None) -> d
     binding the calling session's profile home and workspace) wraps every loader: project-local skills
     register for the repo the session is actually in (#114359), and a profile-routed palette never
     lists the launch profile's quick/plugin commands. A scope that cannot bind (unknown profile)
-    raises out of here — the caller maps it to 4064 like ``complete.slash`` (#124651)."""
+    raises out of here — the caller maps it to 4064 like ``complete.slash`` (#124651).
+
+    Previously built scopes with an ``on_refresh`` callback are served stale-while-revalidate: a
+    cached palette returns immediately while any stale or degraded scope rescans in a context-bound
+    background thread and invokes ``on_refresh`` if the rebuilt palette changed. Callers without
+    ``on_refresh`` rebuild stale/degraded entries synchronously so they never receive an unnotified
+    stale palette. Explicit reloads (``reload_skills`` / ``reload-plugins``) bypass stale entries
+    immediately."""
     if load_cfg is None:
         from hermes_cli.config import load_config_readonly
         load_cfg = load_config_readonly
-    cat = _Catalog()
-    _catalog_registry(cat, module_loader)
-    warning = plugin_error = ""
-    skills: dict[str, dict] = {}
-    # Each loader is a degrade boundary: user config, third-party plugin registration and skill
-    # files can raise anything, and one failing source must never blank the whole palette.
     with scope if scope is not None else contextlib.nullcontext():
-        try:
-            _catalog_quick_commands(cat, load_cfg)
-        except Exception as e:
-            logger.debug("quick_commands discovery failed", exc_info=True)
-            warning = f"quick_commands discovery unavailable: {e}"
-        try:
-            _catalog_plugin_commands(cat, module_loader)
-        except Exception as e:
-            logger.debug("plugin command discovery failed", exc_info=True)
-            plugin_error = str(e) or type(e).__name__
-            warning = warning or f"plugin command discovery unavailable: {e}"
-        try:
-            collision_note = _catalog_skills(cat, skills, module_loader)  # always runs: skills must list even when a loader failed
-            warning = warning or collision_note
-        except Exception as e:
-            logger.debug("skill discovery failed", exc_info=True)
-            warning = f"skill discovery unavailable: {e}"
-    return {
-        "pairs": cat.pairs, "sub": {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()},
-        "canon": cat.canon,
-        "commands": cat.commands,
-        "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
-        "skills": skills, "skill_count": len(skills), "warning": warning, "plugin_discovery_error": plugin_error,
-        "plugin_commands": cat.plugin_commands, "plugin_busy_commands": cat.plugin_busy_commands,
-        # ``/old`` -> rendered rename notice: clients answer these before alias or fuzzy matching.
-        "retired": module_loader("hermes_cli.commands").retired_command_notices()}
+        state = _catalog_scope_state(load_cfg, module_loader)
+        entry = _lookup_catalog_entry(state.scope_key) if state.scope_key is not None else None
+        if entry is not None and entry.reload_gen == state.reload_gen and entry.plugin_tag == state.plugin_tag:
+            stale = (
+                entry.degraded
+                or (time.monotonic() - entry.built_at) >= _CATALOG_REVALIDATE_FLOOR_S
+                or entry.config_stamp != state.config_stamp
+                or entry.skills_epoch != state.skills_epoch
+                or entry.skill_sig != state.skill_sig
+                # No callback to correct a stale answer later: check the disk itself.
+                or (on_refresh is None and _disk_skill_sig_moved(entry))
+            )
+            if not stale:
+                return _copy_catalog(entry.payload)
+            if on_refresh is not None and state.scope_key is not None:
+                _schedule_catalog_refresh(state.scope_key, entry.payload, load_cfg, module_loader, on_refresh)
+                return _copy_catalog(entry.payload)
+        build_seq = _next_build_seq()
+        payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
+        if state.scope_key is not None:
+            _store_catalog_entry(state.scope_key, _make_catalog_entry(
+                payload, state, _catalog_scope_state(load_cfg, module_loader), build_seq, degraded=loader_failed))
+        return _copy_catalog(payload)
 
 
 def slash_completions(text: str = "", scope=None) -> dict:

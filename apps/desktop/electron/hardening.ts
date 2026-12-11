@@ -347,6 +347,11 @@ function setSensitiveHermesHome(hermesHome: null | string | undefined) {
   hermesHomes = [...new Set(homes)]
 }
 
+/** The Hermes homes registered with `setSensitiveHermesHome` (given spelling and realpath). */
+function sensitiveHermesHomes(): readonly string[] {
+  return hermesHomes
+}
+
 function realpathOrNull(filePath: string): null | string {
   try {
     return fs.realpathSync.native(filePath)
@@ -874,6 +879,7 @@ export {
   SAFE_STORAGE_ENCODING,
   SECRET_FILE_MODE,
   sensitiveFileBlockReason,
+  sensitiveHermesHomes,
   setSensitiveHermesHome,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
   tightenSecretFileMode,

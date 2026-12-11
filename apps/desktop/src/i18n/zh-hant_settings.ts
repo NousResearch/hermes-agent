@@ -1101,7 +1101,7 @@ export const zhHantSettings = {
         section: '你的電腦',
         title: '在此電腦上執行',
         description:
-          '允許你其他機器上和 Hermes Cloud 中的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。Hermes 的命令核准仍然適用。',
+          '允許這個在另一台機器上執行的代理在這台電腦上執行命令、讀取和編輯檔案以及使用應用程式。每個代理都有各自的設定。Hermes 的命令核准仍然適用。',
         modes: { off: '關閉', ask: '每次詢問', always: '一律允許' },
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
@@ -1708,6 +1708,9 @@ export const zhHantSettings = {
       nousAuthDoneTitle: '已連接 Nous Portal',
       nousAuthDoneMessage: '訂閱後端現已啟用。',
       nousAuthFailed: 'Nous Portal 登入未完成',
+      oauthAuthDoneTitle: provider => `已連接 ${provider}`,
+      oauthAuthDoneMessage: '登入已完成，此後端現已可用。',
+      oauthAuthFailed: provider => `${provider} 登入未完成`,
       noApiKeyRequired: '不需要 API 金鑰。',
       postSetupHint: step => `此後端需要一次性安裝 (${step})。將在此機器上執行，可能需要幾分鐘。`,
       postSetupInstalledHint: '已安裝。僅在出現問題時才需要重新執行安裝。',

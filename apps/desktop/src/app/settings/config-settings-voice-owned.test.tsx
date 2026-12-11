@@ -34,6 +34,10 @@ vi.mock('@/hermes', async () => ({
   setApiRequestProfile: () => {}
 }))
 
+const confirm = vi.fn()
+
+vi.mock('@/store/confirm', () => ({ confirm: (request: unknown) => confirm(request) }))
+
 vi.mock('../hooks/use-on-profile-switch', () => ({ useOnProfileSwitch: () => {} }))
 
 vi.mock('@/store/settings-scope', () => ({
@@ -305,6 +309,29 @@ describe('the STT provider is written only by the backend', () => {
     await quiesce()
 
     expect(disk.stt).toMatchObject({ provider: 'groq', language: 'de' })
+    await expectPageShowsDisk()
+  })
+
+  it('an import the user cancels changes neither the provider nor anything else', async () => {
+    disk = { ...disk, toolsets: ['terminal'] } as Disk
+    confirm.mockResolvedValue(false)
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+
+    // Clearing Enabled Toolsets asks first; cancelling must stop the provider write too.
+    const file = new File(
+      [JSON.stringify({ stt: { enabled: true, provider: 'groq' }, toolsets: [] })],
+      'settings.json',
+      {
+        type: 'application/json'
+      }
+    )
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } })
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    await quiesce()
+
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    expect(disk.stt.provider).toBe('local')
     await expectPageShowsDisk()
   })
 

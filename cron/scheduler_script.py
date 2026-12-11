@@ -583,7 +583,8 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
         try:
             cleanup = process_registry.kill_process(session_id, source="cron " + reason)
             status = cleanup.get("status", "unknown")
-        except Exception:
+        except Exception:  # health: allow BLE001 -- backend errors may contain secrets; log only a fixed diagnostic
+            logger.error("Backend cron cleanup failed")
             status = "error"
         status = status if status in {"killed", "already_exited", "error", "not_found"} else "unknown"
         if status in {"killed", "already_exited"}:
@@ -636,7 +637,8 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
             if state.get("status") in {"not_found", "error"}:
                 return False, cleanup_message("Backend process status unavailable")
             time.sleep(0.1)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- backend errors may contain secrets; log only a fixed diagnostic
+        logger.error("Backend cron execution failed")
         if session_id:
             return False, cleanup_message("Backend execution failed")
         return False, "Backend execution failed; launch or cleanup could not be confirmed."

@@ -465,8 +465,8 @@ def _validate_backend_script_path(script: str, workdir: Optional[str] = None) ->
                                           workdir=workdir or str(path.parent), timeout=30))
         if result.get("exit_code") == 0:
             return None
-    except Exception:
-        pass
+    except Exception:  # health: allow BLE001 -- backend errors may contain secrets; log only a fixed diagnostic
+        logger.error("Backend script validation failed")
     return "Script not found or inaccessible in terminal backend."
 
 

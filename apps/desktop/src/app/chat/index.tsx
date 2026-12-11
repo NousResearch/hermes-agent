@@ -2,7 +2,7 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -45,6 +45,7 @@ import {
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
+import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -177,7 +178,11 @@ function composerSessionKey(queueKey: null | string | undefined, runtimeId: null
  * An external-store read, like every other atom the shell reads: copied through `setState` it committed one lane
  * after `$messagesEmpty` and the route did, so a switch painted a frame that was done loading and had no messages.
  */
-function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
+function useMessagesWhileVisible(
+  $messages: ReadableAtom<ChatMessage[]>,
+  enabled = true,
+  runtimeId: null | string = null
+): ChatMessage[] {
   const visible = usePaneVisible()
   const live = visible && enabled
   const heldRef = useRef<ChatMessage[] | null>(null)
@@ -186,6 +191,14 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
     (onChange: () => void) => (live ? $messages.listen(onChange) : () => undefined),
     [$messages, live]
   )
+
+  // A backgrounded session coalesces deltas on a coarser cadence; drain its
+  // buffer the instant its pane becomes visible so the revealed tab catches up.
+  useEffect(() => {
+    if (live && runtimeId) {
+      flushStreamDeltas(runtimeId)
+    }
+  }, [live, runtimeId])
 
   const read = useCallback(() => {
     if (live || heldRef.current === null) {
@@ -295,7 +308,7 @@ export function ChatRuntimeBoundary({
 
   // History is a static display page. The live store continues streaming but
   // no delta subscribes/reconverts this historical runtime until return.
-  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
+  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page, runtimeId)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
   // The live tail's newest stored row names the chat's current segment; a history page never does.
   const branchTip = useMemo(() => transcriptTipSession(messages), [messages])

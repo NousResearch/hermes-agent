@@ -1,0 +1,20 @@
+name: lemongraph
+title: Lemongraph
+repo: https://github.com/thegeorgekats/lemongraph-plugin
+sha: "e707319bf142e14b30f5d8e0f71166df8ebc32d1"
+version: "1.0.0"
+description: "Lemongraph is the meeting point for priorities and agents. Your conversations become prioritized action items with the context attached, ready for any agent instantly. An agent can see today's plan with the links and context behind each item. When you hand it an action item, it gets the whole story: the description, the comments, the commitments people made and anything the item depends on. It can add a new action item from the conversation, mark one done, or approve a suggestion Lemongraph has waiting for you. Disclosure: Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Every tool call goes to Lemongraph's hosted MCP server at https://api.lemongraph.dev/mcp (Streamable HTTP, OAuth). Some tools change Lemongraph tasks, and approve_card can set real work in motion on the user's behalf, sending an email included. A Lemongraph account is required. Sign in currently needs `hermes mcp add lemongraph --url https://api.lemongraph.dev/mcp --auth oauth` (issue #87253). No credentials, executables, dependencies, self-updater or telemetry. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: thegeorgekats
+tier: community
+category: tools
+docs_url: https://www.lemongraph.dev/docs/mcp
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+known_issues:
+  - "Portable hermes mcp login against this package does not start OAuth today (https://github.com/NousResearch/hermes-agent/issues/87253). Sign in with hermes mcp add."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

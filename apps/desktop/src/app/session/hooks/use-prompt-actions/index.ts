@@ -913,7 +913,14 @@ export function usePromptActions({
       // rejects an idle redirect.
       const liveTurn = $sessionStates.get()[target.sessionId]
 
-      if (busyRef.current && liveTurn && !isLiveTurnAwaitingEvents(liveTurn)) {
+      // A REDIRECT needs this guard: it interrupts, so a stale target would kill a
+      // turn in a conversation the user has left, and the text would land there.
+      // A STEER does not: the gateway refuses one whose turn has ended (`status`
+      // isn't `queued`) and the composer re-queues it as the next turn, which is
+      // the right outcome anyway. Refusing a steer here did active harm — the
+      // fallback submitted it as an ordinary prompt, so the words arrived as a
+      // normal message instead of joining the running turn.
+      if (mode === 'interrupt' && busyRef.current && liveTurn && !isLiveTurnAwaitingEvents(liveTurn)) {
         return false
       }
 
@@ -925,7 +932,12 @@ export function usePromptActions({
       const send = async (id: string): Promise<boolean> => {
         // Reserve the correction's arrival position, but do not seal the live
         // stream until acceptance: a refusal must leave in-flight deltas intact.
-        const messageId = appendSessionTextMessage(id, 'user', text, target.storedSessionId)
+        //
+        // A STEER is not a turn boundary: a `user` row here closes the work block
+        // the user is steering into, so the reply below it reads as a new turn.
+        // The tool steer keeps the block and shows the words inline instead — the
+        // same shape typed `/steer` produces (a `system` row).
+        const messageId = appendSessionTextMessage(id, mode === 'steer' ? 'system' : 'user', text, target.storedSessionId)
 
         const discardOptimisticMessage = () =>
           updateSessionState(id, state => ({

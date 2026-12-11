@@ -838,7 +838,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     const contentRefused = contentRefusedField(message)
 
-    // Gateway resume names the durable row id `row_id`; the REST transcript
+    /** A steer joins the turn it was typed into: the transcript groups on this flag. */
+const steerFields = (displayKind: string | undefined) => (displayKind === 'steer' ? { steer: true as const } : {})
+
+// Gateway resume names the durable row id `row_id`; the REST transcript
     // prefetch ships the same messages.id as a numeric `id`. Either one lets
     // reactions address this exact row later.
     result.push({
@@ -850,6 +853,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...steerFields(message.display_kind),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),

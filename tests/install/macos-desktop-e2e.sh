@@ -135,6 +135,20 @@ desktop_checkpoint() { # phase, expected commit, selected method
     --out "$LOG_DIR" --phase "$1" --expect-commit "$2" --desktop present --method "$3"
 }
 
+# HEAD's default-tool archives, fetched once per run (install-e2e.yml prepare-inputs), go into
+# the product's own PM store, <HERMES_HOME>/tools, as fetch-<sha256>/<file> entries: the
+# post-update default-tool install then skips only the download. Best effort; no dir = download.
+seed_pm_fetch_cache() {
+  local src="${HERMES_E2E_PM_FETCH_DIR:-}"
+  [ -n "$src" ] && compgen -G "$src/fetch-*" >/dev/null || return 0
+  mkdir -p "$HERMES_HOME/tools"
+  if cp -R "$src"/fetch-* "$HERMES_HOME/tools/"; then
+    ok "seeded $(ls -d "$src"/fetch-* | wc -l | tr -d ' ') PM fetch entries into $HERMES_HOME/tools"
+  else
+    echo "::warning::could not seed the PM fetch cache; HEAD downloads its default tools"
+  fi
+}
+
 phase_stage() {
   step "staging serve.git (main -> OLD)"
   [ -z "$(git -C "$REPO_ROOT" status --porcelain -uno)" ] \
@@ -171,6 +185,7 @@ phase_stage() {
   arm_redirect
   mkdir -p "$HERMES_HOME"
   touch "$HERMES_HOME/.skip_upstream_prompt"
+  seed_pm_fetch_cache
 
   printf 'OLD_SHA=%s\nOLD_REF=%s\nHEAD_SHA=%s\nTARGET_SHA=%s\nTARGET_LABEL=%s\n' \
     "$old_sha" "$old_ref" "$head_sha" "$target_sha" "$target_label" > "$STATE"

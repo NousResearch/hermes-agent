@@ -33,17 +33,14 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
-  hasTypedChar: boolean
+  hasDraftContent: boolean
   queued: boolean
 }) {
   return {
     showAttachments: state.attachments > 0 && !state.dictating,
-    // Any typed character takes the hint down, a space included, as in the classic editor
-    // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
-    // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
-    // composer state, so the text stays empty the whole time; the cycling headline must not
-    // paint over that text either (#164399).
-    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing,
+    // Committed spaces and line breaks occupy the field. IME preedit is in the
+    // editor before it reaches composer state, so hide the hint during composition too (#164399).
+    showPlaceholder: !state.hasDraftContent && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
 }
@@ -103,10 +100,9 @@ export function PortalComposer(props: PortalComposerProps) {
   const aui = useAui()
   // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
   // characters 2..N never re-renders the entire Portal composer card chrome.
-  // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
-  // then undid) must not keep the dictation card in its two-row shape.
+  // Whitespace alone does not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
-  const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  const hasDraftContent = useAuiState(selector => selector.composer.text.length > 0)
   // Track live draft length only while transcribing so idle typing never re-renders the card.
   const transcribingDraftLength = useAuiState(selector =>
     dictation.status === 'transcribing' ? selector.composer.text.length : -1
@@ -145,7 +141,13 @@ export function PortalComposer(props: PortalComposerProps) {
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar, queued: Boolean(queued) })
+  const view = composerView({
+    attachments: attachments.length,
+    composing,
+    dictating,
+    hasDraftContent,
+    queued: Boolean(queued)
+  })
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,

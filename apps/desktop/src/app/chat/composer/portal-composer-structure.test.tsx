@@ -363,6 +363,29 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
 })
 
 describe('portal composer placeholder over a draft (#166717)', () => {
+  it.each([
+    { format: 'Chromium text', inserted: '\n\n', scaffold: '\n' },
+    { format: 'Chromium with a trailing break', inserted: '\n<br>', scaffold: '<br>' },
+    { format: 'rendered draft', inserted: '<br><br>', scaffold: '<br>' }
+  ])(
+    'hides the headline over a line break and restores it after clearing ($format)',
+    async ({ inserted, scaffold }) => {
+      const { container } = renderPortal('rt-line-breaks')
+      const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")!
+      const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+      expect(placeholder()).toBeTruthy()
+
+      editor.innerHTML = inserted
+      fireEvent.input(editor, { inputType: 'insertLineBreak' })
+      await waitFor(() => expect(placeholder()).toBeNull())
+
+      editor.innerHTML = scaffold
+      fireEvent.input(editor, { inputType: 'deleteContentBackward' })
+      await waitFor(() => expect(placeholder()).toBeTruthy())
+    }
+  )
+
   it('takes the cycling headline down for a typed space, as the classic editor does', async () => {
     const { container } = renderPortal('rt-space')
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")

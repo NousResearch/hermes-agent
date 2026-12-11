@@ -122,8 +122,13 @@ def _is_nous_portal_endpoint(base_url: str | None) -> bool:
 
 def _requires_bearer_auth(base_url: str | None) -> bool:
     """Providers needing ``Authorization: Bearer`` instead of ``x-api-key``: MiniMax, Azure AI
-    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal. Palantir/CommandCode use
-    hostname matching (not substring) so ``evil.com/palantirfoundry`` paths don't trigger it."""
+    Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal, Manifest. Palantir/CommandCode/
+    Manifest use hostname matching (not substring) so ``evil.com/palantirfoundry`` paths don't
+    trigger it.
+
+    Manifest's gateway answers ``x-api-key`` with ``401 M001 "Missing the Authorization header"``
+    even for a valid key (#77284), so both the ``doctor`` Anthropic probe and
+    :func:`~agent.anthropic_adapter.build_anthropic_client` must send Bearer there."""
     normalized = _normalized_lower(base_url)
     return (
         _is_nous_portal_endpoint(base_url)
@@ -131,6 +136,7 @@ def _requires_bearer_auth(base_url: str | None) -> bool:
         or "azure.com" in normalized
         or base_url_host_matches(normalized, "palantirfoundry.com")
         or base_url_host_matches(normalized, "api.commandcode.ai")
+        or base_url_host_matches(normalized, "manifest.build")
     )
 
 

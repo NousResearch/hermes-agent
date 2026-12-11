@@ -11,10 +11,12 @@ import json
 
 import httpx
 
+from agent.anthropic_endpoints import _requires_bearer_auth
 from hermes_cli import doctor, doctor_connectivity as dc
 from hermes_constants import get_hermes_home
 
 _GW = "https://gw.corp.example"
+_MANIFEST = "https://app.manifest.build/v1"
 
 
 def _record_http(monkeypatch, status: int, html: bool = False) -> list:
@@ -91,3 +93,29 @@ def test_trusted_config_base_url_wins_and_default_host_keeps_native_probe(monkey
     row, _ = _doctor_anthropic_row(monkeypatch, capsys)
     assert [(c[0], c[1]) for c in calls] == [("GET", "https://api.anthropic.com/v1/models")], calls
     assert "\u2717" in row and "invalid API key" in row, row  # native 401 stays exactly as on main
+
+
+def test_manifest_gateway_requires_bearer_auth():
+    """Manifest's Anthropic-compatible gateway rejects x-api-key with 401 M001 even for a valid key
+    (#77284), so it must be classified as Bearer. Hostname matching keeps lookalikes out."""
+    assert _requires_bearer_auth(_MANIFEST) is True
+    assert _requires_bearer_auth("https://app.manifest.build") is True
+    assert _requires_bearer_auth("https://MANIFEST.BUILD/v1") is True
+    # lookalikes: a path or a suffixed host must not trigger the Bearer path
+    assert _requires_bearer_auth("https://evil.com/manifest.build") is False
+    assert _requires_bearer_auth("https://manifest.build.evil.com") is False
+
+
+def test_doctor_manifest_gateway_probe_sends_bearer(monkeypatch, capsys):
+    """The doctor Anthropic row must send Authorization: Bearer to a Manifest gateway. Sending
+    x-api-key produced "rejected the key: HTTP 401" against a perfectly good key."""
+    monkeypatch.delenv("ANTHROPIC_TOKEN", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "manifest-token")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", _MANIFEST)
+    calls = _record_http(monkeypatch, 200)
+    row, issues = _doctor_anthropic_row(monkeypatch, capsys)
+    assert [c[1] for c in calls] == ["https://app.manifest.build/v1/messages"], calls
+    assert calls[0][2]["Authorization"] == "Bearer manifest-token", calls
+    assert "x-api-key" not in calls[0][2], calls
+    assert "\u2713" in row and issues == [], row

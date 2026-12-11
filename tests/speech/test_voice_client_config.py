@@ -216,3 +216,15 @@ def test_resolution_never_raises(voice_home, monkeypatch):
     result = _resolve()
     assert result["stt"]["mode"] in {"direct", "relay"}
     assert result["tts"]["mode"] in {"direct", "relay"}
+
+
+def test_direct_stt_carries_the_label_relay_errors_use(voice_home, monkeypatch):
+    """One provider name on both paths: the desktop's direct-path errors read the label the relay's use."""
+    from speech.transcription.settings import stt_provider_label
+
+    voice_home({"stt": {"provider": "groq"}})
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["label"] == stt_provider_label("groq") == "Groq"
+

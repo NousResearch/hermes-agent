@@ -102,15 +102,6 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
     return false
   }
 
-  // A window launched for one agent (`?profile=`, e.g. a webapp tab) restores only that
-  // agent's chats. The key is shared by every window on the connection, so another
-  // window's last chat is not this one's; the entry stays for the windows it belongs to.
-  const pinnedProfile = windowProfileOverride()
-
-  if (pinnedProfile && pinnedProfile !== chat.owner.profile) {
-    return false
-  }
-
   const row = focusedChatRow(sessions, chat)
   const ownerRoute = row?.source === 'subagent' ? undefined : sessionOwnerRouteFromRow(row)
 
@@ -329,6 +320,20 @@ function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestore
 }
 
 /**
+ * The remembered last chat this window may reopen. A window launched for one agent
+ * (`?profile=`, e.g. a webapp tab) skips another agent's entry: every window on the
+ * connection shares the key, so it names some other window's last chat. Skipping it
+ * here also keeps that entry from holding this window's restore in the owner wait,
+ * and leaves it for the windows it belongs to.
+ */
+function focusedChatForWindow(): FocusedChat | null {
+  const chat = getLastFocusedChat()
+  const pinnedProfile = windowProfileOverride()
+
+  return chat && pinnedProfile && pinnedProfile !== chat.owner.profile ? null : chat
+}
+
+/**
  * Whether this window is past restoring. Any key or pointer press ends every pending
  * restore, whatever it did: the user is already working in the window they were shown.
  */
@@ -367,7 +372,7 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
     return true
   }
 
-  const focused = getLastFocusedChat()
+  const focused = focusedChatForWindow()
   const route = getRememberedRoute(activeProfile)
   const routeSession = route ? routeSessionId(route) : null
   const last = getRememberedSessionId(activeProfile)

@@ -37,14 +37,29 @@ import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
  */
 
 const EXACT_CACHE_MAX = 256
-const exactCache = new Map<string, { blocks: string[]; settled: boolean }>()
+const STREAMING_CACHE_MAX = 64
+// Keep settled parses isolated from streaming prefixes so bursts across many
+// concurrent streams cannot evict settled messages and break Streamdown's
+// per-block memoization.
+const settledCache = new Map<string, string[]>()
+const streamingCache = new Map<string, string[]>()
 
-// Streaming messages grow monotonically, and only a handful stream at once
-// (main reply + reasoning part, maybe a tile). A tiny ring is enough; each
-// entry holds the last parse for one growing text lineage.
-const APPEND_CACHE_MAX = 4
+// Streaming messages grow monotonically. Size the lineage ring for concurrent
+// multi-session streaming (e.g. 10+ sessions each streaming reasoning + answer
+// text) so lineages do not evict each other between flushes and fall back to
+// full-text lexing.
+const APPEND_CACHE_MAX = 32
 const APPEND_CACHE_MIN_LENGTH = 2048
 const appendCache: { blocks: string[]; text: string }[] = []
+
+function setBoundedLru(cache: Map<string, string[]>, key: string, blocks: string[], max: number): void {
+  cache.delete(key)
+  cache.set(key, blocks)
+
+  if (cache.size > max) {
+    cache.delete(cache.keys().next().value as string)
+  }
+}
 
 function rememberAppend(text: string, blocks: string[]): void {
   if (text.length < APPEND_CACHE_MIN_LENGTH) {
@@ -55,22 +70,23 @@ function rememberAppend(text: string, blocks: string[]): void {
   const index = appendCache.findIndex(entry => text.startsWith(entry.text))
 
   if (index !== -1) {
-    // Another message can still render this prefix. Retain entries seen by a
-    // settled surface in the bounded LRU, but drop superseded streaming-only
-    // prefixes rather than retaining up to 256 full-length strings per stream.
+    // Drop the superseded streaming-only prefix rather than retaining every
+    // intermediate full-length string. Settled parses live in `settledCache`
+    // and are unaffected.
     const prefix = appendCache[index].text
 
-    if (!exactCache.get(prefix)?.settled) {
-      exactCache.delete(prefix)
-    }
-
+    streamingCache.delete(prefix)
     appendCache.splice(index, 1)
   }
 
   appendCache.push({ blocks, text })
 
   if (appendCache.length > APPEND_CACHE_MAX) {
-    appendCache.shift()
+    const evicted = appendCache.shift()
+
+    if (evicted) {
+      streamingCache.delete(evicted.text)
+    }
   }
 }
 
@@ -134,31 +150,45 @@ export function parseMarkdownIntoBlocksCached(markdown: string, streaming = true
     // text as a single block so the message stays visible (join(blocks) ===
     // markdown still holds). Drop any partial cache entry the failed lex may
     // have left behind so a retry is not served stale data. See #80621.
-    exactCache.delete(markdown)
+    settledCache.delete(markdown)
+    streamingCache.delete(markdown)
 
     return [markdown]
   }
 }
 
 function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolean): string[] {
-  const hit = exactCache.get(markdown)
+  const settledHit = settledCache.get(markdown)
 
-  if (hit) {
+  if (settledHit) {
     // Refresh recency (Map iteration order is insertion order).
-    hit.settled ||= !streaming
-    exactCache.delete(markdown)
-    exactCache.set(markdown, hit)
+    setBoundedLru(settledCache, markdown, settledHit, EXACT_CACHE_MAX)
 
-    return hit.blocks
+    return settledHit
+  }
+
+  const streamingHit = streamingCache.get(markdown)
+
+  if (streamingHit) {
+    if (!streaming) {
+      // Promote the live tip to settled while preserving its array identity so
+      // Streamdown does not re-render when a message finishes streaming.
+      streamingCache.delete(markdown)
+      setBoundedLru(settledCache, markdown, streamingHit, EXACT_CACHE_MAX)
+    } else {
+      setBoundedLru(streamingCache, markdown, streamingHit, STREAMING_CACHE_MAX)
+    }
+
+    return streamingHit
   }
 
   const blocks = lexIncrementally(markdown) ?? parseMarkdownIntoBlocks(markdown)
 
-  rememberAppend(markdown, blocks)
-  exactCache.set(markdown, { blocks, settled: !streaming })
-
-  if (exactCache.size > EXACT_CACHE_MAX) {
-    exactCache.delete(exactCache.keys().next().value as string)
+  if (streaming) {
+    rememberAppend(markdown, blocks)
+    setBoundedLru(streamingCache, markdown, blocks, STREAMING_CACHE_MAX)
+  } else {
+    setBoundedLru(settledCache, markdown, blocks, EXACT_CACHE_MAX)
   }
 
   return blocks

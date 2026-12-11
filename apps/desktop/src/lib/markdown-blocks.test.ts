@@ -203,6 +203,45 @@ describe('parseMarkdownIntoBlocksCached', () => {
     }
   }, 30_000)
 
+  it('keeps settled parses intact and tracks >4 concurrent streaming lineages without thrashing', () => {
+    const settledText = `settled anchor paragraph\n\n${LONG_CORPUS}`
+    const settledBlocks = parseMarkdownIntoBlocksCached(settledText, false)
+
+    // 12 concurrent lineages × 30 steps = 360 streaming prefixes (> EXACT_CACHE_MAX).
+    // Previously APPEND_CACHE_MAX = 4 caused every lineage to evict the others
+    // between steps, leaving superseded prefixes in the shared exact cache and
+    // pushing settled messages out of it.
+    const lineages = Array.from({ length: 12 }, (_, index) => ({
+      firstBlocks: [] as string[],
+      firstText: '',
+      text: `stream-${index}\n\n${LONG_CORPUS}`,
+      tipBlocks: [] as string[]
+    }))
+
+    for (const lineage of lineages) {
+      lineage.firstText = lineage.text
+      lineage.firstBlocks = parseMarkdownIntoBlocksCached(lineage.text, true)
+    }
+
+    for (let step = 1; step <= 30; step++) {
+      for (const lineage of lineages) {
+        lineage.text += `\n\nchunk ${step} for ${lineage.firstText.slice(0, 9)}`
+        lineage.tipBlocks = parseMarkdownIntoBlocksCached(lineage.text, true)
+      }
+    }
+
+    // Settled message never lost its cached array identity despite 360 streaming prefixes.
+    expect(parseMarkdownIntoBlocksCached(settledText, false)).toBe(settledBlocks)
+
+    for (const lineage of lineages) {
+      // Latest tip of each concurrent stream stays cached and byte-exact.
+      expect(parseMarkdownIntoBlocksCached(lineage.text, true)).toBe(lineage.tipBlocks)
+      expect(lineage.tipBlocks).toEqual(parseMarkdownIntoBlocks(lineage.text))
+      // Superseded streaming prefixes from every concurrent lineage were cleaned up.
+      expect(parseMarkdownIntoBlocksCached(lineage.firstText, true)).not.toBe(lineage.firstBlocks)
+    }
+  })
+
   it('falls back to the raw text block when the lexer throws instead of crashing the thread (#80621)', () => {
     // The cached splitter feeds the whole transcript renderer; an unhandled
     // lexer throw would unwind through MessageRenderBoundary to the root

@@ -977,6 +977,43 @@ describe('mid-turn redirect corrections', () => {
 
     expect(journaled.map(message => message.id)).toEqual(['user-1', 'assistant-stream-1'])
   })
+
+  it('coalesces parallel sessions behind one shared timer, scales throttle, and staggers burst writes', () => {
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+    for (let i = 0; i < 8; i += 1) {
+      persistInFlightTurnState(
+        journalState({
+          messages: [user(`u-${i}`, `prompt-${i}`), assistant(`a-${i}`, `stream-${i}`, { pending: true })],
+          storedSessionId: `parallel-${i}`,
+          streamId: `a-${i}`
+        })
+      )
+    }
+
+    // One shared timer instead of 8 independent per-session timers.
+    expect(vi.getTimerCount()).toBe(1)
+
+    // After 400ms, only the first two sessions (at the 400ms baseline) have written;
+    // later concurrent sessions backed off instead of all firing synchronously at 400ms.
+    now = 400
+    vi.advanceTimersByTime(400)
+
+    const writtenAt400 = Array.from({ length: 8 }, (_, i) => readInFlightTurnJournal(`parallel-${i}`)).filter(Boolean)
+    expect(writtenAt400).toHaveLength(2)
+
+    // Advance past the scaled throttle window; every session eventually persists.
+    for (let step = 0; step < 25; step += 1) {
+      now += 100
+      vi.advanceTimersByTime(100)
+    }
+
+    for (let i = 0; i < 8; i += 1) {
+      expect(readInFlightTurnJournal(`parallel-${i}`)).not.toBeNull()
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('purgeInFlightTurnJournals', () => {

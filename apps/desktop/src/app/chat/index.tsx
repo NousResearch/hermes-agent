@@ -44,6 +44,7 @@ import {
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
+import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -150,16 +151,31 @@ const NO_MESSAGES: ChatMessage[] = []
  * dots stay live through the separate status atoms) and catch up in one
  * commit on reveal — the subscribe fires immediately with the current value.
  */
-function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
+function useMessagesWhileVisible(
+  $messages: ReadableAtom<ChatMessage[]>,
+  enabled = true,
+  runtimeId: null | string = null
+): ChatMessage[] {
   const visible = usePaneVisible()
   const [messages, setMessages] = useState(() => $messages.get())
 
   // nanostores types the listener value ReadonlyIfObject; the store publishes
   // a fresh array per flush, so the cast is safe and avoids a per-token clone.
-  useEffect(
-    () => (visible && enabled ? $messages.subscribe(value => setMessages(value as ChatMessage[])) : undefined),
-    [$messages, visible, enabled]
-  )
+  useEffect(() => {
+    if (!visible || !enabled) {
+      return undefined
+    }
+
+    const unsubscribe = $messages.subscribe(value => setMessages(value as ChatMessage[]))
+
+    // A backgrounded session coalesces deltas on a coarser cadence; drain its
+    // buffer the instant its pane becomes visible so the revealed tab catches up.
+    if (runtimeId) {
+      flushStreamDeltas(runtimeId)
+    }
+
+    return unsubscribe
+  }, [$messages, visible, enabled, runtimeId])
 
   return messages
 }
@@ -250,7 +266,7 @@ export function ChatRuntimeBoundary({
 
   // History is a static display page. The live store continues streaming but
   // no delta subscribes/reconverts this historical runtime until return.
-  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
+  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page, runtimeId)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
 
   const [windowPages, setWindowPages] = useState(1)

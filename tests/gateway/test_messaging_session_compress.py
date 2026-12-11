@@ -220,6 +220,24 @@ async def test_viewer_compress_preview_aggressive_short_and_busy(tmp_path):
         finally:
             state.turn.agent = None
 
+        # Settling turn on the mount -> session_busy.
+        live_mount = authority.sessions[root]
+        live_mount.settling['adm-1'] = object()
+        try:
+            settling = await viewer.dispatch(_mutate_compress(root, fences, {}, 'cmp-settling'))
+            assert settling.get('error', {}).get('data', {}).get('reason') == 'session_busy', settling
+        finally:
+            live_mount.settling.pop('adm-1', None)
+
+        # Unsettled post-restart unknown execution in the durable ledger -> unknown_execution.
+        orig_pending = authority.persistence.runtime.pending_ledger_status
+        authority.persistence.runtime.pending_ledger_status = lambda key: 'unknown' if key == root else None
+        try:
+            unk = await viewer.dispatch(_mutate_compress(root, fences, {}, 'cmp-unknown'))
+            assert unk.get('error', {}).get('data', {}).get('reason') == 'unknown_execution', unk
+        finally:
+            authority.persistence.runtime.pending_ledger_status = orig_pending
+
         # Short transcript -> read-only noop.
         _replace_messages(authority.persistence, root, [{'role': 'user', 'content': 'hi'}])
         short = await viewer.dispatch(_mutate_compress(root, fences, {}, 'cmp-short'))

@@ -43,6 +43,7 @@ import {
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
+import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import {
@@ -749,6 +750,11 @@ export const host = {
    *  active gateway is a registered remote. Re-read per use — it changes on
    *  profile/agent swaps. */
   activeConnectionId: (): null | string => activeGatewayConnectionId(),
+
+  /** True when this is a browser-hosted Webapp tab served BY a Hermes Cloud agent: its own
+   *  (`local`) agents are then Hermes Cloud machines the platform manages, even though the
+   *  roster tags them `local`. False in native Desktop and on a self-hosted Webapp. */
+  servedByHermesCloud: (): boolean => servedByHermesCloud(),
 
   /** The registered connection list (labels, kinds, primary) — token bytes
    *  never included. Rejects on Desktop builds without the registry. */

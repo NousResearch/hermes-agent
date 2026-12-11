@@ -68,9 +68,21 @@ export function isDisplayUnavailable(error: unknown): boolean {
 /** The bot's backend is a Portal-managed runtime (Hermes Cloud): its Hermes is updated by the
  *  platform, never by the user, so "update the bot's Hermes" is not an instruction the user
  *  can follow. A `display.*` method-not-found from a managed release simply means Screen has
- *  not reached that release yet (#120852). */
+ *  not reached that release yet (#120852).
+ *
+ *  A relayed Hermes Cloud connection says so (`cloud`). The Webapp's own agents always ride the
+ *  `local` connection, so on a tab a Hermes Cloud agent serves they are managed too; a
+ *  self-managed remote/SSH connection relayed through that tab is not. */
 export function isManagedBackend(bot: RosterRow): boolean {
-  return bot.connectionKind === 'cloud'
+  if (bot.connectionKind === 'cloud') {
+    return true
+  }
+
+  const servingOrigin =
+    (!bot.connectionId || bot.connectionId === 'local') && (!bot.connectionKind || bot.connectionKind === 'local')
+
+  // Feature-detected like `retainProfile`: an older host has no such door and is never Cloud-served.
+  return servingOrigin && typeof host.servedByHermesCloud === 'function' && host.servedByHermesCloud()
 }
 
 /**

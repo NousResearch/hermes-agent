@@ -154,6 +154,115 @@ class TestResolveProviderClientNamedCustom:
         assert "api.b.ai" in str(client.base_url)
         assert client.api_key == "sk-real-b-ai-pool-key-12345"
 
+    def test_named_custom_kimi_provider_gets_required_headers(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "test-model"},
+            "custom_providers": [
+                {"name": "kimi-local", "base_url": "https://api.kimi.com/v1", "api_key": "kimi-key"},
+            ],
+        })
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            from agent.auxiliary_client import resolve_provider_client
+
+            client, model = resolve_provider_client("kimi-local", "kimi-k2")
+
+        assert client is not None
+        assert model == "kimi-k2"
+        kwargs = mock_openai.call_args.kwargs
+        assert kwargs["default_headers"] == {"User-Agent": "claude-code/0.1.0"}
+
+    def test_named_custom_profile_host_gets_client_headers(self, tmp_path, request):
+        import hermes_cli.auth
+        import providers
+        from providers.base import ProviderProfile
+        from utils import base_url_host_matches
+
+        class CopilotHostProfile(ProviderProfile):
+            def client_headers(self, *, base_url, api_key="", has_images=False):
+                if not base_url_host_matches(base_url, "copilot-proxy.test"):
+                    return None
+                return {
+                    "Editor-Version": "vscode/1.99.0",
+                    **({"Copilot-Vision-Request": "true"} if has_images else {}),
+                }
+
+        providers.list_providers()
+        providers.register_provider(CopilotHostProfile(
+            name="copilot-host-fake",
+            base_url="https://api.copilot-proxy.test/v1",
+            hostnames=("copilot-proxy.test",),
+        ))
+        request.addfinalizer(lambda: (
+            providers._REGISTRY.pop("copilot-host-fake", None),
+            providers._SOURCES.pop("copilot-host-fake", None),
+            setattr(providers, "_PROVIDER_LIST_CACHE", None),
+            hermes_cli.auth.PROVIDER_REGISTRY.pop("copilot-host-fake", None),
+        ))
+        _write_config(tmp_path, {
+            "model": {"default": "test-model"},
+            "custom_providers": [
+                {
+                    "name": "copilot-proxy",
+                    "base_url": "https://api.copilot-proxy.test/v1",
+                    "api_key": "copilot-key",
+                },
+            ],
+        })
+        from agent.auxiliary_client import resolve_provider_client
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            client, model = resolve_provider_client("copilot-proxy", "gpt-4.1")
+            text_headers = mock_openai.call_args.kwargs.get("default_headers")
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            resolve_provider_client("copilot-proxy", "gpt-4.1", is_vision=True)
+            vision_headers = mock_openai.call_args.kwargs.get("default_headers")
+
+        assert client is not None
+        assert model == "gpt-4.1"
+        assert text_headers == {"Editor-Version": "vscode/1.99.0"}
+        assert vision_headers == {
+            "Editor-Version": "vscode/1.99.0",
+            "Copilot-Vision-Request": "true",
+        }
+
+    def test_named_custom_matches_explicit_custom_headers(self, tmp_path):
+        """Named and explicit custom routes must apply the same provider + extra headers."""
+        _write_config(tmp_path, {
+            "model": {"default": "test-model"},
+            "custom_providers": [
+                {
+                    "name": "kimi-named",
+                    "base_url": "https://api.kimi.com/v1",
+                    "api_key": "named-key",
+                    "extra_headers": {"X-Gateway-Tag": "gw-1"},
+                },
+            ],
+        })
+        from agent.auxiliary_client import resolve_provider_client
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            resolve_provider_client("kimi-named", "kimi-k2")
+            named_headers = mock_openai.call_args.kwargs.get("default_headers")
+
+        with patch("agent.auxiliary_client.OpenAI") as mock_openai:
+            mock_openai.return_value = MagicMock()
+            resolve_provider_client(
+                "custom", "kimi-k2",
+                explicit_base_url="https://api.kimi.com/v1",
+                explicit_api_key="explicit-key",
+            )
+            explicit_headers = mock_openai.call_args.kwargs.get("default_headers")
+
+        assert named_headers == explicit_headers == {
+            "User-Agent": "claude-code/0.1.0",
+            "X-Gateway-Tag": "gw-1",
+        }
+
 
 class TestResolveProviderClientModelNormalization:
     """Direct-provider auxiliary routing should normalize models like main runtime."""

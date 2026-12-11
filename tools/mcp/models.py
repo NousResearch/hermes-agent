@@ -96,9 +96,34 @@ _connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] =
 )
 
 
-def _bump_server_error(server_name: str, *, application: bool = False) -> None:
+def _breaker_key(server_name: str) -> Any:
+    """The connection key breaker bookkeeping lands on for a call from THIS thread: the caller's
+    project clone's sidecar key when the call resolves to a clone, else the baseline's connection
+    key (design PR63759-PORT-DESIGN.md section 4.0 — clones carry their own breaker key, so one
+    project's failing server never opens the baseline's breaker in every other project). The
+    session cwd that picked the call's transport picks this key (same thread), and a clone connect
+    that FAILED also keys here: the sidecar key is derived, not read off an installed clone. A
+    clone's own reconnect resets on the MCP loop, inside its run task, which inherited the context
+    of the call that spawned it (``run_coroutine_threadsafe`` copies the caller's context), so the
+    same session cwd derives the clone's key there too."""
+    from tools.mcp import project_scope  # health: allow PLC0415 -- late: this module is project_scope's base
+
     with _store.lock:
         key = _resolve_server_key(server_name)
+        baseline = _store.servers.get(key)
+    if baseline is None:
+        return key
+    cwd = project_scope._clone_cwd(baseline)
+    return (key, cwd) if cwd else key
+
+
+def _bump_server_error(server_name: str, *, application: bool = False) -> None:
+    """Count a failure; at the threshold (re)stamp the breaker-open time. Keyed by the calling
+    scope's connection (and by the caller's project clone, :func:`_breaker_key`) so one profile's
+    or one project's failing server never opens another's breaker.
+    *application*: the call completed and the payload was an error (transport is fine)."""
+    key = _breaker_key(server_name)  # resolves its own lock scope; never call it under _store.lock
+    with _store.lock:
         n = _store.error_counts.get(key, 0) + 1
         _store.error_counts[key] = n
         _store.errors_all_application[key] = application and (n == 1 or _store.errors_all_application.get(key, False))
@@ -107,8 +132,9 @@ def _bump_server_error(server_name: str, *, application: bool = False) -> None:
 
 
 def _reset_server_error(server_name: str) -> None:
+    """Close the breaker on any unambiguous success signal."""
+    key = _breaker_key(server_name)  # resolves its own lock scope; never call it under _store.lock
     with _store.lock:
-        key = _resolve_server_key(server_name)
         _store.error_counts[key] = 0
         _store.breaker_opened_at.pop(key, None)
         _store.errors_all_application.pop(key, None)
@@ -373,6 +399,11 @@ def rekey_unscoped_connections(scope: str) -> None:
             bare = {k for k in keys if isinstance(k, str)}
             keys.difference_update(bare)
             keys.update((scope, k) for k in bare)
+        # The project clones follow their baseline, or the pre-multiplex ones (live children) are
+        # stranded until a wildcard shutdown reaps them (#151827 port, review finding 3).
+        from tools.mcp import project_scope  # health: allow PLC0415 -- late: clone registry cycles via manager
+
+        orphaned_clones = project_scope.rekey_unscoped(scope)
         tool_names = []
         for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
             _store.scope_keys[key] = scope
@@ -382,6 +413,8 @@ def rekey_unscoped_connections(scope: str) -> None:
         for key in set(_store.servers) | set(_store.lazy_tool_names):
             if _key_scope(key) == scope:
                 _store.tool_scopes.setdefault(key, set()).add(scope)
+    for clone in orphaned_clones:  # never shut a clone down under _store.lock
+        project_scope._discard_orphan_clone(clone, clone.name, clone._scoped_cwd)
     from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
 
     rekey_unscoped(scope)

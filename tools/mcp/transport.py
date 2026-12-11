@@ -207,6 +207,8 @@ def _stdio_launch(config: dict) -> tuple:
     cwd = config.get("cwd")
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
+    # The resolved default is fixed for the connection's lifetime; a session in another project gets
+    # its own clone with ``cwd`` set explicitly (tools.mcp.project_scope).
     return command, env, cwd
 
 

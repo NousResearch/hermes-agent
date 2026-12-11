@@ -9,6 +9,7 @@ Modules:
 - ``connection`` / ``transport`` / ``handlers``: ``MCPServerTask``, lazy SDK v2 loader, stdio/HTTP/SSE bring-up, OSV check, tool registration & invocation.
 - ``structured_output``: tolerant ``outputSchema`` revalidation, so a result failing its own schema still serves its content.
 - ``schema`` / ``errors`` / ``elicitation`` / ``events`` / ``auth/``: schema/content codecs, error taxonomy & liveness, form elicitation & sampling, webhooks, OAuth 2.1.
+- ``project_scope``: per-project stdio clones of a connection, picked per call from the session cwd.
 """
 
 from __future__ import annotations

@@ -159,10 +159,12 @@ def _owner_secret_scope():
         reset_secret_scope(token)
 
 
-async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
+async def _connect_server(name: str, config: dict, *, scoped_cwd: str = "") -> _conn.MCPServerTask:
     """Create an MCPServerTask, start it, return once ready (tear down with ``server.shutdown()``
-    on the same loop). Raises on bad config, missing HTTP support or connect failure."""
+    on the same loop). Raises on bad config, missing HTTP support or connect failure.
+    *scoped_cwd* marks a per-project clone (``tools.mcp.project_scope``)."""
     server = _conn.MCPServerTask(name)
+    server._scoped_cwd = scoped_cwd
     claim = _models._connect_server_claim.get()
     if claim is not None:
         claim(server)
@@ -315,12 +317,18 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
     return server is not None and server.session is not None
 
 
-def _get_connected_server_for_call(server_name: str) -> Optional[_conn.MCPServerTask]:
+def _get_connected_server_for_call(server_name: str, *, scoped: bool = True) -> Optional[_conn.MCPServerTask]:
     """Return a connected server; the single first-use connect point for lazy servers and
     the wake-up point for recycled stdio ones.
 
     Also the single first-use connect point for lazy (schema-cache registered) servers, so raw tool calls
     AND the resource/prompt utility handlers all trigger the deferred spawn (#56832).
+
+    The transport is picked here, per call, from the caller's session cwd: a session in another
+    project than the baseline child gets its own clone (``tools.mcp.project_scope``), so a
+    session cwd change takes effect on the very next call without touching the tool list.
+    ``scoped=False`` skips the clone and always answers the baseline — for the handlers that
+    manage per-server state shared by every project (the events utilities).
     """
     with _store.lock:
         key = _resolve_server_key(server_name)
@@ -328,12 +336,15 @@ def _get_connected_server_for_call(server_name: str) -> Optional[_conn.MCPServer
         is_lazy = key in _store.lazy_configs
     if is_lazy and (server is None or server.session is None):
         _ensure_lazy_server_connected(server_name)
-    elif server is not None and server.session is None and server._is_recycled_stdio():
+        with _store.lock:
+            server = _store.servers.get(key)
+    if scoped:
+        from tools.mcp import project_scope  # health: allow PLC0415 -- late: project_scope imports this package's models
+
+        server = project_scope._server_for_call(server_name, key, server, connector=_connect_server)
+    if server is not None and server.session is None and server._is_recycled_stdio():
         _request_lazy_reconnect(server_name, server)
-    else:
-        return server
-    with _store.lock:
-        return _store.servers.get(key)
+    return server
 
 
 async def _discover_and_register_server(name: str, config: dict) -> list[str]:

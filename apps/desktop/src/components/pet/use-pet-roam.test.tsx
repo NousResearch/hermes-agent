@@ -109,7 +109,9 @@ describe('usePetRoam RAF scheduling', () => {
     // the pre-zoom coordinates; the resize must re-seed from the live clamp.
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 120 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 120 })
-    act(() => window.dispatchEvent(new Event('resize')))
+    void act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
 
     expect(el.style.left).toBe('56px')
     expect(el.style.top).toBe('56px')

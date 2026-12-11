@@ -119,19 +119,19 @@ describe('FloatingPet titlebar rescue', () => {
     localStorage.setItem(PET_POSITION_KEY, JSON.stringify({ x: 1200, y: 700 }))
     // Webapp UI scale lives as CSS zoom: `innerWidth` stays 1280 screen px while
     // the fixed-position layout viewport is 1280 / 1.5 CSS px wide.
-    document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    globalThis.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
 
     try {
       const pet = mount()
       expect(inside(pet, 1280 / 1.5, 800 / 1.5)).toBe(true)
 
-      document.documentElement.style.setProperty('--browser-ui-scale', '1')
+      globalThis.document.documentElement.style.setProperty('--browser-ui-scale', '1')
       act(() => {
         window.dispatchEvent(new Event('resize'))
       })
       expect(inside(pet, 1280, 800)).toBe(true)
     } finally {
-      document.documentElement.style.removeProperty('--browser-ui-scale')
+      globalThis.document.documentElement.style.removeProperty('--browser-ui-scale')
     }
   })
 

@@ -1,6 +1,6 @@
 import { modeLayout } from '@/store/interface-mode'
 
-import { $hiddenStripTabs, $layoutTree, isLastShownInGroup, setStripTabHidden } from './store'
+import { $hiddenStripTabs, $hiddenTreePanes, $layoutTree, isLastShownInGroup, setStripTabHidden } from './store'
 
 /** `setStripTabHidden` keeps a zone's last shown tab on screen, but a zone can still lose its other
  *  tabs AFTER a hide: the page tab the user hid Sessions beside is closed or dragged out, or a saved
@@ -16,7 +16,8 @@ export function healStrandedStripTabs(): void {
   }
 }
 
-/** Heal on every tree change and every hide, boot hydration included. A Simple/Advanced swap
+/** Heal on every tree change and every hide, boot hydration included; a binding hiding the zone's
+ *  other tab (Files losing its workspace) is a hide too. A Simple/Advanced swap
  *  restores the tree and the hidden set one atom at a time, so it heals once both are in. Call
  *  once from the root. */
 export function watchStrandedStripTabs(): () => void {
@@ -29,6 +30,7 @@ export function watchStrandedStripTabs(): () => void {
   const disposers = [
     $layoutTree.subscribe(settled),
     $hiddenStripTabs.listen(settled),
+    $hiddenTreePanes.listen(settled),
     modeLayout.onRestore(healStrandedStripTabs)
   ]
 

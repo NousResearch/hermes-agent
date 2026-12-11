@@ -646,6 +646,22 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
         return shouldProvisionBundledCliLinks(inspectPayload.root, deps.log)
       },
+      // POSIX launcher repair replaces the CLI command, so it must honor suppressed provisioning
+      // (Linux downgrade "keep links"); Windows relies on the package alias instead.
+      canRepairLaunchers: () => process.platform === 'win32' || !suppressCliProvision,
+      launcherWorks: launcher => {
+        if (process.platform === 'win32') {
+          return true
+        }
+
+        try {
+          fs.accessSync(launcher, fs.constants.X_OK)
+
+          return fs.statSync(launcher).isFile()
+        } catch {
+          return false
+        }
+      },
       inspectSource: async ({ hermesHome, runningAppPath: appPath, bundleVersion, bundleCommit, bundleCommitDate }) => {
         const args = buildBundleMigrationCliArgs('inspect', {
           runningAppPath: appPath,

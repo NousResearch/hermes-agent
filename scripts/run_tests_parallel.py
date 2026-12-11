@@ -1050,10 +1050,24 @@ def _slice_durations(
     return {str(rel): weights[rel.as_posix()] for rel in rels if rel.as_posix() in weights}
 
 
+def _is_windows_log(text: str) -> bool:
+    """A Windows runner's log: its progress lines name files with backslashes."""
+    match = next(filter(None, map(_PROGRESS_LINE.search, text.splitlines())), None)
+    return match is not None and "\\" in match[1]
+
+
 def _write_slice_weights(log_paths: list[str], repo_root: Path) -> int:
-    """--write-slice-weights: regenerate the committed weights from runner logs."""
+    """--write-slice-weights: regenerate the committed weights from runner logs.
+
+    Only POSIX runners' logs count: --slice partitions the Linux lanes, and a Windows-only
+    file (an install journey: 900 s on its runner, skipped in ~1.5 s on Linux) would weigh
+    its Windows wall in a Linux slice. Windows logs are skipped and counted.
+    """
     logs = [Path(p).read_text(encoding="utf-8-sig", errors="replace") for p in log_paths]
-    weights = _slice_weights_from_logs(logs)
+    windows = sum(map(_is_windows_log, logs))
+    if windows:
+        print(f"skipped {windows} Windows runner log(s): their walls are not Linux slice weights")
+    weights = _slice_weights_from_logs([text for text in logs if not _is_windows_log(text)])
     if not weights:
         print("error: no per-file progress lines found in the given logs", file=sys.stderr)
         return 1

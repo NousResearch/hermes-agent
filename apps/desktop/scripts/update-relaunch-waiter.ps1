@@ -7,8 +7,7 @@ param(
   [int]$TimeoutSeconds = 900,
   [int]$PollMillis = 500,
   [string]$StagedPackageFullName = '',
-  [string]$FallbackInstallerFile = '',
-  [int]$PackageExitGraceSeconds = 10
+  [string]$FallbackInstallerFile = ''
 )
 
 # The parent runs this detached with no stdio, so this file is the only record of why it gave up.
@@ -76,40 +75,6 @@ function Register-StagedPackage([string]$FullName) {
   return $false
 }
 
-# Windows replaces a package only once nothing runs from it: registering the new version fails with
-# ERROR_PACKAGES_IN_USE (0x80073D02, "apps need to be closed") and App Installer cannot finish either.
-# Hermes has quit by now, but the local gateway it started runs from the payload inside this package
-# and outlives the app by design, and its children (shells, MCP servers) carry the package's identity
-# too. Electron helpers get a grace period to exit on their own; whatever still runs from the old
-# package then is stopped with its descendants. The new version's first launch starts the gateway again.
-function Stop-PackageProcesses([string]$InstallLocation) {
-  if (-not $InstallLocation) { return }
-  $prefix = $InstallLocation.TrimEnd('\') + '\'
-  $graceEnd = (Get-Date).AddSeconds($PackageExitGraceSeconds)
-  while ($true) {
-    $all = @(Get-CimInstance -ClassName Win32_Process)
-    $roots = @($all | Where-Object { $_.ProcessId -ne $PID -and $_.ExecutablePath -and ([string]$_.ExecutablePath).StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
-    if (-not $roots.Count -or (Get-Date) -ge $graceEnd) { break }
-    Start-Sleep -Milliseconds $PollMillis
-  }
-  if (-not $roots.Count) { return }
-  $doomed = @{}
-  $queue = [Collections.Generic.Queue[object]]::new()
-  foreach ($root in $roots) { $doomed[[int]$root.ProcessId] = $root; $queue.Enqueue($root) }
-  while ($queue.Count) {
-    $parent = $queue.Dequeue()
-    # A child is born after its parent; an older process only reuses a dead parent's PID.
-    foreach ($child in @($all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId -and $_.ProcessId -ne $PID -and -not $doomed.ContainsKey([int]$_.ProcessId) -and $_.CreationDate -ge $parent.CreationDate })) {
-      $doomed[[int]$child.ProcessId] = $child
-      $queue.Enqueue($child)
-    }
-  }
-  foreach ($process in $doomed.Values) {
-    Write-WaiterLog "stopping pid=$($process.ProcessId) $($process.Name): it still runs from the package being replaced ($($process.ExecutablePath))"
-    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-  }
-}
-
 try {
   $ErrorActionPreference = 'Stop'
   Write-WaiterLog "start: parent=$ProcessId identity=$IdentityName timeout=${TimeoutSeconds}s staged=$StagedPackageFullName"
@@ -119,7 +84,6 @@ try {
   $appId = (Get-AppxPackageManifest $package).Package.Applications.Application.Id | Select-Object -First 1
   if (-not $appId) { Write-WaiterLog "package $($package.PackageFullName) has no application id"; exit 2 }
   $fromVersion = $package.Version
-  $installLocation = [string]$package.InstallLocation
   $familyName = $package.PackageFamilyName
   if ($StagedPackageFullName) {
     $publisherId = $familyName.Substring($familyName.LastIndexOf('_') + 1)
@@ -141,10 +105,6 @@ try {
     if ((Get-Date) -gt $deadline) { Write-WaiterLog 'timed out waiting for the parent to exit'; exit 3 }
     Start-Sleep -Milliseconds $PollMillis
   }
-
-  # Best effort: a failed process query must not cost the swap its own attempt.
-  try { Stop-PackageProcesses $installLocation }
-  catch { Write-WaiterLog ('could not stop processes left in the old package: ' + ($_ | Out-String).Trim()) }
 
   if ($StagedPackageFullName) {
     # Hermes has already quit: a registration that throws must still reach the descriptor fallback.

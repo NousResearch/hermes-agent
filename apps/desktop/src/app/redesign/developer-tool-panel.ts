@@ -57,6 +57,13 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
+
+import {
+  $sidePanelFocused,
+  exitSidePanelFocus,
+  setSidePanelFocusWidthPx,
+  SIDE_PANEL_FOCUS_WIDTH_PROPERTY
+} from './side-panel-focus'
 const TOOLS = ['files', 'review', 'terminal']
 const WIDTH_PROPERTY = '--developer-tool-panel-width'
 
@@ -70,7 +77,7 @@ export const $developerToolPanelWidth = persistentAtom<null | number>(
 )
 
 /** The width every tool pane declares in the redesign. */
-export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${WIDTH_PROPERTY}, var(--portal-tool-panel-width))`
+export const DEVELOPER_TOOL_PANEL_WIDTH = `var(${SIDE_PANEL_FOCUS_WIDTH_PROPERTY}, var(${WIDTH_PROPERTY}, var(--portal-tool-panel-width)))`
 
 // The tools the app ships, each with an app store owning its visibility (bindPaneVisibility /
 // bindToolPaneCollapse). Overview is always pinned first in Portal's consolidated side panel;
@@ -113,7 +120,11 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
 
     for (const [paneId, state] of Object.entries($paneStates.get())) {
       if (isTool(paneId) && state.widthOverride !== undefined) {
-        $developerToolPanelWidth.set(Math.round(state.widthOverride))
+        if ($sidePanelFocused.get()) {
+          setSidePanelFocusWidthPx(Math.round(state.widthOverride), root)
+        } else {
+          $developerToolPanelWidth.set(Math.round(state.widthOverride))
+        }
         setPaneWidthOverride(paneId, undefined)
       }
     }
@@ -123,6 +134,9 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
   const stopShell = $portalShell.listen(absorb)
   const stopReset = onPaneWidthReset(paneId => {
     if ($portalShell.get() && (paneId === null || isTool(paneId))) {
+      if ($sidePanelFocused.get()) {
+        exitSidePanelFocus(root)
+      }
       $developerToolPanelWidth.set(null)
     }
   })
@@ -617,6 +631,7 @@ function showSidePanel(): void {
 
 // Hide: every zone showing a tool, after recording what goes for the next Show in this chat.
 function hideSidePanel(shown: string[]): void {
+  exitSidePanelFocus()
   const tree = $layoutTree.get()
   const panel = tree ? toolPanel(tree) : null
   // The panel's active tab; while that can't show, the stand-in its strip paints (not the first tool in

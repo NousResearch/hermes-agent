@@ -42,6 +42,7 @@ import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
+  PortalPanelFocusButton,
   PortalPanelMoreMenu,
   PortalPanelNewTabButton,
   PortalTabOverflowChip
@@ -148,6 +149,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
+          <PortalPanelFocusButton />
           {advanced ? (
             <>
               <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />

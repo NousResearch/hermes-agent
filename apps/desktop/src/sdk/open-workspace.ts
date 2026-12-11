@@ -25,7 +25,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
 
   const paneId = `plugin-workspace:${key}`
   const inToolPanel = options.surface === 'tool-panel' && $portalShell.get()
-
+  const softwarePanel = inToolPanel && options.layoutHint === 'software'
   if (inToolPanel) {
     registerToolPanelPane(paneId)
   }
@@ -38,10 +38,13 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
         options.dock ??
         (inToolPanel ? { pane: OVERVIEW_PANE_ID, pos: 'center' } : { pane: 'workspace', pos: 'center' }),
       headerVeto: options.headerVeto,
-      minWidth: options.minWidth ?? '22rem',
+      minWidth: options.minWidth ?? (softwarePanel ? '26rem' : '22rem'),
       placement: inToolPanel ? 'right' : 'main',
       tabLead: options.tabLead,
-      uncloseable: options.uncloseable
+      uncloseable: options.uncloseable,
+      ...(inToolPanel && (options.preferredWidth || softwarePanel)
+        ? { width: options.preferredWidth ?? 'clamp(34rem, 52vw, 60rem)' }
+        : {})
     },
     id: paneId,
     render: options.render,

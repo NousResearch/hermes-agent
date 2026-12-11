@@ -13,7 +13,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from agent.context_compressor import ContextCompressor
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
@@ -461,3 +464,51 @@ class ProactivePruneMixin:
             getattr(self, "context_length", 0) or 0, getattr(self, "max_tokens", None))
         hard_share = int(input_window * cc.TAIL_MAX_CONTEXT_FRACTION)
         return pending if sum(cc._estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
+
+    def _prune_or_no_op_small_transcript(
+        self: ContextCompressor, messages: list[dict[str, Any]], telemetry: dict[str, Any], min_for_compress: int,
+    ) -> list[dict[str, Any]]:
+        """Try the cheap Phase-1 prune before conceding an ``insufficient_messages`` no-op.
+
+        A transcript this short can still be enormous when a handful of tool results are huge
+        (e.g. a 7-message session sitting 46K+ tokens over threshold). Second-pass behaviour: if
+        this prune shrinks the transcript but the result is STILL over threshold, the turn proceeds
+        undersized; the next ``should_compress`` cycle finds nothing left to prune and lands in the
+        structural no-op below — which starts counting ineffectiveness so the ladder terminates
+        properly.
+        """
+        n_messages = len(messages)
+        pruned_messages, pruned_count = self._prune_old_tool_results(
+            messages, protect_tail_count=self.protect_last_n,
+            protect_tail_tokens=self.tail_token_budget,
+        )
+        if pruned_count:
+            # The prune is write-free: archive what it shortens (byte-exact, each stub naming its
+            # file) exactly as a full compaction does, so no tool result is lost to a bare stub.
+            from tools.results import archive_compaction_drops
+
+            pruned_messages, _written, kept = archive_compaction_drops(
+                self._drop_blank_echoes(messages), self._drop_blank_echoes(pruned_messages),
+                getattr(self, "_session_id", "") or "",
+            )
+            pruned_count -= kept
+        if pruned_count:
+            self._last_compression_made_progress = True
+            telemetry["failure_class"] = None
+            telemetry["chunk_count"] = 0
+            if not self.quiet_mode:
+                logger.info(
+                    "Compression (small transcript): pruned %d tool "
+                    "result(s) across %d messages without summarization",
+                    pruned_count, n_messages,
+                )
+            return pruned_messages
+
+        # If pruning cannot help, this remains a structural no-op:
+        # insufficient messages for summarization and nothing left to
+        # prune. Prefer the structural path over an ineffective strike.
+        self._structural_no_op_result(
+            telemetry, "insufficient_messages", f"only {n_messages} messages (need > {min_for_compress})",
+            n_messages,
+        )
+        return messages

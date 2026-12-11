@@ -32,6 +32,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 from agent.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
+from tools.terminal_tool import clear_task_env_overrides, register_task_env_overrides
 from run_agent import AIAgent
 from toolset_distributions import (
     list_distributions,
@@ -179,7 +180,7 @@ def _failure_result(prompt_index: int, batch_num: int, error: str) -> dict[str, 
 def _prepare_container_image(
     prompt_index: int, prompt_data: dict[str, Any], batch_num: int, task_id: str, config: dict[str, Any]
 ) -> Optional[dict[str, Any]]:
-    """Register the dataset row's per-prompt container image (``image``/``docker_image``)
+    """Register the row's working directory and optional container image (``image``/``docker_image``)
     for this task's sandbox (Docker, Modal, Daytona, or a plugin backend such as Singularity).
 
     For Docker the image is verified (local cache, then pull) before spending tokens on the
@@ -188,6 +189,8 @@ def _prepare_container_image(
     """
     container_image = prompt_data.get("image") or prompt_data.get("docker_image")
     if not container_image:
+        if cwd := prompt_data.get("cwd"):
+            register_task_env_overrides(task_id, {"cwd": cwd})
         return None
     env_type = os.getenv("TERMINAL_ENV", "local")
     if env_type == "docker":
@@ -216,7 +219,6 @@ def _prepare_container_image(
         except Exception as img_err:
             if config.get("verbose"):
                 print(f"   Prompt {prompt_index}: Docker image check failed: {img_err}", flush=True)
-    from tools.terminal_tool import register_task_env_overrides
     overrides = {
         "docker_image": container_image,
         "modal_image": container_image,
@@ -241,11 +243,11 @@ def _process_single_prompt(
     """Run the agent on one prompt; returns trajectory, stats and metadata (or a failure result)."""
     prompt = prompt_data["prompt"]
     task_id = f"task_{prompt_index}"
-    failure = _prepare_container_image(prompt_index, prompt_data, batch_num, task_id, config)
-    if failure is not None:
-        return failure
-
     try:
+        failure = _prepare_container_image(prompt_index, prompt_data, batch_num, task_id, config)
+        if failure is not None:
+            return failure
+
         selected_toolsets = sample_toolsets_from_distribution(config["distribution"])
 
         if config.get("verbose"):
@@ -304,6 +306,9 @@ def _process_single_prompt(
         if config.get("verbose"):
             traceback.print_exc()
         return _failure_result(prompt_index, batch_num, str(e))
+    finally:
+        # Pool workers outlive individual rows, including failed agent construction.
+        clear_task_env_overrides(task_id)
 
 
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:

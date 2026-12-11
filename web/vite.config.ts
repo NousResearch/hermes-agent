@@ -1,13 +1,24 @@
 import { defineConfig, type Plugin } from "vite";
 import babel from "@rolldown/plugin-babel";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import path from "path";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { withReactCompilerCache } from "./scripts/react-compiler-cache.mjs";
+import { lucideDirectImports } from "./scripts/lucide-direct.mjs";
+
+const configFile: string = fileURLToPath(import.meta.url);
+const configDir: string = path.dirname(configFile);
+
+const COMPILER_OPTIONS = {};
 
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
  *  code filter matches any PascalCase/use* declaration — effectively every TS
  *  module — which made the babel pass parse the whole codebase. */
 function compilerPreset() {
-  const preset = reactCompilerPreset();
+  const preset = reactCompilerPreset(COMPILER_OPTIONS);
   return {
     ...preset,
     rolldown: {
@@ -16,12 +27,22 @@ function compilerPreset() {
     },
   };
 }
-import tailwindcss from "@tailwindcss/vite";
-import path from "path";
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { fileURLToPath } from "node:url";
 
-const configDir: string = fileURLToPath(new URL(".", import.meta.url));
+/** Production builds memoize the React Compiler Babel pass outside node_modules
+ *  (.cache/hermes-react-compiler-web) and parallelize cold cache misses across a
+ *  lazy, memory-capped worker pool that respects RAYON_NUM_THREADS. */
+async function cachedCompilerPass(): Promise<Plugin> {
+  // Babel resolves the compiler preset's plugin from its cwd; builders run Vite from the
+  // checkout root, where only this workspace's node_modules has it.
+  const plugin = await babel({ cwd: configDir, presets: [compilerPreset()] });
+  return withReactCompilerCache(plugin, {
+    cwd: configDir,
+    cacheRoot: path.resolve(configDir, "../.cache/hermes-react-compiler-web"),
+    base: configDir,
+    toolchain: [configFile],
+    compilerOptions: COMPILER_OPTIONS,
+  }) as unknown as Plugin;
+}
 
 const BACKEND = process.env.HERMES_DASHBOARD_URL ?? "http://127.0.0.1:9119";
 
@@ -179,9 +200,8 @@ export default defineConfig({
   },
   plugins: [
     react(),
-    // Babel resolves the compiler preset's plugin from its cwd; builders run Vite from the
-    // checkout root, where only this workspace's node_modules has it.
-    babel({ cwd: configDir, presets: [compilerPreset()] }),
+    cachedCompilerPass(),
+    lucideDirectImports(configDir),
     tailwindcss(),
     hermesDevToken(),
     hermesDevLaunch(),

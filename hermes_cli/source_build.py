@@ -170,9 +170,11 @@ def build_source_web(project_root: Path, *, env: dict, icons: Path | None = None
     apply_web_build_limits(env)
     # Default-brand icons are committed; installs never render them.
     icons = icons or project_root
+    # Skip TypeScript typechecking on user-machine installs/updates (CI already
+    # gates `pnpm -r typecheck`), matching tui/webapp/desktop builds.
     run_source_script(project_root, "scripts/build/web.mjs", "--source", str(project_root),
-                      "--icons", str(icons), "--out", str(project_root / "hermes_cli/web_dist"), env=env,
-                      label="Building the web UI")
+                      "--icons", str(icons), "--out", str(project_root / "hermes_cli/web_dist"),
+                      "--no-typecheck", env=env, label="Building the web UI")
 
 
 def build_source_webapp(project_root: Path, *, env: dict, explicit: bool = False) -> None:

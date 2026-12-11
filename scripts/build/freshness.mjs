@@ -34,6 +34,19 @@ const tuiInputs = [
   'ui-tui/scripts/gateway_bootstrap.py', 'ui-tui/scripts/clipboard_image.py',
 ]
 
+// The dashboard compiles web/ and apps/shared with prepared icons passed separately.
+// Release metadata (pyproject.toml, uv.lock, raw assets/) and other products' recipes
+// are not its inputs.
+const webInputs = [
+  'web', 'apps/shared', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'pm/lock.json',
+  'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'scripts/build/frontend-common.mjs', 'scripts/build/freshness.mjs',
+]
+
+const webNonBuildFiles = new Set([
+  'web/README.md', 'web/AGENTS.md', 'web/oxlint.config.ts', 'web/vitest.config.ts',
+  'apps/shared/oxlint.config.ts', 'apps/shared/vitest.config.ts',
+])
+
 // The browser renderer compiles Desktop and its shared package in a prepared
 // workspace. Release metadata (pyproject.toml, uv.lock, icons) is not its input.
 const webappInputs = [
@@ -45,6 +58,7 @@ const webappInputs = [
 
 function productInputs(product) {
   if (product === 'tui') return tuiInputs
+  if (product === 'web') return webInputs
   if (product === 'webapp') return webappInputs
   const workspace = workspaces[product]
   if (!workspace) throw new Error(`Unknown frontend product: ${product}`)
@@ -63,7 +77,8 @@ function skipInput(product) {
     // Build scripts are inputs; workspace build directories are outputs.
     const parts = name.split('/')
     return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
-      || (product === 'tui' && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
+      || ((product === 'tui' || product === 'web') && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
+      || (product === 'web' && (webNonBuildFiles.has(name) || name === 'apps/shared/src/node' || name.startsWith('apps/shared/src/node/')))
       || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
       || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
   }

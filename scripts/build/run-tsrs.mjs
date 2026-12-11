@@ -55,17 +55,28 @@ export function platformPackageName(platform = process.platform, arch = process.
 }
 
 export function findPackageFile(startDir, ...segments) {
+  return findPackageFileWithin(startDir, null, true, ...segments)
+}
+
+export function findPackageFileWithin(startDir, stopDir, allowRepoFallback, ...segments) {
   let dir = path.resolve(startDir)
+  const boundary = stopDir ? path.resolve(stopDir) : null
   for (;;) {
     const candidate = path.join(dir, 'node_modules', ...segments)
     if (existsSync(candidate)) {
       return candidate
+    }
+    if (boundary && dir === boundary) {
+      break
     }
     const parent = path.dirname(dir)
     if (parent === dir) {
       break
     }
     dir = parent
+  }
+  if (!allowRepoFallback) {
+    return null
   }
   const fallback = path.join(REPO_FALLBACK, 'node_modules', ...segments)
   return existsSync(fallback) ? fallback : null
@@ -78,15 +89,17 @@ export function findPackageFile(startDir, ...segments) {
  */
 export function resolveTypechecker({
   cwd = process.cwd(),
+  stopDir = null,
+  allowRepoFallback = true,
   platform = process.platform,
   arch = process.arch,
   env = process.env,
   isMusl = detectMusl
 } = {}) {
-  const tsrsBin = findPackageFile(cwd, 'tsrs', 'bin', 'tsrs')
-  const tsrsPkgPath = findPackageFile(cwd, 'tsrs', 'package.json')
+  const tsrsBin = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'tsrs', 'bin', 'tsrs')
+  const tsrsPkgPath = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'tsrs', 'package.json')
   if (!tsrsBin || !tsrsPkgPath) {
-    throw new Error(`tsrs is not installed under ${cwd} or ${REPO_FALLBACK}; run pnpm install`)
+    throw new Error(`tsrs is not installed under ${cwd}${allowRepoFallback ? ` or ${REPO_FALLBACK}` : ''}; run pnpm install`)
   }
 
   if (env.TSRS_BINARY) {
@@ -95,7 +108,7 @@ export function resolveTypechecker({
 
   const supported = Object.keys(JSON.parse(readFileSync(tsrsPkgPath, 'utf8')).optionalDependencies ?? {})
   const pkgName = platformPackageName(platform, arch, platform === 'linux' && Boolean(isMusl()))
-  const tscBin = findPackageFile(cwd, 'typescript', 'bin', 'tsc')
+  const tscBin = findPackageFileWithin(cwd, stopDir, allowRepoFallback, 'typescript', 'bin', 'tsc')
   if (supported.includes(pkgName) || !tscBin) {
     return { tool: 'tsrs', bin: tsrsBin, reason: pkgName }
   }

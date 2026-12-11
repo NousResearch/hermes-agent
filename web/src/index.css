@@ -1,4 +1,6 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('./');
+/* Scan index.html in addition to web/src/ so root shell utility classes stay in the bundle. */
+@source '../index.html';
 /* The DS `fonts.css` is deliberately NOT imported: it would bundle the
    Collapse and Rules faces. `globals.css` only declares the `--font-*`
    variables, which are repointed below. */

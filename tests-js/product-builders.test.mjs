@@ -242,6 +242,43 @@ test('TUI failure does not publish or disturb a previous product, and missing pr
   expect(existsSync(path.join(source, 'ui-tui/src/entry.tsx'))).toBe(true)
 })
 
+test('web --no-typecheck skips TypeScript checking while tsrs checks without writing source', async () => {
+  const base = fixture()
+  const source = path.join(base, 'source')
+  const icons = path.join(base, 'icons')
+  const out = path.join(base, 'web')
+  webSource(source)
+  dependency(source, '', 'vite')
+  put(icons, 'web/public/favicon.ico', 'prepared icon')
+  put(source, 'web/src/value.ts', 'export const answer: string = 42;')
+  // Without typescript installed, --no-typecheck still compiles via Vite/Oxc.
+  execFileSync(process.execPath, [
+    path.join(repo, 'scripts/build/web.mjs'),
+    '--source', source, '--icons', icons, '--out', out, '--no-typecheck',
+  ], { cwd: base })
+  expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  // Direct API opt-out matches the CLI flag.
+  const outApi = path.join(base, 'web-api')
+  await buildWeb({ source, icons, out: outApi, typecheck: false })
+  expect(existsSync(path.join(outApi, 'index.html'))).toBe(true)
+  // With tsrs installed in source, default typecheck rejects the type error without writing buildinfo.
+  dependency(source, '', 'tsrs')
+  await expect(buildWeb({ source, icons, out })).rejects.toThrow(/TypeScript/)
+  expect(existsSync(path.join(source, 'web/node_modules/.tmp'))).toBe(false)
+  // If tsrs cannot execute (e.g. Nix sandbox missing dynamic loader), typecheck falls back to JS tsc.
+  dependency(source, '', 'typescript')
+  const prevTsrs = process.env.TSRS_BINARY
+  process.env.TSRS_BINARY = path.join(base, 'nonexistent-tsrs-binary')
+  try {
+    put(source, 'web/src/value.ts', 'export const answer: string = "valid";')
+    await buildWeb({ source, icons, out })
+    expect(existsSync(path.join(out, 'index.html'))).toBe(true)
+  } finally {
+    if (prevTsrs === undefined) delete process.env.TSRS_BINARY
+    else process.env.TSRS_BINARY = prevTsrs
+  }
+}, 30_000)
+
 test('built web freshness follows shared sources and build inputs, not mtimes or generated trees', async () => {
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
   const base = fixture()
@@ -254,27 +291,40 @@ test('built web freshness follows shared sources and build inputs, not mtimes or
   put(icons, 'web/public/favicon.ico', 'icon')
   put(source, 'apps/shared/src/client.ts', 'export const version = 1')
   put(source, 'scripts/build/web.mjs', '// build input')
-  put(source, 'assets/logo.svg', '<svg></svg>')
   await buildWeb({ source, icons, out })
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   put(source, 'web/node_modules/.tmp/tsbuildinfo', 'generated')
+  put(source, '.cache/hermes-react-compiler-web/entry.json', '{"code":"cached"}')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   // macOS Finder metadata written into hashed input dirs must not invalidate the build (#122632).
   put(source, 'web/public/.DS_Store', 'finder metadata')
   put(source, 'apps/shared/src/._client.ts', 'apple double sidecar')
-  put(source, 'assets/.localized', '')
+  put(source, 'web/.localized', '')
   // Windows file-manager metadata is the same class of noise (#122803).
   put(source, 'web/public/Thumbs.db', 'thumb cache')
-  put(source, 'assets/Desktop.ini', 'folder view settings')
+  put(source, 'web/Desktop.ini', 'folder view settings')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
   // Install completion rewrites the runtime identity after building products.
   put(source, 'install-stamp.json', '{"builtAt": "later"}')
   expect(productCurrent({ source, product: 'web', out })).toBe(true)
+  // Unrelated Python, release metadata, raw icon assets, docs, tests, Node-only shared code,
+  // and other products' build recipes must not force a web UI rebuild.
+  for (const nonInput of [
+    'assets/icon.svg', 'pyproject.toml', 'uv.lock',
+    'scripts/build/tui.mjs', 'scripts/build/desktop.mjs', 'scripts/build/webapp.mjs', 'scripts/build/node-deps.mjs',
+    'scripts/generate-icons.mjs', 'scripts/generate_icons.py',
+    'web/README.md', 'web/AGENTS.md', 'web/oxlint.config.ts', 'web/vitest.config.ts',
+    'web/src/value.test.ts', 'web/src/__tests__/helper.ts',
+    'apps/shared/src/client.test.ts', 'apps/shared/src/node/client.ts',
+  ]) {
+    put(source, nonInput, 'export const unrelated = true\n')
+    expect(productCurrent({ source, product: 'web', out }), nonInput).toBe(true)
+  }
   put(icons, 'web/public/favicon.ico', 'changed prepared icon')
   expect(productCurrent({ source, product: 'web', out })).toBe(false)
   await buildWeb({ source, icons, out })
   expect(readFileSync(path.join(out, 'favicon.ico'), 'utf8')).toBe('changed prepared icon')
-  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'assets/icon.svg', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
+  for (const input of ['apps/shared/src/client.ts', 'scripts/build/web.mjs', 'scripts/build/run-tsrs.mjs', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']) {
     put(source, input, 'changed input')
     expect(productCurrent({ source, product: 'web', out }), input).toBe(false)
     await buildWeb({ source, icons, out })

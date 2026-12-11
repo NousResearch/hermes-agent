@@ -651,6 +651,199 @@ def structure_findings(rel: str, text: str) -> list[Finding]:
             ))
     return found
 
+# ── Root / shell / thread ancestor :has() guard ──────────────────────────────────────────────
+# A descendant `:has(...)` on a root or full-app container forces Blink to mark the entire shell
+# subtree as affected by `:has()` and invalidate style on every chat DOM mutation (e.g. #165125
+# jumped multitab frame p95 from ~13ms to ~40ms via `[data-contrib-shell]:not(:has(...))`).
+# Sibling-only checks (`:has(+ ...)`, `:has(~ ...)`) do not scan descendants and stay allowed.
+_SHELL_ANCESTOR_RX = re.compile(
+    r"(?:^|(?<=[^\w-]))(?::root|html|body)(?=$|[^\w-])"
+    r"|\[data-contrib-shell(?:[=~|^$*][^\]]*)?\]"
+    r"|\[data-slot=['\"]?(?:layout-cover|workspace-frame|aui_thread-viewport|aui_thread-root)['\"]?\]"
+    r"|\[data-tree-split(?:[=~|^$*][^\]]*)?\]"
+    r"|\[data-chat-surface(?:[=~|^$*][^\]]*)?\]",
+    re.IGNORECASE,
+)
+
+
+def _split_top_level(text: str, sep: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == sep and paren == 0 and bracket == 0:
+            parts.append("".join(buf).strip())
+            buf.clear()
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _split_compounds(selector: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    paren = 0
+    bracket = 0
+    quote = ""
+    for ch in selector:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif paren == 0 and bracket == 0 and ch in " \t\r\n>+~":
+            if buf:
+                parts.append("".join(buf))
+                buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def _iter_has_args(compound: str) -> Iterator[str]:
+    needle = ":has("
+    lower = compound.lower()
+    pos = 0
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            return
+        start = idx + len(needle)
+        depth = 1
+        i = start
+        quote = ""
+        while i < len(compound) and depth > 0:
+            ch = compound[i]
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            i += 1
+        yield compound[start : i - 1].strip() if depth == 0 else compound[start:].strip()
+        pos = i
+
+
+def _strip_has_calls(compound: str) -> str:
+    """Remove `:has(...)` bodies so ancestor matching inspects only the compound's own target."""
+    needle = ":has("
+    lower = compound.lower()
+    out: list[str] = []
+    pos = 0
+    while True:
+        idx = lower.find(needle, pos)
+        if idx < 0:
+            out.append(compound[pos:])
+            return "".join(out)
+        out.append(compound[pos:idx])
+        i = idx + len(needle)
+        depth = 1
+        quote = ""
+        while i < len(compound) and depth > 0:
+            ch = compound[i]
+            if quote:
+                if ch == quote:
+                    quote = ""
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            i += 1
+        pos = i
+
+
+def _has_scans_descendants(arg: str) -> bool:
+    return any(rel and rel[0] not in ("+", "~") for rel in _split_top_level(arg, ","))
+
+
+def _effective_selectors(block: Block) -> list[str]:
+    own = _split_top_level(block.prelude, ",")
+    parent = block.parent
+    while parent is not None and not parent.is_rule:
+        parent = parent.parent
+    if parent is None:
+        return own
+    ancestors = _effective_selectors(parent)
+    out: list[str] = []
+    for sel in own:
+        if "&" in sel:
+            out.extend(sel.replace("&", anc) for anc in ancestors)
+        else:
+            out.extend(f"{anc} {sel}" for anc in ancestors)
+    return out
+
+
+def shell_has_findings(rel: str, text: str) -> list[Finding]:
+    """Descendant `:has()` on root/shell/thread ancestors across every desktop CSS file."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    seen_lines: set[int] = set()
+    for block in parse_css(text).walk():
+        if not block.is_rule or block.exempt or ":has(" not in block.prelude.lower():
+            continue
+        if block.line in seen_lines:
+            continue
+        for selector in _effective_selectors(block):
+            for compound in _split_compounds(selector):
+                if ":has(" not in compound.lower():
+                    continue
+                if not _SHELL_ANCESTOR_RX.search(_strip_has_calls(compound)):
+                    continue
+                if any(_has_scans_descendants(arg) for arg in _iter_has_args(compound)):
+                    found.append(Finding(rel, block.line, "shell-ancestor-has", block.prelude[:120]))
+                    seen_lines.add(block.line)
+                    break
+            if block.line in seen_lines:
+                break
+    return found
+
+
+def shell_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        rel = _rel(path)
+        found += shell_has_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
 
 # ── Definitions and references (undefined / unused tokens) ───────────────────────────────────
 
@@ -906,11 +1099,13 @@ def _collect_check_output(
     stale: bool,
     unused: list[str],
     composition: list[Finding],
+    shell_has: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
 ) -> tuple[int, list[str]]:
     over, under = ratchet(counts, baseline)
+    shell_has = shell_has or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -938,6 +1133,11 @@ def _collect_check_output(
         "never `width: 100%`; rows keep their padding symmetric on both axes), fields read the one control "
         f"contract in {_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
     ))
+    lines.extend(_format_rule_findings(
+        shell_has,
+        "descendant :has() on a root/shell/thread ancestor forces Blink to invalidate style across "
+        "the full subtree on every chat DOM mutation; stamp a static data-* attribute on the ancestor instead",
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -949,7 +1149,9 @@ def _collect_check_output(
         f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
         f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}"
     )
-    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition)
+    failed = bool(
+        over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
+    )
     return (1 if failed else 0), lines
 
 
@@ -987,6 +1189,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
+        shell_ancestor_has_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

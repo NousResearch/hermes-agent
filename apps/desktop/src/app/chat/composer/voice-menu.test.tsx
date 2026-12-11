@@ -14,6 +14,7 @@ import { VoiceMenu } from './voice-menu'
 const BASE_WAKE = {
   available: true,
   enabled: false,
+  engineFailing: false,
   listening: false,
   notice: '',
   pending: false,

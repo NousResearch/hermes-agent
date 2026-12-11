@@ -1,0 +1,23 @@
+"""Combine independent preflight checks in deterministic reporting order."""
+
+from hermes_upgrade.engine.home import Installation
+from hermes_upgrade.preflight import capabilities, liveness, space
+from hermes_upgrade.preflight.problem import Problem
+
+
+def check_all(
+    installation: Installation, *, required_capabilities: frozenset[str], assume_stopped: bool
+) -> list[Problem]:
+    """Check liveness, SQLite and disk space in order; an operator override skips only liveness."""
+    problems = [] if assume_stopped else liveness.check(installation)
+    problems.extend(capabilities.check(required_capabilities))
+    try:
+        size = space.estimate(installation)
+    except OSError as exc:
+        path = str(exc.filename or installation.root)
+        problems.append(
+            Problem("space-inconclusive", f"Check access to {path} before estimating space.", (path,))
+        )
+    else:
+        problems.extend(space.check(installation, size))
+    return problems

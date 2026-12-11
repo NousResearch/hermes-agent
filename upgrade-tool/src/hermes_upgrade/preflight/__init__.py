@@ -1,0 +1,9 @@
+"""Offline preflight: checks combines refusals defined by problem; capabilities tests SQLite;
+space budgets storage; liveness discovers evidence; records interprets it; process reads birth
+times and namespaces; locks probes existing OS locks.
+"""
+
+from hermes_upgrade.preflight.checks import check_all
+from hermes_upgrade.preflight.problem import Problem
+
+__all__ = ["Problem", "check_all"]

@@ -19,6 +19,7 @@ import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/ch
 import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
+import { installParkedWorkspaceTabSweep } from '@/app/session/parked-workspace-tab'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
 import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
@@ -521,6 +522,7 @@ discoverBundledPlugins()
 // pass runs as layout hydration: the reload prune→re-register cycle must not
 // record split shares (#108679).
 hydrateContributedPanes()
+installParkedWorkspaceTabSweep()
 
 // Session + route (page) tiles: persisted splits register panes docked beside
 // main. A popped-out Browser and the HUD have no layout tree — registering

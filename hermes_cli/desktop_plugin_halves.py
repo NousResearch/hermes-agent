@@ -356,19 +356,23 @@ def reconcile_desktop_halves(hermes_root: Path, app_root: Path) -> list[str]:
 def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
     """:func:`reconcile_desktop_halves`, also naming each package whose desktop half it refused or could not
     read (``refused``: ``{"name", "reason"}``), as Electron's ``reconcileDesktopPluginsReport`` does. A refused
-    half leaves its name to a later home's half, and is not reported once that half is published."""
+    half leaves its name to a later home's half, and is not reported once that half is published, except
+    the package a copy follows: the app keeps that copy and reports the refusal (``held``) instead of
+    switching to another home's package by itself."""
     with ROOT_WRITER:
         touched: list[str] = []
         refused: list[dict[str, str]] = []
         seen: set[str] = set()
+        held: set[str] = set()
         homes = _homes(hermes_root)
-        candidates = _followed_packages(homes, app_root) + [
+        followed = _followed_packages(homes, app_root)
+        candidates = followed + [
             (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
         ]
         tried: set[Path] = set()
         for name, package_dir in candidates:
             # A followed package comes first and again in its home's listing; it is tried once.
-            if name in seen or package_dir in tried:
+            if name in seen or name in held or package_dir in tried:
                 continue
             tried.add(package_dir)
             try:
@@ -377,6 +381,8 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
                 # One unreadable or refused package must not stop every other half from loading.
                 logger.warning("desktop-plugins: skipping package %s: %s", name, exc)
                 refused.append({"name": name, "reason": str(exc)})
+                if (name, package_dir) in followed:
+                    held.add(name)
                 continue
             if result is not None or desktop_source(package_dir) is not None:
                 seen.add(name)

@@ -440,6 +440,35 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(version('ypanel')).toBe('0.9')
   })
 
+  it.skipIf(process.platform === 'win32')(
+    'keeps the copy the user picked when its update is refused, and names the refusal',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const work = path.join(home, 'profiles', 'work', 'plugins', 'xpanel')
+      write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v1')
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2')
+      await adoptDesktopHalf(home, appRoot, 'work', 'xpanel')
+
+      // work's package updates to a half the plain-tree check refuses (a link inside it).
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2.1')
+      fs.utimesSync(path.join(work, 'desktop', 'plugin.js'), new Date(), new Date(Date.now() + 60_000))
+      fs.symlinkSync(home, path.join(work, 'desktop', 'escape'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        const report = await reconcileDesktopHalvesReport(home, appRoot)
+
+        expect(report.refused.map(entry => entry.name)).toEqual(['xpanel'])
+      } finally {
+        warn.mockRestore()
+      }
+
+      // Not default's v1: the app never switches copies by itself.
+      expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+    }
+  )
+
   it('overlapping passes publish a half once, from the first home that has it', async () => {
     // Every window's disk poll and the Plugins page each run a pass through IPC,
     // so passes overlap at boot. Unserialized, both copied, one rename hit the

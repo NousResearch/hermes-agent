@@ -676,8 +676,10 @@ export function adoptDesktopHalf(
 
 /** Walk every local home's `plugins/` root and materialize each package's
  *  desktop half: one copy per name for the whole app. A copy keeps following
- *  the package it was taken from while that package is installed; a name with
- *  no copy yet takes the first home that has it (the default home is first). Also drops root copies whose source package
+ *  the package it was taken from while that package is installed, and keeps
+ *  its copy when that package's new half is refused (the report names the
+ *  refusal); a name with no copy yet takes the first home that has it (the
+ *  default home is first). Also drops root copies whose source package
  *  is gone — an uninstalled agent package must not leave a ghost pane.
  *  Launched profiles' homes are skipped: a sandbox could otherwise write a
  *  `plugin.js` there and have it copied into this app's renderer. */
@@ -719,8 +721,12 @@ async function reconcilePass(
   const touched: string[] = []
   const refused: RefusedDesktopHalf[] = []
   const seen = new Set<string>()
+  // A followed package whose new half was refused keeps its name: the app keeps that copy and reports
+  // the refusal instead of switching to another home's package by itself.
+  const held = new Set<string>()
   const homes = await localHomes(hermesHome, isLaunched)
-  const candidates: [string, string][] = [...(await followedPackages(homes, appRoot))]
+  const followed = await followedPackages(homes, appRoot)
+  const candidates: [string, string][] = [...followed]
 
   for (const home of homes) {
     const pluginsRoot = path.join(home, 'plugins')
@@ -734,7 +740,7 @@ async function reconcilePass(
 
   for (const [name, packageDir] of candidates) {
     // A followed package comes first and again in its home's listing; it is tried once.
-    if (seen.has(name) || tried.has(packageDir)) {
+    if (seen.has(name) || held.has(name) || tried.has(packageDir)) {
       continue
     }
 
@@ -751,6 +757,10 @@ async function reconcilePass(
       // A desktop half refused by the plain-tree check lands here too.
       console.warn(`[desktop-plugins] skipping package ${name}: ${String(error)}`)
       refused.push({ name, reason: error instanceof Error ? error.message : String(error) })
+
+      if (followed.get(name) === packageDir) {
+        held.add(name)
+      }
 
       continue
     }

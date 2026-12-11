@@ -68,7 +68,7 @@ import { CatalogBrowser } from '../catalog/catalog-browser'
 import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
-import { DesktopHalfMismatchNotice } from './desktop-half-mismatch'
+import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
@@ -614,6 +614,8 @@ function PackageRow({
           desktop={desktop}
           profile={scope}
         />
+
+        <DesktopHalfRefusalNotice desktop={desktop} />
 
         {restartNotice}
 

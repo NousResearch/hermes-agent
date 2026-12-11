@@ -6,5 +6,6 @@ export const arDesktopHalf: DesktopHalfMismatchTranslations = {
     `لدى ${agent} الإصدار ${agentVersion} · يعمل التطبيق بالإصدار ${appVersion}`,
   useDesktopHalfInApp: version => `استخدم ${version} في التطبيق`,
   desktopHalfInApp: (name, version) => `يعمل التطبيق الآن بـ ${name} ${version}`,
-  desktopHalfAdoptFailed: name => `تعذر تبديل نسخة التطبيق من ${name}`
+  desktopHalfAdoptFailed: name => `تعذر تبديل نسخة التطبيق من ${name}`,
+  desktopHalfRefused: (name, reason) => `احتفظ التطبيق بنسخته من ${name}: رُفض جزء سطح المكتب الجديد للحزمة (${reason})`
 }

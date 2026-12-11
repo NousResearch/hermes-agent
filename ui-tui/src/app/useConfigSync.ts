@@ -484,7 +484,7 @@ export function useConfigSync({
         // Older gateways don't send mcp_rev — fall back to
         // reload-on-any-change there (no ack tracking possible).
         if (!nextMcpRev) {
-          quietRpc<ReloadMcpResult>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
+          void quietRpc<ReloadMcpResult>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
             r => r && turnController.pushActivity(t('status.mcpReloaded'))
           )
         }

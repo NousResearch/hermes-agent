@@ -164,3 +164,63 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(history.find(m => m.role === 'assistant')?.content[0]?.type).toBe('output_text')
   })
 })
+
+describe('GPT-Live spoken stop phrase', () => {
+  beforeEach(resetToasts)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  async function openWithStopWord() {
+    const onStopWord = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onStopWord,
+        onSubmit: vi.fn(),
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const handlers = transport.handlers.at(-1) as VoiceLiveHandlers
+    const say = (text: string) => act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text }))
+
+    return { onStopWord, say }
+  }
+
+  it('"Stop." followed by a request after a pause interrupts instead of ending the chat', async () => {
+    vi.useFakeTimers()
+    const { onStopWord, say } = await openWithStopWord()
+
+    say('Stop.')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_800)
+    })
+    say(' Actually, just tell me what time it is in Tokyo.')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onStopWord).not.toHaveBeenCalled()
+  })
+
+  it('a bare "Stop." with nothing after it still ends the chat', async () => {
+    vi.useFakeTimers()
+    const { onStopWord, say } = await openWithStopWord()
+
+    say('Stop.')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onStopWord).toHaveBeenCalledOnce()
+  })
+})

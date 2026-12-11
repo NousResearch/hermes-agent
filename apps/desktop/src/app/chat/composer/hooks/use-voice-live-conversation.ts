@@ -17,6 +17,10 @@ const SUBMIT_SETTLE_GRACE_MS = 15_000
 /** Quiet after the last user transcript fragment before the utterance is judged
  *  as a whole ("stop" ends the chat; "stop the container" is a request). */
 const UTTERANCE_SETTLE_MS = 1_500
+// A bare stop phrase ends the chat only once this much more time passes with
+// no further user words: "Stop. Actually, …" transcribes "Stop." first, and
+// the request after the pause must interrupt, not hang up.
+const STOP_FOLLOW_UP_MS = 1_500
 
 interface PendingVoiceResponse {
   id: string
@@ -151,6 +155,7 @@ export function useVoiceLiveConversation({
   const speakingRef = useRef(false)
   const userUtteranceRef = useRef('')
   const utteranceTimerRef = useRef<null | number>(null)
+  const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
   const spokenLengthRef = useRef(0)
   const spokenResponseIdRef = useRef<null | string>(null)
@@ -266,6 +271,12 @@ export function useVoiceLiveConversation({
 
           userUtteranceRef.current += fragment.text
 
+          // More words after a bare stop phrase: it was an interruption.
+          if (stopTimerRef.current) {
+            window.clearTimeout(stopTimerRef.current)
+            stopTimerRef.current = null
+          }
+
           if (utteranceTimerRef.current) {
             window.clearTimeout(utteranceTimerRef.current)
           }
@@ -276,8 +287,14 @@ export function useVoiceLiveConversation({
             userUtteranceRef.current = ''
 
             if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
-              void end()
-              latest.current.onStopWord?.()
+              stopTimerRef.current = window.setTimeout(() => {
+                stopTimerRef.current = null
+
+                if (sessionRef.current === session) {
+                  void end()
+                  latest.current.onStopWord?.()
+                }
+              }, STOP_FOLLOW_UP_MS)
             }
           }, UTTERANCE_SETTLE_MS)
         },
@@ -299,15 +316,29 @@ export function useVoiceLiveConversation({
             latest.current.onFatalError?.()
           }
         },
-        onDelegation: (delegationId, context) => {
+        onDelegation: async (delegationId, context) => {
           if (sessionRef.current !== session) {
             return
           }
 
-          const { context: voiceContext, prompt } = delegationPrompt(context)
+          // The voice model never delegates a bare "stop", so a delegation whose
+          // latest user words are one is "Stop. Actually, …" whose request has
+          // not transcribed yet: settle, then read the words again. Only a
+          // still-bare stop phrase ends the conversation.
+          const heard = delegationPrompt(context)
+          const stopOnly = Boolean(heard.prompt) && isVoiceStopCommand(heard.prompt)
 
-          // A spoken stop command ends the conversation instead of becoming a turn.
-          if (prompt && isVoiceStopCommand(prompt)) {
+          if (stopOnly) {
+            await new Promise(resolve => window.setTimeout(resolve, UTTERANCE_SETTLE_MS))
+          }
+
+          if (sessionRef.current !== session) {
+            return
+          }
+
+          const { context: voiceContext, prompt } = stopOnly ? delegationPrompt(session.contextWindow()) : heard
+
+          if (stopOnly && (!prompt || isVoiceStopCommand(prompt))) {
             void end()
             latest.current.onStopWord?.()
 

@@ -270,3 +270,29 @@ test('terminal overlay, WebGL viewport, and pointer selection stay aligned acros
     await page.close()
   }
 })
+
+test('the classic icon rail host badge scales with its tab across Webapp UI scales', async () => {
+  // The Portal pill names the host in text; the classic icon rail still draws TerminalHostBadge,
+  // whose `data-terminal-host` a counter-zoom aimed at the emulator once matched too.
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(`${url}?shell=classic`)
+    const badge = page.locator('[data-terminal-host="removed"]')
+    await expect(badge).toBeAttached()
+    const badgeHeights = new Map<number, number>()
+
+    for (const percent of [100, 125, 150, 80, 200]) {
+      await setScale(page, percent)
+      badgeHeights.set(percent, await badge.evaluate(element => element.getBoundingClientRect().height))
+    }
+
+    expect(badgeHeights.get(100)!).toBeGreaterThan(0)
+
+    for (const [percent, height] of badgeHeights) {
+      expect(height / badgeHeights.get(100)!, `host badge scale at ${percent}%`).toBeCloseTo(percent / 100, 1)
+    }
+  } finally {
+    await page.close()
+  }
+})

@@ -279,9 +279,14 @@ You can configure a different model for subagents via `config.yaml` — useful f
 delegation:
   model: "google/gemini-flash-2.0"    # Cheaper model for subagents
   provider: "openrouter"              # Optional: route subagents to a different provider
+  reasoning_effort: "low"             # Optional: default for subagents; "light" is an alias for "low"
 ```
 
 If omitted, subagents use the same model as the parent.
+
+`delegation.reasoning_effort` sets the default child reasoning level independently of `agent.reasoning_effort`. Leave it unset to inherit the parent's level. An explicit per-task value takes precedence when policy allows it. Hermes rejects unknown levels and levels the selected route is known not to support, rather than silently changing an explicit request.
+
+If an existing `delegation.reasoning_effort` has a typo, correct it or unset it: `delegate_task` now refuses affected children rather than falling back to the parent's effort.
 
 In Desktop, set the same keys under **Settings → Model → Subagents** (see [Desktop](../desktop.md#subagent-models-and-limits)). The page edits the agent chosen under **Applies to**, affects subagents launched after you click **Apply**, and never changes the main model or a child that is already running.
 
@@ -329,7 +334,7 @@ When overrides are allowed, `delegate_task` takes three optional fields. Omitted
 | `provider` | A configured provider (`anthropic`, `openrouter`, `nous`, `openai-codex`, a `providers:` entry, ...). Omit it to stay on the current provider, or to let `/model` find a signed-in provider that serves the model |
 | `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. `light` means `low`, `extra high` means `xhigh`, `off` means `none` |
 
-Resolution uses the `/model` engine against the task's route (the `delegation.*` pin, else the parent's), with that provider's own credentials. An override applies to that task only and works on any `delegation.backend` except routes that run as another Hermes profile, where the profile's config decides the model. A model that cannot be resolved, or an unknown reasoning level, refuses that task alone with the reason; its siblings still run.
+Resolution uses the `/model` engine against the task's route (the `delegation.*` pin, else the parent's), with that provider's own credentials. For a task-supplied model, a speculative `/model` match is not enough: the resolved model must be recognized by the provider's model data or declared in the provider configuration. When the route publishes reasoning capabilities, Hermes checks the requested level against them before constructing the child. Neither a catalog listing nor a local capability check guarantees that an account can run the request: authentication, account entitlement, limits, and availability can still cause a provider error. A refusal affects that task only. For routes that run as another Hermes profile, that profile's configuration decides the model.
 
 What each subagent runs on is shown wherever subagents are listed: the live dock above the composer (`claude-haiku-5-5 · low`), the Ctrl+T monitor and `/agents` (`claude-haiku-5-5 · anthropic · low`), the TUI agents overlay, and the completion block the agent receives (`model=…` per task). Each result entry carries `route` with the requested values and the actual `provider`, `model` and `reasoning_effort`.
 

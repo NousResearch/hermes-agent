@@ -1,8 +1,9 @@
 import type * as ChildProcess from 'node:child_process'
 import { spawn, spawnSync } from 'node:child_process'
 import type * as Fs from 'node:fs'
-import { existsSync, linkSync, readFileSync, unlinkSync } from 'node:fs'
+import { existsSync, linkSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
 import { hostname } from 'node:os'
+import { join } from 'node:path'
 import { threadId } from 'node:worker_threads'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,9 +31,9 @@ import {
   setUpPendingInputHome
 } from './helpers/pendingInputFixtures.js'
 
-// Every test's fixtures reset these five spies (helpers/pendingInputFixtures.ts). Here a test acts on a lock or record
-// read (readFileSync), or fails publishing the lock (linkSync) or removing its temporary file
-// (unlinkSync).
+// Every test's fixtures reset five of these spies (helpers/pendingInputFixtures.ts), and the afterEach
+// below rmSync. Here a test acts on a lock or record read (readFileSync), or fails publishing the
+// lock (linkSync), removing its temporary file (unlinkSync) or sweeping a crashed client's (rmSync).
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof Fs>()
 
@@ -42,6 +43,7 @@ vi.mock('node:fs', async importOriginal => {
     linkSync: vi.fn(fs.linkSync),
     readFileSync: vi.fn(fs.readFileSync),
     renameSync: vi.fn(fs.renameSync),
+    rmSync: vi.fn(fs.rmSync),
     unlinkSync: vi.fn(fs.unlinkSync)
   }
 })
@@ -64,6 +66,7 @@ setUpPendingInputHome()
 
 afterEach(() => {
   vi.mocked(spawnSync).mockReset().mockImplementation(realChild.spawnSync)
+  vi.mocked(rmSync).mockReset().mockImplementation(real.rmSync)
   answered = 0
   Object.defineProperty(process, 'platform', platform)
 })
@@ -381,6 +384,26 @@ for (const name of ['darwin', 'win32'] as const) {
       expect(onDisk()).toEqual(['A'])
     })
 
+    it('takes the lock its owner released while a start-time query used up the wait', () => {
+      const [a] = saved('A')
+      holdLock({ at: Date.now() - 60_000 })
+      const slow = slowStartTime()
+      const query = vi.mocked(spawnSync).getMockImplementation()!
+
+      vi.mocked(spawnSync).mockImplementation(((...args: unknown[]) => {
+        real.rmSync(lockFile(), { force: true }) // the owner releases while the query runs
+        const result = (query as (...a: unknown[]) => unknown)(...args)
+        slow.advance(5) // a query that runs into its timeout returns just after it
+
+        return result
+      }) as never)
+
+      savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+      expect(slow.timeouts).toHaveLength(1)
+      expect(onDisk()).toEqual(['A2'])
+    })
+
     it('is not asked again within 1 s of a query that timed out returning', () => {
       const [a] = saved('A')
       holdLock({ at: Date.now() - 60_000 })
@@ -695,6 +718,112 @@ it('throws, leaving no lock or temporary file, when it cannot publish the lock',
   expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/i\/o error/)
   expect(onDisk()).toEqual(['A'])
   onlyRecords(a!)
+})
+
+// A file left in the journal, `age` seconds old. The journal is created first: a process sweeps it
+// only the first time it takes its lock.
+const leftover = (name: string, age: number) => {
+  real.mkdirSync(journal(), { mode: 0o700, recursive: true })
+  real.writeFileSync(join(journal(), name), '{}')
+  const at = Date.now() / 1000 - age
+  real.utimesSync(join(journal(), name), at, at)
+
+  return name
+}
+
+const lockTemporary = () => `.lock.${crypto.randomUUID()}.tmp`
+const temporaries = () => real.readdirSync(journal()).filter(name => name.endsWith('.tmp')).sort()
+
+it('sweeps the temporary lock files crashed clients left, once a minute old', () => {
+  leftover(lockTemporary(), 120) // a crashed client's: swept
+  const kept = [
+    leftover(lockTemporary(), 30), // under a minute old: maybe a live client's, between writing and linking it
+    leftover('.lock.not-a-token.tmp', 120),
+    leftover(`${crypto.randomUUID()}.json.4242.tmp`, 120)
+  ]
+
+  saved('A')
+
+  expect(onDisk()).toEqual(['A'])
+  expect(temporaries()).toEqual(kept.sort())
+})
+
+// Runs `peer` just before this client links its lock in, with the private file it links from
+// already two minutes old: as if this client was suspended between writing and linking it.
+const suspendedBeforeLink = (peer: () => void) =>
+  vi.mocked(linkSync).mockImplementationOnce((source, target) => {
+    const at = Date.now() / 1000 - 120
+    real.utimesSync(source, at, at)
+    peer()
+    real.linkSync(source, target)
+  })
+
+it('saves when a peer swept the staging file while the writer was suspended', () => {
+  suspendedBeforeLink(() => withPendingInputLock(destination.profileHome, () => {}))
+
+  saved('A')
+  expect(onDisk()).toEqual(['A'])
+  expect(existsSync(lockFile())).toBe(false)
+  expect(temporaries()).toEqual([])
+})
+
+it('keeps off the lock of a peer that swept its staging file and still holds it', () => {
+  journalLockTiming.wait = 50
+  suspendedBeforeLink(() => {
+    withPendingInputLock(destination.profileHome, () => {})
+    holdLock({})
+  })
+  const lock = () => real.readFileSync(lockFile(), 'utf8')
+
+  expect(() => saved('A')).toThrow(/another TUI client is still writing/)
+  expect(JSON.parse(lock())).toMatchObject({ token: 'other' })
+  expect(onDisk()).toEqual([])
+  expect(temporaries()).toEqual([])
+})
+
+it('throws when its journal is removed before it links the lock in', () => {
+  suspendedBeforeLink(() => real.rmSync(journal(), { force: true, recursive: true }))
+
+  expect(() => saved('A')).toThrow(/ENOENT/)
+  expect(existsSync(journal())).toBe(false)
+})
+
+it('sweeps a journal once per process, not on every write', () => {
+  const [a] = saved('A')
+  const left = leftover(lockTemporary(), 120)
+
+  savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+
+  expect(onDisk()).toEqual(['A2'])
+  expect(temporaries()).toEqual([left])
+})
+
+it('does not sweep on reentrant entry', () => {
+  const [a] = saved('A')
+
+  withPendingInputLock(destination.profileHome, () => {
+    const left = leftover(lockTemporary(), 120)
+    savePendingInput({ ...a!, text: 'A2', display: 'A2' })
+    expect(temporaries()).toEqual([left])
+  })
+
+  expect(onDisk()).toEqual(['A2'])
+})
+
+it('sweeps the rest when it cannot remove one', () => {
+  const left = [leftover(lockTemporary(), 120), leftover(lockTemporary(), 120)]
+  let failed: string | undefined
+
+  vi.mocked(rmSync).mockImplementationOnce(path => {
+    failed = String(path)
+    throw Object.assign(new Error('resource busy or locked'), { code: 'EBUSY' })
+  })
+
+  saved('A')
+
+  expect(onDisk()).toEqual(['A'])
+  expect(left.map(name => join(journal(), name))).toContain(failed)
+  expect(temporaries()).toEqual([failed!.slice(journal().length + 1)])
 })
 
 it('holds and releases the lock when it cannot remove the temporary file it linked from', () => {

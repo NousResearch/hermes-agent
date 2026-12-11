@@ -960,7 +960,7 @@
   padding: 0.75rem 1.5rem;
   cursor: pointer;
   content-visibility: auto;
-  contain-intrinsic-size: auto 3.875rem;
+  contain-intrinsic-block-size: auto 2.375rem;
 }
 
 .agent-choice-option + .agent-choice-option {

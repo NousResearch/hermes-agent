@@ -3,7 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, isRemoteGatewayDescriptor, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
 const localGatewayDials = createLocalGatewayDials()
@@ -169,6 +169,7 @@ import {
   profileSshOverride,
   type RegistryBackendRequestScope,
   resolveAuthMode,
+  resolveExplicitRequestProfile,
   resolveProfileApiRequest,
   resolveProfileBackendRoute,
   resolveRemoteSshDashboardProfile,
@@ -14425,7 +14426,24 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 const fetchJsonForBackend = createBackendJsonFetcher({
   ensureNativeAccessToken,
   fetchJson,
-  fetchJsonViaOauthSession
+  fetchJsonViaOauthSession,
+  resolveProfileDescriptor: async (profile, descriptor, reqOpts) => {
+    if (!ISOLATED_BACKEND || !descriptor?.gatewayEndpoint) {
+      return null
+    }
+
+    if (isRemoteGatewayDescriptor(descriptor) || (descriptor as { mode?: string }).mode === 'remote') {
+      return null
+    }
+
+    if (profileHasRemoteOverride(profile)) {
+      return null
+    }
+
+    return ensureBackend(profile, {
+      request: { method: reqOpts.method, path: reqOpts.path }
+    })
+  }
 })
 
 ipcMain.handle('hermes:connection-config:probe', async (_event, rawUrl) => probeRemoteAuthMode(rawUrl, fetchPublicJson))
@@ -15172,14 +15190,24 @@ async function dispatchRegistryApiRequest(
   }
 
   const authHost = nousAuthHostRequest(request, registryConnectionId)
+  const explicitLocalProfile =
+    ISOLATED_BACKEND &&
+    registryConnectionId === LOCAL_CONNECTION_ID &&
+    !authHost &&
+    !profileNameFromDeleteRequest(request) &&
+    !profileRenameFromRequest(request)
+      ? resolveExplicitRequestProfile(request?.path, request?.method, request?.body)
+      : null
+  const effectiveRouteProfile = explicitLocalProfile ?? routeProfile
+  const effectiveRequestProfile = explicitLocalProfile ?? requestProfile
   const { connection, requestPath, response } = await sendRegistryApiRequest<any, any>({
     ensure: () => request?.passive
-      ? ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost, passive: true })
-      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, routeProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, routeProfile, '', { authHost })),
+      ? ensureRegistryBackend(registryConnectionId, effectiveRouteProfile, '', { authHost, passive: true })
+      : backendDialClaims.run(`${backendScopeKey(registryConnectionId, effectiveRouteProfile)}${authHost ? '#auth-host' : ''}`, () => ensureRegistryBackend(registryConnectionId, effectiveRouteProfile, '', { authHost })),
     fetch: (current, currentPath) => fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
-    forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
-    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
+    forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, effectiveRouteProfile, failed),
+    pathFor: current => pathForRegistryBackendRequest(request.path, effectiveRequestProfile, current, request?.method || 'GET')
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
@@ -15260,7 +15288,11 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   const profileRename = await prepareProfileRenameRequest(request)
   const tornDownProfile = await prepareProfileDeleteRequest(request)
 
-  const profile = request?.profile
+  const explicitProfile =
+    ISOLATED_BACKEND && !profileRename && !tornDownProfile
+      ? resolveExplicitRequestProfile(request?.path, request?.method, request?.body)
+      : null
+  const profile = explicitProfile ?? request?.profile
   // After tearing down a backend for profile deletion, route to the primary
   // backend instead of spawning a fresh pool backend.  A freshly spawned
   // backend calls ensure_hermes_home() which recreates the profile directory,

@@ -673,6 +673,61 @@ test('shared descriptor transport sends a remote token descriptor with its heade
   )
 })
 
+test('all-profiles native fan-out resolves each profile through resolveProfileDescriptor when supplied', async () => {
+  const coderDesc = { baseUrl: 'http://127.0.0.1:61011', gatewayEndpoint: { instance_id: 'coder-gw', profile_id: '/h/profiles/coder' } }
+  const charlieDesc = { baseUrl: 'http://127.0.0.1:51411', gatewayEndpoint: { instance_id: 'charlie-gw', profile_id: '/h/profiles/charlie' } }
+
+  const fetchJson = vi.fn(async (url: string, _token?: null | string, opts?: Record<string, unknown>) => {
+    if (url.endsWith('/api/profiles')) {
+      return { profiles: [{ name: 'coder' }, { name: 'charlie' }] }
+    }
+
+    if (url.includes('/api/profiles/sessions/sidebar')) {
+      const origin = (opts?.gatewayDescriptor as { baseUrl?: string })?.baseUrl
+
+      return {
+        cron: { sessions: [] },
+        errors: [],
+        messaging: { sessions: [{ id: `msg-${origin}`, last_active: 20, profile: url.includes('charlie') ? 'charlie' : 'coder', started_at: 10 }], total: 1 },
+        recents: { profiles_truncated: {}, profiles_usage: {}, sessions: [] },
+        storage: {}
+      }
+    }
+
+    return { sessions: [{ id: `s-${(opts?.gatewayDescriptor as { baseUrl?: string })?.baseUrl}`, profile: url.includes('charlie') ? 'charlie' : 'coder', started_at: 10 }], total: 1 }
+  })
+
+  const resolveProfileDescriptor = vi.fn(async (profile: string) => (profile === 'charlie' ? charlieDesc : null))
+
+  const fetchForBackend = createBackendJsonFetcher({
+    ensureNativeAccessToken: vi.fn(async () => null),
+    fetchJson,
+    fetchJsonViaOauthSession: vi.fn(async () => ({})),
+    resolveProfileDescriptor
+  })
+
+  const sidebar = await fetchForBackend(coderDesc, '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=40', {
+    method: 'GET',
+    timeoutMs: 5_000
+  })
+
+  expect(resolveProfileDescriptor).toHaveBeenCalledTimes(2)
+  expect(fetchJson).toHaveBeenCalledWith(
+    expect.stringMatching(/^http:\/\/127\.0\.0\.1:51411\/api\/profiles\/sessions\/sidebar\?.*recents_profile=charlie/),
+    undefined,
+    expect.objectContaining({ gatewayDescriptor: charlieDesc })
+  )
+  expect(fetchJson).toHaveBeenCalledWith(
+    expect.stringMatching(/^http:\/\/127\.0\.0\.1:61011\/api\/profiles\/sessions\/sidebar\?.*recents_profile=coder/),
+    undefined,
+    expect.objectContaining({ gatewayDescriptor: coderDesc })
+  )
+  expect(sidebar.messaging.sessions.map((row: { id: string }) => row.id)).toEqual([
+    'msg-http://127.0.0.1:61011',
+    'msg-http://127.0.0.1:51411'
+  ])
+})
+
 // A group-writable home (umask-002 user-private-group default) is decided by the runtime's own
 // home policy, which Node cannot evaluate: the mint goes through the Python ticket client, and a
 // refusal there names the fix instead of failing as a stale gateway.

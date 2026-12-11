@@ -42,6 +42,15 @@ export interface BackendJsonTransportDeps {
       timeoutMs?: number
     }
   ) => Promise<unknown>
+  /** Optional per-profile descriptor resolver for all-profiles native-gateway
+   *  fan-out (e.g. mixed standalone + multiplexed local owners under
+   *  `HERMES_DESKTOP_ISOLATED_BACKEND=1`). Returning null/undefined keeps the
+   *  caller's descriptor. */
+  resolveProfileDescriptor?: (
+    profile: string,
+    descriptor: BackendJsonDescriptor,
+    opts: { method?: string; path: string; timeoutMs?: number }
+  ) => Promise<BackendJsonDescriptor | null | undefined>
 }
 
 /**
@@ -73,13 +82,21 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
           .map(profile => profile?.name)
           .filter((name): name is string => typeof name === 'string' && name.length > 0)
 
-        const readProfile = (_profile: string, scoped: string) =>
-          fetchJsonForBackend(descriptor, scoped, {
+        const readProfile = async (profile: string, scoped: string) => {
+          const target =
+            (await deps.resolveProfileDescriptor?.(profile, descriptor, {
+              method: opts.method,
+              path: scoped,
+              timeoutMs: opts.timeoutMs
+            })) ?? descriptor
+
+          return fetchJsonForBackend(target, scoped, {
             body: opts.body,
             method: opts.method,
             profileScoped: true,
             timeoutMs: opts.timeoutMs
           })
+        }
 
         return sessions
           ? fetchAllProfilesSessionsPerProfile(path, profiles, readProfile)

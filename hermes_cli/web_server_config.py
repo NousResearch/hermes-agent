@@ -137,20 +137,8 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
     "voice.voice_chat_mode": _select(
-        "Desktop voice conversation engine", "chained", "gpt-live", "gemini-live"
+        "Desktop voice conversation engine", "chained", "gemini-live"
     ),
-    "voice.gpt_live.model": {
-        "type": "string",
-        "description": "OpenAI GPT-Live voice model",
-    },
-    "voice.gpt_live.voice": {
-        "type": "string",
-        "description": "OpenAI GPT-Live voice name",
-    },
-    "voice.gpt_live.instructions": {
-        "type": "string",
-        "description": "Extra persona instructions appended for GPT-Live",
-    },
     "voice.gemini_live.model": {
         "type": "string",
         "description": "Google Gemini Live voice model",

@@ -746,7 +746,6 @@ export const deRedesign: RedesignOverlay = {
       'Beginnen Sie mit einem Ziel'
     ],
     voiceEngineChained: 'Sprache-zu-Text + Agenten-Stimme',
-    voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an den Agenten)',
     voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an den Agenten)',
     attachUrlDesc: 'Der Agent ruft die Seite ab und fügt sie als Kontext für diesen Turn hinzu.',
     queueDroppedBody:

@@ -8,7 +8,6 @@ import {
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   type VoiceLiveHandlers,
-  VoiceLiveSession,
   type VoiceLiveTransport
 } from '@/lib/voice-live'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
@@ -34,7 +33,6 @@ interface PendingVoiceResponse {
 interface VoiceLiveConversationOptions {
   busy: boolean
   enabled: boolean
-  mode?: 'gpt-live' | 'gemini-live'
   onFatalError?: () => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
@@ -103,7 +101,7 @@ export function liveEndedMessage(
 }
 
 /**
- * GPT-Live conversation engine — same public shape as `useVoiceConversation`
+ * Gemini Live conversation engine — same public shape as `useVoiceConversation`
  * so the composer can mount either from `voice.voice_chat_mode`.
  *
  * Status mapping: `listening` = session up, voice idle; `speaking` = the
@@ -113,7 +111,6 @@ export function liveEndedMessage(
 export function useVoiceLiveConversation({
   busy,
   enabled,
-  mode = 'gpt-live',
   onFatalError,
   onInterrupt,
   onStopWord,
@@ -140,10 +137,8 @@ export function useVoiceLiveConversation({
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
   const sessionRef = useRef<null | VoiceLiveTransport>(null)
-  const modeRef = useRef<'gpt-live' | 'gemini-live'>(mode)
-  modeRef.current = mode
   // The scope's session owner (a Bot's own connection + profile) picks the
-  // GPT-Live backend and voice; a ref keeps the long-lived start closures
+  // Gemini Live backend and voice; a ref keeps the long-lived start closures
   // reading the current value.
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
@@ -367,10 +362,7 @@ export function useVoiceLiveConversation({
       }
     }
 
-    const session: VoiceLiveTransport =
-      modeRef.current === 'gemini-live'
-        ? new GeminiLiveSession(handlers, ownerRef.current)
-        : new VoiceLiveSession(handlers, ownerRef.current)
+    const session: VoiceLiveTransport = new GeminiLiveSession(handlers, ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false
@@ -399,8 +391,8 @@ export function useVoiceLiveConversation({
       }
 
       // Only a mic DOMException gets the recorder's copy: this catch also
-      // takes non-mic start failures ('GPT-Live session already started',
-      // 'Missing local SDP offer', API errors) — those keep their own message.
+      // takes non-mic start failures ('Gemini Live session already started',
+      // API errors) — those keep their own message.
       notifyError(error instanceof DOMException ? micError(error, voiceCopy) : error, voiceCopy.couldNotStartSession)
       setStatus('idle')
       latest.current.onFatalError?.()

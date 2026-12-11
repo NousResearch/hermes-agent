@@ -69,7 +69,7 @@ class TestConstantsAndConfigSchema:
     def test_web_server_config_schema_registers_gemini_live(self):
         mode_field = CONFIG_SCHEMA["voice.voice_chat_mode"]
         assert mode_field["type"] == "select"
-        assert set(mode_field["options"]) == {"chained", "gpt-live", "gemini-live"}
+        assert set(mode_field["options"]) == {"chained", "gemini-live"}
 
         assert CONFIG_SCHEMA["voice.gemini_live.model"]["type"] == "string"
         assert CONFIG_SCHEMA["voice.gemini_live.voice"]["type"] == "string"
@@ -86,8 +86,6 @@ class TestConstantsAndConfigSchema:
             ("gemini_live", "gemini-live"),
             ("geminilive", "gemini-live"),
             ("  Gemini_Live ", "gemini-live"),
-            ("gpt-live", "gpt-live"),
-            ("gpt_live", "gpt-live"),
             ("chained", "chained"),
             ("unknown", "chained"),
             (None, "chained"),
@@ -95,6 +93,9 @@ class TestConstantsAndConfigSchema:
     )
     def test_voice_chat_mode_normalization(self, raw, expected):
         assert voice_live.voice_chat_mode({"voice_chat_mode": raw}) == expected
+
+    def test_legacy_mode_value_migrates_to_gemini_live(self):
+        assert voice_live.voice_chat_mode({"voice_chat_mode": "gpt-live"}) == "gemini-live"
 
     def test_gateway_session_tui_config_accepts_gemini_live(self):
         cfg = {}
@@ -149,7 +150,7 @@ class TestKeyResolutionAndScrubbing:
         def fail_http(*_a, **_k):
             raise _http_error(403, {"error": {"message": f"API key not valid: {_FAKE_GOOGLE_KEY}"}})
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_http)
+        monkeypatch.setattr("hermes_cli.urllib_security.open_credentialed_url", fail_http)
         with pytest.raises(RuntimeError) as exc_info:
             gemini_live._google_request(gemini_live.TOKEN_URL, _FAKE_GOOGLE_KEY, {"uses": 1})
         assert _FAKE_GOOGLE_KEY not in str(exc_info.value)
@@ -158,7 +159,7 @@ class TestKeyResolutionAndScrubbing:
         def fail_url(*_a, **_k):
             raise urllib.error.URLError(f"tunnel failed for key={_FAKE_GOOGLE_KEY}")
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_url)
+        monkeypatch.setattr("hermes_cli.urllib_security.open_credentialed_url", fail_url)
         with pytest.raises(RuntimeError) as exc_info2:
             gemini_live._google_request(gemini_live.MODELS_URL, _FAKE_GOOGLE_KEY)
         assert _FAKE_GOOGLE_KEY not in str(exc_info2.value)
@@ -239,7 +240,7 @@ class TestSetupLockingAndSessionMint:
             captured["body"] = json.loads(req.data.decode("utf-8"))
             return _FakeHTTPResponse({"name": "auth_tokens/ephemeral-xyz"})
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr("hermes_cli.urllib_security.open_credentialed_url", fake_urlopen)
         monkeypatch.setattr(
             gemini_live,
             "_gemini_section",
@@ -273,7 +274,7 @@ class TestSetupLockingAndSessionMint:
 
     def test_create_gemini_session_missing_key_and_invalid_model_refuse_before_network(self, monkeypatch):
         monkeypatch.setattr(
-            gemini_live.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not call Google")
+            "hermes_cli.urllib_security.open_credentialed_url", lambda *a, **k: pytest.fail("must not call Google")
         )
         monkeypatch.setattr(gemini_live, "_gemini_section", lambda voice=None: {})
         monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key", lambda section=None: ("", ""))
@@ -328,7 +329,7 @@ class TestModelListingAndCache:
                 "nextPageToken": "p2",
             })
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr("hermes_cli.urllib_security.open_credentialed_url", fake_urlopen)
 
         conversational = gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY)
         assert [m["id"] for m in conversational] == ["gemini-3.8-live", "gemini-2.5-flash-live"]
@@ -348,30 +349,28 @@ class TestModelListingAndCache:
         assert len(calls) == 4
 
 
-class TestVoiceLiveStatusBackwardsCompat:
-    def test_status_preserves_gpt_live_top_level_when_chained_or_gpt_live(self, monkeypatch):
+class TestVoiceLiveStatus:
+    def test_status_mirrors_gemini_live_at_top_level_when_chained(self, monkeypatch):
         monkeypatch.setattr(
             voice_live,
             "_voice_section",
             lambda: {
                 "voice_chat_mode": "chained",
-                "gpt_live": {"model": "gpt-live-1", "voice": "marin"},
                 "gemini_live": {"model": "gemini-3.8-live", "voice": "Aoede"},
             },
         )
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("", voice_live.DEFAULT_LIVE_BASE_URL))
         monkeypatch.setattr(
             gemini_live,
             "resolve_gemini_live_api_key",
             lambda section=None: (_FAKE_GOOGLE_KEY, "GEMINI_API_KEY"),
         )
 
-        status = voice_live.resolve_gpt_live_status()
+        status = voice_live.resolve_voice_live_status()
+        assert set(status) == {"mode", "available", "reason", "model", "voice", "gemini_live"}
         assert status["mode"] == "chained"
-        assert status["available"] is False
-        assert status["model"] == "gpt-live-1"
-        assert status["voice"] == "marin"
-        assert status["gpt_live"]["available"] is False
+        assert status["available"] is True
+        assert status["model"] == "gemini-3.8-live"
+        assert status["voice"] == "Aoede"
         assert status["gemini_live"] == {
             "available": True,
             "reason": None,
@@ -386,11 +385,9 @@ class TestVoiceLiveStatusBackwardsCompat:
             "_voice_section",
             lambda: {
                 "voice_chat_mode": "gemini-live",
-                "gpt_live": {"model": "gpt-live-1", "voice": "marin"},
                 "gemini_live": {"model": "gemini-3.8-live", "voice": "Puck"},
             },
         )
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("sk-openai", voice_live.DEFAULT_LIVE_BASE_URL))
         monkeypatch.setattr(
             gemini_live,
             "resolve_gemini_live_api_key",
@@ -400,9 +397,9 @@ class TestVoiceLiveStatusBackwardsCompat:
         status = voice_live.resolve_voice_live_status()
         assert status["mode"] == "gemini-live"
         assert status["available"] is True
+        assert status["reason"] is None
         assert status["model"] == "gemini-3.8-live"
         assert status["voice"] == "Puck"
-        assert status["gpt_live"]["available"] is True
         assert status["gemini_live"]["available"] is True
 
 
@@ -413,7 +410,7 @@ class TestFastAPIRoutes:
         c.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
         return c
 
-    def test_status_route_returns_both_engines(self, client, monkeypatch):
+    def test_status_route_returns_gemini_live(self, client, monkeypatch):
         monkeypatch.setattr(
             voice_live,
             "resolve_voice_live_status",
@@ -423,7 +420,6 @@ class TestFastAPIRoutes:
                 "reason": None,
                 "model": "gemini-3.8-live",
                 "voice": "Laomedeia",
-                "gpt_live": {"available": False, "reason": "no key", "model": "gpt-live-1", "voice": "marin"},
                 "gemini_live": {"available": True, "reason": None, "model": "gemini-3.8-live", "voice": "Laomedeia"},
             },
         )
@@ -432,7 +428,9 @@ class TestFastAPIRoutes:
         body = resp.json()
         assert body["ok"] is True
         assert body["mode"] == "gemini-live"
-        assert body["gpt_live"]["available"] is False
+        assert body["available"] is True
+        assert body["model"] == "gemini-3.8-live"
+        assert body["voice"] == "Laomedeia"
         assert body["gemini_live"]["available"] is True
 
     def test_gemini_session_route_success_and_error_mapping(self, client, monkeypatch):

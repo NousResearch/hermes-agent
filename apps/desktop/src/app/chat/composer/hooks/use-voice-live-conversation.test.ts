@@ -17,37 +17,8 @@ import { delegationPrompt, useVoiceLiveConversation } from './use-voice-live-con
 // lets `start` reject with exactly what the real `getUserMedia` would throw.
 const transport = vi.hoisted(() => ({
   failure: null as unknown,
-  geminiHandlers: [] as VoiceLiveHandlers[],
-  handlers: [] as VoiceLiveHandlers[]
+  geminiHandlers: [] as VoiceLiveHandlers[]
 }))
-
-vi.mock('@/lib/voice-live', async importOriginal => {
-  const actual = (await importOriginal()) as Record<string, unknown>
-
-  return {
-    ...actual,
-    VoiceLiveSession: class {
-      activeDelegationId: null | string = null
-      close = vi.fn()
-      connected = true
-      instruct = vi.fn()
-      sessionId: null | string = null
-      setMuted = vi.fn()
-      speak = vi.fn()
-      think = vi.fn()
-
-      constructor(handlers: VoiceLiveHandlers) {
-        transport.handlers.push(handlers)
-      }
-
-      async start(): Promise<void> {
-        if (transport.failure) {
-          throw transport.failure
-        }
-      }
-    }
-  }
-})
 
 vi.mock('@/lib/gemini-live', () => ({
   GeminiLiveSession: class {
@@ -95,7 +66,7 @@ async function openSession(): Promise<VoiceLiveHandlers> {
     await hook.result.current.start()
   })
 
-  return transport.handlers.at(-1) as VoiceLiveHandlers
+  return transport.geminiHandlers.at(-1) as VoiceLiveHandlers
 }
 
 /** Start a session whose transport fails the way the real one can. */
@@ -111,7 +82,6 @@ async function failedStart(failure: unknown): Promise<void> {
 function resetToasts() {
   clearNotifications()
   transport.failure = null
-  transport.handlers.length = 0
   transport.geminiHandlers.length = 0
 }
 
@@ -149,13 +119,13 @@ describe('Voice-live toast copy', () => {
 
     cleanup()
     resetToasts()
-    await failedStart(new Error('Missing local SDP offer'))
+    await failedStart(new Error('Gemini Live session creation failed'))
 
-    expect($notifications.get()[0].message).toBe('Missing local SDP offer')
+    expect($notifications.get()[0].message).toBe('Gemini Live session creation failed')
   })
 })
 
-describe('GPT-Live delegation → Hermes turn', () => {
+describe('Gemini Live delegation → Hermes turn', () => {
   it('sends the latest user words as the turn and the exchange as model-only context', () => {
     // The delegation event carries no text: both are reconstructed from
     // transcript deltas, fragments of one speaker concatenated as received.
@@ -208,7 +178,6 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
         busy: false,
         consumePendingResponse: vi.fn(),
         enabled: true,
-        mode: 'gemini-live',
         onInterrupt,
         onSubmit,
         pendingResponse: () => null,
@@ -221,7 +190,6 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
     })
 
     expect(transport.geminiHandlers).toHaveLength(1)
-    expect(transport.handlers).toHaveLength(0)
 
     const handlers = transport.geminiHandlers[0]
     const context = [{ endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the test suite' }]

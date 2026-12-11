@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
-from speech.voice.live import LIVE_PERSONA
+from speech.voice.live import LIVE_PERSONA, _voice_section
 
 logger = logging.getLogger(__name__)
 
@@ -161,15 +161,6 @@ def valid_model_id(model: str) -> bool:
     return bool(_MODEL_ID_RE.match(model or ""))
 
 
-def _voice_section() -> dict[str, Any]:
-    try:
-        from hermes_cli.config import load_config
-        voice = load_config().get("voice")
-    except Exception:
-        return {}
-    return voice if isinstance(voice, dict) else {}
-
-
 def _gemini_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     section = (voice if voice is not None else _voice_section()).get("gemini_live")
     return section if isinstance(section, dict) else {}
@@ -189,7 +180,7 @@ def resolve_gemini_live_api_key(section: Optional[dict[str, Any]] = None) -> tup
 
     try:
         from agent.secret_scope import UnscopedSecretError, get_secret
-    except Exception:
+    except ImportError:
         UnscopedSecretError = None  # type: ignore[assignment]
         get_secret = None  # type: ignore[assignment]
 
@@ -202,7 +193,7 @@ def resolve_gemini_live_api_key(section: Optional[dict[str, Any]] = None) -> tup
                 if UnscopedSecretError is not None and isinstance(exc, UnscopedSecretError):
                     value = (os.environ.get(name) or "").strip()
                 else:
-                    logger.debug("gemini-live: secret %s unreadable (%s)", name, type(exc).__name__)
+                    logger.warning("gemini-live: secret %s unreadable", name, exc_info=True)
                     value = ""
         else:
             value = (os.environ.get(name) or "").strip()
@@ -231,6 +222,8 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
 
 
 def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    from hermes_cli.urllib_security import open_credentialed_url
+
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url,
@@ -239,13 +232,14 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        # Credentialed opener: a redirect to another origin must not carry the API key.
+        with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raw = ""
         try:
             raw = exc.read().decode("utf-8", "replace")
-        except Exception:
+        except (OSError, UnicodeDecodeError):
             raw = ""
         detail = ""
         try:
@@ -254,7 +248,7 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
                 err_obj = parsed.get("error")
                 if isinstance(err_obj, dict):
                     detail = str(err_obj.get("message") or "")
-        except Exception:
+        except json.JSONDecodeError:
             detail = raw
         scrubbed = _scrub(detail or raw) or f"Gemini API returned HTTP {exc.code}"
         logger.warning("Gemini Live API request failed (%s): %s", exc.code, scrubbed)

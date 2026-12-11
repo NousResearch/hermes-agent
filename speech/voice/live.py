@@ -1,48 +1,23 @@
-"""GPT-Live voice chat mode: the full-duplex voice frontend that delegates to Hermes.
+"""Live voice chat mode: shared persona, turn note, and mode/status resolution.
 
-``voice.voice_chat_mode: gpt-live`` replaces the chained STT → turn → TTS loop with ONE
-full-duplex voice model (OpenAI ``gpt-live-1``) that owns the microphone and the speaker and
-delegates every real request to Hermes as its *client-delegation* backend. Hermes stays the
-agent: whatever model/provider the session has selected answers, with the full toolset.
+``voice.voice_chat_mode: gemini-live`` replaces the chained STT → turn → TTS loop with ONE
+full-duplex voice model (Google Gemini Live, see ``speech.voice.gemini_live``) that owns the
+microphone and the speaker and delegates every real request to Hermes as its
+*client-delegation* backend. Hermes stays the agent: whatever model/provider the session has
+selected answers, with the full toolset.
 
-Division of labour (the Live API has no tools of its own in client mode):
-
-* the desktop renderer holds the WebRTC media session (mic in, speech out) and the data channel;
-* this module resolves WHICH credentials/voice/persona to use and performs the one server-side
-  step the API requires — exchanging the browser's SDP offer for an answer with the project key
-  (``POST /v1/live/sessions``), so the key never reaches the client;
-* the renderer turns each ``session.delegation.created`` into a normal ``prompt.submit`` on the
-  active session (surface ``voice-live``) and streams the reply back as
-  ``session.commentary.append`` — Hermes' answer is what the voice speaks.
-
-Vendor contract: https://developers.openai.com/api/docs/guides/live (+ live-delegation,
-voice-webrtc). Billing is $0.05/min of session time on the OpenAI key, separate from the
-Hermes turn.
+This module holds only what both the Gemini session setup and the turn pipeline share: the
+voice persona imported by ``gemini_live``, the per-turn note prepended to model input for
+turns arriving from the live voice surface, the ``voice_chat_mode`` resolver, and the
+non-secret status verdict the desktop mounts its conversation engine from.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-import urllib.error
-import urllib.request
-from typing import Any, Dict, Optional
-from hermes_cli.urllib_security import open_credentialed_url
+from typing import Any, Optional
 
-logger = logging.getLogger(__name__)
-
-GPT_LIVE_MODE = "gpt-live"
 GEMINI_LIVE_MODE = "gemini-live"
 CHAINED_MODE = "chained"
-DEFAULT_LIVE_MODEL = "gpt-live-1"
-DEFAULT_LIVE_VOICE = "marin"
-DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
-# Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
-# accepts; free text stays allowed for custom voices.
-GPT_LIVE_VOICES = (
-    "marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone", "gleam", "meridian",
-    "bossa", "tempo", "beacon", "delta", "cinder",
-)
 
 # Persona for the voice layer. Short on purpose: the live model has a small context window and
 # the vendor guide asks for role + style + a labelled delegation policy, nothing more. The
@@ -101,109 +76,28 @@ def _voice_section() -> dict[str, Any]:
     return voice if isinstance(voice, dict) else {}
 
 
-def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    section = (voice if voice is not None else _voice_section()).get("gpt_live")
-    return section if isinstance(section, dict) else {}
-
-
 def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default), ``gpt-live``, or ``gemini-live``. Accepts underscore/compact spellings too."""
+    """``chained`` (default) or ``gemini-live``. Accepts underscore/compact spellings too."""
     raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
     mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
-    if mode in {GPT_LIVE_MODE, "gptlive", "live"}:
-        return GPT_LIVE_MODE
+    # Legacy 'gpt-live' configs normalize silently: that engine is gone and gemini-live takes its slot.
+    if mode in {"gpt-live", "gptlive", "live"}:
+        return GEMINI_LIVE_MODE
     if mode in {GEMINI_LIVE_MODE, "geminilive"}:
         return GEMINI_LIVE_MODE
     return CHAINED_MODE
 
 
-def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
-    """``(api_key, base_url)`` — ``voice.gpt_live.api_key`` first, else the same OpenAI audio
-    chain the STT/TTS providers use (``VOICE_TOOLS_OPENAI_KEY`` → ``OPENAI_API_KEY`` → pool).
-
-    The Nous-managed audio proxy does not carry ``/live/sessions``; this mode is direct-key only.
-    """
-    from tools.tool_backend_helpers import resolve_openai_audio_api_key
-    api_key = str(live.get("api_key") or "").strip() or resolve_openai_audio_api_key()
-    base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
-    return api_key, base_url
-
-
-def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
-    extra = str((live if live is not None else _live_section()).get("instructions") or "").strip()
-    return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
-
-
 def resolve_voice_live_status() -> dict[str, Any]:
     """Non-secret readiness verdict for the client: which voice chat mode is selected and
-    whether each full-duplex engine (GPT-Live, Gemini Live) can start. Never returns a key."""
-    from speech.voice.gemini_live import resolve_gemini_live_status
+    whether Gemini Live can start. Never returns a key. Top-level fields mirror the Gemini
+    Live verdict (the shape older clients read) alongside the nested ``gemini_live`` block."""
+    from speech.voice.gemini_live import resolve_gemini_live_status  # health: allow PLC0415 -- sibling module gemini_live imports LIVE_PERSONA from here; a top-level import would cycle
 
     voice = _voice_section()
-    mode = voice_chat_mode(voice)
-    live = _live_section(voice)
-    api_key, _base = _resolve_credentials(live)
-    gpt_live = {
-        "available": bool(api_key),
-        "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
-        "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "voice": str(live.get("voice") or DEFAULT_LIVE_VOICE),
-    }
     gemini_live = resolve_gemini_live_status(voice)
-    active = gemini_live if mode == GEMINI_LIVE_MODE else gpt_live
     return {
-        "mode": mode,
-        "available": active["available"],
-        "reason": active["reason"],
-        "model": active["model"],
-        "voice": active["voice"],
-        "gpt_live": gpt_live,
+        "mode": voice_chat_mode(voice),
+        **gemini_live,
         "gemini_live": gemini_live,
     }
-
-
-def resolve_gpt_live_status() -> dict[str, Any]:
-    """Backwards-compatible alias for :func:`resolve_voice_live_status`."""
-    return resolve_voice_live_status()
-
-
-def build_session_config(history: Optional[list] = None) -> dict[str, Any]:
-    """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
-    transport negotiates the audio format, so none is set)."""
-    live = _live_section()
-    config: dict[str, Any] = {
-        "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
-        "instructions": live_instructions(live),
-        "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
-        "delegation": {"type": "client"},
-    }
-    if history:
-        config["input"] = history
-    return config
-
-
-def create_webrtc_session(sdp_offer: str, history: Optional[list] = None) -> dict[str, Any]:
-    """Exchange the renderer's SDP offer for the Live session answer.
-
-    Returns the vendor response ``{"session": {"id": ...}, "transport": {"type": "webrtc",
-    "sdp": ...}}``. Raises ``ValueError`` for a missing key and ``RuntimeError`` (with the vendor
-    status/detail) for a rejected request.
-    """
-    live = _live_section()
-    api_key, base_url = _resolve_credentials(live)
-    if not api_key:
-        raise ValueError("GPT-Live needs an OpenAI API key (OPENAI_API_KEY or voice.gpt_live.api_key)")
-    body = json.dumps({
-        "session": build_session_config(history),
-        "transport": {"type": "webrtc", "sdp": sdp_offer},
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base_url}/live/sessions", data=body, method="POST",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"})
-    try:
-        with open_credentialed_url(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:600]
-        logger.warning("GPT-Live session creation failed: %s %s", exc.code, detail)
-        raise RuntimeError(f"GPT-Live session creation failed ({exc.code}): {detail}") from exc

@@ -203,7 +203,7 @@ export function useComposerVoice({
     await onSubmit(text, { voiceTurn: true })
   }
 
-  /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
+  /** A Gemini Live delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
   const submitLiveDelegation = async (text: string, voiceContext: string) => {
     triggerHaptic('submit')
@@ -212,7 +212,7 @@ export function useComposerVoice({
     await onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
-  /** Recent text turns of this chat, as GPT-Live startup history. */
+  /** Recent text turns of this chat, as Gemini Live startup history. */
   const seedLiveHistory = () =>
     toLiveHistory(
       $messages
@@ -265,7 +265,6 @@ export function useComposerVoice({
     busy,
     consumePendingResponse,
     enabled: voiceConversationActive && activeLiveMode !== null,
-    mode: activeLiveMode ?? 'gpt-live',
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),

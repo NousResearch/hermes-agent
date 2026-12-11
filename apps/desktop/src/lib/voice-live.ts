@@ -1,25 +1,25 @@
-import { type OwnerScope, ownerScoped, profileScoped } from '@/api/client'
+import { profileScoped } from '@/api/client'
 import { hermesApi } from '@/hermes'
 
 /**
- * GPT-Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
+ * Live voice chat: the full-duplex voice frontend that DELEGATES to Hermes.
  *
- * `voice.voice_chat_mode: gpt-live` swaps the chained mic → STT → turn → TTS
- * loop for one OpenAI voice model (`gpt-live-1`) that listens and speaks at
- * the same time over WebRTC and has no tools of its own. Whenever the user
- * asks for real work it emits `session.delegation.created`; the desktop turns
- * that into an ordinary Hermes turn on the open session and streams the reply
- * back with `session.commentary.append`, which the voice paraphrases aloud.
- * Hermes keeps every capability — model choice, tools, memory, approvals.
+ * `voice.voice_chat_mode: gemini-live` swaps the chained mic → STT → turn → TTS
+ * loop for one Google Gemini Live native-audio model that listens and speaks
+ * at the same time over a WebSocket and has no tools of its own. Whenever the
+ * user asks for real work it calls a delegation tool (`ask_hermes`,
+ * `steer_hermes`, `cancel_hermes`); the desktop turns that into an ordinary
+ * Hermes turn on the open session (surface `voice-live`) and feeds the reply
+ * back to the voice, which paraphrases it aloud. Hermes keeps every
+ * capability — model choice, tools, memory, approvals.
  *
- * This module owns the transport only: session creation via the gateway
- * (the OpenAI key never reaches the renderer), the RTCPeerConnection, the
- * `oai-events` data channel, transcript accumulation and the command
- * surface the conversation hook drives. Vendor contract:
- * https://developers.openai.com/api/docs/guides/live-delegation
+ * This module owns the shared surface only: the status probe (session
+ * creation via the gateway — the Gemini key never reaches the renderer —
+ * lives in `lib/gemini-live.ts`), transcript fragments, history seeding and
+ * the command surface the conversation hook drives.
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live' | 'gemini-live'
+export type VoiceChatMode = 'chained' | 'gemini-live'
 
 export interface VoiceLiveProviderStatus {
   available: boolean
@@ -34,7 +34,6 @@ export interface VoiceLiveStatus {
   reason: null | string
   model: string
   voice: string
-  gpt_live?: VoiceLiveProviderStatus
   gemini_live?: VoiceLiveProviderStatus
 }
 
@@ -42,20 +41,6 @@ export interface LiveHistoryMessage {
   type: 'message'
   role: 'assistant' | 'developer' | 'user'
   content: Array<{ type: 'input_text' | 'output_text'; text: string }>
-}
-
-interface LiveServerEvent {
-  type: string
-  event_id?: string
-  client_event_id?: string
-  delta?: string
-  start_ms?: number
-  end_ms?: number
-  delegation?: { id: string; type: string; target: string }
-  error?: { type?: string; code?: null | string; message?: string; client_event_id?: string }
-  usage?: { seconds?: number }
-  reason?: string
-  session?: { id: string }
 }
 
 export interface LiveTranscriptFragment {
@@ -84,12 +69,12 @@ export interface VoiceLiveTransport {
 
 export interface VoiceLiveHandlers {
   /** Live voice model asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — GPT-Live delegations carry no text, while
-   *  Gemini Live passes the explicit request/action via `options`. */
+   *  transcript window, newest last; Gemini Live also passes the explicit
+   *  request/action via `options`. */
   onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
-  /** `session.closed` arrived (or the transport dropped without it). */
+  /** The session closed (or the transport dropped). */
   onClosed: (reason: string, usageSeconds: null | number) => void
   /** Transcript deltas, for captions / live UI. */
   onTranscript?: (fragment: LiveTranscriptFragment) => void
@@ -97,13 +82,8 @@ export interface VoiceLiveHandlers {
   onSpeakingChange?: (speaking: boolean) => void
 }
 
-const CLOSE_TIMEOUT_MS = 15_000
-const ICE_GATHER_TIMEOUT_MS = 10_000
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
-// How much conversation the backend receives per delegation.
-const CONTEXT_WINDOW_MS = 5 * 60_000
-const CONTEXT_MAX_FRAGMENTS = 80
 
 function parseProviderStatus(raw: unknown): undefined | VoiceLiveProviderStatus {
   if (!raw || typeof raw !== 'object') {
@@ -131,9 +111,7 @@ export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
       return null
     }
 
-    const mode: VoiceChatMode =
-      response.mode === 'gpt-live' || response.mode === 'gemini-live' ? response.mode : 'chained'
-    const gptLive = parseProviderStatus(response.gpt_live)
+    const mode: VoiceChatMode = response.mode === 'gemini-live' ? 'gemini-live' : 'chained'
     const geminiLive = parseProviderStatus(response.gemini_live)
 
     return {
@@ -142,7 +120,6 @@ export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
       model: response.model,
       reason: response.reason ?? null,
       voice: response.voice,
-      ...(gptLive ? { gpt_live: gptLive } : {}),
       ...(geminiLive ? { gemini_live: geminiLive } : {})
     }
   } catch {
@@ -226,373 +203,4 @@ export function toLiveHistory(
   }
 
   return out
-}
-
-async function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
-  if (connection.iceGatheringState === 'complete') {
-    return
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const timeout = window.setTimeout(() => {
-      connection.removeEventListener('icegatheringstatechange', onState)
-      // Trickle is fine: the vendor answers with the candidates it has.
-      resolve()
-    }, ICE_GATHER_TIMEOUT_MS)
-
-    function onState() {
-      if (connection.iceGatheringState !== 'complete') {
-        return
-      }
-
-      window.clearTimeout(timeout)
-      connection.removeEventListener('icegatheringstatechange', onState)
-      resolve()
-    }
-
-    connection.addEventListener('icegatheringstatechange', onState)
-    connection.addEventListener('connectionstatechange', () => {
-      if (connection.connectionState === 'failed') {
-        window.clearTimeout(timeout)
-        reject(new Error('WebRTC connection failed'))
-      }
-    })
-  })
-}
-
-export class VoiceLiveSession implements VoiceLiveTransport {
-  readonly audio: HTMLAudioElement
-  /** Whose (connection, profile) this session dials; null → the active scope.
-   *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the
-   *  voice configured there is the voice that answers. */
-  private readonly owner: null | OwnerScope
-  private readonly handlers: VoiceLiveHandlers
-  private peer: null | RTCPeerConnection = null
-  private events: null | RTCDataChannel = null
-  private microphone: null | MediaStream = null
-  private closeTimer: null | number = null
-  private finalized = false
-  private started = false
-  private eventCounter = 0
-  private transcript: LiveTranscriptFragment[] = []
-  private speakingProbe: null | number = null
-  private analyser: null | AnalyserNode = null
-  private audioContext: null | AudioContext = null
-  private lastSpeaking = false
-  sessionId: null | string = null
-  /** The delegation currently being answered by Hermes; late results for an
-   *  older id are dropped by the conversation hook. */
-  activeDelegationId: null | string = null
-
-  constructor(handlers: VoiceLiveHandlers, owner: null | OwnerScope = null) {
-    this.handlers = handlers
-    this.owner = owner
-    this.audio = new Audio()
-    this.audio.autoplay = true
-  }
-
-  get connected(): boolean {
-    return this.started && this.events?.readyState === 'open'
-  }
-
-  private nextEventId(prefix: string): string {
-    this.eventCounter += 1
-
-    return `${prefix}_${this.eventCounter}`
-  }
-
-  private send(event: Record<string, unknown>): boolean {
-    if (!this.events || this.events.readyState !== 'open') {
-      return false
-    }
-
-    this.events.send(JSON.stringify(event))
-
-    return true
-  }
-
-  /** Recent conversation, oldest first, bounded by time and count. */
-  contextWindow(): LiveTranscriptFragment[] {
-    const last = this.transcript.at(-1)
-
-    if (!last) {
-      return []
-    }
-
-    const floor = last.endMs - CONTEXT_WINDOW_MS
-
-    return this.transcript.filter(fragment => fragment.endMs >= floor).slice(-CONTEXT_MAX_FRAGMENTS)
-  }
-
-  async start(history: LiveHistoryMessage[]): Promise<void> {
-    if (this.peer) {
-      throw new Error('GPT-Live session already started')
-    }
-
-    // An insecure origin (a Webapp opened over plain HTTP from another machine) has no
-    // mediaDevices. Fail before opening a peer, with the error the recorder's copy maps to
-    // "microphone unsupported", instead of a TypeError on the missing API.
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new DOMException('Microphone capture is unavailable here', 'NotSupportedError')
-    }
-
-    const connection = new RTCPeerConnection()
-    this.peer = connection
-
-    connection.addEventListener('track', event => {
-      const stream = new MediaStream([event.track])
-      this.audio.srcObject = stream
-      void this.audio.play().catch(() => undefined)
-      this.armSpeakingProbe(stream)
-    })
-    connection.addEventListener('connectionstatechange', () => {
-      if (connection.connectionState === 'failed' || connection.connectionState === 'disconnected') {
-        this.finish('connection_lost', null)
-      }
-    })
-
-    this.microphone = await navigator.mediaDevices.getUserMedia({
-      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
-    })
-
-    for (const track of this.microphone.getAudioTracks()) {
-      connection.addTrack(track, this.microphone)
-    }
-
-    // Register the data channel before the offer so its m-line is negotiated.
-    const events = connection.createDataChannel('oai-events')
-    this.events = events
-    events.addEventListener('message', ({ data }) => this.handleEvent(String(data)))
-    events.addEventListener('close', () => {
-      if (!this.finalized) {
-        this.finish('connection_lost', null)
-      }
-    })
-
-    const offer = await connection.createOffer()
-    await connection.setLocalDescription(offer)
-    await waitForIceGathering(connection)
-
-    const sdp = connection.localDescription?.sdp
-
-    if (!sdp) {
-      throw new Error('Missing local SDP offer')
-    }
-
-    const response = await hermesApi<{
-      ok: boolean
-      session?: { id: string }
-      transport?: { sdp: string; type: string }
-    }>({
-      ...ownerScoped(this.owner ?? undefined),
-      body: { history, sdp },
-      method: 'POST',
-      path: '/api/audio/voice-live/session',
-      timeoutMs: 45_000
-    })
-
-    if (!response?.ok || !response.transport?.sdp) {
-      throw new Error('GPT-Live session creation failed')
-    }
-
-    this.sessionId = response.session?.id ?? null
-    await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
-  }
-
-  private armSpeakingProbe(stream: MediaStream): void {
-    try {
-      const context = new AudioContext()
-      const source = context.createMediaStreamSource(stream)
-      const analyser = context.createAnalyser()
-      analyser.fftSize = 512
-      source.connect(analyser)
-      this.audioContext = context
-      this.analyser = analyser
-      const buffer = new Uint8Array(analyser.frequencyBinCount)
-      let quietFrames = 0
-
-      this.speakingProbe = window.setInterval(() => {
-        analyser.getByteTimeDomainData(buffer)
-        let peak = 0
-
-        for (const sample of buffer) {
-          peak = Math.max(peak, Math.abs(sample - 128))
-        }
-
-        const loud = peak > 6
-        quietFrames = loud ? 0 : quietFrames + 1
-        const speaking = loud || quietFrames < 4
-
-        if (speaking !== this.lastSpeaking) {
-          this.lastSpeaking = speaking
-          this.handlers.onSpeakingChange?.(speaking)
-        }
-      }, 100)
-    } catch {
-      // No analyser → no speaking indicator; the conversation still works.
-    }
-  }
-
-  private handleEvent(raw: string): void {
-    let event: LiveServerEvent
-
-    try {
-      event = JSON.parse(raw) as LiveServerEvent
-    } catch {
-      return
-    }
-
-    switch (event.type) {
-      case 'session.started':
-        this.started = true
-        this.sessionId = event.session?.id ?? this.sessionId
-
-        return
-
-      case 'session.input_transcript.delta':
-      case 'session.output_transcript.delta': {
-        const fragment: LiveTranscriptFragment = {
-          endMs: event.end_ms ?? 0,
-          speaker: event.type === 'session.input_transcript.delta' ? 'user' : 'assistant',
-          startMs: event.start_ms ?? 0,
-          text: event.delta ?? ''
-        }
-
-        this.transcript.push(fragment)
-
-        if (this.transcript.length > 2_000) {
-          this.transcript.splice(0, this.transcript.length - 1_500)
-        }
-
-        this.handlers.onTranscript?.(fragment)
-
-        return
-      }
-
-      case 'session.delegation.created': {
-        const id = event.delegation?.id
-
-        if (id) {
-          this.activeDelegationId = id
-          this.handlers.onDelegation(id, this.contextWindow())
-        }
-
-        return
-      }
-
-      case 'error': {
-        const code = event.error?.code ?? ''
-
-        // Late appends after our own close are expected noise.
-        if (code === 'context_injection_incomplete') {
-          return
-        }
-
-        this.handlers.onError(event.error?.message ?? 'GPT-Live error', false)
-
-        return
-      }
-
-      case 'session.closed':
-        this.finish(event.reason ?? 'closed', event.usage?.seconds ?? null)
-
-        return
-
-      default:
-        return
-    }
-  }
-
-  /** Quiet progress for the live model ("Hermes is running the tests…"). */
-  think(delegationId: null | string, content: string): void {
-    const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
-
-    if (text) {
-      this.send({
-        content: text,
-        delegation_id: delegationId,
-        event_id: this.nextEventId('think'),
-        type: 'session.thinking.append'
-      })
-    }
-  }
-
-  /** A result the voice should say aloud (paraphrased). */
-  speak(delegationId: null | string, content: string): void {
-    for (const chunk of chunkForCommentary(content)) {
-      this.send({
-        content: chunk,
-        delegation_id: delegationId,
-        event_id: this.nextEventId('say'),
-        type: 'session.commentary.append'
-      })
-    }
-  }
-
-  /** Steer the live persona mid-conversation (session-wide). */
-  instruct(content: string): void {
-    const text = content.trim().slice(0, APPEND_CHAR_LIMIT)
-
-    if (text) {
-      this.send({
-        content: text,
-        delegation_id: null,
-        event_id: this.nextEventId('instr'),
-        type: 'session.instructions.append'
-      })
-    }
-  }
-
-  setMuted(muted: boolean): void {
-    for (const track of this.microphone?.getAudioTracks() ?? []) {
-      track.enabled = !muted
-    }
-
-    this.send({
-      event_id: this.nextEventId(muted ? 'mute' : 'unmute'),
-      type: muted ? 'session.input_audio.mute' : 'session.input_audio.unmute'
-    })
-  }
-
-  /** Graceful close: ask for `session.closed`, tear down after it (or a timeout). */
-  close(): void {
-    if (this.finalized) {
-      return
-    }
-
-    if (!this.send({ type: 'session.close' })) {
-      this.finish('close_requested', null)
-
-      return
-    }
-
-    this.closeTimer = window.setTimeout(() => this.finish('close_requested', null), CLOSE_TIMEOUT_MS)
-  }
-
-  private finish(reason: string, usageSeconds: null | number): void {
-    if (this.finalized) {
-      return
-    }
-
-    this.finalized = true
-
-    if (this.closeTimer) {
-      window.clearTimeout(this.closeTimer)
-      this.closeTimer = null
-    }
-
-    if (this.speakingProbe) {
-      window.clearInterval(this.speakingProbe)
-      this.speakingProbe = null
-    }
-
-    this.analyser?.disconnect()
-    void this.audioContext?.close().catch(() => undefined)
-    this.microphone?.getTracks().forEach(track => track.stop())
-    this.events?.close()
-    this.peer?.close()
-    this.audio.srcObject = null
-    this.audio.pause()
-    this.handlers.onClosed(reason, usageSeconds)
-  }
 }

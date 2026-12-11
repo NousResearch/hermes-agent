@@ -286,26 +286,10 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
-  // full-duplex live branches (gpt-live and gemini-live, delegating to Hermes).
-  'voice.voice_chat_mode': ['chained', 'gpt-live', 'gemini-live'],
+  // full-duplex live branch (gemini-live, delegating to Hermes).
+  'voice.voice_chat_mode': ['chained', 'gemini-live'],
   'voice.gemini_live.model': ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'],
   'voice.gemini_live.voice': GEMINI_VOICES,
-  'voice.gpt_live.voice': [
-    'marin',
-    'cedar',
-    'quartz',
-    'ripple',
-    'vesper',
-    'willow',
-    'stone',
-    'gleam',
-    'meridian',
-    'bossa',
-    'tempo',
-    'beacon',
-    'delta',
-    'cinder'
-  ],
   // OpenAI TTS voices — the union across models (per the OpenAI TTS API
   // docs). Model-specific narrowing happens in enumOptionsFor():
   // tts-1 / tts-1-hd support 9 voices; gpt-4o-mini-tts supports all 13.
@@ -397,7 +381,6 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 // suggestions rather than a gate for these keys.
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
-  'voice.gpt_live.voice',
   'voice.gemini_live.model',
   'voice.gemini_live.voice',
   'tts.openai.model',
@@ -489,10 +472,6 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
-    gptLive: {
-      voice: 'GPT-Live Voice',
-      instructions: 'GPT-Live Persona'
-    },
     geminiLive: {
       model: 'Gemini Live Model',
       voice: 'Gemini Live Voice',
@@ -685,12 +664,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   voice: {
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — needs an OpenAI API key ($0.05/min). gemini-live: Google Gemini Live native-audio voice model delegates real requests to Hermes — needs a Gemini API key.',
-    gptLive: {
-      voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
-      instructions:
-        'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
-    },
+      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gemini-live: Google Gemini Live native-audio voice model delegates real requests to Hermes — needs a Gemini API key.',
     geminiLive: {
       model: 'Gemini Live native-audio model used for full-duplex voice chat.',
       voice: 'Voice for Gemini Live mode.',
@@ -817,8 +791,6 @@ export const SECTIONS: DesktopConfigSection[] = [
     icon: Mic,
     keys: [
       'voice.voice_chat_mode',
-      'voice.gpt_live.voice',
-      'voice.gpt_live.instructions',
       'voice.gemini_live.model',
       'voice.gemini_live.voice',
       'voice.gemini_live.instructions',

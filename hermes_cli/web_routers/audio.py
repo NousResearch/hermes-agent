@@ -31,7 +31,6 @@ from hermes_cli.web_models import (
     STTLeaseRequest,
     TTSSpeakRequest,
     TTSLeaseRequest,
-    VoiceLiveSessionRequest,
 )
 from typing import Any, Dict, Optional
 
@@ -183,35 +182,12 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live`` | ``gemini-live``)
-    and whether each live engine can start. Non-secret: the desktop decides which conversation
+    """Which voice chat mode the profile selected (``chained`` | ``gemini-live``)
+    and whether Gemini Live can start. Non-secret: the desktop decides which conversation
     engine to mount from this."""
     from speech.voice.live import resolve_voice_live_status
     with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
         result = await _run_config_scoped(profile, resolve_voice_live_status)
-    return {"ok": True, **result}
-
-
-@router.post("/api/audio/voice-live/session")
-async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: Optional[str] = None):
-    """Exchange the renderer's WebRTC SDP offer for a GPT-Live session answer.
-
-    The project API key stays on this host; the renderer only receives the session id and the
-    SDP answer. Client delegation is fixed at creation: every ``session.delegation.created`` the
-    renderer receives becomes a Hermes turn on the session it belongs to.
-    """
-    from speech.voice.live import create_webrtc_session
-    # Validate emptiness only: the vendor's SDP parser needs the offer byte-exact, including the
-    # trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
-    sdp = payload.sdp or ""
-    if not sdp.strip():
-        raise HTTPException(status_code=400, detail="An SDP offer is required")
-    try:
-        result = await _run_config_scoped(profile, lambda: create_webrtc_session(sdp, payload.history))
-    except ValueError as exc:
-        raise HTTPException(status_code=503, detail=client_error(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}
 
 

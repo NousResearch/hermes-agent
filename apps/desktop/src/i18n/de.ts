@@ -1292,10 +1292,6 @@ export const deOverrides = {
         maxRecordingSeconds: 'Maximale Aufnahmelänge',
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Sprachchat-Modus',
-        gptLive: {
-          voice: 'GPT-Live-Stimme',
-          instructions: 'GPT-Live-Persona'
-        },
         geminiLive: {
           model: 'Gemini-Live-Modell',
           voice: 'Gemini-Live-Stimme',
@@ -1477,12 +1473,7 @@ export const deOverrides = {
       voice: {
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
-        gptLive: {
-          voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
-          instructions:
-            'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
-        },
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gemini-live: Ein Vollduplex-Sprachmodell von Google (Gemini Live) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Erfordert einen Gemini-API-Schlüssel.',
         geminiLive: {
           model: 'Natives Gemini-Live-Audiomodell für den Vollduplex-Sprachchat.',
           voice: 'Stimme für den Gemini-Live-Modus.',
@@ -4015,13 +4006,10 @@ export const deOverrides = {
     sessionControls: 'Sitzungssteuerung',
     voiceEngine: 'Sprachchat-Engine',
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
-    voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
-    voiceEngineLiveNeedsKey: 'Benötigt einen OpenAI-API-Schlüssel',
     voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Benötigt einen Gemini-API-Schlüssel',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
-    voiceEngineLiveShort: 'GPT-Live',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: 'Sprachdiktat',
     speakReplies: 'Antworten vorlesen',

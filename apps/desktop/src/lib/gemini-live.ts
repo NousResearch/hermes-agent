@@ -114,6 +114,8 @@ interface GeminiServerFrame {
   }
 }
 
+type GeminiServerContent = NonNullable<GeminiServerFrame['serverContent']>
+
 interface PendingNotice {
   text: string
   ignoreUserBusy: boolean
@@ -973,53 +975,91 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
-    if (content.interrupted) {
-      this.flushPlayback()
-      this.turnOpen = false
+    this.handleServerContent(content)
+  }
 
-      if (this.goAwayPending) {
-        void this.runDeferredGoAway()
-      }
+  // Server-content fields are not mutually exclusive, so dispatch is an
+  // ordered call list: each handler self-guards and handles its own field.
+  private handleServerContent(content: GeminiServerContent): void {
+    this.handleInterrupted(content)
+    this.handleInputTranscription(content)
+    this.handleModelTurn(content)
+    this.handleOutputTranscription(content)
+    this.handleTurnComplete(content)
+  }
+
+  private handleInterrupted(content: GeminiServerContent): void {
+    if (!content.interrupted) {
+      return
     }
 
-    if (content.inputTranscription?.text) {
-      this.setUserSpeaking(true)
-      this.pushTranscript('user', content.inputTranscription.text)
+    this.flushPlayback()
+    this.turnOpen = false
+
+    if (this.goAwayPending) {
+      void this.runDeferredGoAway()
+    }
+  }
+
+  private handleInputTranscription(content: GeminiServerContent): void {
+    const text = content.inputTranscription?.text
+
+    if (!text) {
+      return
     }
 
-    if (content.modelTurn?.parts) {
-      this.turnOpen = true
-      this.setUserSpeaking(false)
+    this.setUserSpeaking(true)
+    this.pushTranscript('user', text)
+  }
 
-      for (const part of content.modelTurn.parts) {
-        if (part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')) {
-          this.playPcm(part.inlineData.data)
-        }
-      }
+  private handleModelTurn(content: GeminiServerContent): void {
+    const parts = content.modelTurn?.parts
+
+    if (!parts) {
+      return
     }
 
-    if (content.outputTranscription?.text) {
-      const cleaned = content.outputTranscription.text.replace(/<no speech>(\{[^}]*\})?/gi, '')
+    this.turnOpen = true
+    this.setUserSpeaking(false)
 
-      if (cleaned) {
-        this.pushTranscript('assistant', cleaned)
+    for (const part of parts) {
+      if (part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')) {
+        this.playPcm(part.inlineData.data)
       }
     }
+  }
 
-    if (content.turnComplete) {
-      this.turnOpen = false
-      this.setUserSpeaking(false)
+  private handleOutputTranscription(content: GeminiServerContent): void {
+    const text = content.outputTranscription?.text
 
-      if (this.playing.size === 0 && this.modelSpeaking) {
-        this.modelSpeaking = false
-        this.handlers.onSpeakingChange?.(false)
-      }
+    if (!text) {
+      return
+    }
 
-      if (this.goAwayPending && this.playing.size === 0) {
-        void this.runDeferredGoAway()
-      } else {
-        this.scheduleNotices(this.playing.size > 0 ? 0 : 350)
-      }
+    const cleaned = text.replace(/<no speech>(\{[^}]*\})?/gi, '')
+
+    if (cleaned) {
+      this.pushTranscript('assistant', cleaned)
+    }
+  }
+
+  private handleTurnComplete(content: GeminiServerContent): void {
+    if (!content.turnComplete) {
+      return
+    }
+
+    this.turnOpen = false
+    this.setUserSpeaking(false)
+
+    if (this.playing.size === 0 && this.modelSpeaking) {
+      this.modelSpeaking = false
+      this.handlers.onSpeakingChange?.(false)
+    }
+
+    if (this.goAwayPending && this.playing.size === 0) {
+      void this.runDeferredGoAway()
+    } else {
+      this.scheduleNotices(this.playing.size > 0 ? 0 : 350)
     }
   }
 

@@ -275,12 +275,6 @@ class DebugShareRequest(BaseModel):
 class TTSSpeakRequest(BaseModel):
     text: str
 
-class VoiceLiveSessionRequest(BaseModel):
-    """POST /api/audio/voice-live/session: the renderer's WebRTC SDP offer plus optional prior
-    text turns (``{"type":"message","role":..,"content":[..]}``) to seed the live voice model."""
-    sdp: str
-    history: Optional[list[dict[str, Any]]] = None
-
 class GeminiLiveSessionRequest(BaseModel):
     """POST /api/audio/voice-live/gemini/session: optional prior text turns plus model/voice
     overrides and session-resumption handle for minting a constrained ephemeral token."""

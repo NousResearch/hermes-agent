@@ -87,7 +87,7 @@ describe('config writes on a remote-only profile', () => {
     setPrimaryGateway({ connectionState: 'open', request: primaryRequest } as never, 'default')
     await expect(ensureGatewayForAgent('box', 'gamma')).resolves.toBe(true)
 
-    await setVoiceChatMode('gpt-live')
+    await setVoiceChatMode('gemini-live')
     $toggle.set(false)
 
     // Box's dedicated gamma socket: the write is scoped by the socket itself.
@@ -96,7 +96,7 @@ describe('config writes on a remote-only profile', () => {
     await vi.waitFor(() =>
       expect(box?.requests).toEqual(
         expect.arrayContaining([
-          ['config.set', { key: 'voice.voice_chat_mode', profile: 'gamma', value: 'gpt-live' }],
+          ['config.set', { key: 'voice.voice_chat_mode', profile: 'gamma', value: 'gemini-live' }],
           ['config.set', { key: 'display.in_app_tips', profile: 'gamma', value: 'false' }]
         ])
       )

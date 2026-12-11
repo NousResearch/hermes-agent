@@ -1,18 +1,12 @@
-"""GPT-Live voice chat mode: the full-duplex voice frontend that delegates to Hermes.
+"""Live voice chat mode (Gemini Live): the full-duplex voice frontend that delegates to Hermes.
 
-The live voice model owns the microphone and speaker and has no tools; every real
-request is delegated to Hermes as a normal turn on the open session. Two contracts
-matter and are pinned here:
-
-* the gateway never hands the OpenAI key to the renderer — ``POST /v1/live/sessions``
-  is performed server-side from the renderer's SDP offer, with the session pinned to
-  client delegation so Hermes (any model) is the backend;
-* a turn submitted from the live voice surface carries the spoken-delegation note on
-  the MODEL INPUT only (the byte-stable system prompt is untouched), exactly like the
-  HUD note it sits beside.
+The live voice model owns the microphone and speaker and has no tools of its own; every real
+request is delegated to Hermes as a normal turn on the open session. The contract pinned here:
+a turn submitted from the live voice surface carries the spoken-delegation note on the MODEL
+INPUT only (the byte-stable system prompt is untouched), exactly like the HUD note it sits
+beside, and the spoken context window reaches the model only on that surface.
 """
 
-import json
 import threading
 import types
 
@@ -34,58 +28,6 @@ def _session(**extra):
         "attached_images": [],
         **extra,
     }
-
-
-class TestSessionCreation:
-    def test_client_delegation_and_key_stay_server_side(self, monkeypatch):
-        """Whatever the renderer sends, the vendor request pins ``delegation.type == client``
-        (Hermes is the backend) and authenticates with the resolved key; the client only ever
-        sees the vendor answer."""
-        captured = {}
-
-        class _Resp:
-            def __init__(self, body):
-                self._body = body
-
-            def read(self):
-                return self._body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        def fake_urlopen(req, timeout=0):
-            captured["url"] = req.full_url
-            captured["auth"] = req.get_header("Authorization")
-            captured["body"] = json.loads(req.data)
-            return _Resp(json.dumps({"session": {"id": "live_x"}, "transport": {"type": "webrtc", "sdp": "answer"}}).encode())
-
-        monkeypatch.setattr(voice_live, "open_credentialed_url", fake_urlopen)
-        monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {"voice": "willow", "instructions": "Speak Spanish."})
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("sk-test", "https://api.example/v1"))
-
-        result = voice_live.create_webrtc_session("v=0 offer", history=[{"type": "message", "role": "user", "content": []}])
-
-        assert result["transport"]["sdp"] == "answer"
-        assert captured["url"] == "https://api.example/v1/live/sessions"
-        assert captured["auth"] == "Bearer sk-test"
-        session = captured["body"]["session"]
-        assert session["delegation"] == {"type": "client"}
-        assert session["audio"]["output"]["voice"] == "willow"
-        assert session["instructions"].endswith("Speak Spanish.")
-        assert session["input"][0]["role"] == "user"
-        assert captured["body"]["transport"] == {"type": "webrtc", "sdp": "v=0 offer"}
-        assert "sk-test" not in json.dumps(result)
-
-    def test_missing_key_refuses_before_any_network(self, monkeypatch):
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live: ("", voice_live.DEFAULT_LIVE_BASE_URL))
-        monkeypatch.setattr(voice_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call the vendor"))
-
-        with pytest.raises(ValueError):
-            voice_live.create_webrtc_session("v=0 offer")
-        assert voice_live.resolve_gpt_live_status()["available"] is False
 
 
 class TestVoiceLiveTurnNote:

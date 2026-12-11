@@ -6,8 +6,8 @@ import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 
 /**
- * `voice.voice_chat_mode` as the backend resolves it, plus whether GPT-Live can
- * actually start (an OpenAI key resolves on the gateway host). The composer
+ * `voice.voice_chat_mode` as the backend resolves it, plus whether Gemini Live
+ * can actually start (a Gemini key resolves on the gateway host). The composer
  * mounts the chained or the live conversation engine from this; refreshed with
  * the config snapshot so a Settings change applies to the next conversation.
  */
@@ -56,31 +56,20 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   return flight.promise
 }
 
-export type LiveVoiceChatMode = 'gpt-live' | 'gemini-live'
+export type LiveVoiceChatMode = 'gemini-live'
 
 export function isLiveVoiceMode(mode: VoiceChatMode): mode is LiveVoiceChatMode {
-  return mode === 'gpt-live' || mode === 'gemini-live'
+  return mode === 'gemini-live'
 }
 
-/** Resolve availability/config for a specific live voice provider, falling back
- *  cleanly for older backends that only return top-level GPT-Live fields. */
+/** Resolve availability/config for the live voice provider, falling back to the
+ *  top-level fields for backends that predate the per-provider `gemini_live`. */
 export function providerStatusFor(
   status: null | VoiceLiveStatus,
   mode: LiveVoiceChatMode
 ): null | VoiceLiveProviderStatus {
-  if (!status) {
+  if (!status || mode !== 'gemini-live') {
     return null
-  }
-
-  if (mode === 'gpt-live') {
-    return (
-      status.gpt_live ?? {
-        available: status.available,
-        model: status.model,
-        reason: status.reason,
-        voice: status.voice
-      }
-    )
   }
 
   if (status.gemini_live) {
@@ -101,8 +90,9 @@ export function providerStatusFor(
 
 /** Selected mode. `chained` until the backend answers, or when the backend predates the mode. */
 export function selectedVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): VoiceChatMode {
-  if (status?.mode === 'gpt-live' || status?.mode === 'gemini-live') {
-    return status.mode
+  // Legacy configs persisted 'gpt-live'; Gemini Live owns the live slot now.
+  if (status?.mode === 'gemini-live' || (status?.mode as string | undefined) === 'gpt-live') {
+    return 'gemini-live'
   }
 
   return 'chained'

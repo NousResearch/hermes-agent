@@ -730,7 +730,6 @@ export const zhRedesign: RedesignOverlay = {
     ],
     voiceEngine: '语音对话引擎',
     voiceEngineChained: '语音转文字 + 智能体语音',
-    voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
     voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',

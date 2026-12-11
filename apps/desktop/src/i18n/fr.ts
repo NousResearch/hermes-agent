@@ -1298,10 +1298,6 @@ export const frOverrides = {
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
         voiceChatMode: 'Mode de conversation vocale',
-        gptLive: {
-          voice: 'Voix GPT-Live',
-          instructions: 'Personnalité GPT-Live'
-        },
         geminiLive: {
           model: 'Modèle Gemini Live',
           voice: 'Voix Gemini Live',
@@ -1484,12 +1480,7 @@ export const frOverrides = {
       voice: {
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
-          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
-        gptLive: {
-          voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
-          instructions:
-            'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). Hermes conserve son propre prompt système.'
-        },
+          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gemini-live : un modèle vocal Google full-duplex (Gemini Live) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API Gemini.',
         geminiLive: {
           model: 'Modèle audio natif Gemini Live utilisé pour la conversation vocale en duplex intégral.',
           voice: 'Voix du mode Gemini Live.',
@@ -4021,13 +4012,10 @@ export const frOverrides = {
     sessionControls: 'Contrôles de session',
     voiceEngine: 'Moteur de conversation vocale',
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',
-    voiceEngineLive: 'GPT-Live (duplex intégral, délègue à Hermes)',
-    voiceEngineLiveNeedsKey: 'Nécessite une clé API OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Nécessite une clé API Gemini',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
     voiceEngineChainedShort: 'reconnaissance vocale',
-    voiceEngineLiveShort: 'GPT-Live',
     voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: 'Dictée vocale',
     speakReplies: 'Lire les réponses à haute voix',

@@ -7,6 +7,7 @@ import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
 import { useWindowTopDragInset } from '@/app/shell/use-touch-titlebar'
 import { PetHeartField } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
+import { browserUiScale, layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { persistString, storedString } from '@/lib/storage'
 import { $changeEventsAvailable, $petChange } from '@/store/live-sync'
 import {
@@ -28,7 +29,7 @@ import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
-import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint } from './pet-bounds'
+import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint, petViewport } from './pet-bounds'
 import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
 import { PetSprite, roamWalkRow } from './pet-sprite'
 import { usePetRoam } from './use-pet-roam'
@@ -37,7 +38,7 @@ import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 // The sprite art faces left by default, so mirror it when the pet's center sits
 // on the left half of the window — it always faces inward, toward the content.
 function facing(leftX: number, petW: number): string {
-  return leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 'scaleX(-1)' : 'none'
+  return leftX + petW / 2 < petViewport().width / 2 ? 'scaleX(-1)' : 'none'
 }
 
 /**
@@ -302,8 +303,15 @@ export function FloatingPet() {
 
     reclamp()
     window.addEventListener('resize', reclamp)
+    // The Webapp's CSS zoom need not fire `resize` from every host path, and
+    // Blink can lag the layout box for two frames after it changes; the zoom
+    // bridge reports the change and the settle pass re-measures at the new scale.
+    const stopZoom = onBrowserZoomSettled(reclamp)
 
-    return () => window.removeEventListener('resize', reclamp)
+    return () => {
+      window.removeEventListener('resize', reclamp)
+      stopZoom()
+    }
   }, [clamp])
 
   // Heal a position persisted before the chrome inset existed (the pet parked on the
@@ -327,7 +335,13 @@ export function FloatingPet() {
       return
     }
 
-    const rect = el.getBoundingClientRect()
+    // `position: fixed` left/top are layout CSS pixels. Under the Webapp's CSS
+    // zoom both the measured box and the pointer are in screen pixels, so convert
+    // once here and keep the whole drag in layout space (#165956).
+    const rect = layoutRect(el)
+    const scale = browserUiScale(el)
+    const pointerX = e.clientX / scale
+    const pointerY = e.clientY / scale
 
     // Shift-click pops the pet out into a free-floating desktop overlay (it can
     // leave the window and stays visible while Hermes is minimized) instead of
@@ -339,7 +353,7 @@ export function FloatingPet() {
       return
     }
 
-    dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, x: rect.left, y: rect.top }
+    dragRef.current = { dx: pointerX - rect.left, dy: pointerY - rect.top, x: rect.left, y: rect.top }
     el.setPointerCapture(e.pointerId)
     el.style.cursor = 'grabbing'
   }, [])
@@ -353,7 +367,8 @@ export function FloatingPet() {
         return
       }
 
-      const next = clamp({ x: e.clientX - drag.dx, y: e.clientY - drag.dy })
+      const scale = browserUiScale(el)
+      const next = clamp({ x: e.clientX / scale - drag.dx, y: e.clientY / scale - drag.dy })
       drag.x = next.x
       drag.y = next.y
       // Mutate the DOM directly — no setState, so no re-render while dragging. The
@@ -394,10 +409,14 @@ export function FloatingPet() {
   const onScale = useCallback(
     (next: number, { clientX, clientY, ratio }: PetZoomAnchor) => {
       setPetScale(requestGateway, next)
+      // The anchor arrives in screen pixels; the stored position is layout px.
+      const scale = browserUiScale(containerRef.current)
+      const anchorX = clientX / scale
+      const anchorY = clientY / scale
       setPosition(prev => {
         const at = clampPetPoint(
-          clientX - (clientX - prev.x) * ratio,
-          clientY - (clientY - prev.y) * ratio,
+          anchorX - (anchorX - prev.x) * ratio,
+          anchorY - (anchorY - prev.y) * ratio,
           (info.frameW ?? 192) * next,
           (info.frameH ?? 208) * next,
           topInset
@@ -507,7 +526,7 @@ export function FloatingPet() {
           pointerEvents: 'none',
           position: 'absolute',
           zIndex: 2,
-          ...(position.x + petW / 2 < (window.innerWidth || 800) / 2 ? { left: 0 } : { right: 0 })
+          ...(position.x + petW / 2 < petViewport().width / 2 ? { left: 0 } : { right: 0 })
         }}
       >
         <PetBubble showStatus={false} />

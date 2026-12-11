@@ -7,6 +7,7 @@
  */
 
 import { titlebarHeightNow } from '@/app/shell/use-touch-titlebar'
+import { browserUiScale, type LayoutRect, layoutViewport, toLayoutRect } from '@/lib/browser-zoom'
 
 /**
  * A horizontal surface the pet can stand and walk on. `y` is the surface line
@@ -35,8 +36,17 @@ const FEET_DROP_PX = 4
 // Snap distance: how close the feet must be to count as "on this ledge".
 export const GROUND_EPS = 2
 
-const vw = (): number => window.innerWidth || 800
-const vh = (): number => window.innerHeight || 600
+// Ledges and the pet's own `position: fixed` coordinates share layout CSS
+// pixels; under the Webapp's CSS zoom the raw window metrics are screen pixels.
+const vw = (): number => layoutViewport().width || 800
+const vh = (): number => layoutViewport().height || 600
+
+/** A measured element box in the same layout space as the ledges. */
+function elementRect(element: Element): LayoutRect {
+  const box = element.getBoundingClientRect()
+
+  return toLayoutRect(box, browserUiScale(element, box))
+}
 
 /** The y a pet of height `petH` rests at when standing on `ledge`. */
 export const groundTop = (ledge: Ledge, petH: number): number => ledge.y - petH + FEET_DROP_PX
@@ -76,7 +86,7 @@ function floorY(width: number, height: number, petH: number): number {
   const bar = document.querySelector(FLOOR_BAR_SELECTOR)
 
   if (bar) {
-    const rect = bar.getBoundingClientRect()
+    const rect = elementRect(bar)
 
     if (rect.width >= width * 0.5 && height - rect.bottom < 4 && rect.top - petH >= 0) {
       return rect.top
@@ -101,7 +111,7 @@ export function snapshotLedges(petW: number, petH: number, topInset = 0): Ledge[
       continue
     }
 
-    const rect = el.getBoundingClientRect()
+    const rect = elementRect(el)
     const left = Math.max(0, rect.left)
     const right = Math.min(width - petW, rect.right - petW)
 

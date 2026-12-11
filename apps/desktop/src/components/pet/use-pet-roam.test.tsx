@@ -99,6 +99,22 @@ describe('usePetRoam RAF scheduling', () => {
     expect(vi.getTimerCount()).toBe(1)
   })
 
+  it('re-seeds and clamps the wander into a viewport that shrank under app zoom', () => {
+    installRaf()
+    mount.render(<RoamHarness />)
+
+    const el = mount.container!.firstElementChild as HTMLElement
+
+    // app zoom-in shrinks the layout viewport but the loop's `cur` still holds
+    // the pre-zoom coordinates; the resize must re-seed from the live clamp.
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 120 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 120 })
+    act(() => window.dispatchEvent(new Event('resize')))
+
+    expect(el.style.left).toBe('56px')
+    expect(el.style.top).toBe('56px')
+  })
+
   it('keeps idle movement scheduled while unfocused and cleans up on unmount', () => {
     const raf = installRaf()
 

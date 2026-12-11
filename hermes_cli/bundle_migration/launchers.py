@@ -188,6 +188,31 @@ def _candidate_shim_paths(hermes_home: Path, platform: str) -> list[Path]:
     return paths
 
 
+def is_repairable_managed_shim(shim: Path, hermes_home: Path, platform: str) -> bool:
+    """True only for a dangling launcher in this user's own CLI folder that targets the missing managed checkout.
+
+    This is the single ownership test for the automatic stale-launcher repair: the launcher must sit
+    in the fixed per-user folder (``<home>/bin`` on Windows, ``~/.local/bin`` elsewhere; never a
+    system folder), that folder must not resolve into another home, and the checkout it points at
+    must be exactly ``<home>/hermes-agent`` and be gone. Custom, foreign, or retained checkouts and
+    unrelated links are never authorized.
+    """
+    owner = hermes_home if platform == "win32" else Path.home()
+    bin_dir = owner / "bin" if platform == "win32" else owner / ".local" / "bin"
+    if _lexical_path_key(shim.parent) != _lexical_path_key(bin_dir):
+        return False
+    try:
+        if not shim.parent.resolve().is_relative_to(owner.resolve()):
+            return False
+    except OSError:
+        return False
+    managed = hermes_home / "hermes-agent"
+    if managed.exists() or managed.is_symlink():
+        return False
+    root, dangling = _source_root_from_shim(shim, hermes_home)
+    return bool(dangling and root is not None and _norm_path_key(root) == _norm_path_key(managed))
+
+
 try:
     import psutil as _psutil
 

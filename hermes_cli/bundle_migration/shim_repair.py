@@ -2,8 +2,8 @@
 
 An earlier migration can finish with a warning while a source launcher it could not remove (a
 Windows ``.cmd`` held open, for example) still shadows the bundled CLI. This mode re-inspects ONLY
-the fixed launcher locations under the home lock and removes ONLY launchers that still point into a
-missing source checkout. It never deletes a checkout, never stops or replaces a gateway, and never
+this user's own launcher folder under the home lock and removes ONLY launchers that still point into
+the missing managed checkout (``<home>/hermes-agent``); any other link or wrapper is left alone. It never deletes a checkout, never stops or replaces a gateway, and never
 touches services, PATH, the registry, or a launcher that still works.
 
 A stale launcher is removed only when the bundled CLI that replaces it is proven available:
@@ -19,7 +19,7 @@ from pathlib import Path
 import sys
 from typing import Callable
 
-from hermes_cli.bundle_migration.launchers import _candidate_shim_paths, _source_root_from_shim
+from hermes_cli.bundle_migration.launchers import _candidate_shim_paths, is_repairable_managed_shim
 from hermes_cli.bundle_migration.models import MigrationResult
 from hermes_cli.bundle_migration.pending_state import bundle_migration_lock
 
@@ -28,13 +28,8 @@ CliAvailabilityFn = Callable[[str, Path], "str | None"]
 
 
 def _stale_source_shims(home: Path, platform: str) -> list[Path]:
-    """Launchers at the fixed CLI locations that still point into a source checkout that is gone."""
-    stale: list[Path] = []
-    for shim in _candidate_shim_paths(home, platform):
-        root, dangling = _source_root_from_shim(shim, home)
-        if dangling and root is not None:
-            stale.append(shim)
-    return stale
+    """Launchers this repair is authorized to remove (see ``is_repairable_managed_shim``)."""
+    return [shim for shim in _candidate_shim_paths(home, platform) if is_repairable_managed_shim(shim, home, platform)]
 
 
 def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
@@ -79,9 +74,8 @@ def bundled_cli_unavailable_reason(platform: str, shim: Path) -> str | None:
 
 
 def _unlink_stale_shim(shim: Path, platform: str, home: Path) -> str | None:
-    """Remove one launcher after re-confirming it is still stale; return an error text on failure."""
-    root, dangling = _source_root_from_shim(shim, home)
-    if not (dangling and root is not None):
+    """Remove one launcher after re-confirming the same ownership; return an error text on failure."""
+    if not is_repairable_managed_shim(shim, home, platform):
         return None
     try:
         shim.unlink()
@@ -89,8 +83,13 @@ def _unlink_stale_shim(shim: Path, platform: str, home: Path) -> str | None:
     except OSError as exc:
         if platform == "win32" and shim.suffix.lower() == ".exe":
             # A running .exe cannot be deleted but can be renamed out of the CLI's way.
+            backup = shim.with_name(f"{shim.name}.migrated.{os.getpid()}")
+            n = 0
+            while backup.exists() or backup.is_symlink():  # never overwrite an earlier backup
+                n += 1
+                backup = shim.with_name(f"{shim.name}.migrated.{os.getpid()}.{n}")
             try:
-                os.replace(shim, shim.with_name(f"{shim.name}.migrated.{os.getpid()}"))
+                os.rename(shim, backup)
                 return None
             except OSError as rename_exc:
                 return f"Could not remove or rename stale CLI launcher {shim}: {rename_exc}"
@@ -118,20 +117,15 @@ def repair_dangling_source_shims(
             stale = _stale_source_shims(home, plat)
             if not stale:
                 return MigrationResult(ok=True, status="nothing_to_migrate", source_root=None, deleted_checkout=False)
-            unproven = [(shim, reason) for shim in stale if (reason := check(plat, shim)) is not None]
-            if unproven:
-                return MigrationResult(
-                    ok=False,
-                    status="failed",
-                    source_root=None,
-                    deleted_checkout=False,
-                    error="Left stale CLI launcher(s) in place because the bundled CLI is not available: "
-                    + "; ".join(f"{shim} ({reason})" for shim, reason in unproven),
-                )
-            warnings = [w for shim in stale if (w := _unlink_stale_shim(shim, plat, home)) is not None]
+            # Each launcher stands alone: an unavailable secondary CLI never blocks a replaceable main one.
+            unproven = {shim: reason for shim in stale if (reason := check(plat, shim)) is not None}
+            warnings = [
+                w for shim in stale if shim not in unproven and (w := _unlink_stale_shim(shim, plat, home)) is not None
+            ]
             remaining = _stale_source_shims(home, plat)
             removed = tuple(str(s) for s in stale if s not in remaining)
             if remaining:
+                parts = [f"{s} (bundled CLI not available: {unproven[s]})" if s in unproven else str(s) for s in remaining]
                 return MigrationResult(
                     ok=False,
                     status="failed",
@@ -139,7 +133,7 @@ def repair_dangling_source_shims(
                     deleted_checkout=False,
                     removed_shims=removed,
                     warnings=tuple(warnings),
-                    error="Stale CLI launcher(s) still present: " + ", ".join(str(s) for s in remaining),
+                    error="Stale CLI launcher(s) still present: " + "; ".join(parts),
                 )
             return MigrationResult(
                 ok=True,

@@ -103,6 +103,8 @@ class SourceInstallInspection:
     warnings: tuple[str, ...] = ()
     running_gateway_start_times: tuple[tuple[int, float | None], ...] = ()
     running_gateway_allowed_roots: tuple[tuple[int, tuple[str, ...]], ...] = ()
+    # Subset of dangling_shims the stale-launcher repair is authorized to remove; empty means none.
+    repairable_shims: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -117,6 +119,7 @@ class SourceInstallInspection:
             "services": [svc.to_dict() for svc in self.services],
             "cli_shims": list(self.cli_shims),
             "dangling_shims": list(self.dangling_shims),
+            "repairable_shims": list(self.repairable_shims),
             "gui_leftovers": list(self.gui_leftovers),
             "stale_install_keys": list(self.stale_install_keys),
             "can_delete_checkout": self.can_delete_checkout,

@@ -9,6 +9,7 @@ import logging
 from contextlib import nullcontext
 from functools import partial
 
+from gateway.session_messaging_compress import is_chat_compress
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
@@ -106,9 +107,9 @@ def _owner_ref(authority, ref, params):
     of a live owner therefore stays a named refusal for those, as on main. A delete of a messaging
     conversation's later compression segment, or a model/reasoning pick on it, resolves to its
     lineage root, where its lane's session lives (``messaging_owner_ref``, as resume does)."""
-    if params.get('operation') in CHAT_PICKS:
-        # A messaging chat's picks are its lane's (route-keyed) overrides: a compression segment names
-        # the lineage root its lane is mounted on. Any other row keeps its id.
+    if params.get('operation') in CHAT_PICKS or params.get('operation') == 'compress':
+        # A messaging chat's picks and /compress target its lane's mount (its lineage root): a
+        # compression segment names that root. Any other row (e.g. LOCAL) keeps its id.
         from gateway.session_route_recovery import messaging_owner_ref
         return messaging_owner_ref(authority, ref)
     if params.get('operation') not in _OWNER_AUTHORIZED:
@@ -158,7 +159,9 @@ async def _owned_mutation(authority, actor, ref, params):
                 from gateway.session_deferred_pick import defer_pick
                 # Its own BEGIN IMMEDIATE: off the loop, like the receipt commit.
                 return await asyncio.to_thread(defer_pick, authority, actor, ref, params)
-    if params.get('operation') in {*_POLICY, 'compress', 'reset'} and not is_chat_pick(live, params['operation']):
+    if (params.get('operation') in {*_POLICY, 'compress', 'reset'}
+            and not is_chat_pick(live, params['operation'])
+            and not is_chat_compress(live, params['operation'])):
         authority._schedule(ref)
     return result
 
@@ -198,6 +201,10 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
         # No frozen policy to commit into: the chat's own /model and /reasoning override (#141152).
         from gateway.session_messaging_picks import apply_chat_pick
         return await apply_chat_pick(authority, ref, owner or ref, live, params, principal_id=actor.subject)
+    if is_chat_compress(live, operation):
+        # No frozen policy to prepare against: run the chat's own /compress on its lane (#144422).
+        from gateway.session_messaging_compress import apply_chat_compress
+        return await apply_chat_compress(authority, ref, owner or ref, live, params, principal_id=actor.subject)
 
     history = None
     if cold_history or operation == 'import':

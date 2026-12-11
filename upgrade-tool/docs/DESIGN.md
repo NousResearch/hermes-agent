@@ -93,11 +93,15 @@ installation through an overlay:
   staged file. A step never receives a writable handle to an original.
 - Creating, deleting and moving are recorded in the overlay and happen at commit.
 
-Originals are never opened for writing and never opened with SQLite. A store is staged by copying
-its main file and its `-wal` / `-shm` sidecars byte for byte (everything is stopped, so the copy is
-consistent); SQLite then opens the staged copy. Before verification a staged store is checkpointed
+Originals are never opened for writing. A store is staged by copying its main file and its
+`-wal` / `-shm` sidecars byte for byte (everything is stopped, so the copy is consistent); SQLite
+then opens the staged copy. Before verification a staged store is checkpointed
 (`wal_checkpoint(TRUNCATE)`) and closed, so it is a single file in the journal mode the target
 release leaves it in.
+
+Read-only access to an original store (`store_reader`, used by detection, `needed` and markers) must
+not write to the store or its sidecars either: when no non-empty `-wal` exists the engine opens the
+main file with `immutable=1`; otherwise it reads from a byte-for-byte probe copy under `.upgrade/`.
 
 ### 4.3 Journal
 
@@ -117,8 +121,12 @@ never file content.
 | `OP_DONE` | one commit operation applied |
 | `TXN_COMMITTED` | all operations applied |
 | `TXN_ROLLED_BACK` | transaction abandoned, stage removed |
-| `UNDO_INTENT` / `UNDO_DONE` | a committed transaction is being reverted from its backup |
-| `FINALIZED` | backups dropped |
+| `UNDO_INTENT` / `UNDO_DONE` | the installation is being returned to the baseline (4.6) |
+| `BACKUP_PRUNED` | a backup that is not a baseline pre-image was deleted |
+| `FINALIZED` | baseline dropped |
+
+The exact signatures of everything a migration may use are in
+`src/hermes_upgrade/engine/api.py`; that file and this document are one contract.
 
 ### 4.4 Commit operations
 
@@ -147,10 +155,16 @@ After recovery the installation is exactly the pre-state or the post-state of th
 
 ### 4.6 Retained backups, rollback, finalize
 
-Backups of committed transactions stay until `finalize`. `rollback` reverts all committed
-transactions since the last finalize, newest first, each as a journaled undo. `TXN_COMMITTED`
-records size and SHA-256 of every path the tool wrote; `rollback` refuses, unless forced, when one of
-them has changed since (Hermes ran on the upgraded data).
+Until `finalize`, the tool keeps the **first** pre-image of every path changed since the last
+finalize (the baseline). When a later transaction commits a path that already has a baseline
+pre-image, its own backup of that path is deleted after `TXN_COMMITTED` (journaled as
+`BACKUP_PRUNED`), so a large store is retained once, not once per migration.
+
+`rollback` returns the installation to the baseline in one journaled undo (`UNDO_INTENT`, idempotent
+operations, `UNDO_DONE`): pre-images are restored, created paths removed, moves reversed.
+`TXN_COMMITTED` records size and SHA-256 of every path the tool wrote; `rollback` refuses, unless
+forced, when one of them has changed since (Hermes ran on the upgraded data). `finalize` deletes the
+baseline and writes `FINALIZED`.
 
 ### 4.7 Failure
 
@@ -189,6 +203,7 @@ class Migration:
 | `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
 | `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
 | `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
+| `home.store_reader(rel) -> sqlite3.Connection` | read-only connection, usable in `needed` and markers |
 | `home.store_exists(rel)` | without staging it |
 | `ctx.progress(done, total)` | sub-step progress |
 | `ctx.owe(kind, message)` | work left to Hermes itself (needs release files or network); listed in the final report |

@@ -236,30 +236,19 @@ def _imported_names(node: ast.AST, package: tuple[str, ...]) -> list[str]:
         return []
     base = node.module or ""
     if node.level:
+        if node.level - 1 > len(package):
+            return []
         parts = package[: len(package) - (node.level - 1)]
         base = ".".join([*parts, base] if base else parts)
     return [base, *(f"{base}.{alias.name}" for alias in node.names)]
 
 
-def _may_import_old_name(rel: str, text: str, top_re: re.Pattern[str] | None,
-                         dotted_by_parent: dict[str, tuple[re.Pattern[str], re.Pattern[str]]]) -> bool:
-    """Fast sound pre-filter: True whenever ``text`` could import a moved or ``COMPAT_ONLY`` module."""
-    if top_re is not None and top_re.search(text):
-        return True
-    pkg = ".".join(Path(rel).parent.parts)
-    for parent, (parent_re, leaf_re) in dotted_by_parent.items():
-        in_parent = pkg == parent or pkg.startswith(f"{parent}.")
-        if ((in_parent and "from ." in text) or parent_re.search(text)) and leaf_re.search(text):
-            return True
-    return False
-
-
 def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Path], str | None] | None = None,
                        parse_ast: Callable[[Path], ast.Module | None] | None = None) -> list[str]:
-    """Tree code that imports an old module name or a ``COMPAT_ONLY`` module instead of the module that owns it.
+    """Tree code with an import statement naming a moved or ``COMPAT_ONLY`` module instead of its owner.
 
-    ``tests/conftest.py`` refuses an old name only when a test runs the import; this reads every import, lazy ones
-    too, in every Python file outside ``CALLERS_EXEMPT``.
+    ``tests/conftest.py`` refuses an old name only when a test runs the import; this inspects every static
+    import statement, lazy ones too, in every Python file outside ``CALLERS_EXEMPT``.
     """
     if tracked is None:
         tracked = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.py"],
@@ -275,20 +264,10 @@ def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Pa
     outer = [key for key in (*MOVES, *COMPAT_ONLY) if current_name(key.rpartition(".")[0], MOVES) is None]
     if not outer:
         return []
-    top_names = sorted({key for key in outer if "." not in key})
-    top_re = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(n) for n in top_names)) if top_names else None
-    leaves_by_parent: dict[str, set[str]] = {}
-    for key in outer:
-        if "." in key:
-            parent, _, leaf = key.rpartition(".")
-            leaves_by_parent.setdefault(parent, set()).add(leaf)
-    dotted_by_parent = {
-        parent: (
-            re.compile(rf"\b{re.escape(parent)}\.|\bfrom\s+{re.escape(parent)}\s+import\b"),
-            re.compile(r"\b(?:%s)\b" % "|".join(re.escape(leaf) for leaf in sorted(leaves))),
-        )
-        for parent, leaves in leaves_by_parent.items()
-    }
+    # Sound whitespace-independent pre-filter: every valid Python import resolving to an outer key must
+    # contain "import" and spell the key's final identifier component as a word token.
+    leaf_alt = "|".join(sorted({re.escape(key.rpartition(".")[2]) for key in outer}))
+    leaf_re = re.compile(rf"\b(?:{leaf_alt})\b")
     compat_files = {f"{mod.replace('.', '/')}.py" for mod in COMPAT_ONLY}
     found = []
     for rel in sorted(rel for rel in tracked if rel.endswith(".py")
@@ -297,14 +276,15 @@ def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Pa
                       and not rel.startswith(CALLERS_EXEMPT)):
         path = ROOT / rel
         text = read_text(path) if path.is_file() else None
-        if not text or not _may_import_old_name(rel, text, top_re, dotted_by_parent):
+        if not text or "import" not in text or not leaf_re.search(text):
             continue
         tree = parse_ast(path)
+        package = Path(rel).parent.parts
         for node in ast.walk(tree) if tree else ():
             if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
             seen_targets: set[str] = set()
-            for name in _imported_names(node, Path(rel).parent.parts):
+            for name in _imported_names(node, package):
                 if name in COMPAT_ONLY:
                     if (rel, name) in COMPAT_ONLY_ALLOWED_SITES:
                         continue

@@ -599,79 +599,90 @@ def gateway_lifecycle_block(
     a self-restart into a respawn loop, so it passes too.
     Returns the JSON error string when blocked, else None.
     """
-    from terminal_backends.hosted_scope import hosted_scope
-    from gateway.systemd_scope import _is_supervised_gateway_process
-    from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
+    try:
+        from terminal_backends.hosted_scope import hosted_scope
+        from gateway.systemd_scope import _is_supervised_gateway_process
+        from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 
-    # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the
-    # scan below would read the scripts it names on this host.
-    if hosted_scope() is not None or not _is_supervised_gateway_process():
+        # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the
+        # scan below would read the scripts it names on this host.
+        if hosted_scope() is not None or not _is_supervised_gateway_process():
+            return None
+        from cron.lifecycle_guard import (
+            _MAX_REFERENCED_SCRIPT_BYTES,
+            HOST_INTERPRETER_KILL_REJECTION,
+            contains_host_interpreter_kill,
+            contains_launchctl_submit_command,
+            lifecycle_scan_root_within_budget,
+            scan_gateway_lifecycle,
+        )
+        # Keep the specific launchctl diagnostic when this optional pre-scan fits the
+        # budget. The full fail-closed guard below still runs when it does not, so
+        # oversized roots never reach shlex here.
+        if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(command):
+            return _blocked_json(
+                "Blocked: launchctl submit/bootstrap is restricted inside a supervised "
+                "gateway regardless of the job label, to prevent indirect gateway "
+                "restart loops. This guard does not inspect the job's KeepAlive settings "
+                "or determine whether it is independent of Hermes. Perform authorized "
+                "LaunchAgent maintenance from a separate shell outside the gateway, "
+                "not by switching launchctl verbs to bypass this rejection.",
+                "error",
+            )
+        guard_cwd_base = get_session_cwd(session_key)
+        if guard_cwd_base is None:
+            guard_cwd_base = getattr(env, "cwd", None) or cwd
+        guard_cwd = _resolve_command_cwd(
+            workdir=workdir, default_cwd=guard_cwd_base, session_key=session_key, env_type=env_type,
+            mounted_host=getattr(env, "host_cwd", None),
+            env=env,
+        )
+        # Local backend only: the command shares this process's PID namespace, and the probe above
+        # proved this process IS the supervised gateway (#149944).
+        gateway_pid = os.getpid() if env_type == "local" else None
+        ancestors = ()
+        if gateway_pid is not None:
+            try:
+                ancestors = _gateway_ancestor_pids(gateway_pid)
+            except Exception:
+                # A broken OS ancestry probe must not disable the direct self-PID and lifecycle checks.
+                logger.warning("gateway lifecycle guard could not inspect process ancestry", exc_info=True)
+        unsafe, refusal = scan_gateway_lifecycle(
+            command,
+            cwd=guard_cwd,
+            gateway_pid=gateway_pid,
+            gateway_ancestor_pids=ancestors,
+            read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+        )
+        if unsafe and refusal:
+            # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,
+            # size, device, live SQLite, cloud placeholder). Say so, or the model rewords and retries
+            # the same command in a loop (#113944).
+            return _blocked_json(
+                f"Blocked: the lifecycle guard could not scan this command or referenced script: {refusal}. "
+                "Nothing in the command is known to contain a gateway lifecycle command, but a "
+                "script the command executes must be scannable (a regular text file under 1 MiB) "
+                "before it can run inside the gateway process.",
+                "error",
+            )
+        if unsafe:
+            # Name the ownership-scoped route for image-name kills: the intent is almost always "stop
+            # MY background job", and re-rolling the same over-broad spelling is what takes the gateway down.
+            if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):
+                return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
+            return _blocked_json(
+                "Blocked: command or referenced script cannot restart, stop, or "
+                "uninstall the gateway, or terminate the gateway or one of its ancestor processes, "
+                "from inside the gateway. Stop only the process you own: use "
+                'process(action="kill", session_id="proc_…") for a tracked background job, or use '
+                "that job's own PID. Run `hermes gateway restart` from a separate shell outside "
+                "the running gateway.",
+                "error",
+            )
         return None
-    from cron.lifecycle_guard import (
-        _MAX_REFERENCED_SCRIPT_BYTES,
-        HOST_INTERPRETER_KILL_REJECTION,
-        contains_host_interpreter_kill,
-        contains_launchctl_submit_command,
-        lifecycle_scan_root_within_budget,
-        scan_gateway_lifecycle,
-    )
-    # Keep the specific launchctl diagnostic when this optional pre-scan fits the
-    # budget. The full fail-closed guard below still runs when it does not, so
-    # oversized roots never reach shlex here.
-    if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(command):
-        return _blocked_json(
-            "Blocked: launchctl submit/bootstrap is restricted inside a supervised "
-            "gateway regardless of the job label, to prevent indirect gateway "
-            "restart loops. This guard does not inspect the job's KeepAlive settings "
-            "or determine whether it is independent of Hermes. Perform authorized "
-            "LaunchAgent maintenance from a separate shell outside the gateway, "
-            "not by switching launchctl verbs to bypass this rejection.",
-            "error",
-        )
-    guard_cwd_base = get_session_cwd(session_key)
-    if guard_cwd_base is None:
-        guard_cwd_base = getattr(env, "cwd", None) or cwd
-    guard_cwd = _resolve_command_cwd(
-        workdir=workdir, default_cwd=guard_cwd_base, session_key=session_key, env_type=env_type,
-        mounted_host=getattr(env, "host_cwd", None),
-        env=env,
-    )
-    # Local backend only: the command shares this process's PID namespace, and the probe above
-    # proved this process IS the supervised gateway (#149944).
-    gateway_pid = os.getpid() if env_type == "local" else None
-    unsafe, refusal = scan_gateway_lifecycle(
-        command,
-        cwd=guard_cwd,
-        gateway_pid=gateway_pid,
-        gateway_ancestor_pids=_gateway_ancestor_pids(gateway_pid) if gateway_pid is not None else (),
-        read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
-    )
-    if unsafe and refusal:
-        # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,
-        # size, device, live SQLite, cloud placeholder). Say so, or the model rewords and retries
-        # the same command in a loop (#113944).
-        return _blocked_json(
-            f"Blocked: the lifecycle guard could not scan this command or referenced script: {refusal}. "
-            "Nothing in the command is known to contain a gateway lifecycle command, but a "
-            "script the command executes must be scannable (a regular text file under 1 MiB) "
-            "before it can run inside the gateway process.",
-            "error",
-        )
-    if unsafe:
-        # Name the ownership-scoped route for image-name kills: the intent is almost always "stop
-        # MY background job", and re-rolling the same over-broad spelling is what takes the gateway down.
-        if lifecycle_scan_root_within_budget(command) and contains_host_interpreter_kill(command):
-            return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
-        return _blocked_json(
-            "Blocked: command or referenced script cannot restart, stop, or "
-            "uninstall the gateway, or terminate the gateway or one of its ancestor processes, "
-            "from inside the gateway. Stop only the process you own: use "
-            'process(action="kill", session_id="proc_…") for a tracked background job, or use '
-            "that job's own PID. Run `hermes gateway restart` from a separate shell outside "
-            "the running gateway.",
-            "error",
-        )
-    return None
+    except Exception:
+        logger.warning("gateway lifecycle guard could not determine a verdict", exc_info=True)
+        return _blocked_json("Blocked: the gateway lifecycle guard could not verify this command.", "error")
 
 
 def self_repo_block(

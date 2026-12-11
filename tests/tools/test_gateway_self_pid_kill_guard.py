@@ -90,6 +90,129 @@ def test_gateway_cmdline_pipeline_is_blocked_only_when_consumed_by_a_killer(run,
     assert (run(command) is not None) is blocked
 
 
+@pytest.fixture
+def classify_fixture_command(run, monkeypatch):
+    # The guard sees the real sink name; the fixture text itself cannot invoke a destructive sink.
+    from cron import lifecycle_guard
+
+    original = lifecycle_guard._executable_name
+    monkeypatch.setattr(lifecycle_guard, "_executable_name", lambda word: original(word).removeprefix("fixture-"))
+    return run
+
+
+MODULE = "hermes_cli.main gateway run"
+CLI = "hermes gateway run"
+SELECT = f"pgrep -f '{CLI}'"
+PS_SELECT = f"ps -eo pid,args | grep -F '{MODULE}'"
+CIM_SELECT = f"Get-CimInstance Win32_Process | Where-Object CommandLine -like '*{CLI}*'"
+
+
+@pytest.mark.parametrize(("command", "blocked"), [
+    pytest.param(f"fixture-kill $(pgrep -f '{MODULE}')", True, id="controller-dollar-substitution"),
+    pytest.param(f"fixture-kill -9 `{SELECT}`", True, id="controller-backtick-substitution"),
+    pytest.param(f"fixture-kill $({PS_SELECT} | awk '{{print $1}}')", True, id="controller-pipeline-substitution"),
+    pytest.param(f"for p in $({SELECT}); do fixture-kill \"$p\"; done", True, id="controller-for-loop"),
+    pytest.param(f"ps aux | grep '{CLI}' | grep -v grep | awk '{{print $2}}' | xargs fixture-kill", True,
+                 id="controller-grep-exclusion"),
+    pytest.param(f"pgrep -af '{MODULE}' | awk '{{print $1}}' | xargs fixture-kill", True,
+                 id="controller-pgrep-combined-flags"),
+    pytest.param(f"pgrep -fa '{MODULE}' | xargs fixture-kill", True, id="pgrep-full-flag-first"),
+    pytest.param(f"fixture-taskkill /F /PID $({SELECT})", True, id="review-1-taskkill-substitution"),
+    pytest.param(f"fixture-Stop-Process -Id $({SELECT})", True, id="review-1-stop-process-substitution"),
+    pytest.param(f'''powershell -c "fixture-Stop-Process -Id (Get-Process | Where-Object {{ $_.CommandLine -like '*{CLI}*' }}).Id"''',
+                 True, id="review-2-powershell-parenthesised-pid"),
+    pytest.param(f"ps -eo pid,args | awk '/{MODULE}/ {{print $1}}' | xargs fixture-kill", True,
+                 id="review-3-awk-selector"),
+    pytest.param(f"{PS_SELECT} | grep -v grep | gawk '{{print $1}}' | mawk '{{print $1}}' | xargs fixture-kill",
+                 True, id="review-4-grep-and-awk-variants"),
+    pytest.param(f"{PS_SELECT} | tr -s ' ' | sed 's/^ *//' | cut -d ' ' -f 1 | xargs fixture-kill", True,
+                 id="review-5-tr-and-sed"),
+    pytest.param(f"{PS_SELECT} |\n awk '{{print $1}}' | xargs fixture-kill", True, id="review-6-trailing-pipe"),
+    pytest.param(f"{PS_SELECT} | \\\n awk '{{print $1}}' | xargs fixture-kill", True, id="review-6-backslash-newline"),
+    pytest.param(f"{PS_SELECT} | \\\r\n awk '{{print $1}}' | xargs fixture-kill", True, id="review-6-backslash-crlf"),
+    pytest.param(f"{PS_SELECT} |\r\n awk '{{print $1}}' | xargs fixture-kill", True, id="review-6-crlf"),
+    pytest.param(f"{CIM_SELECT} | `\r\n fixture-Stop-Process", True, id="review-6-powershell-backtick"),
+    pytest.param(f"{PS_SELECT} |& awk '{{print $1}}' | xargs fixture-kill", True, id="review-7-pipe-stderr"),
+    pytest.param("pgrep -f 'hermes-gateway run' | xargs fixture-kill", True, id="review-8-gateway-entrypoint"),
+    pytest.param(f"pgrep -f '/opt/example/bin/python3 -m {MODULE}' | xargs fixture-kill", True,
+                 id="review-8-path-qualified-interpreter"),
+    pytest.param("ps aux | grep '[h]ermes gateway run' | xargs fixture-kill", True, id="review-8-bracketed-grep"),
+    pytest.param("ps aux | awk '/[h]ermes gateway run/ {print $2}' | xargs fixture-kill", True,
+                 id="review-8-bracketed-awk"),
+    pytest.param(f"xargs fixture-kill < <({SELECT})", True, id="xargs-process-substitution"),
+    pytest.param(f"xargs fixture-kill $({SELECT})", True, id="xargs-command-substitution"),
+    pytest.param(f"{SELECT} | while IFS= read -r p; do fixture-kill $p; done", True, id="pipeline-while-read"),
+    pytest.param(f'''{PS_SELECT} | awk '{{print "fixture-kill "$1}}' | fixture-sh''', True, id="shell-consumer"),
+    pytest.param(f"{PS_SELECT} | fixture-source /dev/stdin", True, id="source-consumer"),
+    pytest.param(f"fixture-eval $({PS_SELECT})", True, id="eval-consumer"),
+    pytest.param(f"{CIM_SELECT} | fixture-Invoke-CimMethod -MethodName Terminate", True, id="cim-terminate-ps51"),
+    pytest.param(f"{CIM_SELECT} | ForEach-Object {{ fixture-Stop-Process -Id $_.ProcessId }}", True,
+                 id="cim-foreach-ps51"),
+    pytest.param(f"{CIM_SELECT} | ForEach-Object {{ Write-Output $_.ProcessId }}", False, id="cim-foreach-read-only"),
+    pytest.param(f"{CIM_SELECT} | fixture-Invoke-CimMethod -MethodName GetOwner", False, id="cim-method-read-only"),
+    pytest.param(f"{SELECT} | xargs fixture-kill -0", False, id="xargs-signal-zero"),
+    pytest.param(f"{SELECT} | xargs fixture-kill -s 0", False, id="xargs-signal-zero-separate"),
+    pytest.param(f"{SELECT} | xargs fixture-kill -USR2", False, id="xargs-usr2-stack-dump"),
+    pytest.param(f"fixture-kill -0 $({SELECT})", False, id="substitution-signal-zero"),
+    pytest.param(f"pgrep -vf '{CLI}' | xargs fixture-kill", False, id="pgrep-inverted-combined"),
+    pytest.param(f"pgrep -f --invert '{CLI}' | xargs fixture-kill", False, id="pgrep-inverted-long"),
+    pytest.param(f"{PS_SELECT}\necho ok | xargs fixture-kill", False, id="selection-does-not-cross-statements"),
+    pytest.param(f"{PS_SELECT} || xargs fixture-kill", False, id="conditional-is-not-a-pipe"),
+    pytest.param(f"echo $({SELECT}); xargs fixture-kill", False, id="substitution-not-a-killer-operand"),
+    pytest.param(f"fixture-kill '$({SELECT})'", False, id="single-quoted-substitution-is-data"),
+    pytest.param("fixture-kill $(pgrep -f '/tmp/unrelated-example-worker')", False, id="unrelated-selection"),
+    pytest.param(f"for p in $({SELECT}); do echo $p; done; fixture-kill $p", False, id="loop-scope-is-bounded"),
+    pytest.param(f"{SELECT} | xargs fixture-taskkill /S another-host /PID", False, id="taskkill-remote-host"),
+])
+def test_runtime_pid_flow_verdict(classify_fixture_command, command, blocked):
+    assert (classify_fixture_command(command) is not None) is blocked
+
+
+@pytest.mark.parametrize("wrapper", ["sudo", "env", "timeout 5", "nice", "nohup", "command", "exec"])
+def test_xargs_peels_transparent_wrapper(classify_fixture_command, wrapper):
+    assert classify_fixture_command(f"{SELECT} | xargs {wrapper} fixture-kill") is not None
+
+
+@pytest.mark.parametrize("command", ["kill -Id:{pid}", "kill 1,{pid}", "powershell -c 'kill -Id {pid}'"])
+def test_powershell_kill_alias_blocks_literal_gateway_pid(run, monkeypatch, command):
+    # PID 1 can be the real outer ancestor on POSIX; isolate the PowerShell binding verdict.
+    monkeypatch.setattr("tools.terminal_tool_guards._gateway_ancestor_pids", lambda pid: ())
+    assert run(command.format(pid=PID)) is not None
+    assert run(command.format(pid=OTHER)) is None
+
+
+def test_unexpected_ancestry_failure_preserves_guard_verdicts(run, monkeypatch):
+    def cannot_resolve(pid):
+        raise RuntimeError("ancestry lookup failed")
+
+    monkeypatch.setattr("tools.terminal_tool_guards._gateway_ancestor_pids", cannot_resolve)
+    assert run(f"kill {PID}") is not None
+    assert run(f"kill {OTHER}") is None
+
+
+def test_unexpected_scan_failure_refuses_instead_of_raising(run, monkeypatch):
+    def cannot_scan(command):
+        raise RuntimeError("scanner failed")
+
+    monkeypatch.setattr("cron.lifecycle_guard.contains_launchctl_submit_command", cannot_scan)
+    verdict = run("echo ok")
+    assert verdict is not None and "could not verify" in verdict
+
+
+def test_windows_supervisor_chain_and_unrelated_pid_verdicts(run, monkeypatch):
+    from types import SimpleNamespace
+
+    # Gateway Python -> service launcher -> Windows service manager. The real parent walk follows
+    # each parent() link; the verdict, not the intermediate PID list, is the assertion.
+    manager = SimpleNamespace(pid=OTHER + 2, parent=lambda: None)
+    launcher = SimpleNamespace(pid=OTHER + 1, parent=lambda: manager)
+    gateway = SimpleNamespace(pid=PID, parent=lambda: launcher)
+    monkeypatch.setattr("tools.terminal_tool_guards.psutil.Process", lambda pid: gateway)
+    assert run(f"taskkill /PID:{launcher.pid} /T") is not None
+    assert run(f"Stop-Process -Id {manager.pid}") is not None
+    assert run(f"taskkill /PID {OTHER} /T") is None
+
+
 @pytest.mark.platforms("posix")
 def test_sigusr2_is_safe_for_the_gateway_only(run):
     assert run(f"kill -USR2 {PID}") is None
@@ -104,7 +227,7 @@ def test_malformed_or_unresolved_pid_is_not_a_proven_target(run):
 def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):
     script = tmp_path / "restart.sh"
     script.write_text(f"#!/bin/sh\nkill -9 {PID}\n")
-    assert run(f"bash {script}") is not None
+    assert run(f'bash "{script.as_posix()}"') is not None
 
 
 @pytest.mark.parametrize("command", [
@@ -137,12 +260,12 @@ def test_documented_sigusr2_stack_dump_stays_allowed(run, command):
 
 @pytest.mark.parametrize("command", [
     "eval 'bash -c \"kill -9 {pid}\"'", "cmd /c \"bash -c 'kill {pid}'\"",
-    "bash -c \"eval 'sh -c \\\"kill {pid}\\\"'\"", "eval 'bash {script}'",
+    "bash -c \"eval 'sh -c \\\"kill {pid}\\\"'\"", "eval 'bash \"{script}\"'",
 ])
 def test_string_runner_payloads_open_shell_payloads_and_scripts(run, tmp_path, command):
     script = tmp_path / "k.sh"
     script.write_text(f"#!/bin/sh\nkill -9 {PID}\n")
-    assert run(command.format(pid=PID, script=script)) is not None
+    assert run(command.format(pid=PID, script=script.as_posix())) is not None
 
 
 @pytest.mark.parametrize("runner", ["eval 'bash k.sh'", "cmd /c 'bash k.sh'", "x=$(eval 'bash k.sh')"])
@@ -154,7 +277,7 @@ def test_string_runner_payloads_see_heredoc_written_scripts(run, runner):
 def test_oversized_numeric_operand_keeps_the_script_walk(run, tmp_path):
     script = tmp_path / "restart.sh"
     script.write_text("#!/bin/sh\nhermes gateway restart\n")
-    assert run(f"kill {'1' * 5000} 2>/dev/null; bash {script}") is not None
+    assert run(f'kill {"1" * 5000} 2>/dev/null; bash "{script.as_posix()}"') is not None
 
 
 def test_pid_check_is_scoped_to_local_supervised_gateway(run, monkeypatch):

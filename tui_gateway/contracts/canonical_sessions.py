@@ -4,13 +4,14 @@ Reuse upstream authority-only value shapes; these overrides do not widen METHODS
 """
 from typing import Literal
 
-from pydantic import RootModel
+from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
-from .canonical import AdmissionStatus, CanonicalSessionRef, PromptResponseResult, SessionInventoryFields
+from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
+                        SessionInventoryFields)
 from .registry import canonical_method
 
 
@@ -25,6 +26,8 @@ class CanonicalCreateParams(ProfileParams):
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records
     # main's stamp: the launch dir, ``""`` = none); ``cwd`` stays where the tools run.
     row_cwd: str | None = None
+    # Explicit project id stamped on the new sessions row (row metadata only; never enters policy/prompt).
+    project_id: str | None = None
     model: str | None = None
     provider: str | None = None
     base_url: str | None = None
@@ -53,6 +56,8 @@ class CanonicalCreateParams(ProfileParams):
     # A shell-launched client's allowlisted environment (HERMES_* behaviour values, toolchain PATH/venv),
     # applied to this session only; never echoed in ``launch_request``.
     client_env: dict[str, str] | None = None
+    # The creating client's self-declared label, echoed as ``session.info.client``; no policy reads it.
+    client: CanonicalClientIdentity | None = None
 
 
 class CanonicalResumeParams(ProfileParams):
@@ -93,6 +98,13 @@ class CanonicalPendingAdmission(AdmissionStatus):
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
     steering: bool | None = None
+    # The label the submitting connection announced (attribution only), and whether the gateway admitted
+    # it for an automation: a viewer that did not send the turn shows where it came from. Absent from an
+    # owner that predates them.
+    client: CanonicalClientLabel | None = None
+    automation: bool | None = None
+    #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    display_kind: Literal['hidden'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -117,16 +129,24 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     profile_id: str | None = None
     profile_name: str | None = None
     cwd: str | None = None
+    # The session's frozen terminal backend (``local``, ``docker``, ``ssh``, ...), as the dashboard reports it.
+    terminal_backend: str | None = None
     edit_approval_policy: Literal['ask', 'workspace_session', 'session'] | None = None
     launch_request: dict[str, JsonValue] | None = None
+    # ``session.info``'s ``client``: create and resume return the same projection.
+    client: CanonicalClientLabel | None = None
     reasoning_effort: str | None = None
     reasoning_effort_wire: str | None = None
     service_tier: str | None = None
     fast: bool | None = None
     title: str | None = None
+    # SQLite stores 0/1; the wire is a JSON boolean so Desktop's ``archived === true`` probe matches.
+    archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -151,6 +171,9 @@ class CanonicalSnapshot(Result):
     revision: int
     execution_generation: int
     pending: list[CanonicalPendingAdmission]
+    # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
+    # that predates the hold, whose clients must not send ``hold_queue``.
+    queue_held: bool | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
@@ -166,6 +189,17 @@ class CanonicalListParams(ProfileParams):
     limit: int = 200
     title: str | None = None
     include_hidden: bool = False
+    # Only conversations of this folder, judged on each conversation's first row by the classic CLI's
+    # ``hermes -c`` rule (``persistence.conversation.sessions.workspace_key``): its git repo root equals this, or
+    # (no root recorded) its cwd is this folder or under it. Pass the caller's repo root (else its cwd).
+    workspace: str | None = None
+    # Each row also carries the picker fields below (off by default: a live-list poll does not pay for them).
+    picker: bool = False
+    # Stored scope only. ``query``: conversations whose title or id contains this text (1-200 characters).
+    # ``cursor``: an earlier stored page's ``next_cursor``, valid only with that page's ``workspace``,
+    # ``query`` and ``include_hidden``.
+    query: str | None = None
+    cursor: str | None = None
 
 
 class CanonicalSessionListRow(Result):
@@ -179,11 +213,25 @@ class CanonicalSessionListRow(Result):
     model: str | None = None
     resolved_id: str | None = None
     root_title: str | None = None
+    # Picker fields, only with ``picker: true`` (``gateway/session_picker_fields.py``). From the
+    # conversation's first row: ``cwd`` and ``workspace`` (its ``workspace_key``, the row the filter
+    # reads). From its current segment (the compression tip, as the stored listing projects it): the
+    # first prompt there (``preview``), the newest reply (``last_reply``, shortened as ``preview`` is;
+    # a compaction handoff is no reply), ``git_branch``, ``last_active_at`` and ``pinned``.
+    preview: str | None = None
+    last_reply: str | None = None
+    cwd: str | None = None
+    git_branch: str | None = None
+    workspace: str | None = None
+    last_active_at: float | None = None
+    pinned: bool | None = None
 
 
 class CanonicalListResult(Result):
     sessions: list[CanonicalSessionListRow]
     scope: Literal['stored', 'live']
+    # Stored scope: null once the listing is exhausted (a last page may be empty). Live scope: absent.
+    next_cursor: str | None = None
 
 
 class CanonicalAttachment(Params):
@@ -214,6 +262,9 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     attachments: list[CanonicalAttachment] | None = None
     finite: bool = False
     unattended: bool = False
+    # A Hermes turn ran this finite submitter (``agent.turn_lineage``). It only removes trust (no
+    # remote repository writes under ``single_query_mode: deny``); ``false`` is the same as omitting it.
+    hermes_launched: bool = False
     surface: str | None = None
     voice_context: str | None = None
     interrupted: bool = False
@@ -264,6 +315,12 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
 
 class CanonicalControlParams(CanonicalSessionParams):
     execution_generation: int
+
+
+class CanonicalInterruptParams(CanonicalControlParams):
+    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
+    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    hold_queue: bool | None = None
 
 
 class CanonicalCorrectionParams(CanonicalControlParams):
@@ -325,7 +382,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalControlParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
@@ -343,8 +400,33 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "goes back to its queue place. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
+canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
+                 doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
+                     "FIFO run. A no-op when nothing is held.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "
                      "Refusals: admission_started, admission_conflict (the submission_id replaced "
                      "another admission), queue_full, unsupported_control, not_found.")
+
+
+class SessionWorktree(Result):
+    """One checkout a lane of the conversation worked in (``agent/session_worktrees.py``)."""
+
+    path: str
+    #: The branch checked out there now; None when HEAD is detached.
+    branch: str | None = None
+    #: The main checkout ``path`` is a linked worktree of (``path`` itself for a main checkout).
+    repo: str
+    #: The delegated child that worked there; None for the conversation itself.
+    subagent_id: str | None = None
+    goal: str | None = None
+
+
+class SessionWorktreesResult(Result):
+    worktrees: list[SessionWorktree] = Field(default_factory=list)
+
+
+canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
+                 doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
+                     "(folder, lane); folders that no longer exist are omitted.")

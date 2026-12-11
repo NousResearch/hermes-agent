@@ -33,6 +33,9 @@ WANT_MANIFEST=false
 JSON=false
 NON_INTERACTIVE=false
 INCLUDE_DESKTOP=false
+# "": ask during the gateway stage (TTY only); install: best-effort login service even under
+# --non-interactive (Hermes-Setup's checked box); decline: record the opt-out, install nothing.
+GATEWAY_SERVICE=""
 VERBOSE=false
 SKIP_BROWSER=false
 SKIP_COMPUTER_USE=false
@@ -67,6 +70,8 @@ while [ $# -gt 0 ]; do
         --skip-browser|--no-playwright|-SkipBrowser) SKIP_BROWSER=true; shift ;;
         --skip-computer-use|-SkipComputerUse) SKIP_COMPUTER_USE=true; shift ;;
         --include-desktop|-IncludeDesktop) INCLUDE_DESKTOP=true; shift ;;
+        --install-gateway-service|-InstallGatewayService) GATEWAY_SERVICE=install; shift ;;
+        --no-gateway-service|-NoGatewayService) GATEWAY_SERVICE=decline; shift ;;
         --verbose|-Verbose) VERBOSE=true; shift ;;
         -h|--help)
             echo "Usage: install.sh [--channel stable|main] [--branch NAME] [--commit SHA]"
@@ -74,6 +79,7 @@ while [ $# -gt 0 ]; do
             echo "                  [--manifest] [--stage NAME] [--json]"
             echo "                  [--non-interactive] [--include-desktop] [--verbose]"
             echo "                  [--skip-browser] [--skip-computer-use]"
+            echo "                  [--install-gateway-service | --no-gateway-service]"
             echo
             echo "  --channel       stable (default): the latest published release, then release"
             echo "                  to release. main: every commit. Also HERMES_INSTALL_CHANNEL;"
@@ -84,6 +90,12 @@ while [ $# -gt 0 ]; do
             echo "  --skip-computer-use"
             echo "                  Do not install the computer-use driver (cua-driver). Remembered"
             echo "                  the same way; undo with 'hermes pm install cua-driver'."
+            echo "  --install-gateway-service"
+            echo "                  Run Hermes in the background at login, so routines and phone"
+            echo "                  connections work without opening Hermes. Best effort, also with"
+            echo "                  --non-interactive; skipped where no service manager exists."
+            echo "  --no-gateway-service"
+            echo "                  Do not install the background service; the choice is saved."
             exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
@@ -312,9 +324,40 @@ uv_bootstrap_pin() {
 }
 # --- END GENERATED: bootstrap pins ---
 
+# Print musl|glibc from an ELF64 LE binary's PT_INTERP segment; fail when it
+# has none. Same parse as pm/store.py::_elf_loader_is_musl. A fixed head
+# window misses it (Fedora 44: /usr/bin/bash keeps it at 0x10a000), and
+# grepping the whole file false-positives on binaries that merely mention a
+# loader (astral's glibc uv embeds "/lib/ld-musl-x86_64.so.1").
+_uv_elf_interp_libc() {
+    local _f="$1" _cls _off _esz _num _i _type _poff _psz _interp
+    # ELF64 little-endian only: EI_CLASS=2, EI_DATA=1.
+    _cls="$(od -An -t u1 -j 4 -N 2 "$_f" 2>/dev/null | tr -d ' \n')"
+    [ "$_cls" = "21" ] || return 1
+    _off="$(od -An -t u8 -j 32 -N 8 "$_f" 2>/dev/null | tr -d ' \n')"
+    _esz="$(od -An -t u2 -j 54 -N 2 "$_f" 2>/dev/null | tr -d ' \n')"
+    _num="$(od -An -t u2 -j 56 -N 2 "$_f" 2>/dev/null | tr -d ' \n')"
+    [ -n "$_off" ] && [ -n "$_esz" ] && [ -n "$_num" ] || return 1
+    for (( _i = 0; _i < _num; _i++ )); do
+        _type="$(od -An -t u4 -j $(( _off + _i * _esz )) -N 4 "$_f" 2>/dev/null | tr -d ' \n')"
+        [ "$_type" = "3" ] || continue   # PT_INTERP
+        _poff="$(od -An -t u8 -j $(( _off + _i * _esz + 8 )) -N 8 "$_f" 2>/dev/null | tr -d ' \n')"
+        _psz="$(od -An -t u8 -j $(( _off + _i * _esz + 32 )) -N 8 "$_f" 2>/dev/null | tr -d ' \n')"
+        [ -n "$_poff" ] && [ -n "$_psz" ] || return 1
+        _interp="$(od -An -t c -j "$_poff" -N "$_psz" "$_f" 2>/dev/null | tr -d ' \n')"
+        case "$_interp" in
+            *ld-musl-*) echo musl; return 0 ;;
+            *ld-linux*) echo glibc; return 0 ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
+}
+
 uv_bootstrap_target() {
-    # Map this host to a pm/lock.json target key (<os>-<arch>).
-    local _arch
+    # Map this host to a pm/lock.json target key (<os>-<arch>). Trailing
+    # arguments override the ELF probes; tests use that to feed fixtures.
+    local _arch _probes
     case "$(uname -m)" in
         arm64|aarch64) _arch="arm64" ;;
         x86_64|amd64)  _arch="x64" ;;
@@ -326,14 +369,13 @@ uv_bootstrap_target() {
             # userland's ELF interpreter decides; ldd and a musl loader on
             # disk are fallbacks only (a glibc host may carry musl as a
             # secondary toolchain, and minimal musl roots may lack ldd).
-            local _libc="" _probe _head
-            for _probe in /bin/sh /bin/ls; do
-                _head="$(head -c 8192 "$_probe" 2>/dev/null | LC_ALL=C tr -d '\000')" || continue
-                [[ "$_head" == $'\x7f'ELF* ]] || continue
-                case "$_head" in
-                    *ld-musl-*) _libc="musl"; break ;;
-                    *ld-linux*) _libc="glibc"; break ;;
-                esac
+            local _libc="" _probe _verdict
+            if [ "$#" -gt 0 ]; then _probes=("$@"); else _probes=(/bin/sh /bin/ls); fi
+            for _probe in "${_probes[@]}"; do
+                [ -r "$_probe" ] || continue
+                if _verdict="$(_uv_elf_interp_libc "$_probe")"; then
+                    _libc="$_verdict"; break
+                fi
             done
             if [[ -z "$_libc" ]]; then
                 _libc="$(ldd --version 2>&1 || true)"
@@ -407,7 +449,10 @@ ensure_uv() {
             rm -rf "$_tmp"
             fail "uv download digest mismatch from $_fetched_from (expected $UV_PIN_SHA256, got $_digest)" download_digest_mismatch
         fi
-        if ! tar -xzf "$_tmp/uv.tar.gz" -C "$_tmp"; then
+        # Release tarballs record the builder's uid (1001); as root, tar would
+        # restore it and hand the uv that root runs to that local account. -o,
+        # not --no-same-owner: busybox tar without long options takes only -o.
+        if ! tar -o -xzf "$_tmp/uv.tar.gz" -C "$_tmp"; then
             rm -rf "$_tmp"
             fail "failed to extract pinned uv archive" uv_unusable
         fi
@@ -535,6 +580,14 @@ emit_manifest() {
 }
 
 git_runs() { command -v git >/dev/null 2>&1 && git --version >/dev/null 2>&1; }
+
+# An exported GIT_DIR/GIT_WORK_TREE (a dotfiles alias, a git hook) retargets every
+# `git -C "$INSTALL_DIR"` at the user's other repo, and the rerun's stash/reset would act on
+# it (#146032). Stages run in a subshell (run_stage), so this stays local to the stage.
+drop_git_location_env() {
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+}
 
 # macOS ships /usr/bin/git as a stub until Apple's Command Line Tools are
 # installed: it is on PATH, but every call fails ("see man xcode-select").
@@ -709,13 +762,19 @@ stable_unreachable() {
 
 stage_repository() {
     local pinned=false channel="" release="" origin
+    drop_git_location_env
     # An interrupted clone from an older installer can leave a .git with no
     # initial commit, where stash/checkout abort ("You do not have the
     # initial commit yet", #40998); a killed update or a sync tool can leave
     # one git rejects outright (empty HEAD, a gitdir: file pointing nowhere),
     # where `hermes update` cannot fetch. Move it aside -- never delete it, it
     # may hold something the user wants -- and clone fresh below.
-    if [ -e "$INSTALL_DIR/.git" ] && ! git -C "$INSTALL_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+    # A .git git cannot read makes it search the parent directories, and a
+    # git-managed $HOME would pass the probe and get the stash/reset below
+    # (#146032): the ceiling keeps the probe to INSTALL_DIR's own .git.
+    local ceiling
+    ceiling="$(CDPATH="" cd "$INSTALL_DIR" 2>/dev/null && pwd -P)" && ceiling="$(dirname "$ceiling")" || ceiling=""
+    if { [ -e "$INSTALL_DIR/.git" ] || [ -L "$INSTALL_DIR/.git" ]; } && ! GIT_CEILING_DIRECTORIES="$ceiling" git -C "$INSTALL_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
         local broken
         broken="${INSTALL_DIR}.broken-$(date -u +%Y%m%d-%H%M%S)"
         log_warn "$INSTALL_DIR is not a usable git checkout (interrupted clone or damaged .git); moving it aside to $broken"
@@ -1150,8 +1209,15 @@ stage_config() {
 # node in its mount namespace but opening it fails (ENXIO).
 has_terminal() { (: </dev/tty) 2>/dev/null; }
 
+save_gateway_decline() {
+    "$INSTALL_DIR/.hermes/bin/hermes" gateway install --decline </dev/null \
+        || log_warn "could not save the gateway service choice"
+}
+
 stage_setup() {
     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi
+    # Save --no-gateway-service before setup runs, so setup never asks about the service.
+    if [ "$GATEWAY_SERVICE" = decline ]; then save_gateway_decline; fi
     if ! has_terminal; then
         log "setup skipped (no terminal); run 'hermes setup' after install"
         return 0
@@ -1160,6 +1226,22 @@ stage_setup() {
 }
 
 stage_gateway() {
+    local hermes="$INSTALL_DIR/.hermes/bin/hermes" status=""
+    case "$GATEWAY_SERVICE" in
+        decline) save_gateway_decline; return 0 ;;
+        install)
+            # Best effort: a container or a host without a service manager must not fail the
+            # install. The frame's reason tells Hermes-Setup that login start did not turn on.
+            if "$hermes" gateway install --if-missing --start-on-login --no-start-now </dev/null; then
+                status=$("$hermes" gateway service-status --json </dev/null 2>/dev/null) || status=""
+            fi
+            case "$status" in
+                *'"enabled":true'*) ;;
+                *) STAGE_REASON="gateway service not enabled"
+                   log_warn "gateway service not installed; run 'hermes gateway install' later" ;;
+            esac
+            return 0 ;;
+    esac
     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi
     if ! has_terminal; then
         log "gateway setup skipped (no terminal); run 'hermes gateway install' after install"
@@ -1171,6 +1253,7 @@ stage_gateway() {
 
 stage_complete() {
     local commit
+    drop_git_location_env
     commit="$INSTALL_COMMIT"
     [ -n "$commit" ] || commit=$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null) || commit=""
     if [ -n "$commit" ]; then
@@ -1216,7 +1299,8 @@ run_stage() (
         trap 'stage_signal "$?" 143' TERM
         trap 'stage_signal "$?" 129' HUP
     fi
-    if [ "$NON_INTERACTIVE" = true ] && { [ "$STAGE" = setup ] || [ "$STAGE" = gateway ]; }; then
+    # An explicit gateway-service choice needs no input, so it runs under --non-interactive too.
+    if [ "$NON_INTERACTIVE" = true ] && { [ "$STAGE" = setup ] || { [ "$STAGE" = gateway ] && [ -z "$GATEWAY_SERVICE" ]; }; }; then
         STAGE_SKIPPED=true
         STAGE_REASON="needs user input"
         exit 0

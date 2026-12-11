@@ -1,8 +1,8 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
-import toolsets as toolsets_mod
+import tools.toolsets as toolsets_mod
 from tools.registry import ToolRegistry
-from toolsets import (
+from tools.toolsets import (
     TOOLSETS,
     get_toolset,
     resolve_toolset,
@@ -159,6 +159,10 @@ class TestToolsetConsistency:
             assert "description" in ts, f"{name} missing description"
             assert "tools" in ts, f"{name} missing tools"
             assert "includes" in ts, f"{name} missing includes"
+
+    def test_importing_toolsets_gives_the_registry_the_core_tool_names(self):
+        from tools.registry import registry
+        assert registry.core_tool_names == frozenset(toolsets_mod._HERMES_CORE_TOOLS)
 
 class TestPluginToolsets:
     def test_get_all_toolsets_includes_plugin_toolset(self, monkeypatch):

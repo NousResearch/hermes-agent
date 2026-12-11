@@ -192,13 +192,20 @@
 
       # The CLI on the host reads this file, in get_container_exec_info. The
       # file tells the CLI to run in the container and not on the host.
-      containerModeFile = pkgs.writeText "hermes-container-mode" ''
-        # Written by the NixOS activation script. Do not edit manually.
+      # It goes to two places: $HERMES_HOME/.container-mode (older CLIs) and a
+      # root-owned copy at /etc/hermes/container-mode (environment.etc below).
+      # The container mounts the state directory, so it can change the home
+      # copy; it mounts nothing under /etc, so the CLI trusts only that copy
+      # for the home named by hermes_home (and its profiles) when it exists.
+      containerModeText = ''
+        # Written by the NixOS module. Do not edit manually.
         backend=${cfg.container.backend}
         container_name=${containerName}
         exec_user=${cfg.user}
         hermes_bin=${containerDataDir}/current-package/bin/hermes
+        hermes_home=${hermesHome}
       '';
+      containerModeFile = pkgs.writeText "hermes-container-mode" containerModeText;
 
       # Default: /var/lib/hermes/workspace → /data/workspace.
       # Custom paths outside stateDir pass through unchanged (user must add extraVolumes).
@@ -637,6 +644,14 @@
           (lib.mkIf cfg.container.enable {
             # Ensure the container runtime is available
             virtualisation.docker.enable = lib.mkDefault (cfg.container.backend == "docker");
+
+            # The routing file the host CLI trusts (see containerModeText). A
+            # `mode` makes NixOS copy it as a regular root:root file instead of
+            # a link into the store; it is removed when container mode is off.
+            environment.etc."hermes/container-mode" = {
+              text = containerModeText;
+              mode = "0644";
+            };
 
             systemd.services.hermes-agent = {
               description = "Hermes Agent Gateway (container)";

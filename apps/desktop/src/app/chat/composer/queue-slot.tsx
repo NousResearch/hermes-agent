@@ -3,13 +3,13 @@ import type { ReactNode } from 'react'
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { type QueuedPromptEntry, removeQueuedPrompt, unparkQueuedPrompts } from '@/store/composer-queue'
+import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
 import { notifyError } from '@/store/notifications'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
-import { cancelQueuedPrompt, discardLostPrompt, steerQueuedPrompt } from './discard-lost-prompt'
+import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue, steerQueuedPrompt } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
 
 export interface ComposerQueueSlotInputs {
@@ -24,6 +24,7 @@ export interface ComposerQueueSlotInputs {
   queuedPrompts: QueuedPromptEntry[]
   sendQueuedNow: (id: string) => unknown
   sessionId: null | string | undefined
+  sessionLoading?: boolean
   steerQueuedNow: (id: string) => unknown
   t: Translations
 }
@@ -80,6 +81,7 @@ export function renderComposerQueueSlot({
   queuedPrompts,
   sendQueuedNow,
   sessionId,
+  sessionLoading = false,
   steerQueuedNow,
   t
 }: ComposerQueueSlotInputs): ReactNode {
@@ -95,6 +97,10 @@ export function renderComposerQueueSlot({
         // withdraws it there (a lost `unknown` turn is acknowledged, exactly like Discard). The
         // pending fanout then retires the card; a local removal here would only hide live work.
         if (serverStatus && gateway) {
+          if (sessionLoading) {
+            return
+          }
+
           const withdraw = serverStatus === 'unknown' ? discardLostPrompt : cancelQueuedPrompt
 
           withdraw(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch((error: unknown) =>
@@ -109,7 +115,7 @@ export function renderComposerQueueSlot({
         }
       }}
       onDiscardLost={
-        gateway
+        gateway && !sessionLoading
           ? id => {
               // Server-owned row: the authority's pending fanout retires it
               // from the queue once the acknowledgement commits. Canonical
@@ -123,16 +129,32 @@ export function renderComposerQueueSlot({
       }
       onEdit={beginQueuedEdit}
       onResume={() => {
-        unparkQueuedPrompts(activeQueueSessionKey)
+        if (sessionLoading) {
+          return
+        }
 
-        // Idle → kick the head immediately; busy → the settle drain
-        // takes over now that the park is lifted.
-        if (!busy) {
-          void drainNextQueued()
+        // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
+        resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(
+          () => {
+            // Idle → kick the head immediately; busy → the settle drain
+            // takes over now that the park is lifted.
+            if (!busy) {
+              void drainNextQueued()
+            }
+          },
+          (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
+        )
+      }}
+      onSendNow={id => {
+        if (!sessionLoading) {
+          void sendQueuedNow(id)
         }
       }}
-      onSendNow={id => void sendQueuedNow(id)}
       onSteerNow={id => {
+        if (sessionLoading) {
+          return
+        }
+
         // A server row is steered by its owner, which consumes the admission so it never also runs;
         // the pending fanout retires the card.
         if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {

@@ -99,3 +99,45 @@ def test_line_cap_skipped_for_path_and_count_modes(giant_dir, engine, output_mod
     else:
         assert {os.path.basename(k) for k in result.counts} == {"trace.json", "small.py"}
     assert env.max_stdout < STDOUT_CEILING
+
+
+def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
+    """A long line previewed its first 500 chars, so a match further in (minified bundle,
+    JSON dump) was invisible. rg now cuts the window around the match, past its 2000-column
+    line cut too, without the whole line crossing the transport."""
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
+    (tmp_path / "cjk.txt").write_text("first\n" + "漢" * 200 + "needle" + "字" * 400 + "\n", encoding="utf-8")
+    (tmp_path / "dump.json").write_text('{"k": "' + "x" * GIANT + 'needle' + "y" * 1000 + '"}', encoding="utf-8")
+    # rg transcodes a BOM'd UTF-16 file, so its offset there never seeks the raw bytes; an exactly
+    # 500-character line is already shown whole.
+    (tmp_path / "utf16.txt").write_bytes(("needle" + "x" * 1000 + "\n").encode("utf-16"))
+    (tmp_path / "exact.txt").write_text("a" * 494 + "needle\n", encoding="utf-8")
+    ops, env = _ops(tmp_path, "rg")
+
+    result = ops.search("needle", path=str(tmp_path), target="content")
+
+    previews = {os.path.basename(m.path): m.content for m in result.matches}
+    assert "needle" in previews["utf16.txt"] and "\0" not in previews["utf16.txt"]
+    assert previews["exact.txt"] == "a" * 494 + "needle"
+    assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
+    assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"]  # no cut characters
+    assert "first" not in previews["cjk.txt"]  # the window stays on the matched line
+    assert all(len(c) <= 500 for c in previews.values())
+    assert env.max_stdout < STDOUT_CEILING
+    # Only rg evaluates the pattern: a backtracking-hostile one must not hang in Python.
+    (tmp_path / "bundle.js").write_text("a" * 2000 + "!needle\n", encoding="utf-8")
+    hostile = ops.search(r"(a+)+$|needle", path=str(tmp_path / "bundle.js"), target="content")
+    assert "needle" in hostile.matches[0].content
+
+
+def test_long_line_preview_window_for_a_dash_named_file(tmp_path, monkeypatch):
+    """A relative ``-name`` path must reach ``tail`` as a file, not an option."""
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    (tmp_path / "-data.txt").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    ops, _env = _ops(tmp_path, "rg")
+    result = ops.search("needle", path="-data.txt", target="content")
+    assert [m.content.count("needle") for m in result.matches] == [1], result

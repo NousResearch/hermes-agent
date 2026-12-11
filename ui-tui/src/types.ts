@@ -1,6 +1,6 @@
-import type { ProjectInfo, SessionLiveInfo, SubagentStatus, ToolLabel } from '@hermes/shared/gateway-events'
-
-import type { SharedControl } from './canonicalGateway.js'
+import type { SharedControl } from '@hermes/shared/gateway-canonical'
+import type { ProjectInfo, SubagentStatus, ToolLabel } from '@hermes/shared/gateway-events'
+import type { SessionInfo, SlashCategory } from '@hermes/shared/gateway-types'
 
 export interface ActiveTool {
   context?: string
@@ -154,6 +154,8 @@ export interface Msg {
   /** Payloads behind this user row's paste chips, expandable in the transcript. */
   pastes?: PasteSection[]
   role: Role
+  /** The durable message row of a resumed user prompt (backtrack browsing finds its prompt by it). */
+  rowId?: number
   text: string
   // Unix seconds the message was authored (persisted transcript timestamp on
   // rehydrate, wall clock at append time for live rows). Rendered as a dim
@@ -199,24 +201,6 @@ export interface McpServerStatus {
   transport: string
 }
 
-/** The gateway's `session.info` / resume `info` block — generated from `tui_gateway/contracts`,
- *  plus the canonical-authority fields the legacy contract does not carry yet
- *  (`gateway/session_events.py` owner stamps and the durable admission FIFO). */
-export interface SessionInfo extends SessionLiveInfo {
-  execution_epoch?: string
-  execution_generation?: number
-  execution_state?: string
-  install_warning?: string
-  pending_submissions?: Array<{
-    admission_id: string
-    input_id?: string
-    target_session_id: string
-    target_profile_home: string
-    status: string
-    user: string
-    outcome?: string | null
-  }>
-}
 export type { ProjectInfo }
 
 export interface SudoReq {
@@ -269,12 +253,12 @@ export interface PanelSection {
 export interface SlashCatalog {
   canon: Record<string, string>
   categories: SlashCategory[]
+  /** Registry commands only (`/name` and every alias): `slash_exec` is false when the shared
+   *  gateway's slash.exec refuses the bare command, so only a client-local handler can run it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> localized notice; see `retiredSlashNotice`. */
+  retired?: Record<string, string>
   skillCount: number
   sub: Record<string, string[]>
-}
-
-export interface SlashCategory {
-  name: string
-  pairs: [string, string][]
 }

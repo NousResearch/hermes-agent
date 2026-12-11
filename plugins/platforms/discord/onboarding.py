@@ -283,11 +283,11 @@ def interactive_setup() -> None:
     for line in (
         "📬 Home Channel: where Hermes delivers cron job results,",
         "   cross-platform messages, and notifications.",
-        "   Easiest: type /set-home in a Discord channel once the bot is running.",
+        "   Easiest: type /sethome in a Discord channel once the bot is running.",
         "   Or paste a channel ID (Developer Mode → right-click a channel → Copy Channel ID).",
     ):
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("DISCORD_HOME_CHANNEL", home_channel)
     elif remove_env_value("DISCORD_HOME_CHANNEL"):

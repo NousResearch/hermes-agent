@@ -6,7 +6,7 @@ Port of MiniMax-AI/minimax-code#431; salvage of #104914.
 from types import SimpleNamespace
 
 from agent.error_classifier import FailoverReason, classify_api_error
-from agent.image_count_limit import apply_learned_image_count_limit, learn_image_count_limit
+from agent.image_count_limit import apply_learned_image_count_limit, image_count_limit_from_error, learn_image_count_limit
 
 
 class _ApiError(Exception):
@@ -69,16 +69,51 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
     assert apply_learned_image_count_limit(other, untouched) == 0
 
 
-def test_hosted_count_rejections_classify_terminal_not_generic_retry():
-    for text in (
-        "Too many images in request: 31 > 30",
-        "Too many images were provided, we currently limit the number of images per conversation to 60",
-        "Exceeded limit on max data-uri per request: 250",
-        "At most 2 image(s) may be provided in one prompt.",
-    ):
+# (body, ceiling the body states) from local engines and hosted gateways. None = no ceiling stated
+# (recovery halves the rejected count).
+_COUNT_REJECTIONS = (
+    ("Too many images in request: 31 > 30", 30),
+    ("Too many images were provided, we currently limit the number of images per conversation to 60", 60),
+    ("Exceeded limit on max data-uri per request: 250", 250),
+    ("At most 2 image(s) may be provided in one prompt.", 2),
+    ("Image count 5 exceeds limit 2 per request.", 2),
+    ("this model only supports one image while more than one image requested", 1),
+    ("Invalid data for image - reason too many images in request (max 32)", 32),
+    ("Upstream request failed: [invalid_request_error] request contains 52 images, exceeding the maximum of 50 "
+     "allowed per request", 50),
+    ("Total number of images exceeds the maximum allowed of 20.", 20),
+    ("Upstream request failed: [invalid_parameter] Image count exceeds limit: 101 (max: 100)", 100),
+    ("Exceeded maximum number of images (50) allowed in the request.", 50),
+    ("Upstream request failed: [invalid_request_error] .messages[24]: Too many images: max 600 images per request, "
+     "got 601", 600),
+    ("The request failed because the number of the input image (54) exceeds the limit (50).", 50),
+    ("Upstream request failed: [bad_request] This turn adds 111 images; this model takes at most 4 new images per "
+     "turn.", 4),
+    ("Too much media: 0 document pages + 102 images > 100", 100),
+    ("too many images and documents: 104 + 1 > 100", 100),
+    ("too much media", None),
+)
+# Per-image size, page, token, pixel and generation limits are not a count of images in the request.
+_NOT_COUNT_REJECTIONS = (
+    "PDF has 501 pages, which exceeds the 100-page limit.",
+    "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
+    "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
+    "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
+    "Image exceeds the maximum image size of 5MB",
+    "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
+    "The number of image tokens (9000) exceeds the maximum allowed",
+    "too many PDF pages: max 100",
+    "You've reached your image generation limit.",
+    "You have reached your daily limit of 10 images.",
+    "Model supports at most 8192 output tokens",
+)
+
+
+def test_count_rejection_corpus_classifies_terminal_and_states_its_ceiling():
+    for text, ceiling in _COUNT_REJECTIONS:
         verdict = classify_api_error(_ApiError(text), provider="custom")
         assert verdict.reason == FailoverReason.too_many_images, text
         assert verdict.retryable is False, text  # the strip recovery runs first; an unchanged resend can't pass
-    assert classify_api_error(_ApiError("image exceeds 5 MB maximum"), provider="custom").reason == (
-        FailoverReason.image_too_large
-    )
+        assert image_count_limit_from_error(_ApiError(text)) == ceiling, text
+    for text in _NOT_COUNT_REJECTIONS:
+        assert classify_api_error(_ApiError(text), provider="custom").reason != FailoverReason.too_many_images, text

@@ -2518,6 +2518,7 @@
     "notifications.voice.ackWeb",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",
+    "notifications.voice.fullAnswerInChat",
     "notifications.voice.liveDelegationFailed",
     "notifications.voice.liveEnded",
     "notifications.voice.liveEndedClosed",

@@ -521,6 +521,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       ackCode: string
       ackDefault: string
       ackWeb: string
+      fullAnswerInChat: string
       progressCode: string
       progressDefault: string
       progressRead: string

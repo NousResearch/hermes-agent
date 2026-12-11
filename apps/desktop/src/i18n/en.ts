@@ -488,6 +488,7 @@ export const en: Translations = {
       ackCode: 'Working on it.',
       ackDefault: 'One moment.',
       ackWeb: 'Checking that now.',
+      fullAnswerInChat: 'The full answer is in the chat.',
       progressCode: 'Running a command.',
       progressDefault: 'Still working on it.',
       progressRead: 'Reading that page.',

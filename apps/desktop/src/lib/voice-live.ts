@@ -95,6 +95,8 @@ export interface VoiceLiveTransport {
   speak(delegationId: null | string, content: string): void
   /** Say one short "still working" line now, from the latest status note (null: none yet). */
   progress(delegationId: null | string, note: null | string): void
+  /** The start of a long answer was spoken: close it in a sentence or two and point to the chat. */
+  wrapUp(delegationId: null | string, fullAnswer: string, remainingItems: number): void
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
@@ -236,6 +238,24 @@ export function progressInstruction(note: null | string): string {
     'Tell the user in one short first-person sentence how far along it is, from that status only ' +
     '(such as "I\'ve got three of the five so far, still checking prices."). ' +
     'Do not guess the result and do not call a tool.'
+  )
+}
+
+/** The closing line after the start of a long answer, said as is (or paraphrased by GPT-Live). */
+export function wrapUpLine(remainingItems: number): string {
+  const more = remainingItems > 0 ? `There ${remainingItems === 1 ? 'is one more item' : `are ${remainingItems} more items`}` : "There's more"
+
+  return `${more}; the full answer is in the chat.`
+}
+
+/** What a model-voiced engine is told to close a long answer whose start it already said. */
+export function wrapUpInstruction(fullAnswer: string, remainingItems: number): string {
+  return (
+    "You have just said the start of Hermes' answer; the whole answer is shown in the chat. In at most " +
+    'two short sentences, without repeating what was said, tell the user what else it covers' +
+    (remainingItems > 0 ? ` (${remainingItems} more items)` : '') +
+    ' and that the full answer is in the chat. Keep every number exact. Do not call a tool. ' +
+    `Full answer: ${fullAnswer.slice(0, APPEND_CHAR_LIMIT)}`
   )
 }
 
@@ -624,6 +644,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   /** GPT-Live says commentary aloud (paraphrased): a status update in words, marked as not the result. */
   progress(delegationId: null | string, note: null | string): void {
     this.speak(delegationId, `Status update, not the result yet: ${note ?? 'Hermes is still working on it.'}`)
+  }
+
+  wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {
+    this.speak(delegationId, wrapUpLine(remainingItems))
   }
 
   /** Steer the live persona mid-conversation (session-wide). */

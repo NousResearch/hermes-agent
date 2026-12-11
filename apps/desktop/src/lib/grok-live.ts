@@ -9,7 +9,8 @@ import {
   transcriptWindow,
   type VoiceLiveDelegationOptions,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport
+  type VoiceLiveTransport,
+  wrapUpInstruction
 } from './voice-live'
 import { takeLiveGrant } from './voice-live-grant'
 
@@ -542,6 +543,10 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
   progress(_delegationId: null | string, note: null | string): void {
     this.instruct(progressInstruction(note))
+  }
+
+  wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
+    this.instruct(wrapUpInstruction(fullAnswer, remainingItems))
   }
 
   instruct(content: string): void {

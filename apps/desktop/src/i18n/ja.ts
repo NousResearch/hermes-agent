@@ -226,6 +226,7 @@ export const jaOverrides = {
       ackCode: '対応中です。',
       ackDefault: '少々お待ちください。',
       ackWeb: '今確認します。',
+      fullAnswerInChat: '詳しい回答はチャットにあります。',
       progressCode: 'コマンドを実行しています。',
       progressDefault: 'まだ作業中です。',
       progressRead: 'そのページを読んでいます。',

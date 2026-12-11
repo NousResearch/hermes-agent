@@ -26,6 +26,7 @@ export function feedVoiceConversationSpeech(
   const response = pendingResponse()
 
   if (response && response.id === responseId) {
+    // A long reply is cut where speech stops (lib/voice-reply-length.ts); text already fed stays fed.
     if (response.text.length > spokenSourceLength.current) {
       session.append(response.text.slice(spokenSourceLength.current))
       spokenSourceLength.current = response.text.length

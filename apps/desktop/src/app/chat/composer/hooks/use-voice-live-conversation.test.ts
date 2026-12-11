@@ -25,6 +25,7 @@ const transport = vi.hoisted(() => ({
     progress: ReturnType<typeof vi.fn>
     speak: ReturnType<typeof vi.fn>
     think: ReturnType<typeof vi.fn>
+    wrapUp: ReturnType<typeof vi.fn>
   }[]
 }))
 
@@ -43,6 +44,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       setMuted = vi.fn()
       speak = vi.fn()
       think = vi.fn()
+      wrapUp = vi.fn()
 
       contextWindow = () => transport.context
 
@@ -71,6 +73,7 @@ vi.mock('@/lib/gemini-live', () => ({
     setMuted = vi.fn()
     speak = vi.fn()
     think = vi.fn()
+    wrapUp = vi.fn()
     contextWindow = () => transport.context
 
     constructor(handlers: VoiceLiveHandlers) {
@@ -749,5 +752,28 @@ describe('Live voice while Hermes works', () => {
       'Madrid is 12.',
       'Rome is 22.'
     ])
+  })
+
+  it('a long list answer: the intro and first item are spoken, then the voice closes it and points to the chat', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { hook, session, wait } = await delegating(turn)
+    const intro = 'I compared the five tents you asked about.'
+    const first = '1. REI Half Dome at 229 dollars, the best value.'
+
+    await wait(5_000)
+    turn.reply = {
+      id: 'a1',
+      pending: false,
+      text: [intro, first, '2. Big Agnes at 449 dollars.', '3. Nemo Dagger at 399 dollars.'].join('\n')
+    }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+
+    const said = session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
+    expect(said).toContain('I compared the five tents you asked about.')
+    expect(said).toContain('REI Half Dome at 229 dollars, the best value.')
+    expect(said).not.toContain('Big Agnes')
+    expect(session.wrapUp).toHaveBeenCalledOnce()
+    expect(session.wrapUp).toHaveBeenCalledWith('d1', expect.stringContaining('Big Agnes'), 2)
   })
 })

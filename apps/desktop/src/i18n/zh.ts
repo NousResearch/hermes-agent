@@ -315,6 +315,7 @@ export const zhOverrides = {
       ackCode: '正在处理。',
       ackDefault: '请稍等。',
       ackWeb: '我这就查一下。',
+      fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '正在运行命令。',
       progressDefault: '还在处理。',
       progressRead: '正在阅读那个页面。',

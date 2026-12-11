@@ -16,6 +16,7 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
+import { capSpokenReply } from '@/lib/voice-reply-length'
 import { clearVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
@@ -147,7 +148,7 @@ export function useVoiceConversation({
   onAside,
   onSubmit,
   onTranscribeAudio,
-  pendingResponse,
+  pendingResponse: pendingReply,
   consumePendingResponse,
   parkText,
   focusInput,
@@ -156,6 +157,16 @@ export function useVoiceConversation({
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const { handle, levelStore } = useMicRecorder(voiceCopy)
+  // What is spoken of the reply: a long one (lib/voice-reply-length.ts) up to its cut, then a pointer to
+  // the chat. Both speech paths and the echo guard read this, never the raw reply.
+  const fullAnswerInChat = voiceCopy.fullAnswerInChat
+
+  const pendingResponse = useCallback((): null | PendingVoiceResponse => {
+    const reply = pendingReply()
+    const capped = reply && capSpokenReply(reply.text)
+
+    return reply && capped?.cut ? { ...reply, text: `${capped.text}\n\n${fullAnswerInChat}` } : reply
+  }, [fullAnswerInChat, pendingReply])
   // One shared mic + live-STT plumbing for the hook's lifetime; each
   // conversation opens the mic on its first listen and releases it at End.
   const listenerRef = useRef<ConversationListener | null>(null)

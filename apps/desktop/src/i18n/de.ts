@@ -526,6 +526,7 @@ export const deOverrides = {
       ackCode: 'Ich bin dran.',
       ackDefault: 'Einen Moment.',
       ackWeb: 'Ich sehe gleich nach.',
+      fullAnswerInChat: 'Die vollständige Antwort steht im Chat.',
       progressCode: 'Ich führe einen Befehl aus.',
       progressDefault: 'Ich arbeite noch daran.',
       progressRead: 'Ich lese die Seite.',

@@ -529,6 +529,7 @@ export const esOverrides = {
       ackCode: 'Estoy en ello.',
       ackDefault: 'Un momento.',
       ackWeb: 'Lo compruebo ahora.',
+      fullAnswerInChat: 'La respuesta completa está en el chat.',
       progressCode: 'Ejecutando un comando.',
       progressDefault: 'Sigo trabajando en ello.',
       progressRead: 'Leyendo esa página.',

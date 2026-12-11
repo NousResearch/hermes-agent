@@ -211,6 +211,7 @@ export const ruOverrides = {
       ackCode: 'Уже работаю.',
       ackDefault: 'Секунду.',
       ackWeb: 'Сейчас проверю.',
+      fullAnswerInChat: 'Полный ответ — в чате.',
       progressCode: 'Выполняю команду.',
       progressDefault: 'Всё ещё работаю над этим.',
       progressRead: 'Читаю эту страницу.',

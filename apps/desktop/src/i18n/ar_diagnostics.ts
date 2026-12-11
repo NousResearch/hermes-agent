@@ -89,6 +89,7 @@ export const arDiagnostics = {
       ackCode: 'أعمل على ذلك.',
       ackDefault: 'لحظة واحدة.',
       ackWeb: 'سأتحقق من ذلك الآن.',
+      fullAnswerInChat: 'الإجابة الكاملة في المحادثة.',
       progressCode: 'أشغّل أمرًا.',
       progressDefault: 'ما زلت أعمل على ذلك.',
       progressRead: 'أقرأ تلك الصفحة.',

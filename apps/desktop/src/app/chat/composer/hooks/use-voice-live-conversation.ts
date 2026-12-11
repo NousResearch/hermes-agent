@@ -2,6 +2,7 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
   type LiveEngineMode,
   type LiveHistoryMessage,
@@ -13,6 +14,7 @@ import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger } from '@/lib/voice-live-reply'
 import { voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
+import { capSpokenReply } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -598,7 +600,11 @@ export function useVoiceLiveConversation({
         turnObservedRef.current = true
 
         const final = !response.pending && !busyRef.current
-        const unsaid = ledger.unsaid(replySentences(response.text, { final, sealed: idleSettled }))
+        // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
+        const capped = capSpokenReply(response.text)
+        const unsaid = ledger.unsaid(
+          replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
+        )
         // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
         // newer delegation (submit clears the ledger and consumes this reply) drops them.
         const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
@@ -612,6 +618,14 @@ export function useVoiceLiveConversation({
         // Settled only once the turn has stayed over AND every sentence has been handed over.
         if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease)) {
           return
+        }
+
+        if (capped.cut) {
+          if (!mayRelease) {
+            return
+          }
+
+          session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
         }
 
         latest.current.consumePendingResponse()

@@ -9,7 +9,8 @@ import {
   progressInstruction,
   transcriptWindow,
   type VoiceLiveHandlers,
-  type VoiceLiveTransport
+  type VoiceLiveTransport,
+  wrapUpInstruction
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
 
@@ -1247,6 +1248,10 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   progress(_delegationId: null | string, note: null | string): void {
     this.instruct(progressInstruction(note))
+  }
+
+  wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
+    this.instruct(wrapUpInstruction(fullAnswer, remainingItems))
   }
 
   /** Steer Gemini mid-conversation (e.g. "The user has finished speaking. Respond now."). */

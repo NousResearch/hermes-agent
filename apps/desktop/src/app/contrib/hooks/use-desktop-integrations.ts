@@ -41,6 +41,7 @@ import {
   $connection,
   $selectedStoredSessionId,
   $sessions,
+  $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
@@ -219,6 +220,7 @@ interface ColdStartRestoreContext {
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
   finishRestore: () => void
+  sessionsLoading: boolean
   leftNewChatRef: { current: boolean }
   locationPathname: string
   navigate: (to: string, options?: { replace?: boolean }) => void
@@ -381,7 +383,7 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   // Boot adoption can publish renderer.ready before sessions or disk plugins finish loading.
   if (
-    (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) ||
+    (sessions.length === 0 && ctx.sessionsLoading && !restorableNonSessionRoute && (routeSession || last)) ||
     (routeSession && diskPluginsScanPending)
   ) {
     return false
@@ -583,6 +585,7 @@ export function useDesktopIntegrations({
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const sessionsLoading = useStore($sessionsLoading)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
   // navigation exactly once. The same effect owns subsequent writes so the
@@ -619,6 +622,7 @@ export function useDesktopIntegrations({
         creatingSessionRef,
         diskPluginsScanPending,
         finishRestore: () => $coldStartRestorePending.set(false),
+        sessionsLoading,
         leftNewChatRef,
         locationPathname,
         navigate,
@@ -679,7 +683,8 @@ export function useDesktopIntegrations({
     resumeExhaustedSessionId,
     resumeLastSession,
     routedSessionId,
-    sessions
+    sessions,
+    sessionsLoading
   ])
 
   useEffect(() => {

@@ -21,6 +21,7 @@ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $sessionsLoading,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
@@ -251,6 +252,63 @@ describe('useDesktopIntegrations', () => {
         } finally {
           result.unmount()
           $diskPluginsScanPending.set(false)
+          window.location.hash = ''
+        }
+      }
+    )
+
+    it.each(['already-settled', 'finishes-loading'])(
+      'releases the composer for a missing remembered chat after an empty list %s',
+      async mode => {
+        window.location.hash = '#/'
+        window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/deleted-chat')
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'deleted-chat')
+        $diskPluginsScanPending.set(false)
+        $sessionsLoading.set(mode === 'finishes-loading')
+        let rejectLookup!: (reason: Error) => void
+        const api = vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>)
+        api.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectLookup = reject
+            })
+        )
+        const view = renderHook(() => {
+          useDesktopIntegrations({
+            activeProfile: 'default',
+            chatOpen: true,
+            hasPreview: false,
+            locationPathname: '/',
+            navigate,
+            profileReady: true,
+            refreshSessions: vi.fn(),
+            resumeLastSession: true,
+            resumeExhaustedSessionId: null,
+            routedSessionId: null,
+            runtimeIdByStoredSessionId: { current: new Map() },
+            sessions: []
+          })
+          return useComposerLanding(false, true, 'main', true)
+        })
+        try {
+          expect(view.result.current.disabled).toBe(true)
+          if (mode === 'finishes-loading') {
+            expect(api).not.toHaveBeenCalled()
+            act(() => $sessionsLoading.set(false))
+          }
+          await waitFor(() => expect(api).toHaveBeenCalled())
+          // A completed list is not a completed by-id resolution.
+          expect(view.result.current.disabled).toBe(true)
+          await act(async () => {
+            rejectLookup(new Error('not_found'))
+          })
+          await waitFor(() => expect(view.result.current.disabled).toBe(false))
+          expect(navigate).not.toHaveBeenCalled()
+          view.rerender()
+          expect(view.result.current.disabled).toBe(false)
+        } finally {
+          view.unmount()
+          $sessionsLoading.set(true)
           window.location.hash = ''
         }
       }

@@ -26,7 +26,7 @@ import json
 import re
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -49,7 +49,11 @@ EXCERPT_CHARS = 1500
 MAX_LOGS = 60
 LOG_TRIES = 3
 LOG_TIMEOUT = 60
-_BAD = frozenset({"failure", "cancelled", "timed_out"})
+# All log reads of one report end by this, well inside the acceptance job's 20 min timeout: a
+# slow log service leaves empty excerpts, never a failed gate. A read still running then
+# finishes within one LOG_TRIES x LOG_TIMEOUT round.
+REPORT_DEADLINE = 300
+BAD = frozenset({"failure", "cancelled", "timed_out"})
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,7 @@ class Failure:
 
 def failed_step(row: dict) -> str:
     """The first step that failed or was cancelled, or "" when none did (the runner was lost)."""
-    return next((step["name"] for step in row.get("steps") or [] if step.get("conclusion") in _BAD), "")
+    return next((step["name"] for step in row.get("steps") or [] if step.get("conclusion") in BAD), "")
 
 
 def excerpt(log: str) -> str:
@@ -109,7 +113,7 @@ def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> d
     auto = {leg for found in automatic.values() for leg in found.legs}
     out = {}
     for name, result in jobs.items():
-        if result not in _BAD or name in waiver.GATES:
+        if result not in BAD or name in waiver.GATES:
             continue
         caller = waiver.caller_of(name)
         if name in manual:
@@ -129,8 +133,11 @@ def collect(rows: list[dict], verdict: dict[str, str], *, read_log) -> list[Fail
     # Logs of blocking jobs first: they decide the rerun and are what a person must read.
     chosen.sort(key=lambda row: (not verdict[row["name"]].startswith("BLOCKING"), row["name"]))
     readable = [row for row in chosen[:MAX_LOGS] if row.get("id")]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        logs = dict(zip((row["name"] for row in readable), pool.map(lambda row: read_log(row["id"]), readable)))
+    pool = ThreadPoolExecutor(max_workers=8)
+    futures = {row["name"]: pool.submit(read_log, row["id"]) for row in readable}
+    wait(futures.values(), timeout=REPORT_DEADLINE)
+    pool.shutdown(wait=False, cancel_futures=True)
+    logs = {name: future.result() for name, future in futures.items() if future.done() and not future.cancelled()}
     return [Failure(row["name"], str(row.get("conclusion")), str(row.get("html_url") or ""), failed_step(row),
                     excerpt(logs.get(row["name"], "")), infra(row, logs.get(row["name"], "")), verdict[row["name"]])
             for row in chosen]
@@ -141,14 +148,26 @@ def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, str]:
     running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
     return {name: "failed test job (its caller is still running)" if waiver.caller_of(name) else
             "failed (outside the publishable set)"
-            for name, result in jobs.items() if result in _BAD and name not in waiver.GATES}
+            for name, result in jobs.items() if result in BAD and name not in waiver.GATES}
+
+
+def lost_coverage(jobs: dict[str, str | None]) -> dict[str, list[str]]:
+    """``{test caller: [coverage groups no leg of which passed]}`` (waiver.auto_waive)."""
+    automatic, _blocking = waiver.auto_waive(jobs)
+    return {caller: list(found.lost) for caller, found in automatic.items() if found.lost}
 
 
 def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hint: str = "",
-             pending: tuple[str, ...] | list[str] = ()) -> str:
-    """``pending`` are the test jobs still running when the run is already publishable."""
+             pending: tuple[str, ...] | list[str] = (), lost: dict[str, list[str]] | None = None) -> str:
+    """``pending`` are the test jobs still running when the run is already publishable; ``lost``
+    the coverage groups (per caller) with no passing leg, which a person must see before accepting."""
     lines = [f"## {title}", ""]
-    if pending:
+    blocking = [item.name for item in failures if item.verdict.startswith("BLOCKING")]
+    if blocking:
+        # Auto-waived legs never make a run green while a hard gate is red: no flag publishes it.
+        lines += [f"**Blocked by {len(blocking)} job{'s' if len(blocking) != 1 else ''}** "
+                  "(verdict BLOCKING below): fix or rerun them; no `--accept-*` flag publishes this run.", ""]
+    elif pending:
         lines += [f"**Publishable with {len(pending)} test job{'s' if len(pending) != 1 else ''} still running"
                   + (f" and {len(auto)} failed" if auto else "") + ".** "
                   + (publish_hint or "Publishing needs an explicit `--accept-pending`."), "",
@@ -156,6 +175,8 @@ def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hi
     elif auto:
         lines += [f"**Green with {len(auto)} auto-waived test failure{'s' if len(auto) != 1 else ''}.** "
                   + (publish_hint or "Publishing needs an explicit `--accept-waived`."), ""]
+    for caller, groups in sorted((lost or {}).items()):
+        lines += [f"**COVERAGE LOST** in {caller}: no leg passed for {', '.join(groups)}.", ""]
     if not failures:
         return "\n".join([*lines, "No failed jobs."])
     lines += ["| Job | Result | Verdict | Failed step |", "|---|---|---|---|"]
@@ -172,9 +193,10 @@ def _cell(text: str) -> str:
 
 
 def document(failures: list[Failure], *, run_id: int, run_attempt: int, claim_tag: str,
-             auto: list[str], blocking: dict[str, str]) -> dict:
+             auto: list[str], blocking: dict[str, str], lost: dict[str, list[str]] | None = None) -> dict:
     return {"schema": 1, "runId": run_id, "runAttempt": run_attempt, "claimTag": claim_tag,
-            "autoWaived": list(auto), "blocking": dict(blocking), "failures": [asdict(item) for item in failures]}
+            "autoWaived": list(auto), "blocking": dict(blocking), "coverageLost": dict(lost or {}),
+            "failures": [asdict(item) for item in failures]}
 
 
 def write(directory: str | Path, text: str, data: dict) -> None:

@@ -19,7 +19,7 @@ from gateway import run_notifications
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from tests.module_clock import install_module_clock
-from tools.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 class AdmittingHandler(AsyncMock):
@@ -35,7 +35,7 @@ class AdmittingHandler(AsyncMock):
 def isolated_registry(tmp_path, monkeypatch):
     """Any current/future durable compatibility path must stay in tmp state."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     monkeypatch.setattr(pr_module, "_checkpoint_path", lambda: tmp_path / "processes.json")
     registry = pr_module.ProcessRegistry()
@@ -218,7 +218,7 @@ def _persist_pending_completion(event):
 
 
 def test_explicit_kill_returns_output_before_consuming_notification(monkeypatch):
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     registry = ProcessRegistry()
     session = ProcessSession(
@@ -263,7 +263,7 @@ def test_explicit_kill_returns_output_before_consuming_notification(monkeypatch)
 
 def test_process_tool_redacts_explicit_kill_output(monkeypatch):
     from tools import process_manage_tool
-    from tools import process_registry as pr_module
+    from terminal_backends import process_registry as pr_module
 
     registry = ProcessRegistry()
     session = ProcessSession(
@@ -295,7 +295,7 @@ def test_process_tool_redacts_explicit_kill_output(monkeypatch):
 
 def test_autonomous_completion_redacts_real_command_and_output_secrets(monkeypatch):
     import agent.redact as redact_module
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     secret = "abc123randomopaquetokenvalue999"
     registry = ProcessRegistry()
@@ -337,7 +337,7 @@ def test_autonomous_completion_redacts_real_command_and_output_secrets(monkeypat
 
 def test_concurrent_process_watchers_coalesce_one_session_completion_turn(monkeypatch):
     """Concurrent terminal watchers for one session must re-enter the agent once."""
-    import tools.process_registry as pr_module
+    import terminal_backends.process_registry as pr_module
 
     registry = ProcessRegistry()
     watchers = []
@@ -940,7 +940,7 @@ def test_unavailable_delivery_preserves_budget_across_restarts(tmp_path, unavail
             api._ensure_store, api._store_beside = (lambda: store), (lambda _db: store)
             runner.adapters = {Platform.API_SERVER: api}
         if unavailable == "owner_db":
-            live = SimpleNamespace(ended_at=None, end_reason=None, source=None, model_config={})
+            live = SimpleNamespace(ended_at=None, end_reason=None, source=None, created_source=None, model_config={})
             runner.session_store.persistence = SimpleNamespace(
                 aio=SimpleNamespace(sessions=SimpleNamespace(get=AsyncMock(return_value=live))))
         assert asyncio.run(runner._deliver_async_delegation_group(events)) is True

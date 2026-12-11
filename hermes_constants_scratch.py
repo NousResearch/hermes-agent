@@ -102,6 +102,17 @@ def _tree_bytes(path: Path) -> int:
 _TOUCHED = "touched"
 _SCAN_FAILED = "scan-failed"
 _IDLE = "idle"
+# A write cannot happen later than now, so an mtime further ahead than this is not activity
+# (a fixture dated 2038, a timestamp an archive restored) and must not keep its entry forever.
+# A day, not minutes: work written while the clock ran in the wrong timezone (a machine that
+# also boots Windows, before time sync corrects it; up to 14 hours ahead) is dated ahead of
+# the corrected clock and must stay activity, or it would be deleted minutes after it was made.
+_CLOCK_SKEW_ALLOWANCE_SECONDS = 86400.0
+
+
+def written_since(mtime: float, cutoff: float, now: float) -> bool:
+    """Whether *mtime* is a write at or after *cutoff* that can have happened by *now*."""
+    return cutoff <= mtime <= now + _CLOCK_SKEW_ALLOWANCE_SECONDS
 
 
 def subtree_touch_state(path: Path, cutoff: float) -> str:
@@ -117,8 +128,9 @@ def subtree_touch_state(path: Path, cutoff: float) -> str:
 def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
     """``(state, denied_dir)``: *denied_dir* is the directory below *path* that refused
     listing with EACCES/EPERM when that is why the scan failed (else None)."""
+    now = time.time()
     try:
-        if os.lstat(path).st_mtime >= cutoff:
+        if written_since(os.lstat(path).st_mtime, cutoff, now):
             return _TOUCHED, None
         if not path.is_dir() or path.is_symlink():
             return _IDLE, None
@@ -134,7 +146,8 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
                         st = child.stat(follow_symlinks=False)
                     except OSError as exc:
                         return _SCAN_FAILED, current if stuck.is_permission_error(exc) else None
-                    if st.st_mtime >= cutoff and not (st.st_nlink > 1 and child.is_file(follow_symlinks=False)):
+                    if written_since(st.st_mtime, cutoff, now) \
+                            and not (st.st_nlink > 1 and child.is_file(follow_symlinks=False)):
                         return _TOUCHED, None
                     if child.is_dir(follow_symlinks=False):
                         stack.append(child.path)
@@ -144,7 +157,8 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
 
 
 def subtree_touched_since(path: Path, cutoff: float) -> bool:
-    """True when *path* or anything beneath it has an mtime at or after *cutoff*.
+    """True when *path* or anything beneath it has an mtime at or after *cutoff* that is not
+    ahead of the clock (:func:`written_since`).
 
     Stops at the first recent entry, so a live tree costs one hit and only a truly idle
     tree pays for the full walk (once, right before it is deleted). Symlinks are never
@@ -249,7 +263,7 @@ def _own_lineage() -> set[int] | None:
 def _registered_live_pids(home: Path) -> set[int]:
     """Live pids Hermes registered for *home*: the machine spawn ledger (every long-lived entry
     point and MCP helper, ``hermes_cli.process_identity``) and the background-process checkpoint
-    (``tools.process_registry``, ``processes.json``). A recorded start time that no longer
+    (``terminal_backends.process_registry``, ``processes.json``). A recorded start time that no longer
     matches is a reused pid, not ownership."""
     import psutil
 

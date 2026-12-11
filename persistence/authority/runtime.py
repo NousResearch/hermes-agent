@@ -46,6 +46,8 @@ __all__ = [
     "MutationOutcome",
     "PinnedIdentity",
     "PreparedMutation",
+    "ProjectMembership",
+    "ProjectMembershipState",
     "ReasoningPick",
     "Rename",
     "Reset",
@@ -60,6 +62,7 @@ __all__ = [
     "chat_pick_key",
     "mutation_receipt_key",
     "parse_mutation",
+    "parse_project_membership",
 ]
 
 #: The sidebar metadata fields and their exact value types.
@@ -215,9 +218,12 @@ class Compress(_Command):
 
 @dataclass(frozen=True, slots=True)
 class Delete(_Command):
-    """``delete``: retire the session and every row of its conversation."""
+    """``delete``: retire the session and every row of its conversation. ``keep_pinned``: refuse ``session_pinned``, in the
+    delete's own transaction, when any row the delete would remove is pinned (a bulk clean-up's consent covers unpinned chats only)."""
 
+    keep_pinned: bool | None = None
     operation: ClassVar[str] = "delete"
+    _keys: ClassVar[tuple[str, ...]] = ("keep_pinned",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,17 +272,73 @@ class Archive(_Command):
     _keys: ClassVar[tuple[str, ...]] = ("archived",)
 
 
+ProjectMembershipState = Literal["assigned", "detached", "auto"]
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectMembership:
+    """Explicit tri-state session-to-project edit: ``assigned`` (non-empty ``project_id``), ``detached`` (stored as ``""``), or ``auto`` (restore folder inference, stored as ``None``)."""
+
+    state: ProjectMembershipState
+    project_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.state == "assigned":
+            if type(self.project_id) is not str or not self.project_id.strip() or len(self.project_id) > 256:
+                raise AuthorityRefusal("invalid_params")
+        elif self.state in {"detached", "auto"}:
+            if self.project_id is not None:
+                raise AuthorityRefusal("invalid_params")
+        else:
+            raise AuthorityRefusal("invalid_params")
+
+    def to_wire(self) -> dict[str, Any]:
+        return {"state": self.state, "project_id": self.project_id} if self.state == "assigned" else {"state": self.state}
+
+    def stored_value(self) -> str | None:
+        if self.state == "assigned":
+            return self.project_id
+        return "" if self.state == "detached" else None
+
+
+def parse_project_membership(value: Any) -> ProjectMembership:
+    """Validate a ``project_membership`` wire dict and return a frozen :class:`ProjectMembership`."""
+    if isinstance(value, ProjectMembership):
+        return value
+    if not isinstance(value, Mapping):
+        raise AuthorityRefusal("invalid_params")
+    state = value.get("state")
+    if state == "assigned":
+        if set(value) != {"state", "project_id"} or type(value["project_id"]) is not str:
+            raise AuthorityRefusal("invalid_params")
+        return ProjectMembership(state="assigned", project_id=value["project_id"])
+    if state in {"detached", "auto"}:
+        if set(value) != {"state"}:
+            raise AuthorityRefusal("invalid_params")
+        return ProjectMembership(state=state)
+    raise AuthorityRefusal("invalid_params")
+
+
 @dataclass(frozen=True, slots=True)
 class Sidebar(_Command):
-    """``sidebar``: any of the :data:`METADATA_FIELDS`; ``archived=True`` retires the canonical Bot Chat as ``SessionRepository.set_archived`` does."""
+    """``sidebar``: any of the :data:`METADATA_FIELDS` plus ``project_membership``; ``archived=True`` retires the canonical Bot Chat as ``SessionRepository.set_archived`` does."""
 
     title: str | None = None
     archived: bool | None = None
     hidden: bool | None = None
     pinned: bool | None = None
     unread: bool | None = None
+    project_membership: ProjectMembership | None = None
     operation: ClassVar[str] = "sidebar"
     _keys: ClassVar[tuple[str, ...]] = ("title", "archived", "hidden", "pinned", "unread")
+
+    def payload(self) -> dict[str, Any]:
+        # Named, not zero-argument super(): ``slots=True`` rebuilds the class, and that form then
+        # raises TypeError on Python 3.11, which ``requires-python`` still admits.
+        out = _Command.payload(self)
+        if self.project_membership is not None:
+            out["project_membership"] = self.project_membership.to_wire()
+        return out
 
 
 #: The closed command union of ``mutate`` and ``prepare_mutation``.
@@ -331,8 +393,10 @@ def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand 
 
 
 def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if operation in {"delete", "reset"} and not payload:
-        return Delete() if operation == "delete" else Reset()
+    if operation == "reset" and not payload:
+        return Reset()
+    if operation == "delete" and not set(payload) - {"keep_pinned"} and type(payload.get("keep_pinned", False)) is bool:
+        return Delete(payload.get("keep_pinned"))
     if operation == "import" and set(payload) == {"sessions"} and isinstance(payload["sessions"], list):
         return Import(tuple(payload["sessions"]))
     target = payload.get("target_message_id")
@@ -343,17 +407,22 @@ def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationComman
 
 def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     required = {"rename": {"title"}, "archive": {"archived"}}
+    allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
     if operation == "sidebar":
-        valid = bool(payload) and not set(payload) - METADATA_FIELDS.keys()
+        valid = bool(payload) and not set(payload) - allowed_sidebar
     else:
         valid = operation in required and set(payload) == required[operation]
-    if not valid or any(type(value) is not METADATA_FIELDS[key] for key, value in payload.items()):
+    if not valid:
+        raise AuthorityRefusal("invalid_params")
+    membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
+    scalars = {key: value for key, value in payload.items() if key != "project_membership"}
+    if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
-        return Rename(payload["title"])
+        return Rename(scalars["title"])
     if operation == "archive":
-        return Archive(payload["archived"])
-    return Sidebar(**payload)
+        return Archive(scalars["archived"])
+    return Sidebar(**scalars, project_membership=membership)
 
 
 # The operations with their own payload rule; every other one is a metadata edit (``rename``, ``archive``, ``sidebar``) or refused.
@@ -541,7 +610,7 @@ class SessionRuntimeRepository(Protocol):
     def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None, history: HistoryWrite | None = None, prepared: PreparedMutation | None = None, media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
         """Commit one closed mutation and its retry receipt.
 
-        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
+        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. A ``Delete`` with ``keep_pinned`` refuses ``session_pinned`` when any row of its target walk is pinned, after the walk and before the idle check. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
         """
         ...
 

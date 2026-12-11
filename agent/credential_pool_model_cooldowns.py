@@ -15,6 +15,9 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
+from agent.credential_pool_errors import (
+    COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_fields,
+)
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
@@ -90,9 +93,16 @@ def _reset_outlasts_live_wait(error_context: Optional[dict[str, Any]]) -> bool:
 # A Codex ChatGPT-account model entitlement 400 is a plan property, not a window: bench the
 # (credential, model) pair until an explicit ``hermes auth reset`` clears model_cooldowns (#71970).
 MODEL_ENTITLEMENT_BENCH_SECONDS = 365 * 24 * 60 * 60
+# The longest rate window a provider resets on is a week (Claude ``seven_day``): a 429 model cooldown never
+# outlasts it plus a day of slack, so a bogus ``reset_at`` months out cannot bench a login for months. A
+# usage allowance can be monthly; anything further out than that is an entitlement bench (#156377).
+MODEL_WINDOW_COOLDOWN_CAP_SECONDS = 8 * 24 * 60 * 60
+MODEL_USAGE_WINDOW_CAP_SECONDS = 32 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
-# (a Free or non-Large one) stays usable on the same credential.
+# (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
+# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399): the
+# ``credential_pool_errors`` kinds, the same vocabulary a credential-wide bench records (#18697).
 
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
@@ -107,15 +117,33 @@ def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], bi
     return reason.value
 
 
+def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now: float) -> bool:
+    """Whether *entry*'s cooldown for *model* says the plan lacks the model, not that a window is cooling.
+
+    The kind recorded beside the cooldown answers (``model_cooldown_kinds``): the time left shrinks, so a
+    year-long bench would read as a window in its last month. A kindless row (written before kinds were
+    recorded) falls back to that reading: further out than any rate window resets.
+    """
+    kind = (entry.model_cooldown_kinds or {}).get(model)
+    if kind in COOLDOWN_KINDS:
+        return kind == COOLDOWN_KIND_ENTITLEMENT
+    return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
+
+
 def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optional[float]:
     """Active cooldown blocking *entry* for *model*, or ``None``.
 
-    Callers that do not know the model stay conservative: any active model
-    cooldown blocks them, so an unscoped route cannot reuse the credential.
+    Callers that do not know the model stay conservative about rate windows: any
+    active one blocks them, so an unscoped route cannot reuse a throttled credential.
+    An entitlement bench never blocks them: it says the plan lacks one model, not
+    that the login is cooling, and a model-less caller benched for a year reads a
+    healthy login as gone (#156377).
     """
     cooldowns = entry.model_cooldowns or {}
-    values = cooldowns.values() if not model else (cooldowns.get(model),)
     now = time.time()
+    values = (cooldowns.get(model),) if model else [
+        until for scoped, until in cooldowns.items()
+        if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
     active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
     return max(active) if active else None
 
@@ -130,6 +158,41 @@ def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
             if isinstance(until, (int, float)):
                 merged[model] = max(float(until), merged.get(model, 0.0))
     return merged
+
+
+def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any]) -> Optional[dict[str, str]]:
+    """The kind of each merged cooldown, from the row whose reset won (a later row on a tie)."""
+    kinds: dict[str, str] = {}
+    for row in rows:
+        row_cooldowns, row_kinds = row.get("model_cooldowns") or {}, row.get("model_cooldown_kinds") or {}
+        kinds.update({model: row_kinds[model] for model, until in cooldowns.items()
+                      if model in row_kinds and row_cooldowns.get(model) == until})
+    return kinds or None
+
+
+def merge_row_model_cooldowns(
+    entry: dict[str, Any], disk_entry: dict[str, Any], base_fingerprint: Optional[str] = None,
+) -> tuple[dict[str, Any], bool]:
+    """``(entry with the store row's model cooldowns merged in, whether entry is a re-login)``.
+
+    Each writer observed only its own models, so the latest reset per model wins, with its kind. A
+    changed secret (token, or a borrowed row's fingerprint) is a re-login that cleared its benches on
+    purpose: the old key's cooldowns are never copied back onto the new one. Only a change this writer
+    made counts: a borrowed row whose stored fingerprint moved off the one this writer read
+    (*base_fingerprint*) holds a peer's newer key, which keeps its place and its cooldowns.
+    """
+    disk_fingerprint = disk_entry.get("secret_fingerprint")
+    if base_fingerprint and disk_fingerprint and disk_fingerprint != base_fingerprint:
+        entry = {**entry, "secret_fingerprint": disk_fingerprint}
+    mem, disk = (row.get("access_token") or row.get("secret_fingerprint") or "" for row in (entry, disk_entry))
+    if mem and disk and mem != disk:
+        return entry, True
+    cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
+    if not cooldowns:
+        return entry, False
+    merged = {k: v for k, v in entry.items() if k != "model_cooldown_kinds"}
+    kinds = merge_model_cooldown_kinds(cooldowns, disk_entry, entry)
+    return {**merged, "model_cooldowns": cooldowns, **({"model_cooldown_kinds": kinds} if kinds else {})}, False
 
 
 class CredentialPoolModelCooldownMixin:
@@ -191,8 +254,9 @@ class CredentialPoolModelCooldownMixin:
     ) -> None:
         """Record a cooldown for *model* on *entry* and every sibling sharing its key.
 
-        Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, a
-        sole credential keeps its short bench), except a ``model_entitlement``
+        Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, capped at
+        the longest real window; a throttle naming no reset backs off briefly per repeat on the
+        key; a sole credential keeps its short bench), except a ``model_entitlement``
         rejection, which stays benched until the explicit reset path clears it.
         Siblings matter because a ``model_config`` twin seeded from the same key
         would otherwise be re-selected for the very model that just failed.
@@ -200,18 +264,26 @@ class CredentialPoolModelCooldownMixin:
         """
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
+        now = time.time()
+        strike = None
         if failure_reason == "model_entitlement":
-            until = time.time() + MODEL_ENTITLEMENT_BENCH_SECONDS
-        else:
-            until = _normalize_error_context(error_context).get("reset_at") or (
-                time.time() + _exhausted_ttl(429, sole_credential=self._is_sole_credential())
-            )
+            kind, until = COOLDOWN_KIND_ENTITLEMENT, now + MODEL_ENTITLEMENT_BENCH_SECONDS
+        else:  # the credential-wide bench's kind and reset, then the model caps
+            kind, reset_at, extra = bench_fields(entry.extra, 429, _normalize_error_context(error_context), failure_reason)
+            kind = kind or COOLDOWN_KIND_WINDOW
+            strike = extra.get("transient_strikes") if kind == COOLDOWN_KIND_TRANSIENT else None
+            cap = MODEL_USAGE_WINDOW_CAP_SECONDS if failure_reason == FAILURE_REASON_USAGE_WINDOW else (
+                MODEL_WINDOW_COOLDOWN_CAP_SECONDS)
+            until = min(now + cap, reset_at or (now + _exhausted_ttl(
+                429, sole_credential=self._is_sole_credential(), cooldown_kind=kind, transient_strikes=strike)))
         failed_key = entry.runtime_api_key
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            self._adopt(scoped, persist=False, model_cooldowns=cooldowns)
+            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
+            extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
+            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
         self._persist()
 
     def limit_state(self, models: Iterable[str]) -> Optional[dict[str, Any]]:
@@ -236,7 +308,9 @@ class CredentialPoolModelCooldownMixin:
             usable = [entry for entry in live if entry.id not in benched]
             cooled: dict[str, float] = {}
             for model in models:
-                waits = [model_cooldown_until(entry, model) for entry in usable]
-                if waits and all(waits) and min(waits) - now < MODEL_ENTITLEMENT_BENCH_SECONDS / 2:
-                    cooled[model] = min(waits)
+                waits = [(until, entry) for entry in usable if (until := model_cooldown_until(entry, model))]
+                if usable and len(waits) == len(usable):
+                    until, entry = min(waits, key=lambda wait: wait[0])
+                    if not is_entitlement_bench(entry, model, until, now):
+                        cooled[model] = until
         return {"scope": "models", "models": cooled} if cooled else None

@@ -9,7 +9,7 @@ os.environ["HERMES_STREAM_RETRIES"] = "0"
 from run_agent import AIAgent
 import agent.subagents.spawn as dt
 import agent.subagents.batch as dd
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 parent = AIAgent(api_key="k", base_url="https://example.com/v1", provider="test-provider", model="test/model",
                  quiet_mode=True, skip_context_files=True, skip_memory=True)

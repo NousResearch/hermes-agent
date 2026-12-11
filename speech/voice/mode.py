@@ -1101,7 +1101,7 @@ def _run_system_player(cmd: list[str]) -> bool:
     try:
         # Sibling of the TTS/STT credential scrub: players must not inherit tokens/keys.
         # See #56332, #70342.
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                 env=hermes_subprocess_env(inherit_credentials=False))
         _set_active_playback(proc)

@@ -335,7 +335,7 @@ def test_routing_unknown_provider_refuses_before_registration(routing_lifecycle,
 
 
 def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):
-    monkeypatch.setattr("toolsets._get_plugin_toolset_names", lambda: {"plugin-tools"})
+    monkeypatch.setattr("tools.toolsets._get_plugin_toolset_names", lambda: {"plugin-tools"})
     parent = SimpleNamespace(session_id="parent-plugin", enabled_toolsets=["file", "plugin-tools"])
     service = SubagentLifecycleService(lambda: parent)
     handle = service.launch(SubagentLaunchRequest(goal="use the plugin", allowed_toolsets=("plugin-tools",)))

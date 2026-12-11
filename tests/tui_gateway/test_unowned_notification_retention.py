@@ -90,7 +90,7 @@ def test_resumed_owner_gets_what_a_foreign_poller_could_not_deliver(monkeypatch,
     other = _session(OTHER_KEY)
     monkeypatch.setattr(server, "_sessions", {"other-sid": other})
     registry = _registry()
-    monkeypatch.setattr("tools.process_registry.process_registry", registry)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
     started: list = []
     stop = threading.Event()
 
@@ -180,7 +180,7 @@ def test_shutdown_drain_hands_back_what_it_could_not_route(monkeypatch):
     owner, other = _session(OWNER_KEY), _session(OTHER_KEY)
     monkeypatch.setattr(server, "_sessions", {"owner-sid": owner, "other-sid": other})
     registry = _registry()
-    monkeypatch.setattr("tools.process_registry.process_registry", registry)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
 
     def _format(evt):
         if evt.get("session_id") == "proc_broken":
@@ -212,7 +212,7 @@ def test_the_orphan_sweep_counts_a_parked_delegation_as_live_until_the_park_lets
     home = tmp_path / "home"
     home.mkdir()
     registry = _registry()
-    monkeypatch.setattr("tools.process_registry.process_registry", registry)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
     ad._reset_for_tests()
     token = set_hermes_home_override(str(home))
     try:

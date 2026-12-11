@@ -163,6 +163,14 @@ class TestModelSupportsVision:
              patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert agent._model_supports_vision() is True
 
+    def test_top_level_model_override_wins_even_when_identity_missing(self):
+        """A5: explicit model.supports_vision: true is honored before missing-identity fallback."""
+        agent = _make_agent()
+        agent.provider = ""
+        agent.model = ""
+        with patch("hermes_cli.config.load_config", return_value={"model": {"supports_vision": True}}):
+            assert agent._model_supports_vision() is True
+
 
     def test_named_custom_provider_resolved_via_config_provider(self):
         # Named custom providers get runtime self.provider rewritten to
@@ -173,6 +181,29 @@ class TestModelSupportsVision:
         agent.model = "my-llava"
         cfg = {
             "model": {"provider": "my-vllm", "default": "my-llava"},
+            "providers": {"my-vllm": {"models": {"my-llava": {"supports_vision": True}}}},
+        }
+        with patch("hermes_cli.config.load_config", return_value=cfg), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is True
+
+    def test_image_input_mode_native_does_not_claim_unknown_model_supports_vision(self):
+        """agent.image_input_mode: native skips pre-turn gateway enrichment; it does not make
+        an unknown custom model claim vision capability during message prep."""
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.model = "image-fixture"
+        with patch("hermes_cli.config.load_config", return_value={"agent": {"image_input_mode": "native"}}), \
+             patch("agent.models_dev.get_model_capabilities", return_value=None):
+            assert agent._model_supports_vision() is False
+
+    def test_requested_provider_is_forwarded_for_custom_provider_override(self):
+        agent = _make_agent()
+        agent.provider = "custom"
+        agent.requested_provider = "my-vllm"
+        agent.model = "my-llava"
+        cfg = {
+            "model": {"provider": "openrouter", "default": "something-else"},
             "providers": {"my-vllm": {"models": {"my-llava": {"supports_vision": True}}}},
         }
         with patch("hermes_cli.config.load_config", return_value=cfg), \

@@ -78,9 +78,9 @@ class TestKillToolSubprocessesMarksCronInterrupted:
     @pytest.mark.asyncio
     async def test_in_flight_cron_job_marked_interrupted_on_forced_kill(self, monkeypatch):
         import cron.scheduler as sched
-        import tools.process_registry as _pr
+        import terminal_backends.process_registry as _pr
         import tools.terminal_tool as _tt
-        from tools import terminal_tool_lifecycle
+        from terminal_backends import lifecycle as terminal_tool_lifecycle
 
         runner, adapter = make_restart_runner()
         runner._restart_drain_timeout = 0.01  # force the timeout path

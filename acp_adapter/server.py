@@ -43,7 +43,7 @@ from session_rules.turns import _may_carry_paraphrased_handoff
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from agent.interrupt_compat import request_hard_interrupt
-from tools.approval_context import reset_hermes_interactive_context, set_hermes_interactive_context
+from approval.context import reset_hermes_interactive_context, set_hermes_interactive_context
 
 logger = logging.getLogger(__name__)
 
@@ -237,6 +237,10 @@ def _bind_guarded(stack: contextlib.ExitStack, label: str, setup: Callable[[], C
             logger.debug("Could not restore ACP %s", label, exc_info=True)
 
     stack.callback(_teardown)
+
+
+class _LiteralPrompt(str):
+    """A queued prompt sent as the user's literal text (a handed-back /steer): never a slash command."""
 
 
 def _attach_interrupted_prompt(interrupted_prompt: str, guidance: str) -> str:
@@ -475,7 +479,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             return
         try:
             from agent.runtime_cwd import set_session_cwd
-            from tools.mcp.discovery import register_mcp_servers
+            from tools.mcp.manager import register_mcp_servers
 
             configs = {s.name: _mcp_server_config(s) for s in mcp_servers}
 
@@ -490,7 +494,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             logger.warning("Session %s: failed to register ACP MCP servers", state.session_id, exc_info=True)
             return
         try:
-            from model_tools import get_tool_definitions
+            from tools.schemas import get_tool_definitions
             from agent.memory_manager_tools import inject_memory_provider_tools
 
             agent = state.agent
@@ -555,7 +559,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                     if any(int(getattr(agent, k, 0) or 0) > 0 for k in ("_user_turn_count", "_api_call_count")):
                         return
 
-                    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                    from agent.tool_snapshot import refresh_agent_mcp_tools
 
                     added = refresh_agent_mcp_tools(agent, quiet_mode=True)
                 if added:
@@ -774,10 +778,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 return user_text, user_content
             idle, interrupted_prompt = _take_interrupted_prompt(state)
             if interrupted_prompt:
-                return (_attach_interrupted_prompt(interrupted_prompt, steer_text),) * 2
+                attached = _attach_interrupted_prompt(interrupted_prompt, steer_text)
+                return attached, attached
             return (steer_text, steer_text) if idle else (user_text, user_content)
         if not user_text.startswith("/") and (interrupted_prompt := _take_interrupted_prompt(state)[1]):
-            return (_attach_interrupted_prompt(interrupted_prompt, user_text),) * 2
+            attached = _attach_interrupted_prompt(interrupted_prompt, user_text)
+            return attached, attached
         return user_text, user_content
 
     def _claim_turn_or_queue(
@@ -799,7 +805,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                         return "Redirected the active turn with your correction."
                 except Exception:
                     logger.debug("ACP active-turn redirect failed for %s", session_id, exc_info=True)
-            state.queued_prompts.append(user_text or "[Image attachment]")
+            state.queued_prompts.append(user_text or "[Image attachment]")  # a literal stays one
             return f"Queued for the next turn. ({len(state.queued_prompts)} queued)"
 
     def _run_agent_turn(
@@ -810,7 +816,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         ContextVar writes are isolated from concurrent sessions.
 
         Approval routing is thread-local, so it MUST be bound here, not on the loop thread.
-        Interactive routing is a ``tools.approval`` contextvar, not ``HERMES_INTERACTIVE`` in
+        Interactive routing is a ``approval.gate`` contextvar, not ``HERMES_INTERACTIVE`` in
         os.environ, so concurrent workers can't race a global flag onto the non-interactive
         auto-approve path (GHSA-96vc-wcxf-jjff)."""
         agent = state.agent
@@ -868,6 +874,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
 
     async def prompt(self, prompt: list[PromptBlock], session_id: str, **kwargs: Any) -> PromptResponse:
         """Run Hermes on the user's prompt and stream events back to the editor."""
+        return await self._run_prompt(prompt, session_id, literal=False)
+
+    async def _run_prompt(self, prompt: list[PromptBlock], session_id: str, *, literal: bool) -> PromptResponse:
+        """``prompt()``'s body. ``literal`` (a handed-back /steer) is the user's text as typed: no slash
+        command, no cancelled-prompt reattachment."""
         state = await asyncio.to_thread(self.session_manager.get_session, session_id)
         if state is None:
             logger.error("prompt: session %s not found", session_id)
@@ -879,10 +890,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         if not user_text and not (isinstance(user_content, list) and user_content):
             return PromptResponse(stop_reason="end_turn")
 
-        user_text, user_content = self._rewrite_prompt_for_interrupt(state, user_text, user_content, text_only_prompt)
+        if not literal:
+            user_text, user_content = self._rewrite_prompt_for_interrupt(
+                state, user_text, user_content, text_only_prompt)
 
         # Slash commands are text-only; a prompt with media goes to the agent even if it starts with "/".
-        if text_only_prompt and isinstance(user_content, str) and user_text.startswith("/"):
+        if not literal and text_only_prompt and isinstance(user_content, str) and user_text.startswith("/"):
             # Off the loop: /model validates through switch_model (network I/O) and /compress
             # calls the LLM; handlers are sync and hold no loop-bound state.
             response_text = await asyncio.to_thread(self._handle_slash_command, user_text, state)
@@ -894,7 +907,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 await self._drain_queued_prompts(state, session_id, self._conn)
                 return PromptResponse(stop_reason="end_turn")
 
-        absorbed = self._claim_turn_or_queue(state, session_id, user_text, user_content, text_only_prompt)
+        absorbed = self._claim_turn_or_queue(
+            state, session_id, _LiteralPrompt(user_text) if literal else user_text, user_content, text_only_prompt)
         if absorbed is not None:
             if self._conn:
                 await self._conn.session_update(session_id, acp.update_agent_message_text(absorbed))
@@ -1001,6 +1015,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         streamed_message: bool,
     ) -> PromptResponse:
         """Persist, emit provenance/final text, drain queued prompts, report usage."""
+        # A /steer the turn ended before absorbing runs as this session's next prompt, as literal text.
+        pending_steer = result.pop("pending_steer", None) if isinstance(result, dict) else None
         try:
             # Key presence, not truthiness: ``messages=[]`` is a legitimate cleared transcript (#10844);
             # only a result without the key leaves the history untouched.
@@ -1064,6 +1080,19 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
+                # Read under the lock cancel() sets it under: a Stop that lands while the reply
+                # above is sent still keeps the steer from starting a turn.
+                stopped = bool(state.cancel_event and state.cancel_event.is_set())  # the user's own Stop
+                if pending_steer and not stopped:
+                    state.queued_prompts.append(_LiteralPrompt(pending_steer))
+            if pending_steer and stopped and conn:
+                # Stopped by the user: no new turn starts on its own, but the steer comes back visibly.
+                try:
+                    await conn.session_update(session_id, acp.update_agent_message_text(
+                        f"Your /steer was not sent because the turn was stopped: {pending_steer}"))
+                except Exception:
+                    logger.warning("Could not return a stopped turn's /steer to %s: %s", session_id, pending_steer,
+                                   exc_info=True)
             await self._drain_queued_prompts(state, session_id, conn)
 
         usage = None
@@ -1086,7 +1115,11 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 next_prompt = state.queued_prompts.pop(0)
             if conn:
                 await conn.session_update(session_id, acp.update_user_message_text(next_prompt))
-            await self.prompt(prompt=[TextContentBlock(type="text", text=next_prompt)], session_id=session_id)
+            blocks = [TextContentBlock(type="text", text=str(next_prompt))]
+            if isinstance(next_prompt, _LiteralPrompt):
+                await self._run_prompt(blocks, session_id, literal=True)
+            else:
+                await self.prompt(prompt=blocks, session_id=session_id)
 
     # ---- Session settings (ACP protocol methods) -----------------------------
 

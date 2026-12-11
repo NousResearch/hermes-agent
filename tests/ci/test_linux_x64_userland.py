@@ -6,13 +6,13 @@ import subprocess
 
 import pytest
 
-from tests.ci.test_desktop_release_tag_admission import _workflow
+from tests.ci.desktop_release_roles import workflow_jobs
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])
 def test_linux_workflow_shell_selects_the_right_userland(tmp_path, target):
-    job = _workflow()["jobs"][f"build-{target}"]
+    job = workflow_jobs("desktop-release-linux.yml")[f"build-{target}"]
     # GitHub validates step shells before a matrix row exists. The runner passes
     # the step body as a file; it does not expand matrix expressions here.
     for step in job["steps"]:

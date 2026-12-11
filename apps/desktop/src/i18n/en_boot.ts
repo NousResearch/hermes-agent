@@ -4,6 +4,8 @@ import type { Translations } from './types'
 export const enBoot = {
   boot: {
     ready: 'Hermes Desktop is ready',
+    loadingDesktopHeadline: 'Loading the desktop app...',
+    loadingSubtitle: 'It opens here as soon as your agent is ready. This can take a moment.',
     desktopBootFailedWithMessage: message => `Desktop boot failed: ${message}`,
     steps: {
       connectingGateway: 'Connecting live desktop gateway',
@@ -12,6 +14,15 @@ export const enBoot = {
       retryingRemoteBackend: 'Reconnecting to the remote Hermes backend…',
       startingDesktopConnection: 'Starting desktop connection',
       startingHermesDesktop: 'Starting Hermes Desktop…'
+    },
+    // The Webapp's boot copy: a browser tab does not name the Desktop app (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes is ready',
+      loadingHeadline: 'Loading the web app...',
+      steps: {
+        startingConnection: 'Starting connection',
+        startingHermes: 'Starting Hermes…'
+      }
     },
     errors: {
       backgroundExited:
@@ -78,6 +89,7 @@ export const enBoot = {
       signedInMessage: 'Reconnecting to the remote gateway…',
       signInIncompleteTitle: 'Sign-in incomplete',
       signInIncompleteMessage: 'The login window closed before authentication finished.',
+      browserSignInIncompleteMessage: 'Sign-in was not completed in the browser.',
       signInFailed: 'Sign-in failed',
       signInToRemoteGateway: 'Sign in to remote gateway',
       signInWithProvider: provider => `Sign in with ${provider}`,

@@ -15,7 +15,7 @@ import time
 import pytest
 from unittest.mock import patch
 
-from tools.process_registry import (
+from terminal_backends.process_registry import (
     ProcessRegistry,
     ProcessSession,
     WATCH_GLOBAL_MAX_PER_WINDOW,
@@ -133,7 +133,7 @@ class TestLifetimeCap:
         """Matches spaced well past the cooldown never strike, but a service
         restarted over and over must still get disabled instead of forcing a
         full-context turn forever."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["Application started"])
         for i in range(WATCH_LIFETIME_MAX_HITS):
@@ -166,7 +166,7 @@ class TestLifetimeCap:
         """Only DELIVERED notifications consume the lifetime budget — matches
         suppressed inside the cooldown window must not increment the counter
         (they never forced an agent turn)."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["E"])
         registry._check_watch_patterns(session, "E emit\n")
@@ -186,7 +186,7 @@ class TestLifetimeCap:
         """The Nth delivered match is still delivered, then the session is
         promoted to notify_on_complete in the same call, with the
         watch_disabled summary queued right after the final match."""
-        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+        from terminal_backends.process_registry import WATCH_LIFETIME_MAX_HITS
 
         session = _make_session(watch_patterns=["ready"])
         for i in range(WATCH_LIFETIME_MAX_HITS - 1):
@@ -232,7 +232,7 @@ class TestCheckpointPersistence:
 
     def test_watch_patterns_recovery(self, registry, tmp_path, monkeypatch):
         """watch_patterns survives checkpoint recovery."""
-        import tools.process_registry as pr_mod
+        import terminal_backends.process_registry as pr_mod
         checkpoint = tmp_path / "processes.json"
         checkpoint.write_text(json.dumps([{
             "session_id": "proc_recovered",

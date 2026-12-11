@@ -418,7 +418,7 @@ class TestSpillover:
 
     def test_local_env_persists_to_spillover_not_sandbox(self):
         """LocalEnvironment routes host-side: no env.execute() shell-out."""
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
 
         env = MagicMock(spec=LocalEnvironment)
         env.uses_host_filesystem = LocalEnvironment.uses_host_filesystem

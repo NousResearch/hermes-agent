@@ -188,8 +188,9 @@ class StoreAdmin(Protocol):
         """``{valid, message, size}`` for a database file with no live store behind it: its size, its header, then a full integrity check, or a cheap structural probe instead for a file over ``max_bytes`` (2 GiB by default)."""
         ...
 
-    def restore_from(self, snapshot: Path) -> bool:
-        """Replace the store's pages with ``snapshot``'s; the snapshot is never modified."""
+    def restore_from(self, snapshot: Path, *, before_publish: Optional[Callable[[], None]] = None) -> bool:
+        """Replace the store's pages with ``snapshot``'s; the snapshot is never modified. ``before_publish`` runs once
+        right before the store first changes, while no other writer can commit; if it raises, nothing is published."""
         ...
 
     def restore_epoch_floor(self) -> int:

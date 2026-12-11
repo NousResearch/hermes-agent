@@ -85,7 +85,7 @@ def walk_init_fallback_chain(agent, fallback_model) -> InitFallbackPick:
             return InitFallbackPick(bound=True)
         agent.provider = agent.requested_provider = fb["provider"]
         agent.model = fb_model or fb["model"]
-        recompute_init_fallback_api_mode(agent, fb_client)
+        recompute_init_fallback_api_mode(agent, fb_client, fb)
         return InitFallbackPick(client=fb_client)
     return InitFallbackPick(refused=tuple(refused))
 
@@ -122,20 +122,21 @@ def bind_init_fallback_runtime(agent) -> None:
     agent._use_prompt_caching, agent._use_native_cache_layout = agent._anthropic_prompt_cache_policy()
 
 
-def recompute_init_fallback_api_mode(agent, fb_client) -> None:
+def recompute_init_fallback_api_mode(agent, fb_client, fb: dict) -> None:
     """Give an init-time fallback its own api_mode instead of the unreachable primary's.
 
     A Nous primary configured with ``api_mode: codex_responses`` otherwise leaves a fallback whose
     profile serves that model on chat completions (``api_mode_for_model``) on the Responses API,
     which silently drops reasoning content (#46527).
-    The per-turn path (``try_activate_fallback``) already recomputes via
-    ``_fallback_api_mode_resolved``; this keeps init in agreement, and runs before the
-    ``_primary_runtime`` snapshot so ``restore_primary_runtime`` replays the recomputed mode.
+    The per-turn path (``route_binding.bind_route_entry``) keeps an entry's explicit ``api_mode``
+    and otherwise recomputes via ``_fallback_api_mode_resolved``; this keeps init in agreement, and
+    runs before the ``_primary_runtime`` snapshot so ``restore_primary_runtime`` replays the mode.
     A detection failure keeps the primary's mode and never blocks the fallback itself.
     """
-    from agent.chat_completion_helpers import _fallback_api_mode_resolved
+    from agent.chat_completion_helpers import _fallback_api_mode_hint, _fallback_api_mode_resolved
     try:
-        agent.api_mode = _fallback_api_mode_resolved(
+        explicit, hinted = _fallback_api_mode_hint(fb, agent.provider, str(fb.get("base_url") or "").strip() or None)
+        agent.api_mode = hinted if explicit else _fallback_api_mode_resolved(
             agent, agent.provider, agent.model, str(getattr(fb_client, "base_url", "") or ""))
     except Exception:
         logger.debug("Init-time fallback api_mode detection failed for %s", agent.provider, exc_info=True)

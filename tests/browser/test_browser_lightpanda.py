@@ -5,7 +5,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 import pytest
-from tools.bot_desktop import placement
+from bots.desktop import placement
 from browser import launcher
 from browser import lightpanda as lp
 from browser import session as bs
@@ -62,7 +62,7 @@ class TestLightpandaRequirements:
         monkeypatch.setattr("browser.session_real_profile.real_profile_cdp", lambda: (None, None))
         monkeypatch.setattr(lp, "using_lightpanda_engine", lambda: engine_lightpanda)
         monkeypatch.setattr(bs_cloud, "is_local_backend", lambda: True)
-        monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+        monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
         monkeypatch.setattr(launcher, "chromium_ready", lambda: (False, "Chromium browser is missing."))
         monkeypatch.setattr(lp, "launch_lightpanda", lambda name, **kw: (_FakeServer(), None))
 

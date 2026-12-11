@@ -302,3 +302,40 @@ def test_a_provider_installed_during_resolution_resolves_in_that_same_call(tmp_p
     finally:
         for name in [m for m in sys.modules if m.startswith("_hermes_user_provider")]:
             del sys.modules[name]
+
+
+def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, monkeypatch, installs):
+    """Env-key auto-detection (GOOGLE_API_KEY without active_provider) and native-URL custom routes
+    trigger Google left-core recovery during runtime resolution; OpenAI-compat /openai routes do not."""
+    for var in ("GOOGLE_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    auto_home = tmp_path / "auto-env"
+    auto_home.mkdir()
+    (auto_home / ".env").write_text("GOOGLE_API_KEY=AIzaSyTestKey1234567890\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(auto_home))
+    lcm.recover_for_provider("auto")
+    assert installs == [("google", True)]
+
+    installs.clear()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    native_home = tmp_path / "native-url"
+    native_home.mkdir()
+    (native_home / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(native_home))
+    lcm.recover_for_provider("custom")
+    assert installs == [("google", True)]
+
+    installs.clear()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    compat_home = tmp_path / "compat-url"
+    compat_home.mkdir()
+    (compat_home / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta/openai\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(compat_home))
+    lcm.recover_for_provider("custom")
+    assert installs == []

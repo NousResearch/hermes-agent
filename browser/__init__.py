@@ -15,3 +15,6 @@
 - ``real_profile_logins``: reads the real-profile browser's saved logins for the vault's ``browser:`` backend.
 - ``desktop_profile``: the Bot Desktop's Chromium: its executable, persistent user-data-dir and dock launch line.
 """
+from hermes_agent.compat.loaded_modules import rebind_loaded_modules
+
+rebind_loaded_modules(__name__)

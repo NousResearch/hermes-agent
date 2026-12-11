@@ -160,6 +160,12 @@ class CLIInitMixin:
         from hermes_cli.cli_modern_layout import busy_input_mode_from_config, layout_from_config, set_active
         self._modern_layout = layout_from_config(display)  # display.cli_layout: modern | classic
         set_active(self._modern_layout)
+        # display.answer_wrap: "word" wraps prose rows to the terminal width (reads better in a
+        # terminal that cuts at the last cell) at the cost of hard newlines in copied text. Never
+        # for piped output: a redirected transcript keeps its original rows.
+        import sys as _sys
+        from hermes_cli.cli_modern_layout import answer_wrap_from_config
+        self._answer_wrap_word = answer_wrap_from_config(display) and _sys.stdout.isatty()
         # busy_input_mode: "interrupt" (redirect the run) | "queue" (next turn) | "steer" (inject mid-run).
         _bim = busy_input_mode_from_config(display)
         self.busy_input_mode = _bim if _bim in ("queue", "steer") else "interrupt"
@@ -486,9 +492,11 @@ class CLIInitMixin:
             # An owner draining for a restart refuses session.create: wait for its successor.
             sid = through_owner_restart(self, store, lambda: store.open_session(self, launch))
             self._gateway_session_open = True
-            from hermes_cli import gateway_plugin_commands, tools_config
-            tools_config._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
-            tools_config._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
+            from hermes_cli import gateway_plugin_commands
+            from tools import toolsets
+            toolsets_mod: Any = toolsets
+            toolsets_mod._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            toolsets_mod._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
             _adopt_gateway_toolsets(self, store)
             from hermes_cli.gateway_tools import bind_session
             bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy
@@ -514,7 +522,7 @@ class CLIInitMixin:
             # without the parent's toggle, so set it there too (/branch moves the CLI's own flag over).
             # Approvals run on the gateway, so this write is not toggle_session_yolo's best-effort persist:
             # a failure raises before the child shows YOLO locally.
-            from tools.approval import enable_session_yolo, is_session_yolo_enabled
+            from approval.gate import enable_session_yolo, is_session_yolo_enabled
             if is_session_yolo_enabled(branch_of):
                 store.set_session_yolo(child, True)
                 enable_session_yolo(child)

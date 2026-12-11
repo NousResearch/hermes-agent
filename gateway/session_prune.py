@@ -4,6 +4,9 @@ The CLI computes the filters and shows the preview from a read-only view; the de
 this owner's write, through the same ``prune_sessions`` / ``retire_prunable`` path housekeeping
 uses (busy sessions and the logical owner of a retained reset child are skipped). A CLI writing
 the store under a live gateway would be a second writer, so it never does.
+
+A standalone dashboard's bulk delete (``ids``) and delete-empty sweep (``empty``) come here for the
+same reason: the owner runs the store calls those routes run when no gateway owns the home.
 """
 import asyncio
 from pathlib import Path
@@ -29,19 +32,22 @@ async def prune(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    never_active = params.get('never_active_days')
-    if ('filters' in params) == (never_active is not None) or (
+    never_active, ids = params.get('never_active_days'), params.get('ids')
+    modes = ('filters' in params, never_active is not None, ids is not None, params.get('empty') is True)
+    if sum(modes) != 1 or (
             never_active is not None and (isinstance(never_active, bool) or not isinstance(never_active, (int, float))
-                                          or never_active < 0)):
+                                          or never_active < 0)) or (
+            ids is not None and (not isinstance(ids, list) or len(ids) > 500
+                                 or not all(isinstance(sid, str) and sid for sid in ids))):
         raise AuthorityRefusal('invalid_params')
     filters = _filters(params['filters']) if 'filters' in params else None
     authority._require_admission_open()
     from gateway.session_runtime_workers import track_mutation
-    task = track_mutation(authority, _apply(authority, filters, never_active))
+    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3]))
     return await asyncio.shield(task)
 
 
-async def _apply(authority, filters, never_active):
+async def _apply(authority, filters, never_active, ids=None, empty=False):
     from hermes_constants import get_hermes_home
     from gateway.session_ingress_media import native_inputs_root
     from gateway.session_mutations import retire_live_sessions
@@ -65,18 +71,58 @@ async def _apply(authority, filters, never_active):
     def prune_sessions():
         bounds = {key: filters[key] for key in ('older_than_days', 'source') if key in filters}
         criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
-        outcome = store.maintenance.prune_sessions(
-            **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
-        after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
-                               sessions_dir=sessions_dir)
+        def _run_cleanup(ids):
+            try:
+                after_sessions_removed(store, store.scope.profile_dir, ids, reason='prune',
+                                       sessions_dir=sessions_dir)
+            except Exception as cleanup_exc:
+                cleanup_exc.__dict__['committed_ids'] = ids
+                raise
+
+        try:
+            outcome = store.maintenance.prune_sessions(
+                **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
+        except Exception as exc:
+            if committed := getattr(exc, 'committed_ids', None):
+                _run_cleanup(committed)
+            raise
+        _run_cleanup(outcome.deleted_ids)
         return outcome
 
+    def delete_named(named_ids):  # the dashboard's bulk delete (``hermes_cli/web_routers/sessions.py``)
+        outcome = store.sessions.delete_many(named_ids, skip_guarded=True, include_compression_chain=True,
+                                             media_root=media_root)
+        unique = list(dict.fromkeys(named_ids))
+        after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason='delete',
+                               primary=unique[0] if len(unique) == 1 else None)
+        return outcome
+
+    def delete_empty():  # the dashboard's delete-empty sweep
+        removed = store.sessions.delete_empty(media_root=media_root)
+        after_sessions_removed(store, store.scope.profile_dir, removed, reason='empty_sweep',
+                               sessions_dir=sessions_dir)
+        return removed
+
+    if ids is not None:
+        outcome = await asyncio.to_thread(delete_named, ids)
+        retire_live_sessions(authority, list(outcome.removed_ids))
+        return {'deleted': outcome.deleted, 'skipped_ids': list(outcome.skipped_guarded)}
+    if empty:
+        removed = await asyncio.to_thread(delete_empty)
+        retire_live_sessions(authority, list(removed))
+        return {'deleted': len(removed)}
     if filters is None:
         outcome = await asyncio.to_thread(prune_never_active)
         result = {'deleted': outcome.sessions_deleted, 'routing_deleted': outcome.routing_entries_deleted,
                   'skipped': outcome.sessions_skipped}
     else:
-        outcome = await asyncio.to_thread(prune_sessions)
+        try:
+            outcome = await asyncio.to_thread(prune_sessions)
+        except Exception as exc:
+            committed = getattr(exc, 'committed_ids', None)
+            if committed:
+                retire_live_sessions(authority, list(committed))
+            raise
         result = {'deleted': outcome.count}
     retire_live_sessions(authority, list(outcome.deleted_ids))
     return result

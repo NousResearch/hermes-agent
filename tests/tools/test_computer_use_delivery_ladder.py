@@ -230,9 +230,9 @@ def test_dispatcher_threads_delivery_mode_to_backend(grant_computer_use_approval
 @pytest.fixture
 def _interactive_session(monkeypatch):
     """Interactive CLI presence for the shared gate plus a fresh approval session key; grants made here are
-    wiped from ``tools.approval``'s store afterwards so nothing leaks between tests."""
-    from tools import approval
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    wiped from ``approval.gate``'s store afterwards so nothing leaks between tests."""
+    from approval import gate as approval
+    from approval.context import reset_current_session_key, set_current_session_key
 
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr(approval, "save_permanent_allowlist", lambda patterns: None)
@@ -297,10 +297,10 @@ def test_approval_state_is_session_scoped(_interactive_session):
 
 
 def test_always_grant_is_per_scope_key_and_visible_to_shared_store(_interactive_session):
-    """One grant store: an "always" answered through computer_use lands in ``tools.approval`` under the same
+    """One grant store: an "always" answered through computer_use lands in ``approval.gate`` under the same
     ``cua:<action>:<mode>`` key, and — unlike the old blanket unlock — covers only that scope, so the visible
     foreground variant still prompts."""
-    from tools import approval
+    from approval import gate as approval
     from tools.computer_use import tool as cu
 
     calls = []

@@ -335,6 +335,50 @@ describe('JsonRpcRequestChannel', () => {
     expect(channel.clientActivity).toBe(false)
   })
 
+  it('remembers client_activity_connection per connection, resets it on reconnect to an older backend and on detach', async () => {
+    const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
+
+    const ready = () =>
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } }))
+
+    const modern = spyTransport()
+    channel.attach(modern.transport)
+    ready()
+    expect(channel.clientActivityConnection).toBe(false)
+    channel.handleFrame(
+      JSON.stringify({
+        id: modern.last().id,
+        jsonrpc: '2.0',
+        result: { client_activity: true, client_activity_connection: true, server_requests: [] }
+      })
+    )
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+    expect(channel.clientActivityConnection).toBe(true)
+
+    // A reconnect to a session-only backend: it keeps per-session reports but no connection record.
+    const legacy = spyTransport()
+    channel.attach(legacy.transport)
+    expect(channel.clientActivityConnection).toBe(false)
+    ready()
+    channel.handleFrame(JSON.stringify({ id: legacy.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } }))
+    await Promise.resolve()
+    expect(channel.clientActivity).toBe(true)
+    expect(channel.clientActivityConnection).toBe(false)
+
+    const again = spyTransport()
+    channel.attach(again.transport)
+    ready()
+    channel.handleFrame(
+      JSON.stringify({ id: again.last().id, jsonrpc: '2.0', result: { client_activity: true, client_activity_connection: true } })
+    )
+    await Promise.resolve()
+    expect(channel.clientActivityConnection).toBe(true)
+
+    channel.detach(new Error('closed'))
+    expect(channel.clientActivityConnection).toBe(false)
+  })
+
   it('forgets client_activity the moment its connection detaches', async () => {
     const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
     const first = spyTransport()

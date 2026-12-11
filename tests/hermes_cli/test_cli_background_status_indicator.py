@@ -67,7 +67,7 @@ def test_fragments_omit_bg_segment_when_idle():
 
 
 # ── Background terminal-process indicator (⚙ N) ───────────────────────────
-# Source of truth is tools.process_registry.process_registry._running (a dict
+# Source of truth is terminal_backends.process_registry.process_registry._running (a dict
 # of currently-running shell processes spawned by terminal(background=true)).
 # Distinct from /bg tasks above: ▶ counts agent threads, ⚙ counts
 # shell processes. Both can be active simultaneously.
@@ -84,7 +84,7 @@ class _FakeRunningRegistry:
 
 
 def _patch_process_registry(monkeypatch, count: int) -> None:
-    import tools.process_registry as pr_mod
+    import terminal_backends.process_registry as pr_mod
     monkeypatch.setattr(pr_mod, "process_registry", _FakeRunningRegistry(count))
 
 

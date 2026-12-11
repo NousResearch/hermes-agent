@@ -12,14 +12,14 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.file_tools_paths as paths
+import terminal_backends.workspace_paths as paths
 import tools.file_tools_write_guards as write_guards
 from tools import terminal_tool
 from tools import file_tools
 from tools.file_tools_write_guards import _check_sensitive_path
 from hermes_cli._startup_fast import project_root_str
-from tools import terminal_tool_config
-from tools.terminal_tool_config import coerce_ssh_remote_cwd
+from terminal_backends import config as terminal_tool_config
+from terminal_backends.config import coerce_ssh_remote_cwd
 
 HOST_HOME = "/opt/data/home"
 
@@ -125,7 +125,7 @@ def test_ssh_cwd_keeps_relative_and_symlinked_paths(image_home, tmp_path, monkey
 def test_every_ssh_env_starts_in_the_remote_cwd(image_home, tmp_path, monkeypatch):
     """execute_code, image tools, the prompt probe and the dashboard files pane build SSHEnvironment from the raw
     config cwd."""
-    import tools.environments.ssh as ssh_env
+    import terminal_backends.ssh as ssh_env
 
     monkeypatch.setattr(ssh_env.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")

@@ -36,6 +36,7 @@ class _FakeCDP:
     def __init__(self) -> None:
         self.attached: list[str] = []
         self.formless: set[str] = set()  # sessions whose form probe is falsy (form not rendered yet)
+        self.tabs = _TABS
         self.url = ""
         self.loop = asyncio.new_event_loop()
         ready = threading.Event()
@@ -59,7 +60,7 @@ class _FakeCDP:
             method, params = msg["method"], msg.get("params") or {}
             result: dict = {}
             if method == "Target.getTargets":
-                result = {"targetInfos": _TABS}
+                result = {"targetInfos": self.tabs}
             elif method == "Target.attachToTarget":
                 self.attached.append(params["targetId"])
                 result = {"sessionId": f"S-{params['targetId']}"}
@@ -101,6 +102,26 @@ def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     sup.set_driven_target("T-closed-or-on-another-site")
     assert sup.focus_page(_ORIGIN, accept="true")["ok"] is True
     assert cdp.attached == ["T-stale"]
+
+
+def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
+    """A login saved for two sites (#129715): another session's login tab on the first site must not
+    outrank the tab browser_exec drives on the second, or the password lands in the wrong tab."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from tools import browser_vault_tool
+
+    sup, cdp = supervisor
+    cdp.tabs = [{"targetId": "T-other", "type": "page", "url": "https://first.example/login"},
+                {"targetId": "T-own", "type": "page", "url": f"{_ORIGIN}/login"}]
+    sup.set_driven_target("T-own")
+    meta = SimpleNamespace(id="h", kind="login", origin="https://first.example",
+                           allowed_origins=("https://first.example", _ORIGIN))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
 
 
 @pytest.mark.platforms("linux", "macos")

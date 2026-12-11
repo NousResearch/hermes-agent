@@ -3,12 +3,14 @@
 The footer tells the model (and user) when a claimed file mutation did not land; the explainer
 summarises why a turn ended without a final answer. Every method resolves through ``AIAgent``'s MRO.
 """
+import logging
 import os
 import re
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
 from agent.i18n import t
+from persistence.core.errors import PERSISTENCE_ERROR_CAUSES
 from agent.tool_dispatch_helpers import (
     _extract_error_preview, _extract_file_mutation_targets, _extract_landed_file_mutation_paths
 )
@@ -62,7 +64,7 @@ def _file_mutation_identity(path: str, task_id: Optional[str]) -> str:
     on case-insensitive hosts. A failure recorded as ``notes.md`` and the write that later
     lands as ``/repo/notes.md`` (or ``Notes.md`` on Windows) must meet on the same key."""
     try:
-        from tools.file_tools_paths import _resolve_path_for_task
+        from terminal_backends.workspace_paths import _resolve_path_for_task
 
         resolved = str(_resolve_path_for_task(path, task_id or "default"))
     except Exception:
@@ -141,7 +143,7 @@ class TurnExplainersMixin:
             # Hermes-authored content from later user hand-edits.
             mgr = getattr(self, "_checkpoint_mgr", None)
             if mgr is not None and getattr(mgr, "enabled", False):
-                from tools.file_tools_paths import container_backend_for_task
+                from terminal_backends.workspace_paths import container_backend_for_task
                 if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
                     for _p in landed_paths:
                         with suppress(Exception):
@@ -274,3 +276,49 @@ class TurnExplainersMixin:
         else:
             body = None
         return t("explainer.no_reply_prefix") + body if body else ""
+
+
+_MODEL_SLOT = "\x00model\x00"
+
+
+def _explainer_reasons() -> tuple[str, ...]:
+    return (*_EXIT_REASON_EXPLANATIONS, *(prefix for prefix, _ in _EXIT_REASON_PREFIX_EXPLANATIONS),
+            "session_persistence_failed")
+
+
+def is_turn_explainer_reply(reply: Any, turn_exit_reason: Optional[str] = None, *, model: Optional[str] = None,
+                            formatter=None) -> bool:
+    """True when ``reply`` is exactly a rendered turn-completion explainer and nothing else (what the
+    cron scheduler withholds from delivery). A reply that only starts with the no-reply prefix is not.
+
+    ``turn_exit_reason`` / ``model`` name the turn (the scheduler knows both); without a reason every
+    explainer is tried, and without a model the model name is a wildcard slot in the rendered text.
+    ``formatter`` defaults to ``TurnExplainersMixin._format_turn_completion_explanation``.
+    """
+    text = reply.strip() if isinstance(reply, str) else ""
+    if not text:
+        return False
+    fmt = formatter or TurnExplainersMixin._format_turn_completion_explanation
+    model_forms = ({"model": model}, {}) if model is not None else ({"model": _MODEL_SLOT}, {})
+    for reason in ((turn_exit_reason,) if turn_exit_reason else _explainer_reasons()):
+        for cause in (None, *PERSISTENCE_ERROR_CAUSES):
+            for kwargs in model_forms:
+                try:
+                    try:
+                        variant = fmt(reason, cause, **kwargs)
+                    except TypeError:  # a formatter without the cause/model parameters
+                        variant = fmt(reason)
+                except Exception:  # an unrenderable variant cannot match; the reply is delivered
+                    logging.getLogger(__name__).debug("explainer variant %r/%r failed to render", reason, cause,
+                                                      exc_info=True)
+                    continue
+                if not isinstance(variant, str) or not variant.strip():
+                    continue
+                variant = variant.strip()
+                if _MODEL_SLOT in variant:
+                    head, _, tail = variant.partition(_MODEL_SLOT)
+                    if text.startswith(head) and text.endswith(tail) and len(text) > len(head) + len(tail):
+                        return True
+                elif text == variant:
+                    return True
+    return False

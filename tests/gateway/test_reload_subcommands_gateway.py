@@ -46,7 +46,7 @@ def test_a_member_allowed_reload_answers_the_reload_mcp_confirm(monkeypatch):
     import asyncio
 
     from tests.gateway.test_approval_answer_slash_gate import ADMIN, MEMBER, _event, _runner
-    from tools import slash_confirm
+    from approval import slash_confirm
 
     monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "*")
     slash_confirm._pending.clear()

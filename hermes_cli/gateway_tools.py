@@ -2,7 +2,7 @@
 
 On main the CLI process ran every ``terminal(background=true)`` itself, so the live-work dock,
 the status bar's ``⚙ N`` segment, ``/stop`` and the dock's tail view read
-``tools.process_registry`` in-process. Rewired, the processes run in the gateway: this view
+``terminal_backends.process_registry`` in-process. Rewired, the processes run in the gateway: this view
 answers the same calls (``list_sessions`` / ``get`` / ``count_running`` / ``kill_process`` /
 ``kill_all``) from the session's ``process.list`` / ``process.kill`` / ``process.stop`` verbs, so
 main's dock and command code render unchanged.
@@ -85,7 +85,7 @@ class GatewayProcessView:
         finally:
             self._lock.release()
 
-    # -- the tools.process_registry surface main's CLI calls ---------------------------------
+    # -- the terminal_backends.process_registry surface main's CLI calls ---------------------------------
     def list_sessions(self):
         self.refresh()
         now = time.time()
@@ -274,11 +274,11 @@ def process_view():
 
 
 def process_registry():
-    """``tools.process_registry.process_registry`` for main's dock, status bar and ``/stop``."""
+    """``terminal_backends.process_registry.process_registry`` for main's dock, status bar and ``/stop``."""
     view = process_view()
     if view is not None:
         return view
-    from tools.process_registry import process_registry as local
+    from terminal_backends.process_registry import process_registry as local
     return local
 
 
@@ -289,7 +289,7 @@ def background_counts():
         return {"active_background_processes": view.count_running(),
                 "active_background_subagents": view.active_delegations()}
     from agent.subagents.background import active_count
-    from tools.process_registry import process_registry as local
+    from terminal_backends.process_registry import process_registry as local
     return {"active_background_processes": local.count_running(), "active_background_subagents": active_count()}
 
 

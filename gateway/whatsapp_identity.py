@@ -113,20 +113,52 @@ def expand_whatsapp_aliases(identifier: str, bridge_home: Path | None = None) ->
             continue
         resolved.add(current)
         for suffix in ("", "_reverse"):
-            mapping_path = session_dir / f"lid-mapping-{current}{suffix}.json"
-            if not mapping_path.exists():
-                continue
-            try:
-                # utf-8-sig: our fix for BOM'd lid-mapping files written on Windows.
-                mapped = normalize_whatsapp_identifier(
-                    json.loads(mapping_path.read_text(encoding="utf-8-sig"))
-                )
-            except (OSError, json.JSONDecodeError) as exc:
-                logger.debug("whatsapp_identity: failed to read %s: %s", mapping_path, exc)
-                continue
+            mapped = _read_mapping(session_dir / f"lid-mapping-{current}{suffix}.json")
             if mapped and mapped not in resolved:
                 queue.append(mapped)
     return resolved
+
+
+def _read_mapping(mapping_path: Path) -> str:
+    """The normalized id one ``lid-mapping`` file points at; ``""`` when absent or unreadable."""
+    if not mapping_path.exists():
+        return ""
+    try:
+        # utf-8-sig: our fix for BOM'd lid-mapping files written on Windows.
+        return normalize_whatsapp_identifier(json.loads(mapping_path.read_text(encoding="utf-8-sig")))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug("whatsapp_identity: failed to read %s: %s", mapping_path, exc)
+        return ""
+
+
+# Baileys' LID mapping store: ``lid-mapping-<phone>.json`` holds that phone's LID and
+# ``lid-mapping-<lid>_reverse.json`` that LID's phone. Namespace -> (file suffix, namespace it maps to).
+_MAPPING_STEP = {"pn": ("", "lid"), "lid": ("_reverse", "pn")}
+_PHONE_DOMAINS = frozenset({"", "s.whatsapp.net", "c.us"})
+
+
+def whatsapp_principals(identifier: str, bridge_home: Path | None = None) -> frozenset[tuple[str, str]]:
+    """``(namespace, id)`` pairs naming the same account as *identifier*, namespace ``"lid"`` or
+    ``"pn"`` (phone; a bare number is one). Unlike :func:`expand_whatsapp_aliases` a LID and a phone
+    whose digits happen to be equal stay different principals: the only way across namespaces is a
+    mapping file the bridge wrote. Empty for ids of any other kind (group JIDs, broadcasts)."""
+    domain = str(identifier or "").strip().partition("@")[2].lower()
+    namespace = "lid" if domain == "lid" else "pn" if domain in _PHONE_DOMAINS else None
+    normalized = normalize_whatsapp_identifier(identifier)
+    if namespace is None or not normalized:
+        return frozenset()
+    session_dir = _lid_mapping_session_dir(bridge_home)
+    resolved: set[tuple[str, str]] = set()
+    queue = [(namespace, normalized)]
+    while queue:
+        node = queue.pop()
+        if node in resolved or not _SAFE_IDENTIFIER_RE.match(node[1]):
+            continue
+        resolved.add(node)
+        suffix, mapped_namespace = _MAPPING_STEP[node[0]]
+        if mapped := _read_mapping(session_dir / f"lid-mapping-{node[1]}{suffix}.json"):
+            queue.append((mapped_namespace, mapped))
+    return frozenset(resolved)
 
 
 def canonical_whatsapp_identifier(identifier: str, bridge_home: Path | None = None) -> str:

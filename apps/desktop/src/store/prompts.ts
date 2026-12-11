@@ -76,7 +76,7 @@ function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
   }
 }
 
-// Approval is queue-backed on the backend (`tools/approval.py`): `requestId` is
+// Approval is queue-backed on the backend (`approval/gate.py`): `requestId` is
 // the QUEUE entry's id (what `approval.pending` / `approval.received` /
 // `approval.respond` key on), stable across delivery paths. The live prompt
 // arrives as an `approval` server request whose id is `serverRequestId`; the
@@ -571,10 +571,10 @@ export const sessionApprovalRequest = (sessionId: string | null) =>
  *  not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
   computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
-/** A session's sudo card, else the app-level one (a Bot Screen package install is raised with no
- *  session: it belongs to the connection, not to a turn, so whichever chat is focused shows it). */
+/** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
+ *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
-  computed(sudo.$all, all => all[keyFor(sessionId)] ?? (sessionId ? (all[keyFor(null)] ?? null) : null))
+  computed(sudo.$all, all => all[keyFor(sessionId)] ?? null)
 export const sessionSecretRequest = (sessionId: string | null) =>
   computed(secret.$all, all => all[keyFor(sessionId)] ?? null)
 

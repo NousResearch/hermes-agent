@@ -43,7 +43,7 @@ def repo(tmp_path, monkeypatch):
 @pytest.fixture
 def bound_session_key():
     """The parent conversation's session key, as the gateway/CLI/TUI turn binds it (children inherit it)."""
-    from tools.approval_context import reset_current_session_key, set_current_session_key
+    from approval.context import reset_current_session_key, set_current_session_key
     token = set_current_session_key("parent-sess")
     yield
     reset_current_session_key(token)
@@ -109,3 +109,24 @@ def test_a_new_child_starts_in_its_own_worktree_not_the_previous_siblings(repo, 
 
     assert [(tid, code, os.path.realpath(pwd)) for tid, code, pwd in seen] == [
         (a, 0, _own_tree(repo, a)), (b, 0, _own_tree(repo, b))], seen
+
+
+def test_a_child_of_a_chat_that_ran_cd_starts_from_where_the_chat_is(repo, bound_session_key, monkeypatch, tmp_path):
+    """A gateway chat's directory record lives under its session key, not the turn's task id: the child's
+    worktree is cut from the repository the chat moved into, and without isolation the child starts there."""
+    from tools.terminal_tool import record_session_cwd
+    start = tmp_path / "start"
+    start.mkdir()
+    for module in ("agent.subagents.spawn", "agent.subagents.child_run"):
+        monkeypatch.setattr(f"{module}._resolve_workspace_hint", lambda _p: str(start))
+    record_session_cwd("parent-sess", str(repo))  # as the chat's terminal records `cd repo`
+    build, seen = _pwd_model()
+    parent = _parent()
+    parent._current_task_id = "20261205_404040_aaaaaa"  # a gateway turn's task id is its session id
+    with patch("run_agent.AIAgent", side_effect=build):
+        isolated = _spawn(parent, "A")
+        monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
+        record_session_cwd("parent-sess", str(start))  # the chat moves on: `cd ../start`
+        _spawn(parent, "B")
+
+    assert [os.path.realpath(pwd) for _tid, _code, pwd in seen] == [_own_tree(repo, isolated), os.path.realpath(start)], seen

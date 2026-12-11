@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from tools.bot_desktop import placement
+from bots.desktop import placement
 from browser import launcher
 from browser import lightpanda as browser_lightpanda
 from browser import session as bs
@@ -32,7 +32,7 @@ def _no_running_real_profile_browser(monkeypatch):
 def _fresh_local_launch(monkeypatch) -> list:
     """The session layer's fresh-browser path with the launcher stubbed; returns ``(key, kwargs)`` per launch."""
     launches: list = []
-    monkeypatch.setattr("tools.bot_desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
+    monkeypatch.setattr("bots.desktop.runtime.tool_placement", lambda: placement.GATEWAY)  # host browser
     monkeypatch.setattr(bs, "ensure_screen_for_headed_chromium", lambda: None)
     monkeypatch.setattr(browser_lightpanda, "using_lightpanda_engine", lambda: False)
     monkeypatch.setattr(launcher, "launch_chromium", lambda key, **kw: launches.append((key, kw)) or (
@@ -306,10 +306,90 @@ class TestRealProfileCdpLaunch:
         # The chrome launch itself is headless (no window, no focus steal).
         assert "--headless=new" in argv
         assert "--password-store=basic" not in argv and "--use-mock-keychain" not in argv
+        # Chrome >= 158 (macOS) deletes the snapshot's cookies unless the per-user-data-dir keychain key is off.
+        # Chrome honours only the LAST --disable-features, so there is one and it keeps Translate.
+        features = [a for a in argv if a.startswith("--disable-features=")]
+        assert [f.split("=", 1)[1].split(",") for f in features] == [
+            ["Translate", "KeychainKeyProviderUserDataDirProtection"]]
         assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(argv)
         assert (copy_dir / "Default" / "Cookies").read_text(encoding="utf-8") == "copied-cookies"
         running = launcher.get_browser(rp.real_profile_key())
         assert running is not None and running.owned and not running.ephemeral
+
+    @pytest.mark.parametrize(("survivors", "purged"), [(0, True), (20, False)])
+    def test_a_copy_whose_cookies_chrome_deleted_reports_signed_out(self, tmp_path, monkeypatch,
+                                                                    survivors, purged):
+        """Chrome deletes every cookie it cannot decrypt when it starts on the copy (Windows app-bound
+        encryption, a per-folder keychain key). The launch then answers with an error, so the agent gets a
+        fresh browser plus ``real_profile_unavailable`` instead of a copy that reads as signed in, and the
+        purged copy loses its done marker (a later locked launch must not reuse it). A copy that kept its
+        cookies is served as before. The launched browser's jar is read over a real CDP socket."""
+        import sqlite3
+        import threading
+        import time
+        from contextlib import closing
+        from websockets.sync.server import serve
+
+        copy_dir = tmp_path / "copy"
+        (copy_dir / "Default" / "Network").mkdir(parents=True)
+        (copy_dir / ".hermes-snapshot-complete").write_text("Default", encoding="utf-8")
+        future = int((time.time() + 11644473600 + 86400) * 1_000_000)
+        with closing(sqlite3.connect(copy_dir / "Default" / "Network" / "Cookies")) as con, con:
+            con.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, expires_utc INTEGER)")
+            con.executemany("INSERT INTO cookies VALUES (?, ?, ?)",
+                            [(f".site{i}.example", "auth", future) for i in range(20)] + [(".old.example", "x", 1)])
+
+        def devtools(ws):
+            for raw in ws:
+                msg = json.loads(raw)
+                if msg.get("method") == "Storage.getCookies":
+                    ws.send(json.dumps({"id": msg["id"], "result": {
+                        "cookies": [{"name": "auth", "domain": f".site{i}.example"} for i in range(survivors)]}}))
+
+        server = serve(devtools, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        port = server.socket.getsockname()[1]
+        records = tmp_path / "records"
+        records.mkdir()
+        monkeypatch.setattr(launcher, "_records_dir", lambda _home: records)
+        monkeypatch.setattr(launcher, "_start_time", lambda pid: None)
+        monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+        stopped = []
+        monkeypatch.setattr(launcher, "_terminate", lambda pid, start, proc: stopped.append(pid))
+
+        class FakeChrome:
+            pid = 2147483000
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_spawn(argv, env, user_data_dir):
+            (copy_dir / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser/x\n", encoding="utf-8")
+            return FakeChrome()
+
+        try:
+            with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+                 patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+                 patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
+                 patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(str(copy_dir), None)), \
+                 patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/chrome"), \
+                 patch.object(launcher, "_spawn", side_effect=fake_spawn), \
+                 patch.object(bs_cloud, "is_headed_mode", return_value=False):
+                cdp, err = rp.real_profile_cdp()
+        finally:
+            server.shutdown()
+        running = launcher.get_browser(rp.real_profile_key())
+        if purged:
+            assert cdp is None and err and "deleted the copied cookies" in err and "0 of 20 left" in err
+            assert running is None and stopped == [FakeChrome.pid]
+            assert not (copy_dir / ".hermes-snapshot-complete").exists()
+        else:
+            assert (cdp, err) == (f"ws://127.0.0.1:{port}/devtools/browser/x", None)
+            assert running is not None and not stopped
+            assert (copy_dir / ".hermes-snapshot-complete").exists()
 
     @pytest.mark.platforms("posix")
     @pytest.mark.parametrize("live_browser_id", ["/devtools/browser/x", "/devtools/browser/other"])
@@ -1142,3 +1222,20 @@ class TestWindowsLockedProfileCopy:
         dst, err = bc.snapshot_real_profile("chrome", src=str(root))
         assert dst is None
         assert err
+
+
+def test_a_configured_disable_features_switch_keeps_the_real_profile_keychain_fix(monkeypatch):
+    """A user's ``browser.chromium_args`` --disable-features comes last; Chromium honours only the last
+    switch, so it must carry the Keychain-key feature too or Chrome 158+ (macOS) deletes the cookies."""
+    from browser import launcher
+    from browser import session_real_profile as rp
+
+    monkeypatch.setattr("browser.session_cloud.chromium_args", lambda: ["--disable-features=AutofillServerCommunication"])
+    argv = launcher.build_chromium_argv("/usr/bin/chrome", "/copy", packaged=False, headed=False,
+                                        sandbox_bypass=False, extra_args=rp._REAL_PROFILE_EXTRA_FLAGS)
+
+    features = [a for a in argv if a.startswith("--disable-features=")]
+    assert len(features) == 1
+    assert set(features[0].split("=", 1)[1].split(",")) == {
+        "Translate", "KeychainKeyProviderUserDataDirProtection", "AutofillServerCommunication"}
+    assert argv[-1] == "about:blank"

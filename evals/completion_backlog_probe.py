@@ -25,7 +25,7 @@ from urllib.request import Request, urlopen
 def probe(surface, scenario, directory):
     from cli import HermesCLI
     from persistence_assembly import open_persistence_reader
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
     from agent.completion_notices.rendering import format_process_notification
     from tui_gateway import server
 

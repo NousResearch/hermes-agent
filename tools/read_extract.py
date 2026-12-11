@@ -21,7 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
@@ -100,7 +100,7 @@ def _check_size(size: int, limit: int) -> None:
 
 
 @contextlib.contextmanager
-def _temp_copy(data: bytes, suffix: str) -> Iterator[str]:
+def _temp_copy(data: bytes, suffix: str) -> Generator[str, None, None]:
     """Materialize backend bytes in a private host temp file; removed even when parsing fails."""
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
         fh.write(data)
@@ -346,7 +346,7 @@ def _base64_bytes(payload: str) -> int:
 
 def _clean_stream_text(text: str) -> str:
     """Strip ANSI escapes; keep only the final ``\\r`` frame of each line (tqdm redraws)."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     return "\n".join(([f for f in line.split("\r") if f] or [""])[-1]
                      for line in strip_ansi(text).replace("\r\n", "\n").split("\n"))
 
@@ -444,7 +444,7 @@ def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
 
 
 @contextlib.contextmanager
-def _open_zip(path: str, kind: str) -> Iterator[zipfile.ZipFile]:
+def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
     """Open an OOXML package; bad-zip/OS failures (body included) become ExtractionError."""
     try:
         with zipfile.ZipFile(path) as zf:
@@ -456,14 +456,22 @@ def _open_zip(path: str, kind: str) -> Iterator[zipfile.ZipFile]:
 
 def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
     """Parse a package part; ``optional`` parts yield an empty element when absent or malformed."""
+    # Call-time: read_file imports this module for every file, and a session left running across an update
+    # keeps an environment that may predate the dependency; only the OOXML paths may need it.
+    # health: allow PLC0415 -- call-time so an env predating defusedxml loses only OOXML parsing, not read_file
+    from defusedxml import ElementTree as SafeET
+    # health: allow PLC0415 -- same call-time import as above
+    from defusedxml.common import DefusedXmlException
+
     try:
-        return ET.fromstring(zf.read(name))
-    except (KeyError, ET.ParseError) as exc:
+        return SafeET.fromstring(zf.read(name))
+    except (KeyError, ET.ParseError, DefusedXmlException) as exc:
         if optional:
             return ET.Element("missing")
-        raise ExtractionError(
-            f"Missing {name}" if isinstance(exc, KeyError) else f"Malformed XML in {name}: {exc}"
-        ) from exc
+        if isinstance(exc, KeyError):
+            raise ExtractionError(f"Missing {name}") from exc
+        kind = "Refused XML (entity declarations)" if isinstance(exc, DefusedXmlException) else "Malformed XML"
+        raise ExtractionError(f"{kind} in {name}: {exc}") from exc
 
 
 def _extract_docx(path: str) -> str:
@@ -490,6 +498,9 @@ def _xlsx_string_text(item: ET.Element, s: str) -> str:
 
 
 def _extract_xlsx(path: str) -> str:
+    # health: allow PLC0415 -- call-time, see _zip_xml
+    from defusedxml.common import DefusedXmlException
+
     s, r, pr = f"{{{_NS_S}}}", f"{{{_NS_REL}}}", f"{{{_NS_PKG_REL}}}"
     with _open_zip(path, "XLSX") as zf:
         names = set(zf.namelist())
@@ -504,7 +515,7 @@ def _extract_xlsx(path: str) -> str:
             part = posixpath.normpath(target if target.startswith("xl/") else f"xl/{target}")
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
-            with contextlib.suppress(ET.ParseError):
+            with contextlib.suppress(ET.ParseError, DefusedXmlException):
                 rows = _sheet_rows(zf.read(part), shared)
                 out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──",
                         *(["\t".join(row) for row in rows] or ["(empty)"]), ""]
@@ -519,7 +530,10 @@ def _col_index(ref: str) -> int:
 
 
 def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> list[list[str]]:
-    root = ET.fromstring(xml_bytes)
+    # health: allow PLC0415 -- call-time, see _zip_xml
+    from defusedxml import ElementTree as SafeET
+
+    root = SafeET.fromstring(xml_bytes)
     s = f"{{{_NS_S}}}"
     rows: list[list[str]] = []
     for row in itertools.islice(root.iter(f"{s}row"), _MAX_XLSX_ROWS_PER_SHEET):

@@ -1,0 +1,16 @@
+name: company
+version: "0.2.0"
+repo: https://github.com/jungwoos/hermes-company
+sha: 4e434bdbf629f2c5d5f4c4add296995e409c0534
+description: "Auto Company: one Desktop page for a team of Hermes agents. Shows the org chart, running slots, projects, cards that need you, and today's timeline, read from your own kanban boards, profiles and cron history. Optional Approve/Done buttons append a line to the coordinator profile's workspace/APPROVALS.md and run that profile's cron job once. Disclosure — reads config.yaml model settings, kanban databases (read-only), cron files and coordinator workspace files across all of your Hermes profiles; writes only the coordinator's workspace/APPROVALS.md and approval-run.log; Approve runs `hermes -p <coordinator> cron run <job>` and Details runs `gh pr view` (both inherit your environment); no network calls of its own, no telemetry."
+maintainer: jungwoos
+tier: community
+category: desktop
+docs_url: https://github.com/jungwoos/hermes-company/blob/4e434bdbf629f2c5d5f4c4add296995e409c0534/README.md
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.23.6"

@@ -12,7 +12,6 @@ import pytest
 from datetime import UTC
 
 from tests.scripts.test_release_r2 import r2_server
-from tests.scripts.test_release_retry_policy import _failed_job, _summary_gates_failed
 
 
 def _claims(*rows):
@@ -87,11 +86,13 @@ def test_unstarted_claim_waits_for_its_grace_period_before_burning():
     )
 
 
-def test_failed_run_retries_twice_before_burning():
+def test_only_an_infrastructure_red_reruns_and_only_once():
     from scripts.releases.sequencer import classify_runs, retry_due
 
     failed = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1}
-    state, retry = classify_runs([failed])
+    # A real red (a build that failed its own work) never reruns the graph.
+    assert classify_runs([failed]) == ("burned", None)
+    state, retry = classify_runs([failed], infra=True)
     assert state == "running"
     assert retry is not None
     assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}]) == [{
@@ -103,15 +104,21 @@ def test_failed_run_retries_twice_before_burning():
         {"version": "0.21.5", "state": state, "retry": retry},
         {"version": "0.21.6", "state": state, "retry": newer},
     ]) == [{"version": "0.21.5", "run_id": 42, "attempt": 2}]
+    # One rerun: the second infra red burns the attempt.
     failed["run_attempt"] = 2
-    state, retry = classify_runs([failed])
-    assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}])[0]["attempt"] == 3
-    failed["run_attempt"] = 3
-    assert classify_runs([failed]) == ("burned", None)
+    assert classify_runs([failed], infra=True) == ("burned", None)
 
 
-@pytest.mark.parametrize(("attempt", "reruns"), [(1, True), (3, False)])
-def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, reruns):
+BUILD_JOB = "Build signed release candidates (darwin-arm64) / bundled darwin-arm64 (darwin-arm64, mac)"
+
+
+@pytest.mark.parametrize(("attempt", "step", "log", "reruns"), [
+    (1, "Run ./.github/actions/setup-pm", "", True),
+    (1, "Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
+    (1, "Build and package", "error TS2304: Cannot find name", False),
+    (2, "Run ./.github/actions/setup-pm", "", False),
+])
+def test_the_pass_that_observes_a_failure_reruns_it_once_only_for_infra(attempt, step, log, reruns):
     """No cron re-wakes the reconciler, so the failure event's own pass must rerun."""
     from datetime import datetime, timezone
 
@@ -125,17 +132,10 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
         "updated_at": datetime.now(UTC).isoformat(),
         "head_branch": "rc.1-v0.21.5", "head_sha": commit,
     }
-    # Attempt 1 inspects jobs and reruns a flaky E2E failure; attempt 3 is already exhausted
-    # and must not even query the jobs API (run_jobs=None keeps _discover_run strict).
-    flaky_jobs = (
-        [{"id": 9001, "name": "Full CI pipeline / Python tests / e2e", "conclusion": "failure",
-          "steps": [{"name": "Run e2e", "conclusion": "failure"}]},
-         {"id": 9002, "name": "Full CI pipeline / All required checks pass (v2)", "conclusion": "failure"},
-         {"id": 9003, "name": "All release acceptance checks pass", "conclusion": "failure"},
-         {"id": 9004, "name": "Stable release is green", "conclusion": "failure"}]
-        if reruns else None
-    )
-    discover_run = _discover_run(tags, workflow_runs=[failed], run_jobs=flaky_jobs)
+    rows = [{"name": BUILD_JOB, "conclusion": "failure", "id": 7, "html_url": "https://example.test/job/7",
+             "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]},
+            {"name": "Stable release is green", "conclusion": "failure", "id": 8, "steps": []}]
+    discover_run = _discover_run(tags, workflow_runs=[failed], jobs=rows)
     posted = []
 
     def run(argv):
@@ -146,7 +146,7 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
             return json.dumps({"id": 42, "run_attempt": attempt + 1, "status": "queued"})
         return discover_run(argv)
 
-    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run,
+    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run, read_log=lambda job_id: log,
                       read_head=lambda: None, advance_head=lambda record: None)
     if reruns:
         assert posted == ["repos/example/project/actions/runs/42/rerun-failed-jobs"]
@@ -247,10 +247,10 @@ def _final_message(version, attempt, commit, *, release_id, epoch=1_790_000_000)
     }
 
 
-def _discover_run(tags, releases=(), workflow_runs=(), *, run_jobs=None, job_logs=None):
-    from urllib.parse import parse_qs, urlsplit
-
+def _discover_run(tags, releases=(), workflow_runs=(), jobs=()):
     def run(argv):
+        if argv[:3] == ["gh", "api", "--paginate"] and "/jobs?filter=latest" in argv[3]:
+            return "".join(json.dumps(row) + "\n" for row in jobs)
         if argv[:2] == ["git", "fetch"]:
             return ""
         if argv[:3] == ["git", "ls-remote", "--tags"]:
@@ -271,25 +271,11 @@ def _discover_run(tags, releases=(), workflow_runs=(), *, run_jobs=None, job_log
         if argv[:4] == ["gh", "api", "--paginate", "--slurp"]:
             if "/releases?" in argv[-1]:
                 return json.dumps([list(releases)])
-            return json.dumps([{"workflow_runs": list(workflow_runs)}])
-        if len(argv) == 3 and argv[:2] == ["gh", "api"]:
-            endpoint = argv[2]
-            if run_jobs is not None and "/actions/runs/" in endpoint and "/jobs?" in endpoint:
-                parsed = urlsplit(endpoint)
-                run_id = int(parsed.path.split("/actions/runs/")[1].split("/")[0])
-                items = run_jobs[run_id] if isinstance(run_jobs, dict) else list(run_jobs)
-                qs = parse_qs(parsed.query)
-                per_page = int(qs.get("per_page", ["25"])[0])
-                page = int(qs.get("page", ["1"])[0])
-                start = (page - 1) * per_page
-                return json.dumps({"total_count": len(items), "jobs": items[start:start + per_page]})
-            if job_logs is not None and "/actions/jobs/" in endpoint and endpoint.endswith("/logs"):
-                job_id = int(endpoint.split("/actions/jobs/")[1].split("/")[0])
-                if job_id in job_logs:
-                    value = job_logs[job_id]
-                    if isinstance(value, BaseException):
-                        raise value
-                    return value
+            # The fields GitHub lists on every dispatched controller run (a row without a
+            # run-name on the claim tag is a run from before the controller moved).
+            return json.dumps([{"workflow_runs": [
+                {"event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                 "created_at": "2026-10-01T00:00:00Z", **row} for row in workflow_runs]}])
         raise AssertionError(argv)
 
     return run
@@ -462,7 +448,9 @@ def _sequencer_fixture(*versions, manifest_digest, docker_digest="sha256:" + "b"
         else:
             workflow_runs.append({"id": 100 + index, "run_attempt": 1, "status": "completed",
                                   "conclusion": "success", "head_branch": claim_tag,
-                                  "head_sha": commit})
+                                  "head_sha": commit, "event": "workflow_dispatch",
+                                  "path": ".github/workflows/stable-release.yml",
+                                  "created_at": "2026-10-01T00:00:00Z"})
         releases.append({
             "id": index, "tag_name": claim_tag if drafts_on_claim_tag or not final_tags else tag,
             "draft": True, "prerelease": False, "published_at": None,
@@ -1002,7 +990,9 @@ def test_a_publish_that_died_before_the_retarget_is_repaired():
     assert steps == [{"advance": "0.21.5"}]
     assert events == [("advance", "v0.21.5")]
     assert releases[0]["tag_name"] == "v0.21.5" and releases[0]["draft"] is False
-    assert releases[0]["body"].startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip")
+    # The waiver note ends the notes (owner rule: never at the top).
+    note = releases[0]["body"].rsplit("\n\n", 1)[-1]
+    assert note.startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip"), note
 
 
 def test_a_release_that_skipped_bundles_ships_only_its_tag_release_and_docker_aliases(monkeypatch):
@@ -1414,231 +1404,3 @@ def test_reconcile_store_walks_older_published_when_pending_claim_is_also_publis
     assert api.mode == "Immediate" and api.commits == 1
     assert sum(1 for r in api.requests if r["url"].endswith("/token")) == 1
     assert sum(1 for r in api.requests if r["method"] == "GET" and r["url"].endswith("/applications/9NTEST")) == 1
-
-
-def test_deterministic_ci_failure_burns_immediately_without_calling_rerun(capsys):
-    """Regression for rc.2-v1.0.1: a Vitest TypeError in JS & TS checks (2/2) burns on attempt 1
-    instead of wasting attempts 2 and 3, even when an earlier succeeded setup step or a passing
-    check group in the same step mentioned transient network strings."""
-    from scripts.releases.sequencer import reconcile
-
-    commit = "c" * 40
-    tags = {"rc.2-v1.0.1": ("2" * 40, commit, _claim_message("1.0.1", 2, commit))}
-    failed_run = {
-        "id": 48634454811, "status": "completed", "conclusion": "failure", "run_attempt": 1,
-        "display_title": "Stable release rc.2-v1.0.1", "head_branch": "main", "head_sha": "0" * 40,
-    }
-    js_job_name = "Full CI pipeline / JS & TS checks / JS & TS checks (2/2)"
-    run_jobs = {
-        48634454811: [
-            _failed_job(
-                js_job_name,
-                job_id=501,
-                steps=[
-                    {"name": "Set up job", "status": "completed", "conclusion": "success",
-                     "started_at": "2026-10-21T10:00:00Z", "completed_at": "2026-10-21T10:00:05Z"},
-                    {"name": "Restore node_modules", "status": "completed", "conclusion": "success",
-                     "started_at": "2026-10-21T10:00:06Z", "completed_at": "2026-10-21T10:00:30Z"},
-                    {"name": "Run all workspace checks", "status": "completed", "conclusion": "failure",
-                     "started_at": "2026-10-21T10:01:00Z", "completed_at": "2026-10-21T10:06:00Z"},
-                ],
-            ),
-            _failed_job("Full CI pipeline / All required checks pass (v2)", job_id=502),
-            *_summary_gates_failed(),
-        ]
-    }
-    vitest_log = "\n".join([
-        "\ufeff2026-10-21T10:00:15.1234567Z Warning: 502 Bad Gateway while restoring cache",
-        "2026-10-21T10:01:30.0000000Z ##[group]PASS tests-js :: check (12.0s)",
-        "2026-10-21T10:01:31.0000000Z stderr | transient-failures.test.mjs: simulated ECONNRESET 502 Bad Gateway",
-        "2026-10-21T10:01:32.0000000Z ##[endgroup]",
-        "2026-10-21T10:02:10.0000000Z ##[group]FAIL apps/desktop :: check:test:desktop:all (42.1s)",
-        "2026-10-21T10:02:11.0000000Z FAIL electron/preview-file-scope.test.ts",
-        "2026-10-21T10:02:11.1000000Z TypeError: Cannot read properties of undefined (reading 'scope')",
-        "2026-10-21T10:02:12.0000000Z ##[endgroup]",
-        "2026-10-21T10:05:59.0000000Z ::error::1 of 6 checks failed",
-    ])
-    discover_run = _discover_run(tags, workflow_runs=[failed_run], run_jobs=run_jobs, job_logs={501: vitest_log})
-    posted = []
-
-    def run(argv):
-        if argv[:4] == ["gh", "api", "--method", "POST"]:
-            posted.append(argv[-1])
-            return ""
-        return discover_run(argv)
-
-    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run,
-                      read_head=lambda: None, advance_head=lambda _record: None)
-    assert posted == []
-    assert steps == []
-    err = capsys.readouterr().err
-    assert "rc.2-v1.0.1 @ cccccccccc: BURNED — run 48634454811 attempt 1 completed/failure" in err
-    assert "burned without retry" in err
-    assert js_job_name in err
-    notice_line = (f"::notice title=Stable sequencer::rc.2-v1.0.1 burned without retry: "
-                   f"deterministic failure in {js_job_name}")
-    assert err.count(notice_line) == 1
-
-
-def test_waived_deterministic_leg_does_not_burn_attempt_when_green_or_alongside_e2e_flake():
-    from scripts.releases import retry_policy, sequencer
-
-    commit = "a" * 40
-    waiver_record = {
-        "schema": 1, "version": "0.22.1", "attempt": 1, "attemptRef": "rc.1-v0.22.1",
-        "runId": 77, "runAttempt": 1, "jobs": {"nix": ["nix / nix flake check"]},
-        "reason": "nix cache blip", "waivedBy": "maint",
-    }
-    tags = {
-        "rc.1-v0.22.1": ("1" * 40, commit, _claim_message("0.22.1", 1, commit)),
-        "waived-rc.1-v0.22.1-1": ("2" * 40, commit, waiver_record),
-    }
-    draft = {"id": 9, "tag_name": "rc.1-v0.22.1", "draft": True, "prerelease": False}
-    red_attempt_2 = {
-        "id": 77, "run_attempt": 2, "status": "completed", "conclusion": "failure",
-        "head_branch": "rc.1-v0.22.1", "head_sha": commit,
-    }
-    green_jobs = {
-        77: [
-            _failed_job("nix / nix flake check", job_id=1),
-            {"id": 2, "name": "All release acceptance checks pass", "conclusion": "success"},
-            {"id": 3, "name": "Stable release is green", "conclusion": "success"},
-        ]
-    }
-    (record,) = sequencer.discover(
-        "example/project",
-        _discover_run(tags, releases=[draft], workflow_runs=[red_attempt_2], run_jobs=green_jobs),
-    )
-    assert record["state"] == "green" and record["retry"] is None and record["burn_reason"] is None
-
-    waived_plus_e2e = retry_policy.classify_attempt(
-        [_failed_job("nix / nix flake check", job_id=1),
-         _failed_job("Full CI pipeline / Python tests / e2e", job_id=2),
-         *_summary_gates_failed()],
-        waivers=[waiver_record],
-        run_id=77,
-        read_log=lambda _id: (_ for _ in ()).throw(AssertionError("waived and E2E jobs need no log read")),
-    )
-    assert waived_plus_e2e.retryable
-
-    waived_but_complete_red = retry_policy.classify_attempt(
-        [_failed_job("nix / nix flake check", job_id=1),
-         _failed_job("Stable release is green", job_id=2)],
-        waivers=[waiver_record],
-        run_id=77,
-        read_log=lambda _id: "ValueError: archive digest mismatch\n",
-    )
-    assert not waived_but_complete_red.retryable
-    assert [item.name for item in waived_but_complete_red.non_retryable] == ["Stable release is green"]
-
-
-def test_latest_job_details_paginates_retries_502_and_steps_down_page_size():
-    from urllib.parse import parse_qs, urlsplit
-
-    from scripts.releases import waiver
-
-    total_jobs = [{"id": i, "name": f"job-{i}", "conclusion": "success"} for i in range(1, 121)]
-    calls = []
-    page2_failures_left = [1]
-
-    def run_transient_502(argv):
-        calls.append(argv[-1])
-        qs = parse_qs(urlsplit(argv[-1]).query)
-        per_page, page = int(qs["per_page"][0]), int(qs["page"][0])
-        if per_page == 50 and page == 2 and page2_failures_left[0] > 0:
-            page2_failures_left[0] -= 1
-            raise subprocess.CalledProcessError(1, argv)
-        start = (page - 1) * per_page
-        return json.dumps({"total_count": len(total_jobs), "jobs": total_jobs[start:start + per_page]})
-
-    fetched = waiver.latest_job_details("example/project", 48634454811, run_transient_502, sleep=lambda _: None)
-    assert len(fetched) == 120
-    assert calls == [
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=1",
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=2",
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=2",
-        "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=50&page=3",
-    ]
-
-    fallback_calls = []
-
-    def run_persistent_large_page_502(argv):
-        fallback_calls.append(argv[-1])
-        qs = parse_qs(urlsplit(argv[-1]).query)
-        per_page, page = int(qs["per_page"][0]), int(qs["page"][0])
-        if per_page >= 25 and page == 2:
-            raise subprocess.CalledProcessError(1, argv)
-        start = (page - 1) * per_page
-        return json.dumps({"total_count": len(total_jobs), "jobs": total_jobs[start:start + per_page]})
-
-    fetched_fallback = waiver.latest_job_details(
-        "example/project", 48634454811, run_persistent_large_page_502, sleep=lambda _: None,
-    )
-    assert [job["id"] for job in fetched_fallback] == list(range(1, 121))
-    assert any("per_page=25&page=1" in endpoint for endpoint in fallback_calls)
-    assert any("per_page=10&page=1" in endpoint for endpoint in fallback_calls)
-
-    with pytest.raises(subprocess.CalledProcessError):
-        waiver.latest_job_details(
-            "example/project", 48634454811,
-            lambda argv: (_ for _ in ()).throw(subprocess.CalledProcessError(1, argv)),
-            sleep=lambda _: None,
-        )
-
-
-def test_latest_jobs_delegates_to_latest_job_details_and_steps_down_on_502():
-    from scripts.releases import waiver
-
-    seen = []
-
-    def run(argv):
-        seen.append(argv[-1])
-        if "per_page=10" not in argv[-1]:
-            raise subprocess.CalledProcessError(1, argv)
-        return json.dumps({
-            "total_count": 2,
-            "jobs": [
-                {"id": 1, "name": "Stable release is green", "conclusion": "success"},
-                {"id": 2, "name": "nix / nix flake check", "conclusion": "failure"},
-            ],
-        })
-
-    result = waiver.latest_jobs("example/project", 48634454811, run, sleep=lambda _: None)
-    assert result == {"Stable release is green": "success", "nix / nix flake check": "failure"}
-    assert any("per_page=50&page=1" in endpoint for endpoint in seen)
-    assert any("per_page=25&page=1" in endpoint for endpoint in seen)
-    assert seen[-1] == "repos/example/project/actions/runs/48634454811/jobs?filter=latest&per_page=10&page=1"
-
-
-def test_no_jobs_api_calls_for_abandoned_published_green_in_progress_or_exhausted_runs():
-    from scripts.releases import retry_policy
-    from scripts.releases.sequencer import classify_runs, discover
-
-    commit = "a" * 40
-    tags_live = {
-        "rc.1-v0.21.5": ("1" * 40, commit, _claim_message("0.21.5", 1, commit, epoch=1_790_000_001)),
-        "v0.21.5": ("2" * 40, commit, _final_message("0.21.5", 1, commit, release_id=1, epoch=1_790_000_001)),
-        "rc.1-v0.21.6": ("3" * 40, commit, _claim_message("0.21.6", 1, commit, epoch=1_790_000_002)),
-        "abandoned-rc.1-v0.21.6": ("4" * 40, commit, {}),
-        "rc.2-v0.21.6": ("5" * 40, commit, _claim_message("0.21.6", 2, commit, epoch=1_790_000_003)),
-    }
-    releases = [{"id": 1, "tag_name": "v0.21.5", "draft": False, "prerelease": False,
-                 "published_at": "2026-09-22T01:00:00Z"}]
-    in_progress = {"id": 99, "status": "in_progress", "conclusion": None, "run_attempt": 1,
-                   "head_branch": "rc.2-v0.21.6", "head_sha": commit}
-    abandoned_failed = {"id": 88, "status": "completed", "conclusion": "failure", "run_attempt": 1,
-                        "head_branch": "rc.1-v0.21.6", "head_sha": commit}
-    records = discover("example/project", _discover_run(
-        tags_live, releases=releases, workflow_runs=[abandoned_failed, in_progress],
-    ))
-    assert [(r["claim_tag"], r["state"]) for r in records] == [
-        ("rc.1-v0.21.5", "published"),
-        ("rc.1-v0.21.6", "burned"),
-        ("rc.2-v0.21.6", "running"),
-    ]
-
-    failed_attempt_1 = {"id": 55, "status": "completed", "conclusion": "failure", "run_attempt": 1}
-    assert classify_runs([failed_attempt_1], retry_decision=retry_policy.RetryDecision(False, "lint")) == ("burned", None)
-    assert classify_runs([failed_attempt_1], retry_decision=retry_policy.RetryDecision(True, "e2e")) == (
-        "running", {"run_id": 55, "attempt": 1},
-    )

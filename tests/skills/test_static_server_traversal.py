@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 REPO = Path(__file__).resolve().parents[2]
 GITNEXUS = REPO / "optional-skills/research/gitnexus-explorer"
@@ -31,14 +32,6 @@ SERVE = REPO / "optional-skills/web-development/scrollcraft/scripts/serve.mjs"
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None, reason="node is required to run the static servers"
 )
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 @contextmanager

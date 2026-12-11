@@ -514,7 +514,7 @@ def _standalone_host(tmp_path, monkeypatch, record):
     spawned = []
     monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
-    monkeypatch.setattr(discovery, "missing_owner_state", lambda path: "starting" if Path(path).resolve() == root.resolve() else "absent")
+    monkeypatch.setattr(discovery, "missing_owner_state", lambda path, **_k: "starting" if Path(path).resolve() == root.resolve() else "absent")
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(Path(target)))
     return home, spawned
@@ -676,13 +676,13 @@ def _probes(runtime, *answers, ready_after):
 
 def _no_spawn_targets(monkeypatch, runtime, *, reserved=None, second="absent"):
     from hermes_cli import gateway_runtime_multiplex as multiplex, gateway_runtime_service as service
-    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda home: reserved)
+    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda home, **_k: reserved)
     monkeypatch.setattr(runtime, "_standalone_multiplexer_reason", lambda root: None)
     monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda home: None)
     monkeypatch.setattr(multiplex, "implied_host_root", lambda home: None)
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda home, timeout: runtime.GatewayDiscovery(second))
-    monkeypatch.setattr(runtime, "_missing_owner_verdict", lambda home: runtime.GatewayDiscovery(second))
+    monkeypatch.setattr(runtime, "_missing_owner_verdict", lambda home, **_k: runtime.GatewayDiscovery(second))
 
 
 def test_a_start_seen_only_by_the_race_closing_probe_is_still_sampled(fast_runway, tmp_path, monkeypatch):

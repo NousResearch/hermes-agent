@@ -1,0 +1,341 @@
+"""Behavior contracts and Hypothesis properties for read_file, pagination, encoding, dedup, and guards."""
+
+import json
+import os
+import unicodedata
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+
+from agent.file_safety import get_read_block_error, is_blocked_device_path
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files import tool as file_tools, tracking as file_tools_read_tracking
+from tools.builtin.files.operations import ShellFileOperations, describe_binary_file, identify_binary_bytes
+from tools.builtin.files.models import count_conflict_blocks, normalize_read_pagination
+from tools.builtin.files.tool import read_file_tool, write_file_tool
+from tools.builtin.files.tracking import notify_other_tool_call
+from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
+
+def _j(raw: str) -> dict:
+    return json.loads(raw)
+
+
+def _bind_local(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
+@settings(max_examples=12)
+@given(
+    lines=st.lists(st.text(alphabet="abcdefghij012345 ", min_size=0, max_size=24), min_size=1, max_size=25),
+    page_size=st.integers(min_value=1, max_value=8),
+    trailing_nl=st.booleans(),
+    native=st.booleans(),
+)
+def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines, page_size, trailing_nl, native):
+    body = "\n".join(lines) + ("\n" if trailing_nl else "")
+    expected_lines = body.splitlines()
+    assume(bool(expected_lines))
+    root = tmp_path_factory.mktemp("pg")
+    target = root / "sample.txt"
+    target.write_text(body, encoding="utf-8")
+
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
+    with patch.object(ops.shell, "native_read_enabled", return_value=native):
+        reconstructed: list[str] = []
+        offset = 1
+        while True:
+            r = ops.read_file(str(target), offset=offset, limit=page_size)
+            assert r.error is None
+            assert r.total_lines == len(expected_lines)
+            page_lines = [ln.split("|", 1)[1] for ln in r.content.split("\n")] if r.content else []
+            reconstructed.extend(page_lines)
+            if not r.truncated:
+                break
+            offset += page_size
+            assert offset <= len(expected_lines) + 1
+    assert reconstructed == expected_lines
+
+
+@settings(max_examples=20)
+@given(
+    prefix_len=st.integers(min_value=995, max_value=1002),
+    glyph=st.sampled_from(["漢", "Ж", "🚀", "é"]),
+)
+def test_utf8_boundary_cut_never_classified_as_binary(tmp_path_factory, prefix_len, glyph):
+    root = tmp_path_factory.mktemp("u8")
+    target = root / "utf8.txt"
+    content = ("a" * prefix_len) + (glyph * 20) + "\n"
+    target.write_text(content, encoding="utf-8")
+
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(root)), cwd=str(root))
+    r = ops.read_file(str(target))
+    assert r.error is None and glyph in r.content
+    raw = ops.read_file_raw(str(target))
+    assert raw.error is None and raw.content == content
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "shell"])
+def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, native):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if native else "0")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+
+    # UTF-16 LE BOM, BE BOM, BOMless LE, CRLF normalized, mixed CJK.
+    for name, raw_bytes, expected in (
+        ("le.txt", "Hello\r\n世界\n".encode("utf-16-le"), "1|Hello\n2|世界"),
+        ("le_bom.txt", b"\xff\xfe" + "Line1\r\nLine2\n".encode("utf-16-le"), "1|Line1\n2|Line2"),
+        ("be_bom.txt", b"\xfe\xff" + "Line1\nLine2\n".encode("utf-16-be"), "1|Line1\n2|Line2"),
+    ):
+        p = tmp_path / name
+        p.write_bytes(raw_bytes)
+        r = ops.read_file(str(p))
+        assert r.error is None, (name, r.error)
+        assert r.content == expected, (name, r.content)
+
+    # Binary magic detection & lying extension disclosure.
+    assert "PNG" in identify_binary_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    assert "ELF" in identify_binary_bytes(b"\x7fELF" + b"\x00" * 16)
+    assert identify_binary_bytes(b"\x00\x00\x00\x18ftypisom") != "unknown binary"
+    assert identify_binary_bytes(b"\x00\x00\x00\x18notf") == "unknown binary"
+    assert identify_binary_bytes(b"") == "unknown binary"
+    assert describe_binary_file(None, 512) and describe_binary_file(b"\x89PNG\r\n\x1a\n", 5 * 1024 * 1024)
+
+    lying = tmp_path / "photo.txt"
+    lying.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+    r_bin = ops.read_file(str(lying))
+    assert r_bin.error and "PNG" in r_bin.error
+
+    extless = tmp_path / "blob"
+    extless.write_bytes(b"\x7fELF" + b"\x00" * 64)
+    assert ops.read_file(str(extless)).error
+
+    # Raw read cap enforced on both native and shell transports.
+    import tools.builtin.files.operations as fo_mod
+    big = tmp_path / "big.log"
+    big.write_text("a" * 4096, encoding="utf-8")
+    small = tmp_path / "small.log"
+    small.write_text("ok\n", encoding="utf-8")
+    monkeypatch.setattr(fo_mod, "_RAW_READ_MAX_BYTES", 64)
+    r_cap = ops.read_file_raw(str(big))
+    assert r_cap.error and "too large" in r_cap.error and not r_cap.content
+    # A size probe that went stale (the file grew after it) must not let the transfer past the cap:
+    # the native read stops one byte past it and the shell read runs behind `head -c`.
+    with patch.object(ops, "_probe_regular_file", lambda path: (1, "ok")):
+        r_stale = ops.read_file_raw(str(big))
+    assert r_stale.error and "too large" in r_stale.error and not r_stale.content
+    r_ok = ops.read_file_raw(str(small))
+    assert r_ok.error is None and r_ok.content == "ok\n"
+
+
+def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+
+    # Monster line is clamped with truncation suffix and zero U+FFFD mojibake; raw read is unclamped.
+    monster = tmp_path / "monster.txt"
+    monster.write_text(("漢" * 5000) + "\nnormal-line\n", encoding="utf-8")
+    r_m = ops.read_file(str(monster), offset=1, limit=1)
+    assert r_m.error is None and "\ufffd" not in r_m.content and "truncated" in r_m.content.lower()
+    r_next = ops.read_file(str(monster), offset=2, limit=1)
+    assert r_next.error is None and "normal-line" in r_next.content
+    r_raw = ops.read_file_raw(str(monster))
+    assert r_raw.error is None and len(r_raw.content) > 5000
+
+    # Past-EOF offset names recovery; empty file says so; offset at last line reads cleanly.
+    short = tmp_path / "short.txt"
+    short.write_text("a\nb\n", encoding="utf-8")
+    r_eof = ops.read_file(str(short), offset=99, limit=10)
+    assert r_eof.error is None and r_eof.total_lines == 2
+    r_last = ops.read_file(str(short), offset=2, limit=10)
+    assert r_last.error is None and "2|b" in r_last.content
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    r_empty = ops.read_file(str(empty))
+    assert r_empty.error is None and r_empty.total_lines == 0
+
+    # normalize_read_pagination clamps invalid inputs; conflict block counter counts only balanced blocks.
+    assert normalize_read_pagination(0, -5) == (1, 1)
+    assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n3|=======\n4|b\n5|>>>>>>> main\n") == 1
+    assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
+
+
+def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "app.log"
+    log.write_text("".join(f"row-{i}\n" for i in range(1, 21)), encoding="utf-8")
+
+    # Negative offset reads the last N lines with real line numbers.
+    tail = _j(read_file_tool(str(log), offset=-3, limit=10, task_id="tv"))
+    assert not tail.get("error")
+    assert "18|row-18" in tail["content"] and "20|row-20" in tail["content"]
+
+    # Directory path returns listing instead of error.
+    listing = _j(read_file_tool(str(tmp_path), task_id="tv"))
+    assert not listing.get("error") and "app.log" in json.dumps(listing)
+
+    # Unicode NFC/NBSP filename repair & AGENT.md -> AGENTS.md suggestion.
+    nbsp_file = tmp_path / "caf\u00e9\u00a0notes.txt"
+    nbsp_file.write_text("espresso\n", encoding="utf-8")
+    repaired = _j(read_file_tool(str(tmp_path / (unicodedata.normalize("NFD", "caf\u00e9") + " notes.txt")), task_id="tu"))
+    assert not repaired.get("error") and "espresso" in repaired["content"]
+
+    (tmp_path / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
+    miss_agent = _j(read_file_tool(str(tmp_path / "AGENT.md"), task_id="tu"))
+    assert miss_agent.get("error") and any("AGENTS.md" in s for s in miss_agent.get("similar_files", []))
+
+    # Dedup stub -> 3rd read blocked -> other tool / file change / reset_file_dedup clears block.
+    target = tmp_path / "dedup.txt"
+    target.write_text("v1\n", encoding="utf-8")
+    r1 = _j(read_file_tool(str(target), task_id="td"))
+    assert "1|v1" in r1["content"]
+    r2 = _j(read_file_tool(str(target), task_id="td"))
+    assert "1|v1" not in r2.get("content", "") and not r2.get("error")
+    r3 = _j(read_file_tool(str(target), task_id="td"))
+    assert r3.get("error") or "BLOCKED" in json.dumps(r3)
+
+    # Background review fork sharing parent task_id gets real content, never stub.
+    tok = set_current_write_origin(BACKGROUND_REVIEW)
+    try:
+        r_fork = _j(read_file_tool(str(target), task_id="td"))
+        assert "1|v1" in r_fork.get("content", "")
+    finally:
+        reset_current_write_origin(tok)
+
+    # Intervening tool call or file modification or compaction reset restores full read.
+    notify_other_tool_call("td")
+    target.write_text("v2\n", encoding="utf-8")
+    r4 = _j(read_file_tool(str(target), task_id="td"))
+    assert "1|v2" in r4["content"]
+    file_tools_read_tracking.reset_file_dedup("td")
+    r5 = _j(read_file_tool(str(target), task_id="td"))
+    assert "1|v2" in r5["content"]
+
+    # Reads the dedup stub never answers (the review fork) still loop-guard: the 3rd identical read
+    # warns with content, the 4th is BLOCKED without it.
+    tok = set_current_write_origin(BACKGROUND_REVIEW)
+    try:
+        loop = [_j(read_file_tool(str(target), task_id="tloop")) for _ in range(4)]
+    finally:
+        reset_current_write_origin(tok)
+    assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
+    assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
+
+    # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
+    # out-of-band creation then defeats the cache immediately.
+    ghost = tmp_path / "ghost.txt"
+    backend_reads: list[str] = []
+    real_read = ShellFileOperations.read_file
+
+    def counting_read(self, path, *args, **kwargs):
+        backend_reads.append(path)
+        return real_read(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(ShellFileOperations, "read_file", counting_read)
+    first_miss = _j(read_file_tool(str(ghost), task_id="tneg"))
+    assert "File not found" in (first_miss.get("error") or "") and len(backend_reads) == 1
+    assert _j(read_file_tool(str(ghost), task_id="tneg")) == first_miss and len(backend_reads) == 1
+    assert "File not found" in (_j(read_file_tool(str(ghost), task_id="tneg-other")).get("error") or "")
+    assert len(backend_reads) == 2  # another task's miss is its own
+    ghost.write_text("appeared\n", encoding="utf-8")
+    r_found = _j(read_file_tool(str(ghost), task_id="tneg"))
+    assert not r_found.get("error") and "appeared" in r_found["content"]
+
+    # Char-budget truncation (multi-line & single-line clamping) via config.yaml.
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text(json.dumps({"file_read_max_chars": 60}), encoding="utf-8")
+    big_txt = tmp_path / "budget.txt"
+    big_txt.write_text("".join(f"line-{i:03d} payload\n" for i in range(1, 20)), encoding="utf-8")
+    r_bud = _j(read_file_tool(str(big_txt), task_id="tbud"))
+    assert r_bud.get("truncated") is True and r_bud.get("truncated_by") == "bytes" and r_bud.get("next_offset", 0) > 1
+
+    one_long = tmp_path / "onelong.txt"
+    one_long.write_text("Z" * 120 + "\n", encoding="utf-8")
+    r_long = _j(read_file_tool(str(one_long), task_id="tbud"))
+    assert r_long.get("truncated") is True and r_long.get("truncated_lines") is True
+
+    # Consecutive identical search loop blocks on 4th repeat; paginating offset does not block.
+    from tools.builtin.files.tool import search_tool
+    for i in range(1, 4):
+        sr = _j(search_tool(pattern="v2", path=str(tmp_path), task_id="tsloop"))
+        assert not sr.get("error"), f"call {i} unexpectedly blocked: {sr}"
+    sr4 = _j(search_tool(pattern="v2", path=str(tmp_path), task_id="tsloop"))
+    assert sr4.get("error") or "BLOCKED" in json.dumps(sr4)
+    sr_page = _j(search_tool(pattern="v2", path=str(tmp_path), offset=1, task_id="tsloop"))
+    assert not sr_page.get("error")
+
+
+def test_secret_file_read_redaction_and_source_policy(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+
+    # Quoted YAML under HERMES_HOME masks secrets while keeping non-secret code examples;
+    # outside HERMES_HOME preserves plain examples.
+    secret_cfg = home / "config.yaml"
+    synth = "3JcQ1UqZ8mNp4Rt6vWx2Yb9Ad0Ef7Gh5Ij2kS"
+    secret_cfg.write_text(
+        f'password: "shortsecret"\nADS_API_TOKEN: {synth}\napi_key: "os.getenv(\'OPENAI_API_KEY\')"\n',
+        encoding="utf-8",
+    )
+    r_home = _j(read_file_tool(str(secret_cfg), task_id="tsec"))
+    assert not r_home.get("error")
+    assert synth not in r_home["content"]
+    assert 'password: "shortsecret"' not in r_home["content"]
+    assert 'api_key: "os.getenv(\'OPENAI_API_KEY\')"' in r_home["content"]
+
+    plain_cfg = tmp_path / "config.yaml"
+    plain_cfg.write_text('password: "shortsecret"\n', encoding="utf-8")
+    r_plain = _j(read_file_tool(str(plain_cfg), task_id="tsec"))
+    assert 'password: "shortsecret"' in r_plain["content"]
+
+    # Credential stores (.netrc, .pgpass, .aws/credentials) mask stored passwords.
+    secret = "hunter2weak"
+    for rel, body in (
+        (".netrc", f"machine api.example.com login bob password {secret}\n"),
+        (".pgpass", f"db.example.com:5432:app:bob:{secret}\n"),
+        (".aws/credentials", f"[default]\naws_secret_access_key = {secret}\n"),
+    ):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+        r_cred = _j(read_file_tool(str(p), task_id="tcred"))
+        assert not r_cred.get("error") and secret not in r_cred["content"]
+
+
+@pytest.mark.platforms("linux")
+def test_linux_device_and_proc_read_guards(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    for blocked in ("/dev/zero", "/dev/urandom", "/proc/self/environ", "/proc/self/cmdline",
+                    "/proc/self/maps", "/proc/self/fd/0", "/proc/1/task/1/environ"):
+        assert is_blocked_device_path(blocked) or get_read_block_error(blocked)
+    assert not is_blocked_device_path("/proc/cpuinfo")
+    assert not is_blocked_device_path("/dev/null")
+
+    link = tmp_path / "link_zero"
+    link.symlink_to("/dev/zero")
+    assert _j(read_file_tool(str(link), task_id="tdev")).get("error")
+
+    # Every symlink hop is checked, not only the final target: /dev/stdin -> /proc/self/fd/0 is blocked
+    # mid-chain while its realpath (a pty, pipe or /dev/null) is not. Relative to the task cwd, not
+    # the process cwd.
+    (tmp_path / "stdin-link").symlink_to("/dev/../dev/stdin")
+    elsewhere = tmp_path / "process-cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    hop = _j(read_file_tool("stdin-link", task_id="tdev-hop"))
+    assert "device file" in (hop.get("error") or ""), hop
+
+
+@pytest.mark.platforms("posix")
+def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    res = _j(read_file_tool(str(fifo), task_id="tfifo"))
+    assert res.get("success") is False and "block" in res.get("note", "").lower()

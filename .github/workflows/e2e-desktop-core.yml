@@ -18,9 +18,41 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      specs:
+        description: Space-separated spec paths relative to apps/desktop. Empty runs the whole suite.
+        type: string
+        default: ''
+      app_run_id:
+        description: Run id whose desktop-core-app artifact to test instead of building. Empty builds.
+        type: string
+        default: ''
+  # Re-run single specs alone, e.g. the FLAKY or failed ones a release reported:
+  #   gh workflow run e2e-desktop-core.yml --ref <branch-with-the-fix> \
+  #     -f specs='e2e/core/no-idle-reap.spec.ts e2e/core/tail-resync-merge.spec.ts' \
+  #     -f app_run_id=<run whose shard 1 built the release's app>
+  # With app_run_id the checkout (tests, harness, fixtures) is the dispatched ref and
+  # `commit` is ignored, so a fixed spec runs against the app the release built without
+  # rebuilding it.
+  workflow_dispatch:
+    inputs:
+      specs:
+        description: Space-separated spec paths relative to apps/desktop (e2e/core/x.spec.ts). Empty runs the whole suite.
+        type: string
+        default: ''
+      commit:
+        description: Commit whose app to build and test. Empty keeps the dispatched ref.
+        type: string
+        default: ''
+      app_run_id:
+        description: Run id whose desktop-core-app artifact (built by its shard 1) to test instead of building. Empty builds.
+        type: string
+        default: ''
 
+# actions: read lets an app_run_id run download another run's desktop-core-app artifact;
+# every caller (ci.yaml's job, and its stable-release / canary-e2e callers) grants it.
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: e2e-desktop-core-${{ inputs.commit != '' && github.run_id || github.ref }}
@@ -32,22 +64,28 @@ jobs:
     name: Desktop core E2E (Linux, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: blacksmith-8vcpu-ubuntu-2404
     # Each shard stops after 5 failures (maxFailures); this bound is for a hang.
-    timeout-minutes: 40
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        # Ten shards balanced by the committed spec walls (scripts/ci/playwright_shards.py):
+        # ~43.5 min of specs is ~4.4 min each plus ~2 min of setup, where six
+        # count-balanced shards ran 7-11 min of specs. A dispatch with specs runs one.
+        shard: ${{ fromJSON(inputs.specs != '' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]') }}
+    env:
+      APP_RUN_ID: ${{ inputs.app_run_id }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit }}
+          # A saved app is tested by the dispatched ref's specs; `commit` names a build.
+          ref: ${{ inputs.app_run_id == '' && inputs.commit || '' }}
 
       - name: Install system dependencies for Electron
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            xvfb \
-            libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
+        uses: ./.github/actions/retry
+        with:
+          command: >-
+            sudo apt-get update -qq &&
+            sudo apt-get install -y -qq xvfb libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
 
       - name: Prepare locked Desktop build and test toolchain
@@ -67,13 +105,28 @@ jobs:
       - name: Prepare locked Electron runtime
         run: just electron-runtime
 
+      - name: Download the app a previous run built
+        if: env.APP_RUN_ID != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: desktop-core-app
+          path: ${{ runner.temp }}/desktop-core-app
+          run-id: ${{ env.APP_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Unpack the saved app
+        if: env.APP_RUN_ID != ''
+        run: tar -xf "$RUNNER_TEMP/desktop-core-app/desktop-core-app.tar" -C apps/desktop
+
       - name: Build the desktop app
+        if: env.APP_RUN_ID == ''
         # The generator uses the runtime's Pillow + resvg-py, not a build-only venv.
         run: just desktop-build
 
       # webapp-gateway-attach.spec.ts drives the Webapp from a real browser: it needs the
       # Webapp renderer and a Chromium Playwright can launch.
       - name: Build the Webapp renderer
+        if: env.APP_RUN_ID == ''
         working-directory: apps/desktop
         run: pnpm run build:webapp
 
@@ -87,16 +140,73 @@ jobs:
       # pinned archive separately. packaged-smoke.spec.ts asserts the asarUnpack contract
       # on this output (#121097) and boots the packaged binary to a first chat.
       - name: Package the desktop app (electron-builder --dir)
+        if: env.APP_RUN_ID == ''
         working-directory: apps/desktop
         run: pnpm run builder --dir --publish never --linux
 
-      - name: Run the core suite under xvfb
-        working-directory: apps/desktop
-        run: |
-          xvfb-run -a --server-args="-screen 0 1280x1024x24" \
-            pnpm exec playwright test -c e2e/core/playwright.config.ts \
-              --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      # Shard 1's build is kept a week so a failed or flaky spec can be re-run alone
+      # against the exact app a release tested (workflow_dispatch app_run_id above).
+      # A tar keeps the packaged binary's executable bits and symlinks, which an artifact drops.
+      - name: Archive this build for single-spec re-runs
+        if: matrix.shard == 1 && env.APP_RUN_ID == ''
+        run: tar -cf "$RUNNER_TEMP/desktop-core-app.tar" -C apps/desktop dist dist-webapp release/linux-unpacked
+
+      - name: Keep this build for single-spec re-runs
+        if: matrix.shard == 1 && env.APP_RUN_ID == ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-core-app
+          path: ${{ runner.temp }}/desktop-core-app.tar
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Select this shard's specs
+        id: specs
         env:
+          SPECS: ${{ inputs.specs }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SPECS" ]; then
+            list=$SPECS
+          else
+            list=$(python3 scripts/ci/playwright_shards.py --shard "$SHARD" | tr '\n' ' ')
+          fi
+          echo "shard $SHARD: $list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+      - name: Run the core suite under xvfb
+        id: run
+        working-directory: apps/desktop
+        # A failed spec re-runs once, alone (--last-failed), in this job: a pass then is
+        # reported as FLAKY (annotation + step summary + the first attempt's artifacts),
+        # not laundered, and does not hold a release. retries stays 0 in the config so a
+        # retry never hides inside one attempt. A first attempt that hit maxFailures (5)
+        # is a broken build, not a flake: it fails without the re-run.
+        run: |
+          set -uo pipefail
+          run() { xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+            pnpm exec playwright test -c e2e/core/playwright.config.ts "$@"; }
+          # shellcheck disable=SC2086  # the list is space-separated spec paths
+          run $SPECS && exit 0
+          failed=$(node -e 'try { console.log(require("./test-results/core/.last-run.json").failedTests.length) } catch { console.log(-1) }')
+          if [ "$failed" -lt 1 ] || [ "$failed" -ge 5 ]; then
+            echo "::error::first attempt failed $failed test(s) (or did not record them); no single-spec re-run"
+            exit 1
+          fi
+          cp -r test-results/core test-results/core-attempt-1
+          echo "re-running the $failed failed test(s) alone"
+          run $SPECS --last-failed || exit 1
+          node -e 'for (const t of require("./test-results/core-attempt-1/.last-run.json").failedTests) console.log(t)' |
+            while read -r id; do
+              echo "::warning title=FLAKY desktop core test::$id failed once and passed when re-run alone (first attempt under test-results/core-attempt-1)"
+              echo "- FLAKY: \`$id\` failed once, passed re-run alone" >> "$GITHUB_STEP_SUMMARY"
+            done
+          # Green, but the first attempt's traces are uploaded below for analysis.
+          echo "flaky=true" >> "$GITHUB_OUTPUT"
+        env:
+          SPECS: ${{ steps.specs.outputs.list }}
           CI: 'true'
           HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
           # The pack step above ran: a missing release/linux-unpacked is a failure, not a skip.
@@ -107,12 +217,13 @@ jobs:
           ANTHROPIC_API_KEY: ''
 
       - name: Upload failure artifacts
-        if: failure() || cancelled()
+        if: failure() || cancelled() || steps.run.outputs.flaky == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}
           path: |
             apps/desktop/test-results/core
+            apps/desktop/test-results/core-attempt-1
             apps/desktop/playwright-report/core
           retention-days: 14
           overwrite: true

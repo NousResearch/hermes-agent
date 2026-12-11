@@ -41,6 +41,9 @@ class Kind(enum.Enum):
     AGGREGATOR = "an aggregator that runs whatever upstream did"
     NEEDED = "a job other jobs wait on"
     CALL = "a reusable-workflow call"
+    # Job-level ``continue-on-error: true``: its red never fails its workflow, and jobs that
+    # need it see it succeed and run, so a red here hides no test (best-effort preparation).
+    ADVISORY = "a best-effort job (continue-on-error) whose red fails nothing"
 
 
 @dataclass(frozen=True)
@@ -73,20 +76,6 @@ def needs(job: dict) -> set[str]:
     return {listed} if isinstance(listed, str) else set(listed)
 
 
-@functools.cache
-def ancestors(workflow: str, job_id: str) -> frozenset[str]:
-    """Transitive ``needs`` of ``job_id`` inside ``workflow``."""
-    jobs = jobs_of(workflow)
-    seen: set[str] = set()
-    pending = list(needs(jobs[job_id]))
-    while pending:
-        dep = pending.pop()
-        if dep not in seen and dep in jobs:
-            seen.add(dep)
-            pending.extend(needs(jobs[dep]))
-    return frozenset(seen)
-
-
 def aggregator(job: dict) -> bool:
     return "always()" in str(job.get("if", ""))
 
@@ -95,6 +84,8 @@ def _kind(workflow: str, job_id: str) -> Kind:
     jobs = jobs_of(workflow)
     if "uses" in jobs[job_id]:
         return Kind.CALL
+    if jobs[job_id].get("continue-on-error") is True:
+        return Kind.ADVISORY
     if aggregator(jobs[job_id]):
         return Kind.AGGREGATOR
     waiting = [other for other, job in jobs.items() if job_id in needs(job) and not aggregator(job)]
@@ -118,11 +109,11 @@ def _job(workflow: str, job_id: str, kind: Kind) -> Job:
 def root(caller: str) -> Job:
     """stable-release.yml's job ``caller`` and every job it runs.
 
-    ``_kind`` yields ``Kind.CALL`` for reusable-workflow calls, ``Kind.AGGREGATOR``
-    for ``if: always()`` jobs, ``Kind.NEEDED`` for jobs other non-aggregators wait
-    on, and ``Kind.LEG`` for standalone leaf jobs (such as ``bootstrap-version``).
+    A caller that is itself one job (no ``uses:``) is its own only leg; tests/ci checks that
+    only the summary gates wait on a waivable caller.
     """
-    return _job(ROOT, caller, _kind(ROOT, caller))
+    job = jobs_of(ROOT)[caller]
+    return _job(ROOT, caller, Kind.CALL if "uses" in job else Kind.AGGREGATOR if aggregator(job) else Kind.LEG)
 
 
 def _head(segments: list[str], job: Job) -> str | None:
@@ -184,49 +175,9 @@ def kind(caller: str, name: str, listing: frozenset[str]) -> Kind | None:
     return found[0].kind if len(found) == 1 else None
 
 
-def resolve(name: str, listing: frozenset[str]) -> tuple[str, Job] | None:
-    """``(top-level caller id, resolved Job)`` for ``name`` across all of stable-release.yml,
-    or None when ``name`` cannot be placed on exactly one workflow job."""
-    found = [
-        (caller, job)
-        for caller in jobs_of(ROOT)
-        if owns(caller, name)
-        for job in readings(caller, name, listing)
-    ]
-    return found[0] if len(found) == 1 else None
 
-
-def waits_on(gate_name: str, gate: Job, name: str, job: Job, listing: frozenset[str]) -> bool:
-    """Whether the run job ``name`` (read as ``job``) is one ``gate``, the run job ``gate_name``,
-    waits on: in the same reusable-workflow call, one of ``gate``'s transitive ``needs`` or a job
-    of a workflow one of them calls. Matched against ``job`` itself, since a call named by an
-    expression reads as any single name."""
-    here = _SEP.join(gate_name.split(_SEP)[:-gate.width])
-    if not name.startswith(here + _SEP):
-        return False
-    needed = tuple(_job(gate.workflow, dep, _kind(gate.workflow, dep)) for dep in ancestors(gate.workflow, gate.id))
-    rest = name[len(here + _SEP):].split(_SEP)
-    return any((found.workflow, found.id) == (job.workflow, job.id)
-               for found, _literal in _readings(rest, needed, listing, here + _SEP, False))
-
-
-def is_continue_on_error(workflow: str, job_id: str) -> bool:
-    """Whether ``workflow``'s ``job_id`` declares static ``continue-on-error: true``."""
-    value = jobs_of(workflow)[job_id].get("continue-on-error")
-    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
-
-
-@functools.cache
-def reachable_jobs() -> frozenset[tuple[str, str]]:
-    """Every ``(workflow, job_id)`` reachable from ``stable-release.yml``."""
-    found: set[tuple[str, str]] = set()
-
-    def walk(job: Job) -> None:
-        found.add((job.workflow, job.id))
-        for child in job.jobs:
-            walk(child)
-
-    for caller in jobs_of(ROOT):
-        walk(root(caller))
-    return frozenset(found)
-
+def is_aggregator(name: str) -> bool:
+    """Whether the run job ``name`` reads, under some stable-release.yml job, only as an
+    aggregator (a job that runs ``if: always()`` and only repeats upstream results)."""
+    found = [job for caller in jobs_of(ROOT) if owns(caller, name) for job in readings(caller, name)]
+    return bool(found) and all(job.kind is Kind.AGGREGATOR for job in found)

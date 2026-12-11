@@ -10,7 +10,7 @@ import os
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 import approval.gate as approval
 from approval import context as approval_context
-from tools.file_tools_write_guards import _check_approval_required_write
+from tools.builtin.files.guards import _check_approval_required_write
 
 _CLEARED = (
     "HERMES_GATEWAY_SESSION",

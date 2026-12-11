@@ -16,6 +16,7 @@ import urllib.request
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
+from tests.loopback_ports import listen_port
 
 
 # These tests kill only the child handles returned by their isolated daemon fixture.
@@ -96,9 +97,7 @@ def gateways(tmp_path):
         root = Path(__file__).resolve().parents[2]
         home_model, target_model = _model('HOME_REPLY'), _model('PEER_REPLY', *markers, handler=handler)
         models.extend((home_model, target_model))
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            api_port = sock.getsockname()[1]
+        api_port = listen_port()
         relay = _LossyRelay(api_port) if lossy else None
         if relay:
             relays.append(relay)

@@ -255,6 +255,27 @@ class TestMemoryProviderExternalPaths:
         assert backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True)) is None
         assert (dst_home / ".memstore" / "peer.json").read_text() == '{"peer":"bob"}'
 
+    def test_a_name_archived_twice_keeps_the_bytes_of_its_last_copy(self, tmp_path, monkeypatch, install_memory_provider):
+        """Dropping repeated names keeps each at its last place, so a spelling of the same file between
+        its two copies still loses to the last copy, as when every copy was written in archive order."""
+        import warnings
+        dst_home = tmp_path / "dst"
+        hermes_home = dst_home / ".hermes"
+        hermes_home.mkdir(parents=True)
+        install_memory_provider(hermes_home, ".memstore")
+        zip_path = tmp_path / "backup.zip"
+        with warnings.catch_warnings(), zipfile.ZipFile(zip_path, "w") as zf:
+            warnings.simplefilter("ignore")  # zipfile warns on the repeated name
+            zf.writestr("config.yaml", "model: {}\n")
+            for name, text in (("peer.json", "first"), ("./peer.json", "between"), ("peer.json", "last")):
+                zf.writestr(f"_external/.memstore/{name}", text)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", lambda: dst_home)
+
+        from hermes_cli.backup import run_import
+        assert run_import(Namespace(zipfile=str(zip_path), force=True)) is None
+        assert (dst_home / ".memstore" / "peer.json").read_text() == "last"
+
     def test_a_skipped_file_names_the_memory_provider_plugins_this_import_installed(
             self, tmp_path, monkeypatch, capsys, install_memory_provider):
         """Files no provider installed at the start declares name the memory provider plugin folders

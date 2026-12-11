@@ -362,7 +362,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'actions' })),
             onRetry: !tools.data && tools.isError ? () => void tools.refetch() : undefined,
             reason: setupReason,
-            value: values.tools?.tools === undefined ? undefined : copy.actionsValue(values.tools.tools)
+            value: values.actions && copy.actionsValue(values.actions.on, values.actions.total)
           })}
           {row(copy.plugins, {
             description: copy.pluginsDescription,

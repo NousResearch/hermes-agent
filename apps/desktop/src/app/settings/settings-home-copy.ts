@@ -6,6 +6,7 @@ export type SettingsHomeRowId =
   | 'usage'
   | 'sessions'
   | 'models'
+  | 'backup'
   | 'providers'
   | 'appearance'
   | 'notifications'
@@ -14,6 +15,7 @@ export type SettingsHomeRowId =
   | 'system'
   | 'about'
   | 'documentation'
+  | 'plugins'
   | 'advanced'
 
 /**
@@ -86,6 +88,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'How much AI you have used, by model and by agent',
       sessions: 'Archiving old chats, and where new chats start',
       models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
+      backup: 'Back up your settings, or move them to another computer',
       providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
       appearance: 'Light or dark, text size, language and background',
       notifications: 'Alerts when Hermes needs you, and its sounds',
@@ -94,6 +97,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'Check that Hermes is running well on this computer, and fix problems',
       about: 'Your version, and getting the latest one',
       documentation: 'Guides and answers on the Hermes website',
+      plugins: 'Settings pages added by your installed plugins',
       advanced: 'Startup, limits, import and export, and other technical options'
     }
   },
@@ -140,6 +144,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'La quantité d’IA utilisée, par modèle et par agent',
       sessions: 'L’archivage des anciennes conversations et le point de départ des nouvelles',
       models: 'Modèle principal, chaîne de secours, délégation et modèles auxiliaires',
+      backup: 'Sauvegardez vos réglages ou transférez-les vers un autre ordinateur',
       providers: 'Gérez les comptes et les clés API que l’agent actif utilise pour accéder aux modèles d’IA.',
       appearance: 'Clair ou sombre, taille du texte, langue et arrière-plan',
       notifications: 'Les alertes quand Hermes a besoin de vous, et ses sons',
@@ -148,6 +153,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'Vérifiez que Hermes fonctionne bien sur cet ordinateur et corrigez les problèmes',
       about: 'Votre version et comment obtenir la dernière',
       documentation: 'Guides et réponses sur le site de Hermes',
+      plugins: 'Les pages de réglages ajoutées par vos plugins installés',
       advanced: 'Démarrage, limites, import et export, et autres options techniques'
     }
   },
@@ -193,6 +199,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'Wie viel KI du genutzt hast, nach Modell und Agent',
       sessions: 'Alte Chats archivieren und wo neue Chats beginnen',
       models: 'Hauptmodell, Fallback-Kette, Subagenten-Delegation und Hilfsmodelle',
+      backup: 'Sichere deine Einstellungen oder übertrage sie auf einen anderen Computer',
       providers:
         'Verwalte die Konten und API-Schlüssel, die der aktive Agent für den Zugriff auf KI-Modelle verwendet.',
       appearance: 'Hell oder dunkel, Textgröße, Sprache und Hintergrund',
@@ -202,6 +209,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'Prüfe, ob Hermes auf diesem Computer gut läuft, und behebe Probleme',
       about: 'Deine Version und wie du die neueste bekommst',
       documentation: 'Anleitungen und Antworten auf der Hermes-Website',
+      plugins: 'Einstellungsseiten, die deine installierten Plugins hinzufügen',
       advanced: 'Start, Limits, Import und Export sowie weitere technische Optionen'
     }
   },
@@ -248,6 +256,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'Cuánta IA has usado, por modelo y por agente',
       sessions: 'Archivar chats antiguos y dónde empiezan los nuevos',
       models: 'Modelo principal, cadena de respaldo, delegación y modelos auxiliares',
+      backup: 'Haz copia de seguridad de tus ajustes o muévelos a otro ordenador',
       providers: 'Gestiona las cuentas y claves API que el agente activo usa para acceder a los modelos de IA.',
       appearance: 'Claro u oscuro, tamaño del texto, idioma y fondo',
       notifications: 'Avisos cuando Hermes te necesita, y sus sonidos',
@@ -256,6 +265,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'Comprueba que Hermes funciona bien en este ordenador y corrige problemas',
       about: 'Tu versión y cómo obtener la última',
       documentation: 'Guías y respuestas en el sitio de Hermes',
+      plugins: 'Páginas de ajustes añadidas por tus complementos instalados',
       advanced: 'Inicio, límites, importación y exportación, y otras opciones técnicas'
     }
   },
@@ -301,6 +311,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'モデル別・エージェント別の AI 使用量',
       sessions: '古いチャットのアーカイブと、新しいチャットの開始場所',
       models: 'メインモデル、フォールバック順序、サブエージェント、補助モデル',
+      backup: '設定をバックアップしたり、別のコンピューターに移行できます',
       providers: 'アクティブなエージェントが AI モデルへのアクセスに使うアカウントと API キーを管理します。',
       appearance: 'ライトまたはダーク、文字サイズ、言語、背景',
       notifications: 'Hermes があなたを必要とするときの通知とサウンド',
@@ -309,6 +320,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'このコンピューターで Hermes が正常に動いているか確認し、問題を修正',
       about: 'バージョンと最新版の入手方法',
       documentation: 'Hermes のウェブサイトにあるガイドと回答',
+      plugins: 'インストールしたプラグインが追加する設定ページ',
       advanced: '起動、制限、インポートとエクスポート、その他の技術的なオプション'
     }
   },
@@ -352,6 +364,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: '你已使用的 AI 用量，按模型和智能体划分',
       sessions: '归档旧对话，以及新对话的起始位置',
       models: '主模型、回退链、子智能体委派与辅助模型',
+      backup: '备份你的设置，或将其迁移到另一台计算机',
       providers: '管理当前智能体用于访问 AI 模型的账户和 API 密钥。',
       appearance: '浅色或深色、文字大小、语言和背景',
       notifications: 'Hermes 需要你时的提醒，以及提示音',
@@ -360,6 +373,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: '检查 Hermes 在此计算机上是否运行良好，并修复问题',
       about: '你的版本，以及如何获取最新版本',
       documentation: 'Hermes 网站上的指南和解答',
+      plugins: '已安装插件添加的设置页面',
       advanced: '启动、限制、导入导出和其他技术选项'
     }
   },
@@ -403,6 +417,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: '你已使用的 AI 用量，依模型和智慧體劃分',
       sessions: '封存舊對話，以及新對話的起始位置',
       models: '主模型、回退鏈、子智慧體委派與輔助模型',
+      backup: '備份你的設定，或將其移轉到另一台電腦',
       providers: '管理目前智慧體用於存取 AI 模型的帳戶和 API 金鑰。',
       appearance: '淺色或深色、文字大小、語言和背景',
       notifications: 'Hermes 需要你時的提醒，以及提示音',
@@ -411,6 +426,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: '檢查 Hermes 在這台電腦上是否運作良好，並修正問題',
       about: '你的版本，以及如何取得最新版本',
       documentation: 'Hermes 網站上的指南和解答',
+      plugins: '已安裝外掛新增的設定頁面',
       advanced: '啟動、限制、匯入匯出和其他技術選項'
     }
   },
@@ -457,6 +473,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'Сколько ИИ вы использовали, по моделям и агентам',
       sessions: 'Архивирование старых чатов и место начала новых',
       models: 'Основная модель, цепочка резервов, делегирование и вспомогательные модели',
+      backup: 'Создайте резервную копию настроек или перенесите их на другой компьютер',
       providers: 'Управляйте аккаунтами и ключами API, которые активный агент использует для доступа к моделям ИИ.',
       appearance: 'Светлая или тёмная тема, размер текста, язык и фон',
       notifications: 'Уведомления, когда Hermes нужен вам, и их звуки',
@@ -465,6 +482,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'Проверьте, что Hermes хорошо работает на этом компьютере, и устраните проблемы',
       about: 'Ваша версия и способ получить последнюю',
       documentation: 'Руководства и ответы на сайте Hermes',
+      plugins: 'Страницы настроек, добавленные установленными плагинами',
       advanced: 'Запуск, лимиты, импорт и экспорт, а также другие технические параметры'
     }
   },
@@ -510,6 +528,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       usage: 'مقدار الذكاء الاصطناعي الذي استخدمته، حسب النموذج والوكيل',
       sessions: 'أرشفة المحادثات القديمة وأين تبدأ المحادثات الجديدة',
       models: 'النموذج الرئيسي وسلسلة البدائل وتفويض الوكلاء الفرعيين والنماذج المساعدة',
+      backup: 'احتفظ بنسخة احتياطية من إعداداتك أو انقلها إلى حاسوب آخر',
       providers: 'إدارة الحسابات ومفاتيح API التي يستخدمها الوكيل النشط للوصول إلى نماذج الذكاء الاصطناعي.',
       appearance: 'فاتح أو داكن، وحجم النص، واللغة، والخلفية',
       notifications: 'التنبيهات عندما يحتاجك Hermes، وأصواتها',
@@ -518,6 +537,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       system: 'تحقق من أن Hermes يعمل جيدًا على هذا الكمبيوتر، وأصلح المشكلات',
       about: 'إصدارك وكيفية الحصول على أحدث إصدار',
       documentation: 'الأدلة والإجابات على موقع Hermes',
+      plugins: 'صفحات الإعدادات التي تضيفها الإضافات المثبّتة',
       advanced: 'بدء التشغيل والحدود والاستيراد والتصدير وخيارات تقنية أخرى'
     }
   }

@@ -265,6 +265,21 @@ def test_test_overlay_pushes_a_retest_tag_install_e2e_can_take(repo, tmp_path_fa
     assert f"-f commit={release} -f tested-commit={overlay}" in capsys.readouterr().out
 
 
+def test_a_job_that_never_ran_runs_fresh_instead_of_refusing_the_retry():
+    earlier = {job: result for job, result in ALL_GREEN.items() if job != "macos-packaged-arm64"}
+    chosen = _plan("gates", earlier=earlier)
+    assert "macos-packaged-arm64" in chosen.fresh and "candidates-darwin-arm64" in chosen.reused
+    with pytest.raises(ValueError, match="cannot be reused"):
+        _plan("gates", earlier={**earlier, "macos-packaged-arm64": "failure"})
+
+
+def test_a_test_ref_no_fresh_job_would_run_is_refused():
+    with pytest.raises(ValueError, match="no job would run the fixed tests"):
+        resume.require_overlay_consumer(_plan("gates"), "main")
+    resume.require_overlay_consumer(_plan("gates", rerun=["ci"]), "main")
+    resume.require_overlay_consumer(_plan("gates"), "")
+
+
 def test_retest_refs_count_per_claim():
     assert resume.retest_ref(CLAIM, [f"retest-{CLAIM}-1", f"retest-{CLAIM}-3", "retest-rc.1-v1.0.2-9"]) \
         == f"retest-{CLAIM}-4"

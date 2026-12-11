@@ -918,6 +918,7 @@ def cmd_retry(args) -> None:
         claim_tag, commit, lanes, policy = _retry_claim(args, repo, remote)
         chosen, newest = resume.preview(inspect, repository, claim_tag, lanes, policy, start=args.start,
                                         reuse_run=args.reuse_run, rerun=args.rerun or ())
+        resume.require_overlay_consumer(chosen, args.test_ref or "")
         overlay = ref = ""
         if args.test_ref:
             overlay, ref = _push_overlay(repo, remote, commit, claim_tag, args.test_ref, args.test_path or ())

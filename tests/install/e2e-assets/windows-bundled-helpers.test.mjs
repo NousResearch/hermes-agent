@@ -177,15 +177,38 @@ test('the NEW wait follows this run\'s latest planner attempt, survives API blip
   ]
   const seen = []
   const fetchImpl = async (url, init) => { seen.push([url, init.headers.Authorization]); return replies[seen.length - 1]() }
-  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't', sleep: async () => {} }
+  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't', sleep: async () => {},
+    deadline: Date.now() + 3_600_000 }
   assert.equal((await awaitCheckRun({ ...base, fetchImpl })).id, 2)
   assert.equal(seen.length, 5)
   assert.match(seen[0][0], /\/commits\/a{40}\/check-runs\?check_name=Pin%20\(win32\)&filter=all/)
   assert.equal(seen[0][1], 'Bearer t')
   const red = async () => Response.json({ check_runs: [{ id: 3, status: 'completed', conclusion: 'skipped', details_url: mine(3) }] })
   await assert.rejects(awaitCheckRun({ ...base, fetchImpl: red }), /concluded skipped/)
+})
+
+test('the NEW wait lasts while the planner is queued or running, up to the leg\'s deadline, and then names itself', async () => {
+  const mine = id => `https://github.com/o/r/actions/runs/7/job/${id}`
+  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't' }
+  // Not started for 80 minutes (the builds before it still run), then running, then green:
+  // no fixed budget gives up while the deadline (the job clock) still allows it.
   let clock = 0
-  const pending = async () => Response.json({ check_runs: [] })
-  await assert.rejects(awaitCheckRun({ ...base, fetchImpl: pending, timeoutMs: 60_000, now: () => clock,
-    sleep: async ms => { clock += ms } }), /did not pass within 1 min/)
+  const states = t => t < 80 * 60_000 ? [] : t < 100 * 60_000
+    ? [{ id: 2, status: 'in_progress', details_url: mine(2) }]
+    : [{ id: 2, status: 'completed', conclusion: 'success', details_url: mine(2) }]
+  const timed = { ...base, now: () => clock, sleep: async ms => { clock += ms },
+    fetchImpl: async () => Response.json({ check_runs: states(clock) }) }
+  assert.equal((await awaitCheckRun({ ...timed, deadline: 110 * 60_000 })).id, 2)
+  assert.ok(clock >= 100 * 60_000)
+  // The deadline passes while the planner still runs: a distinct, annotated not-ready error.
+  clock = 0
+  const logged = []
+  const log = console.log
+  console.log = line => logged.push(line)
+  try {
+    await assert.rejects(awaitCheckRun({ ...timed, deadline: 90 * 60_000 }),
+      error => error.notReady && /still in_progress at this leg's deadline/.test(error.message))
+  } finally { console.log = log }
+  assert.ok(logged.some(line => line.startsWith('::error title=NEW packages not ready::')))
+  await assert.rejects(awaitCheckRun({ ...timed }), /needs a deadline/)
 })

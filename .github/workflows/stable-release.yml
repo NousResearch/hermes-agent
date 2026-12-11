@@ -679,6 +679,42 @@ jobs:
       # Covers the builds and assembly it now overlaps (healthy ~40 min) plus the leg itself.
       timeout-minutes: 120
 
+  # An early-started Windows leg waits inside its job for transitions-win32 (up to its job clock).
+  # A wait that ran out is not a test result, so it must not read as a test leg red the
+  # auto-waiver would excuse: this job finds the legs whose wait ran out (their "NEW packages not
+  # ready" annotation) and fails as a blocking red the failure report names, with an infra log,
+  # so the one infrastructure rerun reruns those legs.
+  windows-packaged-wait:
+    name: Windows signed-package legs reached NEW
+    needs: [admit, windows-baseline, windows-packaged]
+    if: >-
+      always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
+      && needs.windows-baseline.result == 'success' && needs.windows-baseline.outputs.baseline != 'none'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Find legs whose wait for NEW ran out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CALLER: Windows signed-package acceptance
+          NOT_READY: NEW packages not ready
+        run: |
+          set -euo pipefail
+          api() { for try in 1 2 3 4; do gh api "$@" && return 0; sleep $((try * 5)); done; return 1; }
+          api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=50" \
+            --jq '.jobs[] | select(.name | startswith(env.CALLER + " / ")) | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id)\t\(.name)"' > red.tsv
+          late=0
+          while IFS=$'\t' read -r id name; do
+            if api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --jq '.[].title' | grep -qxF "$NOT_READY"; then
+              echo "::error::Operation timed out: $name waited for NEW until its job clock ran out; it never reached its update test"
+              late=1
+            fi
+          done < red.tsv
+          exit "$late"
+
   macos-packaged-arm64:
     name: macOS arm64 signed-package acceptance
     needs: [admit, transitions-darwin-arm64]
@@ -749,7 +785,7 @@ jobs:
             smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64,
             candidate-manifest, transitions-darwin-arm64,
             transitions-win32, windows-packaged, macos-packaged-arm64,
-            bootstrap-version]
+            bootstrap-version, windows-baseline, windows-packaged-wait]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # actions: read lists the run's jobs when a waiver is recorded (scripts/releases/waiver.py).
     permissions:
@@ -767,7 +803,7 @@ jobs:
       # staging and smokes stay hard gates and a flaky test never blocks or reruns the graph.
       # It writes the failure report (job, URL, first failing assertion) to the summary and to
       # FAILURE_REPORT_DIR; `release.py publish` prints it and needs --accept-waived.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version windows-baseline windows-packaged-wait
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}

@@ -428,16 +428,17 @@ _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
 }
 _PARAM_REJECTION_WORDS = ("not supported", "unsupported", "unknown", "unrecognized")
 
-# Anthropic thinking-block 400 wordings (see _provider_special_cases).
+# Anthropic thinking-block rejection wordings (see _provider_special_cases).
 _THINKING_MUTATION_WORDS = ("signature", "cannot be modified", "must remain as they were")
 
 
-def _is_anthropic_thinking_rejection(msg: str) -> bool:
+def _is_anthropic_thinking_rejection(c: _Ctx) -> bool:
     """A thinking block the upstream will not verify: a signature broken by transcript mutation, or a
-    ``redacted_thinking`` blob it cannot open (another model's sealed reasoning after a /model switch or
-    fallback: ``Invalid `data` in `redacted_thinking` block``). Both heal by stripping the replayed blocks."""
-    return "thinking" in msg and (
-        any(p in msg for p in _THINKING_MUTATION_WORDS) or ("redacted_thinking" in msg and "invalid" in msg))
+    ``redacted_thinking`` blob it cannot open (another model's sealed reasoning). Stripping the replayed blocks heals
+    both. An error inside a stream keeps HTTP 200 or has no status, so there its type must name an invalid request."""
+    in_stream = c.status_code in (200, None) and _error_payload(c.body).get("type") == "invalid_request_error"
+    return (c.status_code == 400 or in_stream) and "thinking" in c.msg and (
+        any(p in c.msg for p in _THINKING_MUTATION_WORDS) or ("redacted_thinking" in c.msg and "invalid" in c.msg))
 
 
 # Local MoA streaming adapter-shape bugs (see _moa_special_cases).
@@ -1088,10 +1089,9 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
     if status == 400 and (c.code == "thinking_signature_invalid" or "thinking_signature_invalid" in msg):
         return _V_INVALID_ENCRYPTED
-    # Replayed reasoning the upstream cannot open: an Anthropic thinking block (400, also proxied by OpenRouter),
+    # Replayed reasoning the upstream cannot open: an Anthropic thinking block (also proxied by OpenRouter),
     # or OpenRouter's 404 once /model, openrouter/auto or changed routing left the endpoint that sealed it.
-    if (status == 400 and _is_anthropic_thinking_rejection(msg)) or (
-            "encrypted payloads can only be replayed to the endpoint" in msg):
+    if _is_anthropic_thinking_rejection(c) or "encrypted payloads can only be replayed to the endpoint" in msg:
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:

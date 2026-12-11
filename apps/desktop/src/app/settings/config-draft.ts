@@ -55,22 +55,27 @@ export function withOwnedFrom(
   }, config)
 }
 
-/** Owned keys whose value *proposed* changes (dotted key -> new value; null: removed), compared
- *  with what the page shows (an edit) or, for an import that replaces them all, with where the
- *  queued writes are heading. */
-export function ownedChanges(
+/** The owned keys an imported file sets (dotted key -> value; an explicit null unsets it) that it
+ *  must write: a key the file leaves out stays untouched, like any key a snapshot merely lacks. A
+ *  value is written when it differs from the page or a write of that key is still queued, so the
+ *  import's choice lands after it (last intent wins; a refused pick cannot swallow it). */
+export function importedOwnedWrites(
   pending: ConfigSettingsDraft,
-  proposed: HermesConfigRecord,
-  reference: 'page' | 'intent' = 'page'
+  imported: HermesConfigRecord
 ): Record<string, unknown> {
   return Object.fromEntries(
     pending.ownedKeys.flatMap(key => {
-      const path = key.split('.')
-      const value = entryAt(proposed, path)?.value ?? null
-      const page = entryAt(pending.config, path)?.value ?? null
-      const intent = key in pending.ownedIntent ? (pending.ownedIntent[key].value ?? null) : page
+      const entry = entryAt(imported, key.split('.'))
 
-      return sameConfigValue(value, reference === 'page' ? page : intent) ? [] : [[key, value]]
+      if (!entry) {
+        return []
+      }
+
+      const value = entry.value ?? null
+      const queued = key in pending.ownedIntent
+      const page = entryAt(pending.config, key.split('.'))?.value ?? null
+
+      return queued || !sameConfigValue(value, page) ? [[key, value]] : []
     })
   )
 }

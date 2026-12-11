@@ -18,7 +18,8 @@ import { delegationPrompt, useVoiceLiveConversation } from './use-voice-live-con
 const transport = vi.hoisted(() => ({
   failure: null as unknown,
   geminiHandlers: [] as VoiceLiveHandlers[],
-  handlers: [] as VoiceLiveHandlers[]
+  handlers: [] as VoiceLiveHandlers[],
+  sessions: [] as { speak: ReturnType<typeof vi.fn>; think: ReturnType<typeof vi.fn> }[]
 }))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
@@ -38,6 +39,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
 
       constructor(handlers: VoiceLiveHandlers) {
         transport.handlers.push(handlers)
+        transport.sessions.push(this)
       }
 
       async start(): Promise<void> {
@@ -318,5 +320,50 @@ describe('Live engine work outlives the call', () => {
     expect(onSteer).toHaveBeenCalledWith('make it Thursday')
     expect(onSubmit).not.toHaveBeenCalled()
     expect(onInterrupt).not.toHaveBeenCalled()
+  })
+
+  it('a busy flicker while a new chat re-homes its first turn does not drop the spoken answer', async () => {
+    vi.useFakeTimers()
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const session = transport.sessions.at(-1)!
+    act(() => {
+      transport.handlers.at(-1)!.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    // The draft hands over to its real session: busy reads false for one beat.
+    hook.rerender({ busy: false })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    reply = { id: 'a1', pending: false, text: 'Lisbon is 14 degrees and clear.' }
+    hook.rerender({ busy: false })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+    })
+
+    expect(session.speak).toHaveBeenCalledWith('d1', 'Lisbon is 14 degrees and clear.')
+    expect(session.think).not.toHaveBeenCalledWith('d1', expect.stringContaining('without a spoken result'))
+    vi.useRealTimers()
   })
 })

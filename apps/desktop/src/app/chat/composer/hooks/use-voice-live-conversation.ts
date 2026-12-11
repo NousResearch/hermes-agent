@@ -21,6 +21,7 @@ import type { ConversationStatus } from './use-voice-conversation'
 
 /** How long an accepted delegation may sit before the gateway shows the turn running. */
 const SUBMIT_SETTLE_GRACE_MS = 15_000
+const IDLE_SETTLE_MS = 1_500
 /** Quiet after the last user transcript fragment before the utterance is judged
  *  as a whole ("stop" ends the chat; "stop the container" is a request). */
 const UTTERANCE_SETTLE_MS = 1_500
@@ -187,6 +188,7 @@ export function useVoiceLiveConversation({
   // Set at delegation submit; a turn is only "settled" once it has been seen
   // running (busy) or produced a reply — the gateway ack lags the submit.
   const turnObservedRef = useRef(false)
+  const idleSinceRef = useRef<null | number>(null)
   const submittedAtRef = useRef(0)
   const enabledRef = useRef(enabled)
   const busyRef = useRef(busy)
@@ -381,6 +383,7 @@ export function useVoiceLiveConversation({
           spokenLengthRef.current = 0
           lastToolLabelRef.current = null
           turnObservedRef.current = false
+          idleSinceRef.current = null
           submittedAtRef.current = Date.now()
           latest.current.consumePendingResponse()
           refreshStatus()
@@ -477,6 +480,9 @@ export function useVoiceLiveConversation({
 
       if (busyRef.current) {
         turnObservedRef.current = true
+        idleSinceRef.current = null
+      } else {
+        idleSinceRef.current ??= Date.now()
       }
 
       const tool = latest.current.activeToolLabel?.() ?? null
@@ -525,8 +531,12 @@ export function useVoiceLiveConversation({
 
       // The submit ack lags: give the turn time to be seen running before
       // reading "idle and no reply" as a finished turn.
+      // Idle must hold for a moment: the first submit in a new chat re-homes the draft onto its
+      // real session, and busy reads false for a beat in between while Hermes is still working.
+      const idleSettled = idleSinceRef.current !== null && Date.now() - idleSinceRef.current >= IDLE_SETTLE_MS
+
       if (
-        !busyRef.current &&
+        idleSettled &&
         (turnObservedRef.current || Date.now() - submittedAtRef.current > SUBMIT_SETTLE_GRACE_MS)
       ) {
         // Turn settled without a speakable reply (tool-only, error, interrupted).

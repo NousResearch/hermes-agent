@@ -127,6 +127,10 @@ def test_empty_manifest_validates_cleanly_with_no_filters(tmp_path):
             "exceeds maximum SLA of 14 days",
         ),
         (
+            {"schema": 1, "entries": [_valid_entry(quarantined_at="2027-01-01", expires_at="2027-01-15")]},
+            "'quarantined_at' cannot be in the future",
+        ),
+        (
             {"schema": 1, "entries": [_valid_entry(test_id="tests/../escape.py")]},
             "safe repo-relative path",
         ),

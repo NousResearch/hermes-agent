@@ -260,6 +260,9 @@ def validate_manifest_data(
             schema_errors.extend(errs)
             continue
         assert entry is not None
+        if entry.quarantined_at > check_date:
+            schema_errors.append(f"entries[{idx}]: 'quarantined_at' cannot be in the future ({entry.quarantined_at})")
+            continue
         key = (entry.suite, entry.test_id)
         if key in seen:
             schema_errors.append(

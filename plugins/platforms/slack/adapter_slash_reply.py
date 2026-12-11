@@ -73,8 +73,10 @@ def _raw_owner(raw: Any) -> Optional[dict[str, Any]]:
 def reply_is_private(event: Any) -> bool:
     """True when *event* answers a channel slash invocation through its response_url, a lane only
     this process holds; a DM is private on any lane. Keyed on the owner, not the text: a
-    prompt-rewrite command (/plan, /learn) no longer starts with "/" by the time it is ledgered."""
-    return bool(_owner_of(event)) and not str(event.source.chat_id).startswith("D")
+    prompt-rewrite command (/plan, /learn) no longer starts with "/" by the time it is ledgered. A row
+    the session drain runs is rebuilt from its admission: its owner is in ``_admission_raw``."""
+    owner = _owner_of(event) or _raw_owner(getattr(event, "_admission_raw", None))
+    return bool(owner) and not str(event.source.chat_id).startswith("D")
 
 
 def bind_reply_owner(event: Any) -> None:

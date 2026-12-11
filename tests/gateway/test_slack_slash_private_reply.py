@@ -1027,6 +1027,71 @@ class TestSlashRestartRecovery:
         assert marks == ([] if row == "channel-slash" else ["active", "shutdown", "ledger"])
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("second", ["queued-command", "unwaited-command", "queued-message"])
+    async def test_a_queued_command_the_session_drain_runs_is_not_recovered(self, adapter, monkeypatch, second):
+        """B waits in the real session queue (SQLite ledger) behind A and the drain runs it with an
+        event rebuilt from its admission; a restart starts while B runs. A queued channel slash
+        command gets no durable active-turn marker, no shutdown resume mark and no ledgered final,
+        also when the drain itself sends its final (B ran before its admitting handler resumed,
+        held right after the commit); a queued plain message keeps all three."""
+        import threading
+        import gateway.delivery_ledger as ledger
+        from gateway.session_ingress import executing_admission
+
+        authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
+        runner, stand_in, marks = authority.runner, authority.runner._handle_message, []
+        runner.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
+        runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
+        monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
+        monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
+        committed, release_write = threading.Event(), threading.Event()
+        write = authority._admit_native_write
+
+        def pause_after_commit(**kwargs):
+            row = write(**kwargs)
+            if row["payload"]["text"] == "B" and second == "unwaited-command":
+                committed.set()
+                assert release_write.wait(10)
+            return row
+        monkeypatch.setattr(authority, "_admit_native_write", pause_after_commit)
+
+        async def turn(event):
+            if not executing_admission.get() or event.text != "B":
+                return await stand_in(event)
+            sk = adapter._event_session_key(event)
+            runner._running_agents[sk] = MagicMock()
+            runner._session_state(sk).turn.event = event
+            try:
+                await runner._mark_durable_active_turn(event, sk)
+                await runner._mark_running_sessions_resume_pending("restart")
+            finally:
+                runner._running_agents.pop(sk, None)
+            return "answer B"
+        runner._handle_message = turn
+        queue_b = {"queued-message": lambda: adapter.handle_message(replace(wire.message("U2", "B"), message_id="9.1"))
+                   }.get(second, lambda: wire.slash("/queue B", user="U2"))
+        try:
+            await wire.slash("/queue A", user="U1")
+            await _wait_status(find, "A", "started")
+            queued = asyncio.create_task(queue_b())
+            if second == "unwaited-command":
+                await _wait(committed.is_set, "B committed, its admitter not resumed")
+            else:
+                await _wait_status(find, "B", "queued")
+            gates["A"].set()
+            await _wait(lambda: any(lane[-1] == "answer B" for lane in wire.out), "B delivered")
+            release_write.set()
+            await queued
+            await wire.settle()
+        finally:
+            release_write.set()
+            _close(authority, gates)
+        assert marks == ([] if second != "queued-message" else ["active", "shutdown", "ledger"])
+        assert [lane for lane in wire.out if lane[-1] == "answer B"] == (
+            [("public", "answer B")] if second == "queued-message" else [("url", "queue B", "answer B")])
+
+    @pytest.mark.asyncio
     async def test_a_failing_private_reply_hook_skips_only_that_turns_recovery(self, adapter, monkeypatch):
         """A raising ``reply_is_private`` counts its event as private: the shutdown pre-mark loop
         still marks the other running session, and the live final is sent but not ledgered."""

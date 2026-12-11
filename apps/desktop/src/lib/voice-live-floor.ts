@@ -7,6 +7,11 @@
 
 /** Input transcript deltas arrive while the user talks: one this recent means they still are. */
 export const USER_FRAGMENT_ACTIVE_MS = 800
+/** Quiet after the voice's own speech before Hermes' reply may start. */
+export const RESULT_QUIET_AFTER_MOUTH_MS = 600
+/** Quiet after the user's speech before Hermes' reply may start: longer, so the voice's own answer
+ *  to what they just said (which starts ~1 s later) is not talked over. */
+export const RESULT_QUIET_AFTER_USER_MS = 1_500
 /** A delegation this long with nobody speaking gets one spoken progress line... */
 export const PROACTIVE_PROGRESS_FIRST_MS = 12_000
 /** ...and at most one more per this interval after that. */
@@ -40,6 +45,16 @@ export class VoiceFloor {
 
   userTalking(now: number): boolean {
     return this.userSpeaking || now - this.lastUserAt < USER_FRAGMENT_ACTIVE_MS
+  }
+
+  /** Nobody is speaking, and nobody has for long enough that a reply can start without colliding. */
+  free(now: number): boolean {
+    return (
+      !this.userTalking(now) &&
+      !this.mouthSpeaking &&
+      now - this.lastMouthAt >= RESULT_QUIET_AFTER_MOUTH_MS &&
+      now - this.lastUserAt >= RESULT_QUIET_AFTER_USER_MS
+    )
   }
 
   /** How long nobody has spoken (0 while someone does). */

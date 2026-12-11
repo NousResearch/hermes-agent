@@ -501,7 +501,10 @@ describe('Live voice while Hermes works', () => {
       useVoiceLiveConversation({
         activeTool: () => turn.tool,
         busy,
-        consumePendingResponse: vi.fn(),
+        // As in the app: a consumed reply is marked spoken and no longer pending.
+        consumePendingResponse: () => {
+          turn.reply = null
+        },
         enabled: true,
         onSubmit: vi.fn(),
         pendingResponse: () => turn.reply,
@@ -567,5 +570,53 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).toHaveBeenCalledOnce()
     await wait(1_400)
     expect(session.progress).toHaveBeenCalledTimes(2)
+  })
+
+  it("holds Hermes' reply while the user talks and while the voice answers them, then speaks it in a quiet moment", async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    await wait(8_000)
+    // "While you're on that, what's twelve squared?"
+    act(() => handlers.onUserSpeaking?.(true))
+    turn.reply = { id: 'a1', pending: false, text: 'The top story is about Rust. The second is about SQLite.' }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+    expect(session.speak).not.toHaveBeenCalled()
+
+    act(() => handlers.onUserSpeaking?.(false))
+    await wait(1_000)
+    // The voice answers "144" itself.
+    act(() => handlers.onSpeakingChange?.(true))
+    await wait(3_000)
+    expect(session.speak).not.toHaveBeenCalled()
+    act(() => handlers.onSpeakingChange?.(false))
+    await wait(400)
+    expect(session.speak).not.toHaveBeenCalled()
+
+    await wait(400)
+    expect(session.speak).toHaveBeenCalledWith('d1', 'The top story is about Rust. The second is about SQLite.')
+  })
+
+  it('a reply still waiting for quiet is dropped when the user starts a new request', async () => {
+    const turn: Turn = { reply: null, tool: null }
+    const { handlers, hook, session, wait } = await delegating(turn)
+
+    await wait(5_000)
+    act(() => handlers.onUserSpeaking?.(true))
+    turn.reply = { id: 'a1', pending: false, text: 'Lisbon is 21 degrees.' }
+    hook.rerender({ busy: false })
+    await wait(1_000)
+    act(() => handlers.onUserSpeaking?.(false))
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'actually check Rome instead' }])
+    })
+    hook.rerender({ busy: true })
+    await wait(5_000)
+    turn.reply = { id: 'a2', pending: false, text: 'Rome is 24 degrees.' }
+    hook.rerender({ busy: false })
+    await wait(400)
+
+    expect(session.speak.mock.calls).toEqual([['d2', 'Rome is 24 degrees.']])
   })
 })

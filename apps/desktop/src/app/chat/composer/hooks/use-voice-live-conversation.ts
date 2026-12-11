@@ -216,6 +216,9 @@ export function useVoiceLiveConversation({
   floorRef.current ??= new VoiceFloor()
   const floor = floorRef.current
   const lastProgressAtRef = useRef(0)
+  // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
+  // user speaks over it (then the voice answers them first, and the rest waits for quiet).
+  const resultFlowingRef = useRef(false)
   const wasEnabledRef = useRef(enabled)
 
   const latest = useRef({
@@ -327,6 +330,7 @@ export function useVoiceLiveConversation({
         }
 
         floor.userHeard(Date.now())
+        resultFlowingRef.current = false
 
         userUtteranceRef.current += fragment.text
 
@@ -387,6 +391,7 @@ export function useVoiceLiveConversation({
           spokenLengthRef.current = 0
           progressNoteRef.current = null
           sentNoteRef.current = null
+          resultFlowingRef.current = false
           refreshStatus()
 
           return
@@ -437,6 +442,7 @@ export function useVoiceLiveConversation({
           submittedAtRef.current = Date.now()
           floor.touch(submittedAtRef.current)
           lastProgressAtRef.current = 0
+          resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
           void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
@@ -469,7 +475,13 @@ export function useVoiceLiveConversation({
       onError: (message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
       },
-      onUserSpeaking: speaking => floor.userSpeakingChange(speaking, Date.now()),
+      onUserSpeaking: speaking => {
+        floor.userSpeakingChange(speaking, Date.now())
+
+        if (speaking) {
+          resultFlowingRef.current = false
+        }
+      },
       onSpeakingChange: speaking => {
         floor.mouthSpeakingChange(speaking, Date.now())
         speakingRef.current = speaking
@@ -571,23 +583,34 @@ export function useVoiceLiveConversation({
         }
 
         const spoken = sanitizeTextForSpeech(response.text)
+        // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
+        // newer delegation (submit resets the cursor and consumes this reply) drops them.
+        const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
+
+        const release = (end: number) => {
+          session.speak(delegationId, spoken.slice(spokenLengthRef.current, end))
+          spokenLengthRef.current = end
+          resultFlowingRef.current = true
+        }
 
         // Append only completed sentences while streaming; the tail lands on settle.
         if (response.pending || busyRef.current) {
           const boundary = spoken.lastIndexOf('. ', spoken.length - 2)
           const cut = boundary > spokenLengthRef.current ? boundary + 1 : spokenLengthRef.current
 
-          if (cut > spokenLengthRef.current) {
-            session.speak(delegationId, spoken.slice(spokenLengthRef.current, cut))
-            spokenLengthRef.current = cut
+          if (cut > spokenLengthRef.current && mayRelease) {
+            release(cut)
           }
 
           return
         }
 
         if (spoken.length > spokenLengthRef.current) {
-          session.speak(delegationId, spoken.slice(spokenLengthRef.current))
-          spokenLengthRef.current = spoken.length
+          if (!mayRelease) {
+            return
+          }
+
+          release(spoken.length)
         }
 
         latest.current.consumePendingResponse()

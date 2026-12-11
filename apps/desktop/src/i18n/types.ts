@@ -2316,6 +2316,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noUsage: (period: number) => string
     retry: string
     dailyTokens: string
+    uncachedInput: string
+    cachedInput: string
+    cacheWrite: string
     input: string
     output: string
     noDailyActivity: string

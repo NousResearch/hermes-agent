@@ -208,15 +208,15 @@ class UsageAnalytics(Protocol):
     # ── dashboard reads: sessions started after ``started_after`` ─────────────
 
     def daily_usage(self, *, started_after: float) -> list[dict[str, JsonValue]]:
-        """Sessions grouped by the local calendar day of ``started_at`` in the process timezone (``day``, ``YYYY-MM-DD``), ordered by day: ``input_tokens``, ``output_tokens``, ``cache_read_tokens``, ``reasoning_tokens``, ``estimated_cost`` and ``actual_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
+        """Sessions grouped by the local calendar day of ``started_at`` in the process timezone (``day``, ``YYYY-MM-DD``), ordered by day: ``input_tokens``, ``output_tokens``, ``cache_read_tokens``, ``cache_write_tokens``, ``reasoning_tokens``, ``estimated_cost`` and ``actual_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
         ...
 
     def session_usage_by_model(self, *, started_after: float) -> list[dict[str, JsonValue]]:
-        """Sessions with a model (an empty model is its own group) grouped by ``model``, ordered by input plus output tokens descending, ties unordered: ``input_tokens``, ``output_tokens``, ``estimated_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
+        """Sessions with a model (an empty model is its own group) grouped by ``model``, ordered by input plus cache reads plus cache writes plus output tokens descending, ties unordered: ``input_tokens``, ``cache_read_tokens``, ``cache_write_tokens``, ``output_tokens``, ``estimated_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
         ...
 
     def session_usage_totals(self, *, started_after: float, model_rows_only: bool = False) -> dict[str, JsonValue]:
-        """One row over the sessions, with ``model_rows_only`` only those with a non-empty model: ``total_input``, ``total_output``, ``total_cache_read``, ``total_reasoning``, ``total_estimated_cost`` and ``total_actual_cost`` (0 when unset), ``total_sessions`` and ``total_api_calls``."""
+        """One row over the sessions, with ``model_rows_only`` only those with a non-empty model: ``total_input``, ``total_output``, ``total_cache_read``, ``total_cache_write``, ``total_reasoning``, ``total_estimated_cost`` and ``total_actual_cost`` (0 when unset), ``total_sessions`` and ``total_api_calls``."""
         ...
 
     def session_usage_by_route(self, *, started_after: float) -> list[dict[str, JsonValue]]:
@@ -232,7 +232,7 @@ class UsageAnalytics(Protocol):
         ...
 
     def auxiliary_usage_by_model_task(self, *, started_after: float) -> list[dict[str, JsonValue]]:
-        """Per-call usage rows with a task of the sessions grouped by (``model``, ``task``, ``billing_provider``), ordered by input plus output tokens descending, ties unordered: the four token sums, ``estimated_cost``, ``sessions`` (distinct), ``api_calls`` and ``last_used_at``. ``[]`` on a store that predates the task dimension."""
+        """Per-call usage rows with a task of the sessions grouped by (``model``, ``task``, ``billing_provider``), ordered by input plus output tokens descending, ties unordered: the five token sums (input, output, cache reads, cache writes, reasoning), ``estimated_cost``, ``sessions`` (distinct), ``api_calls`` and ``last_used_at``. ``[]`` on a store that predates the task dimension."""
         ...
 
     # ── insights reads: sessions started at or after ``started_since`` ────────

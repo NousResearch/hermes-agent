@@ -142,7 +142,7 @@ class InMemoryUsageAnalytics:
         return [
             {
                 "day": day,
-                **{name: _sum(row[name] for row in rows) for name in ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens")},
+                **{name: _sum(row[name] for row in rows) for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")},
                 "estimated_cost": _sum_or_zero(row["estimated_cost_usd"] for row in rows),
                 "actual_cost": _sum_or_zero(row["actual_cost_usd"] for row in rows),
                 "sessions": len(rows),
@@ -153,17 +153,20 @@ class InMemoryUsageAnalytics:
 
     def session_usage_by_model(self, *, started_after: float) -> list[dict[str, Any]]:
         models = _group((row for row in self._started_after(started_after) if row["model"] is not None), lambda row: row["model"])
-        return _by_volume([
+        return sorted([
             {
                 "model": model,
                 "input_tokens": _sum(row["input_tokens"] for row in rows),
                 "output_tokens": _sum(row["output_tokens"] for row in rows),
+                "cache_read_tokens": _sum(row["cache_read_tokens"] for row in rows),
+                "cache_write_tokens": _sum(row["cache_write_tokens"] for row in rows),
                 "estimated_cost": _sum_or_zero(row["estimated_cost_usd"] for row in rows),
                 "sessions": len(rows),
                 "api_calls": _sum_unset_as_zero(row["api_call_count"] for row in rows),
             }
             for model, rows in models.items()
-        ])
+        ], key=lambda row: sum(row.get(key) or 0 for key in (
+            "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")), reverse=True)
 
     def session_usage_totals(self, *, started_after: float, model_rows_only: bool = False) -> dict[str, Any]:
         rows = [row for row in self._started_after(started_after) if row["model"] or not model_rows_only]
@@ -171,6 +174,7 @@ class InMemoryUsageAnalytics:
             "total_input": _sum(row["input_tokens"] for row in rows),
             "total_output": _sum(row["output_tokens"] for row in rows),
             "total_cache_read": _sum(row["cache_read_tokens"] for row in rows),
+            "total_cache_write": _sum(row["cache_write_tokens"] for row in rows),
             "total_reasoning": _sum(row["reasoning_tokens"] for row in rows),
             "total_estimated_cost": _sum_or_zero(row["estimated_cost_usd"] for row in rows),
             "total_actual_cost": _sum_or_zero(row["actual_cost_usd"] for row in rows),
@@ -229,7 +233,7 @@ class InMemoryUsageAnalytics:
                 "model": model,
                 "task": task,
                 "billing_provider": provider,
-                **{name: _sum(row[name] for row in rows) for name in ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens")},
+                **{name: _sum(row[name] for row in rows) for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")},
                 "estimated_cost": _sum_or_zero(row["estimated_cost_usd"] for row in rows),
                 "sessions": len({row["session_id"] for row in rows}),
                 "api_calls": _sum_unset_as_zero(row["api_call_count"] for row in rows),

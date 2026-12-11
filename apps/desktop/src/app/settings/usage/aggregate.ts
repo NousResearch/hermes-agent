@@ -1,3 +1,4 @@
+import { totalTokens } from '@/lib/token-usage'
 import type {
   AnalyticsDailyEntry,
   AnalyticsModelEntry,
@@ -15,6 +16,7 @@ function emptyTotals(): AnalyticsTotals {
     total_actual_cost: 0,
     total_api_calls: 0,
     total_cache_read: 0,
+    total_cache_write: 0,
     total_estimated_cost: 0,
     total_input: 0,
     total_output: 0,
@@ -31,6 +33,7 @@ function mergeTotals(parts: readonly AnalyticsResponse[]): AnalyticsTotals {
       total_actual_cost: sum.total_actual_cost + n(totals.total_actual_cost),
       total_api_calls: n(sum.total_api_calls) + n(totals.total_api_calls),
       total_cache_read: n(sum.total_cache_read) + n(totals.total_cache_read),
+      total_cache_write: n(sum.total_cache_write) + n(totals.total_cache_write),
       total_estimated_cost: sum.total_estimated_cost + n(totals.total_estimated_cost),
       total_input: n(sum.total_input) + n(totals.total_input),
       total_output: n(sum.total_output) + n(totals.total_output),
@@ -51,6 +54,7 @@ function mergeDaily(parts: readonly AnalyticsResponse[]): AnalyticsDailyEntry[] 
         existing.actual_cost += n(entry.actual_cost)
         existing.api_calls += n(entry.api_calls)
         existing.cache_read_tokens += n(entry.cache_read_tokens)
+        existing.cache_write_tokens = n(existing.cache_write_tokens) + n(entry.cache_write_tokens)
         existing.estimated_cost += n(entry.estimated_cost)
         existing.input_tokens += n(entry.input_tokens)
         existing.output_tokens += n(entry.output_tokens)
@@ -62,6 +66,7 @@ function mergeDaily(parts: readonly AnalyticsResponse[]): AnalyticsDailyEntry[] 
           actual_cost: n(entry.actual_cost),
           api_calls: n(entry.api_calls),
           cache_read_tokens: n(entry.cache_read_tokens),
+          cache_write_tokens: n(entry.cache_write_tokens),
           estimated_cost: n(entry.estimated_cost),
           input_tokens: n(entry.input_tokens),
           output_tokens: n(entry.output_tokens),
@@ -84,6 +89,8 @@ function mergeModels(parts: readonly AnalyticsResponse[]): AnalyticsModelEntry[]
 
       if (existing) {
         existing.api_calls += n(entry.api_calls)
+        existing.cache_read_tokens = n(existing.cache_read_tokens) + n(entry.cache_read_tokens)
+        existing.cache_write_tokens = n(existing.cache_write_tokens) + n(entry.cache_write_tokens)
         existing.estimated_cost += n(entry.estimated_cost)
         existing.input_tokens += n(entry.input_tokens)
         existing.output_tokens += n(entry.output_tokens)
@@ -92,6 +99,8 @@ function mergeModels(parts: readonly AnalyticsResponse[]): AnalyticsModelEntry[]
         byModel.set(entry.model, {
           ...entry,
           api_calls: n(entry.api_calls),
+          cache_read_tokens: n(entry.cache_read_tokens),
+          cache_write_tokens: n(entry.cache_write_tokens),
           estimated_cost: n(entry.estimated_cost),
           input_tokens: n(entry.input_tokens),
           output_tokens: n(entry.output_tokens),
@@ -103,8 +112,7 @@ function mergeModels(parts: readonly AnalyticsResponse[]): AnalyticsModelEntry[]
 
   return [...byModel.values()].sort(
     (left, right) =>
-      (n(right.input_tokens) + n(right.output_tokens) || n(right.api_calls)) -
-        (n(left.input_tokens) + n(left.output_tokens) || n(left.api_calls)) ||
+      (totalTokens(right) || n(right.api_calls)) - (totalTokens(left) || n(left.api_calls)) ||
       left.model.localeCompare(right.model)
   )
 }

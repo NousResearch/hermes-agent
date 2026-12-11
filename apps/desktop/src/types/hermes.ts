@@ -1080,6 +1080,7 @@ export interface AnalyticsDailyEntry {
   actual_cost: number
   api_calls: number
   cache_read_tokens: number
+  cache_write_tokens?: number | null
   day: string
   estimated_cost: number
   input_tokens: number
@@ -1090,6 +1091,8 @@ export interface AnalyticsDailyEntry {
 
 export interface AnalyticsModelEntry {
   api_calls: number
+  cache_read_tokens?: number | null
+  cache_write_tokens?: number | null
   estimated_cost: number
   input_tokens: number
   model: string
@@ -1136,6 +1139,7 @@ export interface AnalyticsTotals {
   total_actual_cost: number
   total_api_calls: null | number
   total_cache_read: null | number
+  total_cache_write?: null | number
   total_estimated_cost: number
   total_input: null | number
   total_output: null | number

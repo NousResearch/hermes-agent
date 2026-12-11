@@ -102,6 +102,10 @@ class BackendPlan:
     notices: list[str] = field(default_factory=list)
 
     @property
+    def is_serve(self) -> bool:
+        return self.rec.get("mode") == "serve"
+
+    @property
     def nothing_to_do(self) -> bool:
         return not self.candidates and not self.unsupported and not self.blockers
 
@@ -134,7 +138,9 @@ class BackendPlan:
         titles = {
             "preflight": "check that the move can run (nothing changed yet)",
             "manifest": "record the current state in backend_migration.json (backups of config.yaml and .env)",
-            "webapp_bundle": "build the Webapp bundle" if self.bundle_missing else "check the Webapp bundle (built)",
+            "webapp_bundle": ("skip Webapp bundle (headless serve)" if self.is_serve
+                              else "build the Webapp bundle" if self.bundle_missing
+                              else "check the Webapp bundle (built)"),
             "write_config": "write .env and webapp.* (" + ", ".join(self.config_writes()) + ")",
             "gateway_service": "make sure the gateway runs as a user service" + "".join(
                 f" (replacing {u['unit']}; a copy is kept for --restore)" for u in self.legacy_units),
@@ -142,7 +148,9 @@ class BackendPlan:
                                 + (", then the gateway running outside its service" if self.stray_gateway else ""),
             "start_gateway": "start or restart the gateway",
             "verify": "verify " + " and ".join(format_address(h, self.new_port) for h in self.verify_hosts)
-                      + f": /api/status 200 from the gateway and the Webapp page served, within {int(_timeouts.VERIFY_SECONDS)} s",
+                      + (f": /api/status 200 from the gateway, within {int(_timeouts.VERIFY_SECONDS)} s"
+                         if self.is_serve
+                         else f": /api/status 200 from the gateway and the Webapp page served, within {int(_timeouts.VERIFY_SECONDS)} s"),
         }
         return [{"name": n, "title": titles[n]} for n in APPLY_STEPS]
 
@@ -213,6 +221,13 @@ def backend_address(argv: list[str]) -> Optional[tuple[str, int]]:
     parsed = _parse_dashboard_runtime(argv) if argv else None
     # --port 0 asks for a free port: the command line does not say which one it got.
     return (parsed[1], parsed[2]) if parsed and parsed[2] else None
+
+
+def backend_mode(argv: list[str]) -> Optional[str]:
+    """``"serve"`` or ``"dashboard"`` for *argv*, or None when *argv* is empty or not such a command."""
+    from hermes_cli.main_dashboard import _parse_dashboard_runtime
+    parsed = _parse_dashboard_runtime(argv) if argv else None
+    return parsed[0] if parsed else None
 
 
 def _address_of(item: BackendItem, host) -> Optional[tuple[str, int]]:
@@ -536,7 +551,7 @@ def public_url_steps(hermes: str, public_url) -> list[str]:
 
 def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optional[BackendItem], *, env_keys=(),
                  home: Optional[str] = None, no_service: bool = False, public_url=None,
-                 keep_address: bool = False) -> list[str]:
+                 keep_address: bool = False, headless: bool = False) -> list[str]:
     """The steps an operator runs by hand, in order, one shell line each (prose lines start with ``#``).
     Every ``hermes`` command names *home* (``-p PROFILE`` or ``HERMES_HOME=``).
 
@@ -581,7 +596,8 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optiona
                 "# remove the dashboard: recreate the container without HERMES_DASHBOARD=1, or drop the Compose "
                 "`dashboard` service and run: docker compose up -d --remove-orphans",
                 f"# publish {port} on the gateway's container and restart it, so its gateway serves the address"]
-    steps = [f"{hermes} webapp --build-only", f"{hermes} config set webapp.enabled true"]
+    steps = ([f"{hermes} config set webapp.enabled true"] if headless
+             else [f"{hermes} webapp --build-only", f"{hermes} config set webapp.enabled true"])
     if keep_address:
         pass  # --keep-webapp-address: the Webapp stays where webapp.host/webapp.port already put it
     elif known:
@@ -616,10 +632,12 @@ def _unsupported_entry(item: Optional[BackendItem], kind: str, host) -> tuple:
     ):
         keys = list(_keys_to_copy({k: v for k, v in env.items() if k.startswith(_AUTH_PREFIX) and v}, host.dotenv()))
     url = resolve_public_url(host.effective_config(), backend_url_env(host, env))
+    headless = backend_mode(_argv_of(item, host)) == "serve" if item else False
     if kind == "windows":
         from hermes_cli.gateway_migrate_backends_windows import manual_steps as windows_steps
         return item, why, windows_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url)
-    return item, why, manual_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url)
+    return item, why, manual_steps(old_host, old_port, item, env_keys=keys, home=str(host.home), public_url=url,
+                                   headless=headless)
 
 
 def _manual_launcher_env(item: Optional[BackendItem], kind: str, host) -> dict:
@@ -692,8 +710,10 @@ def _argv_of(item: BackendItem, host) -> list[str]:
 def _record(item: BackendItem, host) -> tuple[dict, Optional[dict]]:
     """What the plan records about *item* (its argv redacted), plus its launcher environment (in memory only)."""
     kind = _supervisor_kind(item, host)
-    rec = {"supervisor": kind, "report_supervisor": item.supervisor, "unit": item.unit, "scope": item.scope,
-           "unit_path": item.unit_path, "pid": item.pid, "argv": redacted_argv(_argv_of(item, host)),
+    raw_argv = _argv_of(item, host)
+    rec = {"supervisor": kind, "report_supervisor": item.supervisor, "mode": backend_mode(raw_argv),
+           "unit": item.unit, "scope": item.scope, "unit_path": item.unit_path, "pid": item.pid,
+           "argv": redacted_argv(raw_argv),
            "start_time": host.start_time(item.pid) if item.pid else None,
            "cwd": host.process_cwd(item.pid) if item.pid else None,
            "unit_file_state": item.state, "was_active": bool(item.running)}
@@ -758,20 +778,20 @@ def launcher_template_blocker(host, launcher: Optional[dict], env_line_names: fr
     launcher sets (*env_line_names*) has a value not read here, so a template reading one is refused too, and
     one with a -u/-C/-S option (*env_line_opaque*) leaves no outside variable knowable, so every such
     template is refused."""
-    from hermes_cli.env_loader import _parse_dotenv_file, _resolve_dotenv_assignments
+    from hermes_cli.dotenv_parser import outside_env_reads, parse_dotenv_file, resolve_dotenv_assignments
     try:
-        assignments = _parse_dotenv_file(host.home / ".env")
+        assignments = parse_dotenv_file(host.home / ".env")
     except OSError:
         return None
     managed = host.managed_env()
-    outside = _outside_reads(assignments)
-    reads = {name: outside[name] for name, _value in assignments
-             if name in _SIGN_IN_KEYS and name not in managed and outside[name]}
+    outside = outside_env_reads(assignments)
+    reads = {name: outside[name] for name, value in assignments
+             if value is not None and name in _SIGN_IN_KEYS and name not in managed and outside.get(name)}
     if not reads:
         return None
     gateway_env, why = host.gateway_environment()
-    old = _resolve_dotenv_assignments(assignments, launcher, override=True) if launcher is not None else {}
-    new = _resolve_dotenv_assignments(assignments, gateway_env, override=True)
+    old = resolve_dotenv_assignments(assignments, launcher, override=True) if launcher is not None else {}
+    new = resolve_dotenv_assignments(assignments, gateway_env, override=True)
     keys = sorted(k for k in reads if launcher is None or why is not None or env_line_opaque
                   or reads[k] & env_line_names or old.get(k) != new.get(k))
     if not keys:
@@ -791,22 +811,6 @@ def launcher_template_blocker(host, launcher: Optional[dict], env_line_names: fr
             f"{reason}: after the move it would resolve differently, and the Webapp's sign-in would not take the "
             f"old credential. Put the literal value in {env_file} (chmod 600), or set {', '.join(variables)} where "
             f"the gateway runs (its service's environment), then re-run. Nothing changed.")
-
-
-def _outside_reads(assignments: list) -> dict[str, set[str]]:
-    """For each name the ``.env`` *assignments* set, the variables from outside the file its final value reads,
-    followed the way the loader resolves them (``env_loader._resolve_dotenv_assignments`` with override): a
-    line sees the lines before it, which win over the environment, so ``${VAR}`` or ``${VAR:-default}`` of a
-    name set earlier reads only what that line read; any other name comes from the environment."""
-    from dotenv.variables import Variable, parse_variables
-    outside: dict[str, set[str]] = {}
-    for name, value in assignments:
-        reads: set[str] = set()
-        for atom in parse_variables(value or ""):
-            if isinstance(atom, Variable):
-                reads |= outside.get(atom.name, {atom.name})
-        outside[name] = reads
-    return outside
 
 
 def resolve_public_url(cfg: dict, env: Optional[dict]) -> tuple[Optional[str], Optional[str]]:
@@ -1066,6 +1070,13 @@ def _stray_gateway(plan: BackendPlan, host, pid: int, force_interrupt: bool) -> 
     stray = host.stray_gateway(pid)
     if any(u.get("main_pid") == pid or u["unit"] == stray.get("unit") for u in plan.legacy_units):
         return  # the legacy unit's own gateway: replaced, not stopped by hand
+    if unit := stray.get("system_unit"):  # a custom system unit runs it: this command changes no system unit
+        plan.gateway["system_unit"] = unit
+        plan.blockers.append(f"This home's gateway runs as the systemd system unit {unit} (pid {pid}), and this "
+                             f"command changes no system unit. Move by hand: remove the old backend from {unit} "
+                             f"(or stop it), set webapp.enabled/host/port to its address, then run `sudo systemctl "
+                             f"restart {unit}`. Nothing changed.")
+        return
     if idle_gateway(stray):
         who = "started by the old backend for its chats" if relay_gateway_of(plan.rec, stray) else "started by a chat window"
         plan.takes_over.append(f"Stops the gateway outside its service (pid {pid}, {who}; nothing is running on it): "
@@ -1240,7 +1251,7 @@ def build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) 
     if plan.no_service:  # built last, from the selected target, once every check has run
         steps = [] if plan.blockers else manual_steps(
             plan.new_host, plan.new_port, plan.item, home=plan.home, no_service=True,
-            public_url=(plan.public_url, None), keep_address=plan.keep_webapp)
+            public_url=(plan.public_url, None), keep_address=plan.keep_webapp, headless=plan.is_serve)
         plan.unsupported.append((None, _UNSUPPORTED["no-service"] + _turns_note(plan.running_turns, force_interrupt),
                                  steps))
     if plan.blockers:  # no step, in text or JSON, while anything blocks the move
@@ -1323,7 +1334,7 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         _proposed_webapp(plan, host)
     _gateway(plan, host, force_interrupt)
     _auth_and_turns(plan, host, force_interrupt)
-    plan.bundle_missing = host.bundle_missing()
+    plan.bundle_missing = None if plan.is_serve else host.bundle_missing()
     if plan.rec["supervisor"] == "systemd" and _own_cgroup_inside(plan):
         plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "
                              f"the run. Run it from a terminal that is not part of that unit, or re-run with "
@@ -1333,6 +1344,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
 
 def _gateway_line(plan: BackendPlan) -> str:
     gs = plan.gateway
+    if gs.get("system_unit"):
+        return f"runs as the systemd system unit {gs['system_unit']} → change it by hand (see blockers)"
     if not gs.get("installed") and gs.get("kind") == "launchd":
         hermes = hermes_command(plan.home, powershell=plan.powershell)
         return f"not installed → install the launchd agent ({hermes} gateway install; it starts at login)"
@@ -1391,7 +1404,7 @@ def _plan_body(plan: BackendPlan) -> list[str]:
     if plan.public_url:
         lines.append(f"  public URL:    copy to webapp.public_url: {plan.public_url}")
     lines += [f"  gateway:       {_gateway_line(plan)}",
-              f"  webapp bundle: {'missing → build it first' if plan.bundle_missing else 'present'}",
+              f"  webapp bundle: {'not needed (headless serve)' if plan.is_serve else ('missing → build it first' if plan.bundle_missing else 'present')}",
               f"  running turns: {'unknown' if plan.running_turns is None else plan.running_turns}"]
     if plan.shows_steps:
         steps = [s["title"] for s in plan.step_titles() if s["name"] != "preflight"]

@@ -11,8 +11,8 @@
 // The synthetic scenarios drive `$messages` directly, so no LLM credits are
 // spent regardless of the isolated backend.
 
-import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -150,6 +150,133 @@ function selectLaunchArgs(args, env) {
   return wslgLaunchArgs(args, env, process.platform, electronFlags, hasNvidiaProprietaryDriver()) ?? args
 }
 
+// Retries EBUSY/EPERM while a just-killed process still holds the home's files.
+const REMOVE_HOME = { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }
+
+// A run of the unpackaged electron.exe leaves a Start Menu Electron.lnk (target
+// electron.exe, no arguments) that opens a stock Electron window, not Hermes.
+// Teardown removes it when the run made it.
+const ELECTRON_SHORTCUT =
+  process.platform === 'win32' && process.env.APPDATA
+    ? join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Electron.lnk')
+    : null
+
+// The app starts its gateway detached so it outlives its launcher
+// (hermes_cli/gateway_runtime_start.py). Killing Electron leaves it running on
+// the temp home: one leaked gateway, and a home rmSync cannot fully remove, per
+// run. The home's gateway.pid record names it.
+function stopIsolatedGateway(home, mayHaveStarted) {
+  let record
+  const deadline = Date.now() + (mayHaveStarted ? 5000 : 0)
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+
+  while (true) {
+    try {
+      record = JSON.parse(readFileSync(join(home, 'gateway.pid'), 'utf8'))
+      break
+    } catch (err) {
+      if (err.code === 'ENOENT' && !mayHaveStarted) return true
+      if (Date.now() < deadline) {
+        Atomics.wait(pause, 0, 0, Math.min(100, deadline - Date.now()))
+        continue
+      }
+      console.warn(`[perf] cannot read gateway PID record (${err.code || err.message}); preserving home: ${home}`)
+      return false
+    }
+  }
+
+  const pid = record?.pid
+
+  if (record?.kind !== 'hermes-gateway' || !Number.isInteger(pid) || pid <= 0 || !sameDir(record.hermes_home, home)) {
+    return
+  }
+
+  // A PID can be recycled once the gateway exits: signal only the process the
+  // record describes, by the start-time fingerprint gateway/status.py wrote.
+  const birth = processBirth(pid)
+
+  if (!Number.isFinite(birth) || !Number.isFinite(record.start_time) || Math.abs(birth - record.start_time) > 200) {
+    return
+  }
+
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(pid, 'SIGTERM')
+    } catch {
+      // already gone
+    }
+
+    return
+  }
+
+  // /T takes its MCP servers and tool children with it.
+  spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+}
+
+// gateway/status.py's start-time fingerprint: /proc/<pid>/stat field 22 on
+// Linux, the process start in centiseconds elsewhere. 200 is its own drift
+// tolerance (2 s on either scale). Null when the process is gone.
+function processBirth(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+
+      return Number.parseInt(
+        stat
+          .slice(stat.lastIndexOf(')') + 1)
+          .trim()
+          .split(/\s+/)[19],
+        10
+      )
+    } catch {
+      return null
+    }
+  }
+
+  if (process.platform === 'win32') {
+    return windowsBirthCentis(pid)
+  }
+
+  // macOS: `ps` reports the start to the second.
+  const { stdout } = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
+  const ms = Date.parse((stdout ?? '').trim())
+
+  return Number.isFinite(ms) ? Math.round(ms / 10) : null
+}
+
+// gateway/status.py records a Windows start_time as psutil create_time() in
+// centiseconds. Null when the process is gone.
+function windowsBirthCentis(pid) {
+  const { stdout } = spawnSync(
+    'powershell',
+    ['-NoProfile', '-Command', `[DateTimeOffset]::new((Get-Process -Id ${pid}).StartTime).ToUnixTimeMilliseconds()`],
+    { encoding: 'utf8', windowsHide: true }
+  )
+  const ms = Number.parseInt(stdout, 10)
+
+  return Number.isFinite(ms) ? Math.round(ms / 10) : null
+}
+
+function sameDir(recorded, dir) {
+  if (typeof recorded !== 'string') {
+    return false
+  }
+
+  const canonical = path => {
+    let real
+
+    try {
+      real = realpathSync.native(path)
+    } catch {
+      real = resolve(path)
+    }
+
+    return process.platform === 'win32' ? real.toLowerCase() : real
+  }
+
+  return canonical(recorded) === canonical(dir)
+}
+
 /**
  * Spawn an isolated instance and connect the perf driver. Two render modes:
  *   · dev (default): vite dev server + dev electron-main bundle.
@@ -168,10 +295,13 @@ export async function startIsolatedInstance({
   userDataDir,
   seedConfig = true,
   settleMs = 2500,
-  connectTimeoutMs = 90000
+  connectTimeoutMs = 90000,
+  onElectronStart
 } = {}) {
   const children = []
   const tempDirs = []
+  let electronShortcutPreexisted = true
+  let electronStarted = false
 
   const mkTemp = prefix => {
     const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -197,9 +327,23 @@ export async function startIsolatedInstance({
       }
     }
 
-    for (const dir of tempDirs) {
+    if (!electronShortcutPreexisted) {
       try {
-        rmSync(dir, { recursive: true, force: true })
+        // The just-killed process can still hold the shortcut it was writing.
+        rmSync(ELECTRON_SHORTCUT, { force: true, maxRetries: 10, retryDelay: 100 })
+      } catch {
+        // best-effort
+      }
+    }
+
+    // A caller's home (serve.mjs PERF_HERMES_HOME, coldStartSamples) may be
+    // shared or real: only the home this instance made has its gateway stopped.
+    const preserveHome = tempDirs.includes(home) && stopIsolatedGateway(home, electronStarted) === false
+
+    for (const dir of tempDirs) {
+      if (dir === home && preserveHome) continue
+      try {
+        rmSync(dir, REMOVE_HOME)
       } catch {
         // best-effort
       }
@@ -247,6 +391,7 @@ export async function startIsolatedInstance({
       env.HERMES_DESKTOP_DEV_SERVER = devUrl
     }
 
+    electronShortcutPreexisted = ELECTRON_SHORTCUT === null || existsSync(ELECTRON_SHORTCUT)
     const spawnAt = Date.now()
     const args = ['.', `--user-data-dir=${userData}`, `--remote-debugging-port=${port}`, ...ANTI_THROTTLE_FLAGS]
     const electron = spawn(electronBin, selectLaunchArgs(args, env), {
@@ -255,6 +400,11 @@ export async function startIsolatedInstance({
       env
     })
     children.push(electron)
+    electronStarted = Boolean(electron.pid)
+
+    if (electronStarted) {
+      onElectronStart?.()
+    }
 
     // Wait for the renderer + perf driver. In prod the target URL is file://,
     // so don't match on the dev port.
@@ -346,9 +496,15 @@ export async function coldStartSamples({ runs = 3, port = 9222, devPort = 5174, 
     const userDataDir = mkdtempSync(join(tmpdir(), 'hermes-perf-cold-ud-'))
     seedConfigFrom(join(homedir(), '.hermes'), home, resolve(DESKTOP_DIR, '..', '..'))
 
+    // Only a launch that spawned Electron can have left a gateway in this home.
+    let electronStarted = false
+
     try {
       for (let i = 0; i <= runs; i++) {
         const inst = await startIsolatedInstance({
+          onElectronStart: () => {
+            electronStarted = true
+          },
           port: port + i,
           devPort: devPort + i,
           prod,
@@ -366,9 +522,12 @@ export async function coldStartSamples({ runs = 3, port = 9222, devPort = 5174, 
         await sleep(2500) // let the single-instance lock release before reuse
       }
     } finally {
+      const preserveHome = stopIsolatedGateway(home, electronStarted) === false
+
       for (const dir of [home, userDataDir]) {
+        if (dir === home && preserveHome) continue
         try {
-          rmSync(dir, { recursive: true, force: true })
+          rmSync(dir, REMOVE_HOME)
         } catch {
           // best-effort
         }

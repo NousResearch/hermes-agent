@@ -1355,6 +1355,53 @@
   line-height: 1.35;
 }
 
+/* ── Live transcript (HADESK-621) ─────────────────────────────────────────── */
+/* The streamed words sit directly above the strip in the editor's own type, so the draft the
+   editor keeps above them reads as one paragraph of crisp ink followed by muted speech. The pane
+   caps where the editor caps (240px) and scrolls itself: a long dictation grows the card upward
+   without ever pushing the strip off it. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript {
+  min-width: 0;
+  max-height: var(--composer-input-max-height, min(15rem, 40dvh));
+  padding: 4px 8px 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  text-align: start;
+  color: var(--portal-text-secondary);
+  font-size: calc(var(--portal-type-composer-size) * var(--chat-text-scale-relative, 1));
+  line-height: calc(var(--portal-type-composer-line) * var(--chat-text-scale-relative, 1));
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript[dir] {
+  unicode-bidi: normal;
+}
+/* One span per word, so only the words that just arrived are new nodes and reveal. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript-word {
+  white-space: pre-wrap;
+}
+
+/* A word rides in on the soft reveal curve. The set settles the instant the stream stops: the
+   animation layer is dropped (no `data-live`), not merely paused, so a finished transcript keeps
+   zero animation properties and every word paints at its resting opacity. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-dictation-transcript[data-live]
+  .portal-dictation-transcript-word {
+  animation: portal-dictation-word-in var(--portal-motion-base) var(--portal-ease-reveal) both;
+}
+
+@keyframes portal-dictation-word-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 /* ── Dictation strip (yuna-proto-3-dictating) ─────────────────────────────── */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-strip {
   grid-area: strip;
@@ -1513,6 +1560,25 @@
   animation: none;
 }
 
+/* ── Simple mode's `Approvals off` chip: a sibling UNDER the card ─────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-approvals {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.375rem 2px 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-approvals-off {
+  block-size: 1.75rem;
+  color: var(--portal-status-attention);
+  background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-approvals-off:is(:hover, [aria-expanded='true']):not(:disabled) {
+  color: var(--portal-status-attention);
+  background: color-mix(in srgb, var(--portal-status-attention) 20%, transparent);
+}
+
 /* ── The voice-level glow: a sibling RIGHT UNDER the card ─────────────────── */
 :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
   position: absolute;
@@ -1652,6 +1718,7 @@
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-art,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-photo,
   :root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar,
+  :root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript[data-live] .portal-dictation-transcript-word,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
     animation: none;
     transition: none;
@@ -1696,6 +1763,7 @@
   > .portal-agent-orb
   > .portal-agent-orb-photo,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-wave-bar,
+:root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-transcript[data-live] .portal-dictation-transcript-word,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-voice-glow {
   animation: none;
   transition: none;

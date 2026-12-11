@@ -149,8 +149,12 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
             _writes_host_filesystem(task_id) and _same_existing_file(candidates[0], hermes_config))):
         return (
             f"Refusing to write to Hermes config file: {filepath}\n"
-            "Agent cannot modify security-sensitive configuration. "
-            "Edit ~/.hermes/config.yaml directly or use 'hermes config' instead.")
+            "Agent cannot modify security-sensitive configuration with file tools. "
+            # The CLI is the sanctioned route (a change to the approval policy through it asks
+            # first), not editing this same file, and the profile's path differs per platform
+            # (%LOCALAPPDATA%\hermes on Windows), so none is named here (#150443).
+            "Change a setting with 'hermes config set <key> <value>' and read it back with "
+            "'hermes config get <key>'; 'hermes config path' prints where the file is.")
     # A hosted path names the tenant's sandbox, and its skills are not this host's: resolving it
     # against this profile's locked skills would stat host paths and name host skills.
     from tools.context import host_feature_enabled
@@ -433,10 +437,13 @@ def _get_container_mirror_prefix_for_task(task_id: str = "default") -> str | Non
     """Return the container-side Hermes mirror prefix for persistent Docker file tools."""
     try:
         from tools.terminal_tool import (
-            _active_environments, _env_lock, _get_env_config, _resolve_container_task_id)
+            _cached_env_on_backend, _env_lock, _get_env_config, _planned_backends,
+            _resolve_container_task_id)
         container_key = _resolve_container_task_id(task_id)
+        backends = _planned_backends(task_id)
         with _env_lock:
-            env = _active_environments.get(container_key) or _active_environments.get(task_id)
+            env = (_cached_env_on_backend(container_key, backends)
+                   or _cached_env_on_backend(task_id, backends))
         if env is not None:
             persistent_docker = (env.__class__.__name__ == "DockerEnvironment"
                                  and bool(getattr(env, "_persistent", False)))

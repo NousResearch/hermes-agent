@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
+from .resume import read_with_retry as _resume_read_with_retry
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -565,7 +566,16 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
 
 def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
-    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone."""
+    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone.
+    Read through ``open_long_read``, so a large transcript never queues on the store's writer mutex; a write the
+    caller committed on ``persistence`` beforehand is visible to it."""
+    from persistence_assembly import open_long_read
+
+    with open_long_read(persistence) as reader:
+        return _read_resume_transcript(reader, stored_id, model_history_only=model_history_only)
+
+
+def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: bool) -> tuple[list, list, list]:
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge
     from storage_limits import resolved_max_resume_messages
     tip = ConversationRequest(repair_alternation=True, include_row_ids=True)
@@ -606,10 +616,11 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 # the first real turn (prompt.submit) reopens it. But a restart discarded the
                 # busy-queue, so retire never-drained accept rows (#125577) before the read —
                 # with #128508 the reopen (and its retire) no longer runs on this path.
-                if handle is not None:
-                    handle.sessions.retire_undrained_queue_rows(stored_id)
-                raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+                def read():
+                    if handle is not None:
+                        handle.sessions.retire_undrained_queue_rows(stored_id)
+                    return _load_resume_transcript(handle, stored_id, model_history_only=model_history_only)
+                raw_history, display_history, prefix = _resume_read_with_retry(read)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)

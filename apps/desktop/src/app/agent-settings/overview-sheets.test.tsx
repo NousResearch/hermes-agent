@@ -113,11 +113,13 @@ describe('model sheet', () => {
     expect(window.document.querySelector('[aria-busy="true"]')).toBeNull()
   })
 
-  it('links to the full model editor when models exist', async () => {
+  it('links to subagent delegation, auxiliary models, and the full model editor when models exist', async () => {
     modelOptions.current = { providers: [{ models: ['gpt-5'], name: 'OpenAI', slug: 'openai' }] }
     mount()
 
-    expect(await screen.findByRole('button', { name: 'More settings' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Subagents' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Auxiliary models' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy()
   })
 })
 

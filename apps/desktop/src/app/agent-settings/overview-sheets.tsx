@@ -24,7 +24,7 @@ import { agentPageHref } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
 import { useAgentOverviewCopy } from './overview-copy'
 import { PortalAvatarRow } from './settings-general'
-import { agentSettingsFullHref } from './settings-routes'
+import { agentSettingsFullHref, agentSettingsSubpageHref } from './settings-routes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface SheetFrameProps {
@@ -106,6 +106,7 @@ interface ChoiceOption {
 
 interface ChoiceSheetProps {
   description: string
+  extraLinks?: readonly { href: string; label: string }[]
   moreHref?: string
   onClose: () => void
   onSelect: (value: string) => Promise<unknown>
@@ -116,7 +117,16 @@ interface ChoiceSheetProps {
 
 /** One option per row; picking one saves at once, and a failed write puts the previous choice back
  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
-export function ChoiceSheet({ description, moreHref, onClose, onSelect, options, title, value }: ChoiceSheetProps) {
+export function ChoiceSheet({
+  description,
+  extraLinks,
+  moreHref,
+  onClose,
+  onSelect,
+  options,
+  title,
+  value
+}: ChoiceSheetProps) {
   const copy = useAgentOverviewCopy()
   const name = useId()
   const [selected, setSelected] = useState(value)
@@ -182,6 +192,9 @@ export function ChoiceSheet({ description, moreHref, onClose, onSelect, options,
           </label>
         ))}
       </div>
+      {extraLinks?.map(link => (
+        <SheetMoreLink href={link.href} key={link.href} label={link.label} />
+      ))}
       {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
     </SheetFrame>
   )
@@ -372,8 +385,13 @@ export function ModelSheet({
   onMainModelChanged?: (provider: string, model: string) => void
   owner: AgentRouteOwner
 }) {
+  const { t } = useI18n()
   const copy = useAgentOverviewCopy()
   const { config } = useConfigFieldSave(owner)
+  const modelSubpageLinks = [
+    { href: agentSettingsSubpageHref(owner, 'model', 'delegation'), label: t.settings.subpages.advancedDelegation },
+    { href: agentSettingsSubpageHref(owner, 'model', 'auxiliary'), label: t.settings.subpages.modelAuxiliary }
+  ]
   const models = useQuery({
     queryKey: ['agent-model-options', owner.connectionId, owner.profile],
     queryFn: () => getGlobalModelOptions({}, owner)
@@ -446,6 +464,7 @@ export function ModelSheet({
   return (
     <ChoiceSheet
       description={copy.sheetModelDescription}
+      extraLinks={modelSubpageLinks}
       moreHref={agentSettingsFullHref(owner, 'model')}
       onClose={onClose}
       onSelect={choose}

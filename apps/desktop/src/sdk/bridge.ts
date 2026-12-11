@@ -68,6 +68,6 @@ export const pluginDecisions: ReadableAtom<Record<string, boolean>> = {
   off: () => $pluginDecisions.off(),
   subscribe: listener => $pluginDecisions.subscribe((value, oldValue) => listener(frozen(value), oldValue)),
   get value() {
-    return frozen($pluginDecisions.value)
+    return frozen($pluginDecisions.get())
   }
 }

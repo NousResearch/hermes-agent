@@ -521,6 +521,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       ackCode: string
       ackDefault: string
       ackWeb: string
+      progressCode: string
+      progressDefault: string
+      progressRead: string
+      progressSearch: string
       speechFailed: (provider: string) => string
       speechKeyRejected: (provider: string) => string
       speechProviderUnknown: string

@@ -7,11 +7,14 @@ import {
   type VoiceAckKind,
   type VoiceAckPhase
 } from '@/lib/voice-acknowledgement'
+import type { VoiceProgressKind } from '@/lib/voice-progress'
 
 interface VoiceAcknowledgementOptions {
   activeTool: () => null | string
   copy: () => Record<VoiceAckKind, string>
   hasReplyText: () => boolean
+  /** The progress lines said while a long tool runs, by kind. */
+  progressCopy: () => Record<VoiceProgressKind, string>
   speak: (text: string) => Promise<unknown>
 }
 
@@ -36,7 +39,8 @@ export function useVoiceAcknowledgement(options: VoiceAcknowledgementOptions): V
       activeTool: () => optionsRef.current.activeTool(),
       hasReplyText: () => optionsRef.current.hasReplyText(),
       onPhase: phase => $phase.set(phase),
-      speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind])
+      speak: kind => optionsRef.current.speak(optionsRef.current.copy()[kind]),
+      speakProgress: kind => optionsRef.current.speak(optionsRef.current.progressCopy()[kind])
     })
 
     ackRef.current = { $phase, gate }

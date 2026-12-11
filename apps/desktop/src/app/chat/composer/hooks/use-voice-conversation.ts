@@ -220,11 +220,21 @@ export function useVoiceConversation({
   // so barge-in and the echo guard see it like reply audio.
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
   const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
-  const ackLines = () => Object.values(ackCopy())
+
+  const progressCopy = () => ({
+    code: voiceCopy.progressCode,
+    default: voiceCopy.progressDefault,
+    read: voiceCopy.progressRead,
+    search: voiceCopy.progressSearch
+  })
+
+  // Every cached line: the acknowledgements and the long-tool progress lines.
+  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy())]
 
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
     copy: ackCopy,
+    progressCopy,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
     speak: text =>
       playSpeechText(text, {

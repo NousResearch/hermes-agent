@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { createVoiceAckGate, VOICE_ACK_DELAY_MS, type VoiceAckKind, voiceAckKind } from './voice-acknowledgement'
+import {
+  createVoiceAckGate,
+  VOICE_ACK_DELAY_MS,
+  VOICE_PROGRESS_EVERY_MS,
+  VOICE_PROGRESS_TOOL_MS,
+  type VoiceAckKind,
+  voiceAckKind
+} from './voice-acknowledgement'
+import type { VoiceProgressKind } from './voice-progress'
 
 let tool: null | string
 let replyText: boolean
 let speak: ReturnType<typeof vi.fn<(kind: VoiceAckKind) => Promise<unknown>>>
+let speakProgress: ReturnType<typeof vi.fn<(kind: VoiceProgressKind) => Promise<unknown>>>
 
 function gate() {
-  return createVoiceAckGate({ activeTool: () => tool, hasReplyText: () => replyText, speak })
+  return createVoiceAckGate({ activeTool: () => tool, hasReplyText: () => replyText, speak, speakProgress })
 }
 
 beforeEach(() => {
@@ -16,6 +25,7 @@ beforeEach(() => {
   tool = null
   replyText = false
   speak = vi.fn(async (_kind: VoiceAckKind) => true)
+  speakProgress = vi.fn(async (_kind: VoiceProgressKind) => true)
 })
 
 afterEach(() => {
@@ -77,6 +87,32 @@ describe('voice acknowledgement', () => {
     await vi.advanceTimersByTimeAsync(200)
 
     expect(speak.mock.calls).toEqual([['code'], ['code']])
+  })
+
+  it('a long tool run gets its progress line after 4 s, at most one per 10 s, none once text or a barge came', async () => {
+    const ack = gate()
+    ack.arm()
+    tool = 'web_search'
+    await vi.advanceTimersByTimeAsync(200)
+    expect(speak).toHaveBeenCalledExactlyOnceWith('web')
+
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_TOOL_MS - 400)
+    expect(speakProgress).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(400)
+    expect(speakProgress).toHaveBeenCalledExactlyOnceWith('search')
+
+    // The next tool is long too, but the last line was under 10 s ago.
+    tool = 'web_extract'
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_EVERY_MS - 600)
+    expect(speakProgress).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(speakProgress).toHaveBeenLastCalledWith('read')
+
+    // The user barged in: nothing more this turn.
+    ack.stopWatching()
+    tool = 'terminal'
+    await vi.advanceTimersByTimeAsync(VOICE_PROGRESS_EVERY_MS * 2)
+    expect(speakProgress).toHaveBeenCalledTimes(2)
   })
 
   it('maps tools to acknowledgement kinds', () => {

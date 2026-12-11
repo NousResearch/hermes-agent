@@ -346,6 +346,9 @@ jobs:
   # inputs are missing fetches them itself, with the same bounded retries.
   prepare-inputs:
     name: Prepare ${{ matrix.os }} leg inputs
+    # Best effort at the job level too: a leg whose inputs are missing fetches them itself, so a
+    # failed preparation must not fail the workflow (and the release) when every leg passes.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:

@@ -97,8 +97,15 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                         help="stop a pass whose phases run longer than this")
     parser.add_argument("--budget", type=float, default=None, metavar="SECONDS",
                         help="the whole leg's time: a retry starts only when it still fits")
+    parser.add_argument("--job-deadline", type=float, default=None, metavar="EPOCH",
+                        help="wall-clock time (Unix seconds) the leg must end by: the job's own "
+                             "timeout less evidence upload; cuts --budget to what is left")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.job_deadline is not None:
+        # Setup ran on the job's clock before this started: the leg gets only what is left.
+        left = max(args.job_deadline - time.time(), 1.0)
+        args.budget = left if args.budget is None else min(args.budget, left)
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]
     if not args.command:

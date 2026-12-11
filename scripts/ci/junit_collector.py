@@ -113,14 +113,8 @@ def annotate_retry_flakes(
         entries = failed_by_key.get(_case_key(elem))
         if not entries or _failed_message(elem) is not None:
             continue
-        existing = {
-            (child.attrib.get("message", ""), child.text or "")
-            for child in elem.findall("flakyFailure")
-        }
+        # One element per recorded failure: identical text from two attempts is still two failures.
         for message, detail in entries:
-            if (message, detail) in existing:
-                continue
-            existing.add((message, detail))
             flaky = ET.SubElement(elem, "flakyFailure", {"message": message})
             if detail:
                 flaky.text = detail

@@ -16,6 +16,7 @@ from defusedxml import ElementTree as SafeET
 from ruamel.yaml import YAML
 
 from hermes_platform.resolver import locate_command
+from scripts.ci import junit_collector
 from scripts.ci import test_quarantine as tq
 from tests.ci import _gha_expr as gha
 
@@ -522,6 +523,19 @@ def test_runner_accumulates_intermediate_retry_failures_across_multiple_attempts
     f2 = tc2.findall("flakyFailure")
     assert len(f1) == 1 and "attempt-1 flake" in (f1[0].attrib.get("message", "") + (f1[0].text or ""))
     assert len(f2) == 1 and "attempt-2 flake" in (f2[0].attrib.get("message", "") + (f2[0].text or ""))
+
+
+def test_identical_failures_on_two_attempts_are_both_recorded():
+    """Two attempts failing with the same text are two failures, not one."""
+    failed = (
+        '<testsuite><testcase classname="tests.a.test_x" name="test_f">'
+        '<failure message="AssertionError: same flake">same traceback</failure></testcase></testsuite>'
+    )
+    passed = '<testsuite><testcase classname="tests.a.test_x" name="test_f"/></testsuite>'
+    [case] = junit_collector.annotate_retry_flakes([failed, failed], passed, default_file="tests/a/test_x.py")
+    flaky = case.findall("flakyFailure")
+    assert [(el.attrib["message"], el.text) for el in flaky] == [("AssertionError: same flake", "same traceback")] * 2
+    assert case.find("failure") is None
 
 
 def test_has_entries_prefix_exclude_and_files_from_filters(tmp_path):

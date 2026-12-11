@@ -1,8 +1,8 @@
 """Behavior contracts for document extraction (.docx, .xlsx, .ipynb, .sqlite, PDF/anydoc, OCR gating)."""
 
-import fcntl
 import json
 import os
+import shlex
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -159,6 +159,32 @@ def test_notebook_extraction_outputs_truncation_and_recovery_path(tmp_path, monk
         extract_document_text(str(empty_nb))
 
 
+@pytest.mark.parametrize("reader", ["bytes", "text", "read_file"])
+def test_notebook_recovery_hint_opens_the_original_file(tmp_path, monkeypatch, reader):
+    """The truncated-output hint is a shell command: it must name the user's notebook (not the byte
+    transport's temp copy) and survive an apostrophe in the name."""
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    path = tmp_path / "training team's notebook.ipynb"
+    output = "epoch progress\n" * 2000
+    path.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [{
+        "cell_type": "code", "id": "train", "execution_count": 1, "metadata": {}, "source": ["print(log)"],
+        "outputs": [{"output_type": "stream", "name": "stdout", "text": output}]}]}), encoding="utf-8")
+    if reader == "bytes":
+        text = extract_document_bytes(path.read_bytes(), str(path))
+    elif reader == "text":
+        text = extract_document_text(str(path))
+    else:
+        result = json.loads(read_file_tool(str(path), task_id="notebook-hint-recovery"))
+        assert result.get("extracted_document"), result
+        text = result["content"]
+    hint = next(line for line in text.splitlines() if "full output: jq" in line)
+    argv = shlex.split(hint.split("full output: ", 1)[1].removesuffix("]"))
+    assert argv == ["jq", "-r", ".cells[0].outputs", str(path)]
+    assert json.loads(Path(argv[-1]).read_text(encoding="utf-8"))["cells"][0]["outputs"][0]["text"] == output
+
+
 def test_sqlite_schema_overview_and_open_db_lock_preservation(tmp_path):
     db = tmp_path / "app.sqlite"
     conn = sqlite3.connect(str(db))
@@ -189,6 +215,8 @@ def test_full_read_of_open_sqlite_database_keeps_process_posix_locks(tmp_path, m
     conn.execute("CREATE TABLE t (k INT)")
     conn.commit()
     conn.close()
+
+    import fcntl  # POSIX-only: a module-level import breaks collecting the whole file on Windows
 
     fh = open(db, "r+b")
     try:
@@ -231,7 +259,8 @@ def test_anydoc_availability_size_limits_pdf_gap_map_and_ocr_gating(tmp_path, mo
     with patch.object(read_extract, "_anydoc", return_value=fake_mod), \
          patch.object(read_extract, "_pdf_page_texts", return_value=["Intro\n" + "x" * 200, "", "", "", ""]):
         txt = extract_document_text(str(pdf))
-        assert "extracted body" in txt and "scanned" in txt.lower() or "pages" in txt.lower()
+        assert txt.endswith("extracted body\n")
+        assert "4 of 5 pages" in txt and "pages 2-5" in txt  # the coverage warning names the gap
         btxt = extract_document_bytes(pdf.read_bytes(), str(pdf))
         assert "extracted body" in btxt
 
@@ -254,3 +283,53 @@ def test_anydoc_availability_size_limits_pdf_gap_map_and_ocr_gating(tmp_path, mo
     monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-direct-test")
     enabled, key, url = _hosted_ocr_config()[:3]
     assert enabled and key == "fc-direct-test" and url is None
+
+
+def _scanned_pdf_converter(hosted_result: str | None = None, hosted_exc: Exception | None = None):
+    """A fake anydoc (no network) whose text pass raises NeedsOcrError for pages 2-3; ``calls`` records
+    each ``to_markdown`` keyword set, so a hosted retry shows up as a second entry."""
+    class NeedsOcrError(Exception):
+        def __init__(self, pages):
+            super().__init__("needs ocr")
+            self.pages = pages
+
+    calls: list[dict] = []
+
+    def to_markdown(path, **kw):
+        calls.append(kw)
+        if not kw:
+            raise NeedsOcrError([2, 3])
+        if hosted_exc is not None:
+            raise hosted_exc
+        return hosted_result
+
+    return SimpleNamespace(NeedsOcrError=NeedsOcrError, to_markdown=to_markdown), calls
+
+
+def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-direct-test")
+    scan = tmp_path / "scan.pdf"
+    scan.write_bytes(b"%PDF-1.7\nscanned")
+
+    # On (direct key): the NeedsOcrError retries once with ocr="hosted" and returns its text.
+    mod, calls = _scanned_pdf_converter(hosted_result="OCR TEXT")
+    with patch.object(read_extract, "_anydoc", return_value=mod):
+        assert read_extract._extract_anydoc(str(scan)) == "OCR TEXT\n"
+    assert calls == [{}, {"ocr": "hosted", "api_key": "fc-direct-test"}]
+
+    # A failed hosted attempt falls through to the warning that names the missing pages.
+    mod, calls = _scanned_pdf_converter(hosted_exc=RuntimeError("HTTP 500"))
+    with patch.object(read_extract, "_anydoc", return_value=mod):
+        out = read_extract._extract_anydoc(str(scan))
+    assert "[NEEDS OCR: pages 2, 3" in out and "Hosted OCR was attempted and failed" in out and len(calls) == 2
+
+    # Off switch (file_tools.hosted_ocr: false beats the key): warn without any hosted attempt.
+    (home / "config.yaml").write_text("file_tools:\n  hosted_ocr: false\n", encoding="utf-8")
+    mod, calls = _scanned_pdf_converter(hosted_result="OCR TEXT")
+    with patch.object(read_extract, "_anydoc", return_value=mod):
+        out = read_extract._extract_anydoc(str(scan))
+    assert "[NEEDS OCR: pages 2, 3" in out and "Hosted OCR was attempted" not in out
+    assert calls == [{}]

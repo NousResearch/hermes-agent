@@ -19,6 +19,7 @@ from tools.builtin.files.search import (
     _is_permission_only_error,
     _parse_search_context_line,
 )
+from tools.builtin.files import tool as file_tool
 from tools.builtin.files.tool import search_tool
 
 
@@ -140,11 +141,13 @@ def test_auto_multiline_zero_match_hints_and_multipath_search(tmp_path, monkeypa
         r_ml = ops.search(r"def foo\(\):\n\s+return 42", path=str(proj), target="content")
         assert r_ml.error is None and r_ml.total_count >= 1
 
-    # Case mismatch & hidden-only zero-match hints fire cleanly.
+    # Case mismatch & hidden-only zero-match hints name the files that matched, not just a count.
     r_case = ops.search("token_alpha", path=str(proj), target="content")
-    assert r_case.total_count == 0 and r_case.warning
+    case_hint = r_case.warning or ""
+    assert r_case.total_count == 0 and "case-insensitive" in case_hint and "a.py" in case_hint
     r_hid = ops.search("HIDDEN_ONLY_VAL", path=str(proj), target="content")
-    assert r_hid.total_count == 0 and r_hid.warning
+    hidden_hint = r_hid.warning or ""
+    assert r_hid.total_count == 0 and "hidden or gitignored" in hidden_hint and "h.txt" in hidden_hint
 
     # Multi-path search (space- or comma-separated) merges existing roots and skips missing with note.
     other = tmp_path / "dir with space"
@@ -166,18 +169,212 @@ def test_auto_multiline_zero_match_hints_and_multipath_search(tmp_path, monkeypa
     r_blank = dispatched if isinstance(dispatched, dict) else _j(dispatched)
     assert not r_blank.get("error")
 
-    # Count mode ranks highest-first and states total; files_only lists matching paths; densify triggers on many matches.
-    (proj / "many.py").write_text("TOKEN_ALPHA\nTOKEN_ALPHA\nTOKEN_ALPHA\n", encoding="utf-8")
-    r_cnt = ops.search("TOKEN_ALPHA", path=str(proj), target="content", output_mode="count")
-    assert r_cnt.error is None and r_cnt.counts
-    assert any(p.endswith("many.py") and c == 3 for p, c in r_cnt.counts.items())
-    assert r_cnt.total_count >= 4
+    # Densify keeps verbose rows below 5 matches and groups rows by path from 5 up.
+    sparse = ops.search("TOKEN_ALPHA", path=str(proj), target="content").to_dict(densify=True)
+    assert "matches_text" not in sparse and [m["content"] for m in sparse["matches"]] == ["TOKEN_ALPHA = 1"]
+    for name, hits in (("many.py", 3), ("mid.py", 2)):
+        (proj / name).write_text("TOKEN_ALPHA\n" * hits, encoding="utf-8")
+    dense = ops.search("TOKEN_ALPHA", path=str(proj), target="content", limit=50).to_dict(densify=True)
+    assert "matches" not in dense
+    assert "many.py\n  1: TOKEN_ALPHA\n  2: TOKEN_ALPHA\n  3: TOKEN_ALPHA" in dense["matches_text"]
+
+    # Count mode ranks highest-first and states the total. The ranking lives in search_tool; ops.search
+    # keeps rg's parallel walk order, which can already be the ranking, so hand search_tool path order.
+    real_search = ShellFileOperations.search
+
+    def path_ordered(self, *args, **kwargs):
+        result = real_search(self, *args, **kwargs)
+        if result.counts:
+            result.counts = dict(sorted(result.counts.items()))
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "search", path_ordered)
+    r_cnt = _j(search_tool(pattern="TOKEN_ALPHA", path=str(proj), output_mode="count", task_id="tscount"))
+    assert [(Path(p).name, n) for p, n in r_cnt["counts"].items()] == [("many.py", 3), ("mid.py", 2), ("a.py", 1)]
+    assert r_cnt["total_count"] == 6 and "6 matching lines in 3 files" in r_cnt["complete"]
     r_fo = ops.search("TOKEN_ALPHA", path=str(proj), target="content", output_mode="files_only")
-    assert r_fo.error is None and len(r_fo.files) >= 2
-    assert isinstance(r_cnt.to_dict(densify=True), dict)
-    assert isinstance(r_fo.to_dict(densify=True), dict)
-    r_dense = ops.search("TOKEN_ALPHA", path=str(proj), target="content", limit=50)
-    assert isinstance(r_dense.to_dict(densify=True), dict)
+    assert r_fo.error is None and len(r_fo.files) == 3
+
+
+def _completeness_proj(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    for name, hits in (("one.py", 1), ("two.py", 3), ("three.py", 2)):
+        (proj / name).write_text("hit\n" * hits, encoding="utf-8")
+    return proj
+
+
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+@pytest.mark.parametrize("mode", ["content", "files_only", "count"])
+def test_a_page_that_holds_every_row_is_complete_and_one_row_short_is_truncated(tmp_path, monkeypatch, engine, mode):
+    proj = _completeness_proj(tmp_path, monkeypatch)
+    rows = {"content": 6, "files_only": 3, "count": 3}[mode]
+    task = f"t-complete-{engine}-{mode}"
+    ops = file_tool._get_file_ops(task_id=task)
+    if not ops.shell.has_command(engine):
+        pytest.skip(f"{engine} not installed")
+    real_has = ops.shell.has_command
+    monkeypatch.setattr(ops.shell, "has_command",
+                        lambda cmd, cwd=None: real_has(cmd, cwd) if cmd not in ("rg", "grep") or cmd == engine else False)
+
+    full = _j(search_tool(pattern="hit", path=str(proj), output_mode=mode, limit=rows, task_id=task))
+    assert "truncated" not in full and full["complete"].startswith("Complete: ")
+    short = _j(search_tool(pattern="hit", path=str(proj), output_mode=mode, limit=rows - 1, task_id=task))
+    assert short["truncated"] is True and short["total_count_is_lower_bound"] is True
+    assert "complete" not in short and f"offset={rows - 1}" in short["_hint"]
+
+
+def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch):
+    proj = _completeness_proj(tmp_path, monkeypatch)
+    task = "t-complete-pages"
+    second = _j(search_tool(pattern="hit", path=str(proj), output_mode="files_only", limit=2, offset=2, task_id=task))
+    assert len(second["files"]) == 1 and "complete" not in second  # a final page is not the whole answer
+    pages = [_j(search_tool(pattern="hit", path=str(proj), output_mode="count", limit=1, offset=o,
+                            task_id=task)).get("counts", {}) for o in (0, 1, 2, 3)]
+    assert [len(p) for p in pages] == [1, 1, 1, 0]  # one row per page, not the whole prefix
+
+    ctx_dir = tmp_path / "ctx"
+    ctx_dir.mkdir()
+    (ctx_dir / "a.py").write_text("before\nhit\nafter\n", encoding="utf-8")
+    ctx = _j(search_tool(pattern="hit", path=str(ctx_dir), context=1, task_id=task))
+    assert ctx["complete"].startswith("Complete: 3 result rows in 1 files")  # 1 hit + 2 context rows
+    assert [m["content"] for m in ctx["matches"]] == ["before", "hit", "after"]
+
+
+def _rg_files_env(version: str = "ripgrep 14.1.1\n", rg_path: str = "/usr/bin/rg", files_reply=None):
+    """A remote backend with rg at *rg_path*; *files_reply(command)* answers ``--files`` / find listings."""
+    def resp(cmd, _kw):
+        if cmd.startswith("test -e "):
+            return {"output": "exists\n", "returncode": 0}
+        if cmd.startswith("command -v rg"):
+            return {"output": f"{rg_path}\n" if rg_path else "", "returncode": 0 if rg_path else 1}
+        if "--version" in cmd:
+            return {"output": version, "returncode": 0}
+        if files_reply is not None and ("--files" in cmd or cmd.startswith("set -o pipefail; find ")):
+            return files_reply(cmd)
+        return {"output": "", "returncode": 1}
+    return _StubSearchEnv(resp)
+
+
+@pytest.mark.parametrize("engine", ["rg", "find"])
+def test_bounded_filename_total_is_serialized_as_a_lower_bound(engine, monkeypatch):
+    listing = [f"/repo/file-{index:03}.py" for index in range(200)]
+
+    def files_reply(cmd):
+        fetch_limit = int(re.findall(r"head -n (\d+)", cmd)[0])
+        return {"output": "\n".join(listing[:fetch_limit]) + "\n", "returncode": 0}
+
+    ops = ShellFileOperations(_rg_files_env(rg_path="/usr/bin/rg" if engine == "rg" else "", files_reply=files_reply))
+    if engine == "find":
+        monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
+    result = ops.search("*.py", path="/repo", target="files", limit=50)
+    serialized = result.to_dict()
+    assert result.total_count == 51 and len(result.files) == 50
+    assert serialized["truncated"] is True and serialized["total_count_is_lower_bound"] is True
+
+
+@pytest.mark.parametrize("version", ["ripgrep 13.0.0\n", "ripgrep unknown\n", "ripgrep 14.1\n",
+                                     "ripgrep 14.1.1-alpha..1\n"])
+def test_modified_requires_parseable_ripgrep_14_before_search(version):
+    def never(cmd):
+        raise AssertionError(f"search must not run: {cmd}")
+
+    env = _rg_files_env(version=version, rg_path="/opt/Rip Grep/rg", files_reply=never)
+    ops = ShellFileOperations(env)
+    first = ops.search("*.py", path="/repo", target="files", order="modified")
+    second = ops.search("*.py", path="/repo", target="files", order="modified")
+    assert "ripgrep 14" in (first.error or "").lower() and second.error == first.error
+    assert len([c for c in env.commands if "--version" in c]) == 1  # the verdict is cached per executable
+
+    accepted = _rg_files_env(version="ripgrep 14.1.1 (rev abc123)\n", rg_path="/opt/Rip Grep/rg",
+                             files_reply=lambda cmd: {"output": "/repo/a.py\n", "returncode": 0})
+    ok = ShellFileOperations(accepted).search("*.py", path="/repo", target="files", order="modified")
+    assert ok.error is None and ok.files == ["/repo/a.py"]
+    assert [c for c in accepted.commands if "--files" in c and "--sortr=modified" in c]
+
+
+class _BashRecordingEnv:
+    """Local bash executor that records the largest stdout it returned: the transport, not the preview."""
+
+    def __init__(self, cwd):
+        self.cwd = cwd
+        self.max_stdout = 0
+
+    def execute(self, command, timeout=60, **kwargs):
+        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, errors="replace",
+                              timeout=timeout + 30, check=False)
+        out = proc.stdout + (proc.stderr or "")
+        self.max_stdout = max(self.max_stdout, len(out))
+        return {"output": out, "returncode": proc.returncode}
+
+
+_GIANT = 5 * 1024 * 1024  # one 5 MB line: the whole line crossing the transport is >= this
+_STDOUT_CEILING = 1024 * 1024
+
+
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+def test_giant_single_line_match_is_bounded_at_the_engine(tmp_path, engine):
+    if shutil.which(engine) is None:
+        pytest.skip(f"{engine} not installed")
+    (tmp_path / "trace.json").write_text('{"needle": "' + "x" * _GIANT + '"}', encoding="utf-8")
+    (tmp_path / "small.py").write_text("needle = 1\n", encoding="utf-8")
+    env = _BashRecordingEnv(str(tmp_path))
+    ops = ShellFileOperations(env)
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
+
+    result = ops.search("needle", path=str(tmp_path), target="content")
+    assert result.error is None
+    assert {os.path.basename(m.path) for m in result.matches} == {"trace.json", "small.py"}  # reported, not omitted
+    assert all(len(m.content) <= 500 for m in result.matches)
+    assert env.max_stdout < _STDOUT_CEILING, f"{engine} sent {env.max_stdout} bytes: the line crossed whole"
+
+
+def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
+    (tmp_path / "cjk.txt").write_text("first\n" + "漢" * 200 + "needle" + "字" * 400 + "\n", encoding="utf-8")
+    (tmp_path / "dump.json").write_text('{"k": "' + "x" * _GIANT + "needle" + "y" * 1000 + '"}', encoding="utf-8")
+    (tmp_path / "exact.txt").write_text("a" * 494 + "needle\n", encoding="utf-8")
+    env = _BashRecordingEnv(str(tmp_path))
+    ops = ShellFileOperations(env)
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
+
+    previews = {os.path.basename(m.path): m.content
+                for m in ops.search("needle", path=str(tmp_path), target="content").matches}
+    assert previews["exact.txt"] == "a" * 494 + "needle"
+    assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
+    assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"] and "first" not in previews["cjk.txt"]
+    assert all(len(c) <= 500 for c in previews.values())
+    assert env.max_stdout < _STDOUT_CEILING
+
+
+def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    d = tmp_path / "proj"
+    dependency = d / "node_modules" / "package" / ".hidden"
+    dependency.mkdir(parents=True)
+    (dependency / "dependency.js").write_text("BOUNDED_HIDDEN_TOKEN = true\n", encoding="utf-8")
+    (d / ".project-local").mkdir()
+    (d / ".project-local" / "settings.cfg").write_text("BOUNDED_HIDDEN_TOKEN = true\n", encoding="utf-8")
+    (d / ".gitignore").write_text("node_modules/\n.project-local/\n", encoding="utf-8")
+
+    r = _j(search_tool("BOUNDED_HIDDEN_TOKEN", path=str(d), task_id="t-zm-pruned-hidden"))
+    warning = r.get("warning", "")
+    assert r["total_count"] == 0 and "hidden or gitignored" in warning
+    assert "settings.cfg" in warning and "dependency.js" not in warning
+
+
+def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):
+    # An absolute parent starts with `/` and is never an ls option; the relative spelling
+    # `--width/gone` is what the `--` separator protects.
+    (tmp_path / "--width").mkdir()
+    (tmp_path / "--width" / "gone_sibling.txt").write_text("x\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    assert "gone_sibling.txt" in (ops.searcher._path_not_found_result("--width/gone").error or "")
 
 
 def test_find_and_rg_budget_timeout_sigpipe_and_engine_errors(tmp_path):
@@ -284,3 +481,39 @@ def test_windows_drive_root_breadth_and_native_rg_args(tmp_path, monkeypatch):
     ops = ShellFileOperations(LocalEnvironment(str(tmp_path)))
     assert ops.searcher._is_broad_local_search_root("D:/") is True
     assert ops.searcher._is_broad_local_search_root("D:/repo") is False
+
+
+@pytest.mark.platforms("windows")
+def test_off_path_windows_rg_miss_is_reprobed_then_success_is_cached(tmp_path, monkeypatch):
+    local_app_data = tmp_path / "Local Data"
+    candidate = local_app_data / "Microsoft" / "WinGet" / "Links" / "rg.exe"
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "User Profile"))
+    monkeypatch.delenv("SCOOP", raising=False)
+    ops = ShellFileOperations(LocalEnvironment(str(tmp_path)))
+    probes = []
+
+    def command_v_miss(command, **kwargs):
+        probes.append(command)
+        return ExecuteResult(stdout="", exit_code=1)
+
+    monkeypatch.setattr(ops.shell, "run", command_v_miss)
+
+    assert ops.shell.resolve_command("rg") is None  # a miss is not cached: rg may be installed next
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text("")
+    expected = str(candidate).replace("\\", "/")
+    assert ops.shell.resolve_command("rg") == expected
+    assert ops.shell.resolve_command("rg") == expected  # ...and a hit is
+    assert probes == ["command -v rg 2>/dev/null", "command -v rg 2>/dev/null"]
+
+
+@pytest.mark.platforms("windows")
+def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
+    env = _rg_files_env(rg_path="/c/remote-tools/rg",
+                        files_reply=lambda cmd: {"output": "/repo/a.py\n", "returncode": 0})
+    result = ShellFileOperations(env).search("*.py", path="/repo", target="files")
+    rg_commands = [c for c in env.commands if "--files" in c]
+    assert result.files
+    assert "'/c/remote-tools/rg' --files" in rg_commands[0]
+    assert "C:/remote-tools/rg" not in rg_commands[0]

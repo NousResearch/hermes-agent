@@ -86,15 +86,16 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
 
     # UTF-16 LE BOM, BE BOM, BOMless LE, CRLF normalized, mixed CJK.
-    for name, raw_bytes in (
-        ("le.txt", "Hello\r\n世界\n".encode("utf-16-le")),
-        ("le_bom.txt", b"\xff\xfe" + "Line1\r\nLine2\n".encode("utf-16-le")),
-        ("be_bom.txt", b"\xfe\xff" + "Line1\nLine2\n".encode("utf-16-be")),
+    for name, raw_bytes, expected in (
+        ("le.txt", "Hello\r\n世界\n".encode("utf-16-le"), "1|Hello\n2|世界"),
+        ("le_bom.txt", b"\xff\xfe" + "Line1\r\nLine2\n".encode("utf-16-le"), "1|Line1\n2|Line2"),
+        ("be_bom.txt", b"\xfe\xff" + "Line1\nLine2\n".encode("utf-16-be"), "1|Line1\n2|Line2"),
     ):
         p = tmp_path / name
         p.write_bytes(raw_bytes)
         r = ops.read_file(str(p))
-        assert r.error is None and "Line1" in r.content or "Hello" in r.content
+        assert r.error is None, (name, r.error)
+        assert r.content == expected, (name, r.content)
 
     # Binary magic detection & lying extension disclosure.
     assert "PNG" in identify_binary_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
@@ -122,6 +123,11 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     monkeypatch.setattr(fo_mod, "_RAW_READ_MAX_BYTES", 64)
     r_cap = ops.read_file_raw(str(big))
     assert r_cap.error and "too large" in r_cap.error and not r_cap.content
+    # A size probe that went stale (the file grew after it) must not let the transfer past the cap:
+    # the native read stops one byte past it and the shell read runs behind `head -c`.
+    with patch.object(ops, "_probe_regular_file", lambda path: (1, "ok")):
+        r_stale = ops.read_file_raw(str(big))
+    assert r_stale.error and "too large" in r_stale.error and not r_stale.content
     r_ok = ops.read_file_raw(str(small))
     assert r_ok.error is None and r_ok.content == "ok\n"
 
@@ -209,9 +215,32 @@ def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkey
     r5 = _j(read_file_tool(str(target), task_id="td"))
     assert "1|v2" in r5["content"]
 
-    # Negative cache: missing file cached, then out-of-band creation defeats cache immediately.
+    # Reads the dedup stub never answers (the review fork) still loop-guard: the 3rd identical read
+    # warns with content, the 4th is BLOCKED without it.
+    tok = set_current_write_origin(BACKGROUND_REVIEW)
+    try:
+        loop = [_j(read_file_tool(str(target), task_id="tloop")) for _ in range(4)]
+    finally:
+        reset_current_write_origin(tok)
+    assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
+    assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
+
+    # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
+    # out-of-band creation then defeats the cache immediately.
     ghost = tmp_path / "ghost.txt"
-    assert _j(read_file_tool(str(ghost), task_id="tneg")).get("error")
+    backend_reads: list[str] = []
+    real_read = ShellFileOperations.read_file
+
+    def counting_read(self, path, *args, **kwargs):
+        backend_reads.append(path)
+        return real_read(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(ShellFileOperations, "read_file", counting_read)
+    first_miss = _j(read_file_tool(str(ghost), task_id="tneg"))
+    assert "File not found" in (first_miss.get("error") or "") and len(backend_reads) == 1
+    assert _j(read_file_tool(str(ghost), task_id="tneg")) == first_miss and len(backend_reads) == 1
+    assert "File not found" in (_j(read_file_tool(str(ghost), task_id="tneg-other")).get("error") or "")
+    assert len(backend_reads) == 2  # another task's miss is its own
     ghost.write_text("appeared\n", encoding="utf-8")
     r_found = _j(read_file_tool(str(ghost), task_id="tneg"))
     assert not r_found.get("error") and "appeared" in r_found["content"]
@@ -291,6 +320,16 @@ def test_linux_device_and_proc_read_guards(tmp_path, monkeypatch):
     link = tmp_path / "link_zero"
     link.symlink_to("/dev/zero")
     assert _j(read_file_tool(str(link), task_id="tdev")).get("error")
+
+    # Every symlink hop is checked, not only the final target: /dev/stdin -> /proc/self/fd/0 is blocked
+    # mid-chain while its realpath (a pty, pipe or /dev/null) is not. Relative to the task cwd, not
+    # the process cwd.
+    (tmp_path / "stdin-link").symlink_to("/dev/../dev/stdin")
+    elsewhere = tmp_path / "process-cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    hop = _j(read_file_tool("stdin-link", task_id="tdev-hop"))
+    assert "device file" in (hop.get("error") or ""), hop
 
 
 @pytest.mark.platforms("posix")

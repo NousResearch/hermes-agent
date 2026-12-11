@@ -293,7 +293,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
     with patch.object(ops.linter, "_lsp_service", return_value=svc), \
          patch.object(deferred, "current_owner", return_value=owner), \
          patch.object(deferred, "take", return_value=None), \
-         patch("agent.lsp.edit_check.inline_wait", return_value=0.001), \
+         patch("tools.builtin.files.lint.inline_wait", return_value=0.001), \
          patch.object(deferred, "track_pending", return_value="tok-1") as mock_track, \
          patch.object(deferred, "settled") as mock_settled, \
          patch.object(deferred, "post") as mock_post:
@@ -301,7 +301,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
         mock_track.assert_called_once_with(owner)
         # Complete the future late with a real diagnostic and verify _post_deferred posts + settles.
         diag = [{"severity": 1, "message": "undefined name", "range": {"start": {"line": 0, "character": 0}}}]
-        with patch("agent.lsp.reporter.report_for_file", return_value="ERROR [1:1] undefined name"):
+        with patch("tools.builtin.files.lint.report_for_file", return_value="ERROR [1:1] undefined name"):
             pending_fut.set_result(SimpleNamespace(superseded=False, diagnostics=diag, carry=(), baseline_text="a"))
         mock_post.assert_called_once()
         mock_settled.assert_called_once_with(owner, "tok-1")
@@ -338,7 +338,7 @@ def test_lsp_diagnostics_pipeline_all_verdict_paths(tmp_path, monkeypatch):
 
     # 5. _queue_late_verdict cancelled / failed / superseded / None-diagnostics + _format_lsp_block.
     assert _format_lsp_block(abs_p, [], "hdr") == ""
-    with patch("agent.lsp.reporter.report_for_file", side_effect=RuntimeError("fmt fail")):
+    with patch("tools.builtin.files.lint.report_for_file", side_effect=RuntimeError("fmt fail")):
         assert _format_lsp_block(abs_p, [{"m": 1}], "hdr") == ""
 
     canc_fut: concurrent.futures.Future = concurrent.futures.Future()

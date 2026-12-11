@@ -197,3 +197,51 @@ def test_reload_shutdown_overlapping_activation_leaves_no_zombie_connection(name
         release.set()
         _store.connecting.difference_update({k for k in set(_store.connecting) if "github" in k})
         _forget("github", bot)
+
+
+def test_launch_profile_lookup_during_the_activation_window_finds_its_server(named_launch_profile, monkeypatch):
+    """The activation turns multiplexing on, then re-keys. A launch-profile turn landing in between
+    already looks the server up under ``(launch home, name)`` while the connection is still keyed by its
+    bare name; it must still find the connection (and its check_fn must stay true). Another profile's turn
+    in the same window must not reach that bare launch connection."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp import models
+    from tools.mcp.handlers import _make_check_fn
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    worker = bot.parent / "worker"
+    worker.mkdir()
+    (worker / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
+    srv = _connect("github")
+    entered, release = threading.Event(), threading.Event()
+    real_rekey = models.rekey_unscoped_connections
+
+    def held_rekey(scope):
+        entered.set()
+        assert release.wait(30)
+        return real_rekey(scope)
+    monkeypatch.setattr(models, "rekey_unscoped_connections", held_rekey)
+    activation = threading.Thread(target=activate_multi_profile_hosting)
+    try:
+        activation.start()
+        assert entered.wait(30), "activation never reached the re-key"
+        with _profile_runtime_scope(bot):           # a launch-profile turn inside the window
+            key = models._resolve_server_key("github")
+            found = _store.servers.get(key)
+            checked = _make_check_fn("github")()
+        with _profile_runtime_scope(worker):        # another profile's turn in the same window
+            worker_key = models._resolve_server_key("github")
+            worker_found = _store.servers.get(worker_key)
+            worker_checked = _make_check_fn("github")()
+        release.set()
+        activation.join(30)
+        assert found is srv, f"mid-activation the lookup resolved {key!r}, which names no connection"
+        assert checked, "the launch profile's MCP server vanished mid-activation"
+        assert worker_found is None and worker_key != "github", "another profile reached the launch connection"
+        assert not worker_checked, "another profile's check_fn saw the launch profile's server"
+        with _profile_runtime_scope(bot):           # and after the re-key, under the scoped key
+            assert _store.servers.get(models._resolve_server_key("github")) is srv
+    finally:
+        release.set()
+        activation.join(30)
+        _forget("github", bot)

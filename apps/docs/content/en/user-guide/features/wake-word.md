@@ -135,8 +135,11 @@ that fans out of it. The ear is solid when the wake word is listening.
 The toggle IS the setting: turning the wake word on or off — via `/wake` or the
 desktop ear button — also writes `wake_word.enabled` to `~/.hermes/config.yaml`,
 so your choice persists across sessions. Turning it on writes the setting only
-once the listener has started; if it cannot start (no microphone, no phrase it
-can hear, scoped to another surface), the config file is left as it was. You
+once the gateway's listener has started; if that cannot start (no phrase it can
+hear, the engine fails, scoped to another surface, another surface owns it), the
+config file is left as it was. When the desktop app captures audio itself, it
+opens the microphone after that point, so a denied or missing microphone there
+leaves the setting on; the switch shows the error, and you can turn it off. You
 can also flip it by hand:
 
 ```yaml

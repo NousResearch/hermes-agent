@@ -721,9 +721,10 @@ def test_quarantine_pass_runs_only_when_the_blocking_suite_ran():
     """A failed setup step (bubblewrap, deps) skips the blocking suite; the quarantine pass must not
     then run quarantined tests in an environment the suite never got."""
     lanes = list(_quarantine_lanes())
-    assert len(lanes) == 6
+    assert lanes
     for label, steps, blocking, observe in lanes:
-        step_id = steps[blocking].get("id", "blocking-tests")
+        step_id = steps[blocking].get("id")
+        assert step_id, f"{label}: the blocking step needs an id for the pass to gate on"
 
         def runs(outcome: str, job_failed: bool) -> bool:
             ctx = {

@@ -93,3 +93,42 @@ class TestConfigOnlyExclusion:
         assert "stt" not in _checklist_toolset_keys("cli")
         # sanity: tts (a real toolset) stays in
         assert "tts" in _checklist_toolset_keys("cli")
+
+
+class TestPluginSttRows:
+    """A plugin-registered STT provider is a real picker row: listed, selectable, honestly ready."""
+
+    def test_plugin_provider_is_listed_selectable_and_reports_its_own_readiness(self):
+        from agent import transcription_registry
+        from agent.transcription_provider import TranscriptionProvider
+        from hermes_cli.tools_config import _visible_providers, provider_readiness_status
+
+        class _EngineProvider(TranscriptionProvider):
+            installed = False
+
+            @property
+            def name(self):
+                return "probe-asr"
+
+            def is_available(self):
+                return self.installed
+
+            def transcribe(self, file_path, **kwargs):
+                return {"success": True, "transcript": "", "provider": self.name}
+
+        provider = _EngineProvider()
+        transcription_registry._reset_for_tests()
+        transcription_registry.register_provider(provider)
+        try:
+            row = next(r for r in _visible_providers(_stt_cat(), config={}) if r.get("stt_plugin_name") == "probe-asr")
+            assert row["stt_provider"] == "probe-asr"
+            assert provider_readiness_status(row, {}) == "needs_setup"
+            provider.installed = True
+            assert provider_readiness_status(row, {}) == "ready"
+
+            config = {}
+            apply_provider_selection("stt", row["name"], config)
+            assert config["stt"]["provider"] == "probe-asr"
+        finally:
+            transcription_registry._reset_for_tests()
+

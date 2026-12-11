@@ -398,10 +398,11 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # row's backend key + capabilities for per-capability selection.
                         row["web_backend"] = prov["web_backend"]
                         row["capabilities"] = web_provider_capabilities(prov["web_backend"])
-                    if name == "tts" and prov.get("tts_provider"):
-                        # Key written to tts.provider; doubles as the config section
-                        # (tts.<key>.*) holding the provider's voice/model settings.
-                        row["tts_provider"] = prov["tts_provider"]
+                    voice_marker = {"tts": "tts_provider", "stt": "stt_provider"}.get(name)
+                    if voice_marker and prov.get(voice_marker):
+                        # Key written to <tts|stt>.provider (``nous`` for the managed row); doubles
+                        # as the config section (<tts|stt>.<key>.*) holding its voice/model settings.
+                        row[voice_marker] = prov[voice_marker]
                     providers.append(row)
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,

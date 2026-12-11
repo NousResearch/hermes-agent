@@ -766,8 +766,7 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  *  system message. The notice IS the failure marker, never a success reply. */
 function closesFailedTurn(next: ChatMessage | undefined): boolean {
   return (
-    (next?.role === 'assistant' && Boolean(next.error)) ||
-    (next?.role === 'system' && Boolean(next.failedTurnRetry))
+    (next?.role === 'assistant' && Boolean(next.error)) || (next?.role === 'system' && Boolean(next.failedTurnRetry))
   )
 }
 

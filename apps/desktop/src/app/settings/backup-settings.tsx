@@ -446,28 +446,26 @@ export function BackupSettings() {
   const support = useHostSupport(profile)
   const unavailable = !support.configFile
 
-  const transferSection = transfer
-    ? unavailable
-      ? redesign
-        ? (
-            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
-              <SettingsCard>
-                <div className="global-settings-card-body py-1">
-                  <UnavailableNote copy={copy} />
-                </div>
-              </SettingsCard>
-            </SettingsGroup>
-          )
-        : (
-            <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
-              <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+  const transferSection = transfer ? (
+    unavailable ? (
+      redesign ? (
+        <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+          <SettingsCard>
+            <div className="global-settings-card-body py-1">
               <UnavailableNote copy={copy} />
-            </SettingsSection>
-          )
-      : support.pending
-        ? null
-        : <TransferCard copy={copy} hint={hint} owner={owner} />
-    : null
+            </div>
+          </SettingsCard>
+        </SettingsGroup>
+      ) : (
+        <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
+          <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+          <UnavailableNote copy={copy} />
+        </SettingsSection>
+      )
+    ) : support.pending ? null : (
+      <TransferCard copy={copy} hint={hint} owner={owner} />
+    )
+  ) : null
 
   return (
     <SettingsContent>

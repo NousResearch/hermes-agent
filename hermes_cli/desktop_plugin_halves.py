@@ -27,6 +27,7 @@ import threading
 from pathlib import Path
 
 from pm.filesystem import is_junction
+from hermes_cli.plugins_manifest import package_manifest_version
 from utils import rmtree_readonly
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,6 @@ ROOT_LAYOUT_SKIP = (".git", "__pycache__")
 _GIT_ORIGIN = re.compile(r'\[remote "origin"\][^[]*?url\s*=\s*(\S+)')
 #: Electron's ``MANIFEST_VERSION``: the ``version:`` line of ``plugin.yaml``, matched rather than parsed so both
 #: writers stamp the same value.
-_MANIFEST_VERSION = re.compile(r"""^version\s*:\s*['"]?([^'"#\s]+)""", re.MULTILINE)
 #: Electron serializes every writer of the root in its main process; the server's threads do here.
 #: Public: ``desktop_plugin_install`` takes it too, so a clone-publish never interleaves with a
 #: reconcile pass copying the same package's folder.
@@ -88,13 +88,11 @@ def _package_origin(package_dir: Path) -> dict:
 
 
 def _package_version(package_dir: Path) -> dict:
-    """The package's ``plugin.yaml`` version, the value its agent row reports, so the app can say which
-    version its one copy runs."""
-    try:
-        match = _MANIFEST_VERSION.search((package_dir / "plugin.yaml").read_text(encoding="utf-8-sig"))
-    except OSError:
-        return {}
-    return {"version": match.group(1)} if match else {}
+    """The version the package's manifest declares, read by the same parser as its agent row
+    (:func:`~hermes_cli.plugins_manifest.package_manifest_version`), so the app can say which version its
+    one copy runs and never reports a difference the two readers made up."""
+    version = package_manifest_version(package_dir)
+    return {"version": version} if version else {}
 
 
 def mtime_ms(st: os.stat_result) -> float:

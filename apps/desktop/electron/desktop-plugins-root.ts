@@ -18,6 +18,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { FAILSAFE_SCHEMA, load as loadYaml } from 'js-yaml'
+
 import { INSTALL_ORIGIN, PACKAGE_MARKER } from '../../shared/src/desktop-plugin-files'
 
 export { INSTALL_ORIGIN, PACKAGE_MARKER }
@@ -75,18 +77,34 @@ async function packageOrigin(packageDir: string): Promise<Pick<DesktopHalfMarker
   return {}
 }
 
-const MANIFEST_VERSION = /^version\s*:\s*['"]?([^'"#\s]+)/m
+/** The manifests a package may carry, in the order the agent inventory reads them. */
+const MANIFEST_FILES = ['plugin.yaml', 'plugin.yml', 'plugin.json'] as const
 
-/** The `version:` line of the package's `plugin.yaml`: the same value the agent row reports. A line
- *  match, not a YAML parse, so the Python twin (`desktop_plugin_halves.py`) reads the same value. */
+/** The version the package's first manifest declares, spelled as written: YAML's failsafe schema keeps
+ *  every scalar as text, so `version: 1.10` is `1.10`, as the agent row reads it
+ *  (`declared_version` in `hermes_cli/plugins_manifest.py`). JSON is YAML, so `plugin.json` reads the same. */
 async function packageVersion(packageDir: string): Promise<Pick<DesktopHalfMarker, 'version'>> {
-  try {
-    const match = MANIFEST_VERSION.exec(await fs.promises.readFile(path.join(packageDir, 'plugin.yaml'), 'utf8'))
+  for (const name of MANIFEST_FILES) {
+    let text: string
 
-    return match ? { version: match[1] } : {}
-  } catch {
-    return {}
+    try {
+      text = await fs.promises.readFile(path.join(packageDir, name), 'utf8')
+    } catch {
+      continue
+    }
+
+    try {
+      const data: unknown = loadYaml(text.replace(/^\uFEFF/, ''), { schema: FAILSAFE_SCHEMA })
+      const version = data && typeof data === 'object' ? (data as { version?: unknown }).version : undefined
+
+      return typeof version === 'string' && version.trim() ? { version: version.trim() } : {}
+    } catch {
+      // A broken manifest declares no version; the inventory reports it.
+      return {}
+    }
   }
+
+  return {}
 }
 
 const rootWriters = new Map<string, Promise<unknown>>()

@@ -842,6 +842,8 @@ def main():
                            help="Run the source test callers with tests/ from REF on the same release commit")
     retry_cmd.add_argument("--test-path", action="append", metavar="PATH",
                            help="With --test-ref: replace only this path under tests/ (repeatable)")
+    retry_cmd.add_argument("--allow-unmerged-test-ref", action="store_true",
+                           help="Maintainers only: take --test-ref even when it is not on the default branch")
     retry_cmd.add_argument("--remote", type=str)
     overlay_cmd = subcommands.add_parser(
         "test-overlay",
@@ -850,6 +852,8 @@ def main():
     overlay_cmd.add_argument("--test-ref", required=True, metavar="REF", help="Branch, tag or commit with the fixed tests")
     overlay_cmd.add_argument("--test-path", action="append", metavar="PATH",
                              help="Replace only this path under tests/ (repeatable)")
+    overlay_cmd.add_argument("--allow-unmerged-test-ref", action="store_true",
+                             help="Maintainers only: take --test-ref even when it is not on the default branch")
     overlay_cmd.add_argument("--remote", type=str)
     from scripts.releases.channel_build import add_arguments, validate_arguments, cmd_channel
 

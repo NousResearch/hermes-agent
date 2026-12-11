@@ -877,11 +877,27 @@ def _retry_claim(args, repo: Path, remote: str) -> tuple[str, str, frozenset, st
     return claim_tag, commit, frozenset(metadata["lanes"]), "stable"
 
 
+def _require_reviewed_test_ref(repo: Path, remote: str, test_ref: str) -> None:
+    """Only reviewed code can feed a release run: ``test_ref`` must be on the remote's default
+    branch (merged), because the overlay's tests run in release jobs that save caches."""
+    branch = stable.CONTROLLER_BRANCH
+    source = _git(repo, "rev-parse", "--verify", f"{test_ref}^{{commit}}")
+    _git(repo, "fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    merged = subprocess.run(["git", "merge-base", "--is-ancestor", source, f"refs/remotes/{remote}/{branch}"],
+                            cwd=repo, capture_output=True, check=False, timeout=120).returncode == 0
+    if not merged:
+        raise ValueError(f"--test-ref {test_ref} ({source[:12]}) is not on {remote}/{branch}: only reviewed code "
+                         "can feed a release run. Merge the test fix first; a maintainer who reviewed it can "
+                         "pass --allow-unmerged-test-ref")
+
+
 def _push_overlay(repo: Path, remote: str, commit: str, label: str, test_ref: str,
-                  paths) -> tuple[str, str]:
+                  paths, *, allow_unmerged: bool = False) -> tuple[str, str]:
     """Make ``commit`` with tests from ``test_ref`` and push it as tag ``retest-<label>-<k>``."""
     from scripts.releases import resume
 
+    if not allow_unmerged:
+        _require_reviewed_test_ref(repo, remote, test_ref)
     with tempfile.TemporaryDirectory() as directory:
         overlay = resume.make_overlay(repo, commit, test_ref, paths, index_file=str(Path(directory) / "index"))
     existing = [line.split("\t")[-1].removeprefix("refs/tags/") for line in
@@ -901,7 +917,8 @@ def cmd_test_overlay(args) -> None:
     repo, remote, repository = _command_repository(args)
     try:
         commit = _git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
-        overlay, ref = _push_overlay(repo, remote, commit, commit[:12], args.test_ref, args.test_path or ())
+        overlay, ref = _push_overlay(repo, remote, commit, commit[:12], args.test_ref, args.test_path or (),
+                                     allow_unmerged=args.allow_unmerged_test_ref)
     except (ValueError, subprocess.CalledProcessError) as error:
         raise ReleaseRefused(str(error)) from error
     print(f"Test overlay {overlay} ({ref}): {commit[:12]} with tests from {args.test_ref}.")
@@ -925,7 +942,8 @@ def cmd_retry(args) -> None:
         resume.require_overlay_consumer(chosen, args.test_ref or "")
         overlay = ref = ""
         if args.test_ref:
-            overlay, ref = _push_overlay(repo, remote, commit, claim_tag, args.test_ref, args.test_path or ())
+            overlay, ref = _push_overlay(repo, remote, commit, claim_tag, args.test_ref, args.test_path or (),
+                                         allow_unmerged=args.allow_unmerged_test_ref)
     except ValueError as error:
         raise ReleaseRefused(str(error)) from error
     print(f"Retrying {claim_tag} ({commit[:12]}) from {args.start}, reusing run {newest} and earlier runs.")

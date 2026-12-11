@@ -476,8 +476,11 @@ again.
 **Fixed test code, same release commit.** `--test-ref REF` builds an overlay
 commit: the release commit's tree with `tests/` (or each `--test-path` under
 it) taken from REF. Its only parent is the release commit, and it is pushed as
-`retest-<claim>-<k>`. Admission accepts it only when it has that one parent and
-changes nothing outside `tests/`. The source test callers (`ci`, `nix`,
+`retest-<claim>-<k>`. REF must be on the default branch (merged, reviewed
+test code); a maintainer who reviewed an unmerged fix can pass
+`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it).
+Admission accepts it only when it has that one parent and changes nothing
+outside `tests/`. The source test callers (`ci`, `nix`,
 `pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay.
 install-e2e and the signed-package arms get it as their separate `tested-commit`
 input: every checkout in `install-e2e*.yml` takes the overlay's test code (so a

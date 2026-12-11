@@ -37,6 +37,7 @@ import { Label } from "@nous-research/ui/ui/components/label";
 import { Separator } from "@nous-research/ui/ui/components/separator";
 import { Tabs, TabsList, TabsTrigger } from "@nous-research/ui/ui/components/tabs";
 import { useI18n } from "@/i18n";
+import { switchProfile } from "./profile-switch";
 import { clearPluginSlots, registerSlot, PluginSlot } from "./slots";
 
 // ---------------------------------------------------------------------------
@@ -219,5 +220,9 @@ export function exposePluginSDK() {
 
     // Hooks
     useI18n,
+
+    // The sidebar profile switcher's setter, so plugins never write history
+    // or ?profile= themselves.
+    switchProfile,
   };
 }

@@ -545,6 +545,9 @@ SDK.utils.isoTimeAgo         // "5m ago" from ISO string
 
 // Hooks
 SDK.useI18n                  // i18n hook for multi-language plugins
+
+// Profile selection (absent on older dashboards)
+SDK.switchProfile            // switch the managed profile, like the sidebar switcher
 ```
 
 #### Calling your plugin's backend
@@ -568,6 +571,22 @@ SDK.api.getSessions(10).then((resp) => console.log(resp.sessions.length));
 ```
 
 See [Web Dashboard → REST API](./web-dashboard#rest-api) for the full list.
+
+#### Switching the profile
+
+A tab plugin that works per profile can ask the dashboard to change the profile it manages:
+
+```javascript
+if (typeof SDK.switchProfile === "function") {
+  SDK.switchProfile("research")
+    .then(() => console.log("now managing research"))
+    .catch((err) => console.error(err.message));
+}
+```
+
+`SDK.switchProfile(name)` does what the sidebar profile switcher does: it updates the dashboard's profile scope and the `?profile=` URL parameter through Hermes's own code, so a plugin never writes `history` or builds a URL. `name` must be one of the profiles the dashboard lists (the dashboard's own profile included). The returned promise resolves with no value; choosing the profile that is already selected changes nothing. It rejects with an `Error` for any other value, a URL or path included, and before the dashboard has loaded its profile list.
+
+On an older dashboard it is `undefined`, so check for it as above and fall back to showing the current profile only. The Desktop app's counterpart for plugins is `host.ensureAgent` (see [Multi-connection Desktop](../multi-connection-desktop.md)).
 
 ### Shell slots
 
@@ -918,7 +937,7 @@ Read the plugin source (`strike-freedom-cockpit/dashboard/dist/index.js` in the 
 
 | Global | Type | Provider |
 |--------|------|----------|
-| `window.__HERMES_PLUGIN_SDK__` | object | `registry.ts` — React, hooks, UI components, API client, utils. |
+| `window.__HERMES_PLUGIN_SDK__` | object | `registry.ts` — React, hooks, UI components, API client, utils, `switchProfile`. |
 | `window.__HERMES_PLUGINS__.register(name, Component)` | function | Register a plugin's main component. |
 | `window.__HERMES_PLUGINS__.registerSlot(name, slot, Component)` | function | Register into a named shell slot. |
 

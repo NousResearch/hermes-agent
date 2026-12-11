@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import { api, setManagementProfile } from "@/lib/api";
+import { registerProfileScope } from "@/plugins/profile-switch";
 import { ProfileContext } from "@/contexts/profile-context";
 import {
   dashboardInitialProfile,
@@ -144,6 +145,9 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     () => ({ profile, currentProfile, profiles, setProfile }),
     [profile, currentProfile, profiles, setProfile],
   );
+
+  // The plugin SDK's switchProfile calls this same setProfile.
+  useEffect(() => registerProfileScope(value), [value]);
 
   return (
     <ProfileContext.Provider value={value}>{children}</ProfileContext.Provider>

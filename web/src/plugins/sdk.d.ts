@@ -174,6 +174,15 @@ export interface HermesPluginSDK {
    * ``I18nContextValue`` shape. Plugins typically call ``useI18n().t(...)``.
    */
   useI18n: () => unknown;
+
+  /**
+   * Switch the profile the dashboard manages, as the sidebar profile switcher
+   * does (app scope and ``?profile=``). Absent on older dashboards: check
+   * ``typeof sdk.switchProfile === "function"``. ``name`` must be a profile
+   * the dashboard lists; anything else rejects. The profile already selected
+   * resolves without a change.
+   */
+  switchProfile?: (name: string) => Promise<void>;
 }
 
 declare global {

@@ -274,8 +274,8 @@ def test_a_numeric_user_line_publishes_the_launcher_by_uid(service_account, monk
     account = service_account.target_home.parent
     uid = {"this-uid": os.geteuid(), "uid-whose-name-is-another-uid": 31415,
            "uid-without-account": _uid_without_account()}[who]
-    if who != "uid-without-account":
-        _uid_named_like_another(monkeypatch, account, uid, gid=os.getegid())
+    if who != "uid-without-account":  # another uid gets a group that owns nothing in the fixture tree
+        _uid_named_like_another(monkeypatch, account, uid, gid=os.getegid() if who == "this-uid" else 0)
     repo, _home, _interpreter = fixture_tree(account, monkeypatch)
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))

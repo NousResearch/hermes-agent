@@ -873,7 +873,10 @@ export const zhHantSettings = {
       desktopReadAloudTitle: '在此應用程式中朗讀回覆',
       desktopReadAloudDesc:
         '在 Desktop 中朗讀每則完成的回覆。與輸入框按鈕是同一個開關；對所有開啟的視窗生效，關閉後會立即停止正在朗讀的回覆。下方的「朗讀回覆」用於訊息平台和 CLI。',
-      showOptions: '顯示選項'
+      showOptions: '顯示選項',
+      timeoutUnitLabel: '批准逾時單位',
+      timeoutUnitMinutes: '分',
+      timeoutUnitSeconds: '秒'
     },
     hudModifier: {
       title: '輕按叫出 HUD',

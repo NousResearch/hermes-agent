@@ -1270,7 +1270,10 @@ export const en: Translations = {
       desktopReadAloudTitle: 'Read replies aloud in this app',
       desktopReadAloudDesc:
         'Speak each finished reply in Desktop. Same switch as the composer button; it applies to every open window, and turning it off stops a reply mid-sentence. "Read Responses Aloud" below is for messaging and the CLI.',
-      showOptions: 'Show options'
+      showOptions: 'Show options',
+      timeoutUnitLabel: 'Approval timeout unit',
+      timeoutUnitMinutes: 'min',
+      timeoutUnitSeconds: 'sec'
     },
     hudModifier: {
       title: 'Tap to summon HUD',

@@ -1355,7 +1355,10 @@ export const zhOverrides = {
       desktopReadAloudTitle: '在此应用中朗读回复',
       desktopReadAloudDesc:
         '在 Desktop 中朗读每条完成的回复。与输入框按钮是同一个开关；对所有打开的窗口生效，关闭后会立即停止正在朗读的回复。下方的“朗读回复”用于消息平台和 CLI。',
-      showOptions: '显示选项'
+      showOptions: '显示选项',
+      timeoutUnitLabel: '审批超时单位',
+      timeoutUnitMinutes: '分',
+      timeoutUnitSeconds: '秒'
     },
     hudModifier: {
       title: '轻按唤出 HUD',

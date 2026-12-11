@@ -1636,7 +1636,10 @@ export const esOverrides = {
       desktopReadAloudTitle: 'Leer respuestas en voz alta en esta app',
       desktopReadAloudDesc:
         'Lee cada respuesta terminada en Desktop. Es el mismo interruptor que el del compositor; se aplica a todas las ventanas abiertas, y al apagarlo se detiene una respuesta a mitad de frase. «Leer respuestas en voz alta» abajo es para mensajería y la CLI.',
-      showOptions: 'Mostrar opciones'
+      showOptions: 'Mostrar opciones',
+      timeoutUnitLabel: 'Unidad del tiempo límite de aprobación',
+      timeoutUnitMinutes: 'min',
+      timeoutUnitSeconds: 's'
     },
     hudModifier: {
       title: 'Pulsar para mostrar el HUD',

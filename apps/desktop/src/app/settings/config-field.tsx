@@ -9,6 +9,7 @@ import { prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import type { ConfigFieldSchema } from '@/types/hermes'
 
+import { ApprovalTimeoutField } from './approval-timeout-field'
 import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
@@ -41,6 +42,64 @@ export function parseListFieldDraft(raw: string): string[] {
     .filter(Boolean)
 }
 
+function normalizeFieldText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
+}
+
+interface FieldPresentationInput {
+  schemaKey: string
+  schemaDescription?: string
+  labelOverride?: string
+  descriptionOverride?: string
+  descriptionExtra?: ReactNode
+  fieldLabels: Record<string, string>
+  fieldDescriptions: Record<string, string>
+}
+
+function resolveFieldPresentation({
+  schemaKey,
+  schemaDescription,
+  labelOverride,
+  descriptionOverride,
+  descriptionExtra,
+  fieldLabels,
+  fieldDescriptions
+}: FieldPresentationInput): { label: string; descriptionNode: ReactNode } {
+  const label =
+    labelOverride ??
+    fieldCopyForSchemaKey(fieldLabels, schemaKey) ??
+    fieldCopyForSchemaKey(FIELD_LABELS, schemaKey) ??
+    prettyName(schemaKey.split('.').pop() ?? schemaKey)
+
+  const rawDescription = (
+    descriptionOverride ??
+    fieldCopyForSchemaKey(fieldDescriptions, schemaKey) ??
+    fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, schemaKey) ??
+    schemaDescription ??
+    ''
+  ).trim()
+
+  const normalizedDesc = normalizeFieldText(rawDescription)
+  const description =
+    rawDescription && normalizedDesc !== normalizeFieldText(label) && normalizedDesc !== normalizeFieldText(schemaKey)
+      ? rawDescription
+      : undefined
+
+  const descriptionNode: ReactNode = descriptionExtra ? (
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+      {description}
+      {descriptionExtra}
+    </span>
+  ) : (
+    description
+  )
+
+  return { label, descriptionNode }
+}
+
 /**
  * One generic config row: label + description resolved from the i18n field
  * copy (falling back to the schema description), and a control picked from the
@@ -66,41 +125,15 @@ export function ConfigField({
   const { t } = useI18n()
   const c = t.settings.config
 
-  const label =
-    labelOverride ??
-    fieldCopyForSchemaKey(t.settings.fieldLabels, schemaKey) ??
-    fieldCopyForSchemaKey(FIELD_LABELS, schemaKey) ??
-    prettyName(schemaKey.split('.').pop() ?? schemaKey)
-
-  const normalize = (v: string) =>
-    v
-      .toLowerCase()
-      .normalize('NFC')
-      .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
-
-  const rawDescription = (
-    descriptionOverride ??
-    fieldCopyForSchemaKey(t.settings.fieldDescriptions, schemaKey) ??
-    fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, schemaKey) ??
-    schema.description ??
-    ''
-  ).trim()
-
-  const normalizedDesc = normalize(rawDescription)
-
-  const description =
-    rawDescription && normalizedDesc !== normalize(label) && normalizedDesc !== normalize(schemaKey)
-      ? rawDescription
-      : undefined
-
-  const descriptionNode: ReactNode = descriptionExtra ? (
-    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-      {description}
-      {descriptionExtra}
-    </span>
-  ) : (
-    description
-  )
+  const { label, descriptionNode } = resolveFieldPresentation({
+    schemaKey,
+    schemaDescription: schema.description,
+    labelOverride,
+    descriptionOverride,
+    descriptionExtra,
+    fieldLabels: t.settings.fieldLabels,
+    fieldDescriptions: t.settings.fieldDescriptions
+  })
 
   // Every config row is addressable by its canonical schema key, so a tour can
   // point at one setting (`[data-tour="field-model"]`) without hunting through
@@ -128,6 +161,10 @@ export function ConfigField({
   // dedicated structured editor instead.
   if (schemaKey === 'fallback_providers') {
     return wideRow(<FallbackModelsField onChange={onChange} value={value} />)
+  }
+
+  if (schemaKey === 'approvals.timeout') {
+    return row(<ApprovalTimeoutField label={label} onChange={onChange} placeholder={c.notSet} value={value} />)
   }
 
   if (schema.type === 'boolean') {

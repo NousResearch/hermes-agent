@@ -1018,7 +1018,10 @@ export const jaOverrides = {
         '「設定 → キーボードショートカット」で音声録音ショートカット（「Start / stop voice conversation」）を設定します。voice.record_key は CLI と TUI 専用です。',
       desktopReadAloudTitle: 'このアプリで応答を読み上げる',
       desktopReadAloudDesc:
-        'Desktop で完了した各応答を読み上げます。入力欄のボタンと同じスイッチで、開いているすべてのウィンドウに適用され、オフにすると読み上げ中の応答も止まります。下の「応答を読み上げる」はメッセージングと CLI 用です。'
+        'Desktop で完了した各応答を読み上げます。入力欄のボタンと同じスイッチで、開いているすべてのウィンドウに適用され、オフにすると読み上げ中の応答も止まります。下の「応答を読み上げる」はメッセージングと CLI 用です。',
+      timeoutUnitLabel: '承認タイムアウトの単位',
+      timeoutUnitMinutes: '分',
+      timeoutUnitSeconds: '秒'
     },
     hudModifier: {
       title: 'キーをタップして HUD を呼び出す',

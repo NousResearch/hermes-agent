@@ -82,3 +82,19 @@ def test_exit_racing_promotion_is_never_lost(sleeper, monkeypatch):
     result = _wait(session.id)
     queued = [e for e in list(pr.process_registry.completion_queue.queue) if e.get("session_id") == session.id]
     assert queued or result["status"] == "exited", result
+
+
+def test_a_finite_turn_its_stop_gate_does_not_serve_is_never_promised_a_later_turn(tmp_path, monkeypatch):
+    """A one-shot turn has no later turn. Where its own stop gate delivers the completion the promise
+    holds; where it does not (a hosted agent's turn), a repeated check must get the wait hint, never
+    "end your turn, the exit arrives as a message"."""
+    from agent.runtime_scope import bind_state
+    from gateway.session_finite import finite_turn_scope
+    from terminal_backends.conformance import hosted_scope_for
+    import tools.process_registry_wait_policy as policy
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with finite_turn_scope(True):
+        assert policy._can_deliver_completion(), "the finite stop gate delivers it"
+        with bind_state(hosted_scope_for("agent-finite")):
+            assert not policy._can_deliver_completion()

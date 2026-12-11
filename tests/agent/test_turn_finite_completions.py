@@ -27,7 +27,8 @@ def home(tmp_path, monkeypatch):
 
 def _spawn(home, command, owner, notify=True):
     session = pr.process_registry.spawn_local(command, cwd=str(home.path), task_id=owner, owner_task_id=owner)
-    session.notify_on_complete = notify
+    if notify:
+        pr.process_registry.arm_completion_notice(session)  # what the terminal tool's spawn does
     home.spawned.append(session)
     return session
 

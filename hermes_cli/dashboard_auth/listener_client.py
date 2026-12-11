@@ -9,14 +9,17 @@ builds its provider, a plugin reload included.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 _log = logging.getLogger(__name__)
 _current: Optional[tuple[str, str]] = None
 _stack: list[tuple[object, tuple[str, str]]] = []
 _active_restore: Optional[Callable[[], None]] = None
 _swap: Optional[Callable[[], Callable[[], None]]] = None
+_swap_owner: Optional[str] = None
+_pause_depth: int = 0
 
 
 def current() -> Optional[tuple[str, str]]:
@@ -24,11 +27,56 @@ def current() -> Optional[tuple[str, str]]:
     return _current
 
 
-def offer(swap: Callable[[], Callable[[], None]]) -> None:
+def offer(swap: Callable[[], Callable[[], None]], *, owner: Optional[str] = None) -> None:
     """Called by the Nous sign-in plugin as discovery loads it: ``swap()`` puts its provider on the
     :func:`current` client in place of the registered one and returns the undo."""
-    global _swap
+    global _swap, _swap_owner
     _swap = swap
+    _swap_owner = owner
+
+
+def clear_offer(owner: str) -> None:
+    """Withdraw a previously offered swap owned by *owner* (e.g. when that auth plugin is disabled)."""
+    global _swap, _swap_owner, _active_restore, _current
+    if _swap_owner != owner:
+        return
+    restore, _active_restore = _active_restore, None
+    _swap = None
+    _swap_owner = None
+    _current = None
+    if restore is not None:
+        restore()
+
+
+@contextlib.contextmanager
+def paused() -> Iterator[None]:
+    """Temporarily tear down any active listener-client swap while auth plugins refresh.
+
+    Plugins re-register their own base providers with ``current() is None`` so ownership-ledger
+    disposal and re-registration act on the base provider; on exit, any still-active override on
+    ``_stack`` is re-applied if a swap is still offered.
+    """
+    global _current, _active_restore, _pause_depth
+    if _pause_depth == 0:
+        restore, _active_restore = _active_restore, None
+        _current = None
+        if restore is not None:
+            restore()
+    _pause_depth += 1
+    try:
+        yield
+    finally:
+        _pause_depth -= 1
+        if _pause_depth == 0:
+            if _stack and _swap is not None:
+                _current = _stack[-1][1]
+                try:
+                    _active_restore = _swap()
+                except Exception:  # health: allow BLE001 -- keep auth refresh intact if re-applying swap fails
+                    _current = None
+                    _log.warning("listener_client: failed to re-apply swap after pause", exc_info=True)
+            else:
+                _current = None
 
 
 def _apply_top() -> None:
@@ -37,12 +85,11 @@ def _apply_top() -> None:
     restore, _active_restore = _active_restore, None
     if restore is not None:
         restore()
-    if not _stack:
+    if not _stack or _swap is None or _pause_depth > 0:
         _current = None
         return
     _current = _stack[-1][1]
-    if _swap is not None:
-        _active_restore = _swap()
+    _active_restore = _swap()
 
 
 def use(client_id: str, portal_url: str) -> Optional[Callable[[], None]]:

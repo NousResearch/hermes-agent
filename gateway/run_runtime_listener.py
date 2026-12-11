@@ -574,15 +574,14 @@ async def drain_webapp_reloads(
     """Drain queued ``webapp-reload`` sequence numbers until ``_webapp_reload_applied_seq`` catches up."""
     from gateway.webapp_listener import webapp_status_snapshot
 
-    result = webapp_status_snapshot(runner)
     while getattr(runner, "_webapp_reload_applied_seq", 0) < getattr(runner, "_webapp_reload_seq", 0):
         target_seq = runner._webapp_reload_seq
         try:
-            result = await reload_webapp_listener(runner, home=home, address_wait=address_wait)
+            await reload_webapp_listener(runner, home=home, address_wait=address_wait)
         finally:
             if getattr(runner, "_webapp_reload_applied_seq", 0) < target_seq:
                 runner._webapp_reload_applied_seq = target_seq
-    return result
+    return webapp_status_snapshot(runner)
 
 
 async def reload_webapp_listener(

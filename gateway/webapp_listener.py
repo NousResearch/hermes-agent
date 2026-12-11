@@ -476,8 +476,15 @@ _STILL_STARTING = "The Webapp is still starting; try again in a moment."
 _RELOAD_VERB_TIMEOUT_SECONDS = 2.5
 
 
+def _webapp_reload_pending(runner) -> bool:
+    """True while a queued ``webapp-reload`` sequence has not yet finished applying."""
+    return getattr(runner, "_webapp_reload_applied_seq", 0) < getattr(runner, "_webapp_reload_seq", 0)
+
+
 def webapp_status_snapshot(runner) -> dict:
     """Compute the ``webapp-status`` response payload from *runner*'s Webapp listener state."""
+    if _webapp_reload_pending(runner):
+        return dict(STARTING)
     status = dict(runner.webapp_status)
     state = _webapp_listener_state(runner)
     missing = _bundle_missing_for_state(state)
@@ -504,7 +511,7 @@ def webapp_status_snapshot(runner) -> dict:
 def _sign_out_sync(runner, home, serving_fn) -> dict:
     from hermes_cli import browser_credential
 
-    if runner.webapp_status["state"] == "starting":
+    if _webapp_reload_pending(runner) or runner.webapp_status["state"] == "starting":
         raise RuntimeError(_STILL_STARTING)
     if runner.webapp_status["state"] != "serving":
         browser_session_token(home, rotate=True)
@@ -601,6 +608,8 @@ def register_control_verbs(
         runner.webapp_status = dict(STARTING)
 
     def serving():
+        if _webapp_reload_pending(runner):
+            raise RuntimeError(_STILL_STARTING)
         status = runner.webapp_status
         if status["state"] == "off":
             raise RuntimeError(
@@ -654,7 +663,10 @@ def register_control_verbs(
                 async def _locked_sign_out():
                     from gateway.run_runtime_listener import _webapp_lifecycle_lock
                     lock = _webapp_lifecycle_lock(runner)
-                    if lock.locked() and getattr(runner, "webapp_status", {}).get("state") == "starting":
+                    if lock.locked() and (
+                        _webapp_reload_pending(runner)
+                        or getattr(runner, "webapp_status", {}).get("state") == "starting"
+                    ):
                         raise RuntimeError(_STILL_STARTING)
                     async with lock:
                         return await asyncio.to_thread(_sign_out_sync, runner, home, serving)

@@ -1105,6 +1105,7 @@ def test_listener_client_out_of_order_undo_and_client_removal_detection(tmp_path
         return _restore
 
     prev_swap = listener_client._swap
+    prev_owner = listener_client._swap_owner
     prev_current = listener_client._current
     prev_stack = list(listener_client._stack)
     prev_restore = listener_client._active_restore
@@ -1145,6 +1146,7 @@ def test_listener_client_out_of_order_undo_and_client_removal_detection(tmp_path
         assert listener_client.current() is None
     finally:
         listener_client._swap = prev_swap
+        listener_client._swap_owner = prev_owner
         listener_client._current = prev_current
         listener_client._stack[:] = prev_stack
         listener_client._active_restore = prev_restore
@@ -1240,3 +1242,221 @@ def test_socket_dup_emfile_preserves_live_serving_status(tmp_path, monkeypatch):
         asyncio.run(scenario())
     finally:
         clear_providers()
+
+
+def test_real_nous_plugin_disabled_under_active_listener_client_removes_provider(tmp_path, monkeypatch):
+    """Delta Finding 2: Disabling real dashboard_auth/nous in config.yaml while listener_client.use()
+    is active removes the Nous provider on refresh_dashboard_auth_providers() instead of leaving the
+    swapped override behind."""
+    from hermes_cli.dashboard_auth import listener_client
+    from hermes_cli.dashboard_auth.registry import get_provider, refresh_dashboard_auth_providers
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("HERMES_DASHBOARD_PORTAL_URL", raising=False)
+    monkeypatch.setattr("hermes_constants.get_process_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.plugins.get_process_hermes_home", lambda: home)
+
+    cfg = {
+        "dashboard": {"oauth": {"client_id": "agent:base", "portal_url": "https://portal.base.example"}},
+        "plugins": {"disabled": []},
+    }
+    (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+
+    prev_swap = listener_client._swap
+    prev_owner = listener_client._swap_owner
+    prev_current = listener_client._current
+    prev_stack = list(listener_client._stack)
+    prev_restore = listener_client._active_restore
+    clear_providers()
+    manager = get_plugin_manager()
+    undo = None
+    try:
+        listener_client._stack.clear()
+        listener_client._current = None
+        listener_client._active_restore = None
+        listener_client._swap = None
+        listener_client._swap_owner = None
+
+        discover_plugins(force=True)
+        base_provider = get_provider("nous")
+        assert base_provider is not None
+        assert base_provider._client_id == "agent:base"
+
+        undo = listener_client.use("agent:old", "https://portal.override.example")
+        assert undo is not None
+        swapped = get_provider("nous")
+        assert swapped is not None
+        assert swapped._client_id == "agent:old"
+
+        # Disable dashboard_auth/nous in config and refresh without unloading unrelated plugins.
+        cfg["plugins"]["disabled"] = ["dashboard_auth/nous"]
+        (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+        refresh_dashboard_auth_providers()
+
+        assert get_provider("nous") is None
+        assert listener_client.current() is None
+    finally:
+        if undo is not None:
+            undo()
+        manager.unload()
+        clear_providers()
+        listener_client._swap = prev_swap
+        listener_client._swap_owner = prev_owner
+        listener_client._current = prev_current
+        listener_client._stack[:] = prev_stack
+        listener_client._active_restore = prev_restore
+
+
+def test_real_nous_plugin_use_refresh_undo_restores_configured_base_client(tmp_path, monkeypatch):
+    """Delta Finding 9: With real dashboard_auth/nous configured with 'agent:base', running
+    use('agent:old') -> refresh_dashboard_auth_providers() -> undo() restores 'agent:base' and
+    leaves listener_client.current() as None."""
+    from hermes_cli.dashboard_auth import listener_client
+    from hermes_cli.dashboard_auth.registry import get_provider, refresh_dashboard_auth_providers
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.delenv("HERMES_DASHBOARD_PORTAL_URL", raising=False)
+    monkeypatch.setattr("hermes_constants.get_process_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.plugins.get_process_hermes_home", lambda: home)
+
+    cfg = {
+        "dashboard": {"oauth": {"client_id": "agent:base", "portal_url": "https://portal.base.example"}},
+        "plugins": {"disabled": []},
+    }
+    (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+
+    prev_swap = listener_client._swap
+    prev_owner = listener_client._swap_owner
+    prev_current = listener_client._current
+    prev_stack = list(listener_client._stack)
+    prev_restore = listener_client._active_restore
+    clear_providers()
+    manager = get_plugin_manager()
+    undo = None
+    try:
+        listener_client._stack.clear()
+        listener_client._current = None
+        listener_client._active_restore = None
+        listener_client._swap = None
+        listener_client._swap_owner = None
+
+        discover_plugins(force=True)
+        assert get_provider("nous") is not None
+        assert get_provider("nous")._client_id == "agent:base"
+
+        undo = listener_client.use("agent:old", "https://portal.override.example")
+        assert undo is not None
+        assert get_provider("nous")._client_id == "agent:old"
+
+        # Refresh while override is active: override stays effective until undo().
+        refresh_dashboard_auth_providers()
+        during = get_provider("nous")
+        assert during is not None
+        assert during._client_id == "agent:old"
+        assert listener_client.current() == ("agent:old", "https://portal.override.example")
+
+        # Undoing restores the real configured base provider ('agent:base'), never leaving 'agent:old'.
+        undo()
+        undo = None
+        restored = get_provider("nous")
+        assert restored is not None
+        assert restored._client_id == "agent:base"
+        assert listener_client.current() is None
+    finally:
+        if undo is not None:
+            undo()
+        manager.unload()
+        clear_providers()
+        listener_client._swap = prev_swap
+        listener_client._swap_owner = prev_owner
+        listener_client._current = prev_current
+        listener_client._stack[:] = prev_stack
+        listener_client._active_restore = prev_restore
+
+
+def test_queued_webapp_reload_reports_starting_on_immediate_webapp_status_poll(tmp_path, monkeypatch):
+    """Delta Finding 4/7: While _webapp_lifecycle_lock is held and a real webapp-reload is queued,
+    an immediate real webapp-status poll reports 'starting' (never stale 'off'), sign-out refuses
+    with _STILL_STARTING, and status settles to 'serving' once the lock is released."""
+    import threading
+
+    from gateway import webapp_listener
+    from gateway.run_runtime_listener import _webapp_lifecycle_lock
+    import hermes_cli.webapp
+
+    home = tmp_path / "home"
+    home.mkdir()
+    dist = _make_dist(tmp_path)
+    port = _free_port()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(hermes_cli.webapp, "webapp_dist_dir", lambda _root: dist)
+    monkeypatch.setattr(webapp_listener, "_RELOAD_VERB_TIMEOUT_SECONDS", 0.05)
+    _write_config(home, {"enabled": False})
+
+    async def scenario():
+        runner = await _make_runner(home)
+        await start_gateway_runtime_api(runner)
+        lock = _webapp_lifecycle_lock(runner)
+        lock_held = False
+        try:
+            assert runner.webapp_status["state"] == "off"
+            handlers = runner.session_control_server.private_handlers
+            reload_verb = handlers["webapp-reload"]
+            status_verb = handlers["webapp-status"]
+            sign_out_verb = handlers["webapp-sign-out"]
+
+            # Hold the real lifecycle lock so the real webapp-reload queues without entering reload_webapp_listener.
+            await lock.acquire()
+            lock_held = True
+            _write_config(home, {"enabled": True, "host": "127.0.0.1", "port": port})
+
+            reload_result: list[dict] = []
+            worker = threading.Thread(target=lambda: reload_result.append(reload_verb({}, "same-user")), daemon=True)
+            worker.start()
+            await asyncio.to_thread(worker.join, 5.0)
+            assert not worker.is_alive()
+            assert reload_result and reload_result[0]["state"] == "starting"
+
+            # BEFORE releasing the lock, real webapp-status must report 'starting', NOT stale 'off'!
+            polled = status_verb({}, "same-user")
+            assert polled["state"] == "starting", polled
+            assert runner.webapp_status["state"] == "off"  # underlying state not yet overwritten
+
+            # Sign-out while queued reload is pending also refuses consistently with _STILL_STARTING.
+            sign_out_err: list[Exception] = []
+
+            def run_sign_out():
+                try:
+                    sign_out_verb({}, "same-user")
+                except Exception as exc:
+                    sign_out_err.append(exc)
+
+            so_thread = threading.Thread(target=run_sign_out, daemon=True)
+            so_thread.start()
+            await asyncio.to_thread(so_thread.join, 5.0)
+            assert not so_thread.is_alive()
+            assert sign_out_err and webapp_listener._STILL_STARTING in str(sign_out_err[0])
+
+            # Release the lock and let the real queued drain task finish binding the Webapp listener.
+            lock.release()
+            lock_held = False
+            await asyncio.wait_for(runner._webapp_reload_task, timeout=10.0)
+
+            settled = status_verb({}, "same-user")
+            assert settled["state"] == "serving", settled
+            assert settled["url"] == f"http://127.0.0.1:{port}"
+            assert _port_accepts(port)
+        finally:
+            if lock_held:
+                lock.release()
+            await settle_gateway_runtime(runner)
+
+    asyncio.run(scenario())

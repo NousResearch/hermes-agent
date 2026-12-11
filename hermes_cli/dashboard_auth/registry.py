@@ -182,11 +182,14 @@ def _refresh_one_auth_plugin(
     owned_handles = _owned_auth_handles(manager, plugin_key)
     prev_refreshed = dict(_refreshed_plugin_providers.get(plugin_key, ()))
     if _is_auth_plugin_disabled(plugin_key, loaded, disabled, all_keys):
+        from hermes_cli.dashboard_auth import listener_client
+
         for reg in owned_handles:
             reg.dispose()
         for prov_name, prov_obj in prev_refreshed.items():
             unregister_global_provider(prov_name, prov_obj)
         _refreshed_plugin_providers.pop(plugin_key, None)
+        listener_client.clear_offer(plugin_key)
         return
     module = getattr(loaded, "module", None)
     if module is None:
@@ -234,6 +237,7 @@ def refresh_dashboard_auth_providers() -> None:
     before hot-starting or reconfiguring the Webapp listener.
     """
     from hermes_cli.config import load_config_readonly
+    from hermes_cli.dashboard_auth import listener_client
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
 
     manager = get_plugin_manager()
@@ -248,10 +252,11 @@ def refresh_dashboard_auth_providers() -> None:
         disabled = set()
     plugins = dict(getattr(manager, "_plugins", {}) or {})
     all_keys = frozenset(plugins)
-    for plugin_key, loaded in plugins.items():
-        if not plugin_key.startswith("dashboard_auth/"):
-            continue
-        _refresh_one_auth_plugin(manager, plugin_key, loaded, disabled, all_keys)
+    with listener_client.paused():
+        for plugin_key, loaded in plugins.items():
+            if not plugin_key.startswith("dashboard_auth/"):
+                continue
+            _refresh_one_auth_plugin(manager, plugin_key, loaded, disabled, all_keys)
 
 
 clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations.

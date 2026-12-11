@@ -231,7 +231,7 @@ def _settings() -> dict:
 def register(ctx) -> None:
     """Register ``NousDashboardAuthProvider`` when a client_id is configured."""
     global LAST_SKIP_REASON
-    listener_client.offer(_swap_provider)
+    listener_client.offer(_swap_provider, owner="dashboard_auth/nous")
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(ctx, logger, _TAG, NousDashboardAuthProvider, _settings)
     if kwargs is not None:

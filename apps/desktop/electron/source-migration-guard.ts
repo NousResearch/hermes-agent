@@ -475,6 +475,7 @@ function isSourceMigrationDismissed(saved: SourceMigrationPreference | null, rep
  * Explicit declines, legacy dismissals, downgrade risk and live work are never overridden.
  */
 function acceptedMigrationRepairableLaunchers(
+  deps: SourceMigrationGuardDeps,
   saved: SourceMigrationPreference | null,
   report: SourceInspectionReport
 ): string[] {
@@ -485,6 +486,7 @@ function acceptedMigrationRepairableLaunchers(
   if (
     !accepted ||
     !sameScope ||
+    deps.canRepairLaunchers?.() === false ||
     !Array.isArray(report.repairable_shims) ||
     report.downgrade_risk.newer_than_bundle ||
     report.downgrade_risk.schema_newer ||
@@ -804,9 +806,9 @@ export async function guardSourceToBundleMigration(
     }
 
     const saved = readSourceMigrationPreference(deps.userDataDir)
-    const repairable = acceptedMigrationRepairableLaunchers(saved, report)
+    const repairable = acceptedMigrationRepairableLaunchers(deps, saved, report)
 
-    if (saved && repairable.length > 0 && (deps.canRepairLaunchers?.() ?? true)) {
+    if (saved && repairable.length > 0) {
       return await repairStaleSourceLaunchers(deps, saved, repairable, {
         runningAppPath,
         bundleVersion,

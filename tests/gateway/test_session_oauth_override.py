@@ -272,12 +272,26 @@ def test_anthropic_oauth_session_override_follows_the_pool_across_refresh_and_ba
     assert len(signatures) == 4, "each new credential must rebuild the cached agent"
 
 
+def _register_temp_provider(request, profile):
+    """Register *profile* for one test and tear down every registry mirror it populates."""
+    import hermes_cli.auth
+    from hermes_cli import auth_plugin_providers
+    import providers
+    from providers import register_provider
+
+    register_provider(profile)
+    slug = profile.name
+    request.addfinalizer(lambda: (
+        providers._REGISTRY.pop(slug, None),
+        providers._SOURCES.pop(slug, None),
+        hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
+        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
+    ))
+
+
 def test_plugin_oauth_session_override_follows_refresh_and_relogin(tmp_path, monkeypatch, request):
     """Plugin OAuth providers (e.g. google-ai-ultra) must refresh expired tokens and adopt
     re-logins instead of pinning the switch-time access token in the session override."""
-    import hermes_cli.auth
-    import providers
-    from providers import register_provider
     from providers.base import ProviderProfile
 
     slug = "plugin-oauth-fixture"
@@ -292,20 +306,12 @@ def test_plugin_oauth_session_override_follows_refresh_and_relogin(tmp_path, mon
             "expires_at_ms": int((time.time() + 3600) * 1000),
         }
 
-    from hermes_cli import auth_plugin_providers
-
-    register_provider(ProviderProfile(
+    _register_temp_provider(request, ProviderProfile(
         name=slug,
         auth_type="oauth_external",
         base_url=endpoint,
         refresh_credential=fake_refresh,
         proactive_refresh_margin_seconds=300,
-    ))
-    request.addfinalizer(lambda: (
-        providers._REGISTRY.pop(slug, None),
-        providers._SOURCES.pop(slug, None),
-        hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
-        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
     ))
 
     runner = _runner(monkeypatch, tmp_path)
@@ -395,11 +401,8 @@ def test_builtin_oauth_providers_managed_classification(monkeypatch):
 def test_oauth_alias_override_canonicalizes_and_registry_api_key_stops_fallthrough(monkeypatch, request):
     """Profile aliases (e.g. ``codex``) classify and validate against their canonical id, while
     a provider registered with ``registry_auth_type='api_key'`` never falls through to ``profile.auth_type``."""
-    import hermes_cli.auth
-    from hermes_cli import auth_plugin_providers
-    import providers
     from gateway.run_turn_prepare import _resolve_session_override_runtime, _session_override_uses_managed_oauth
-    from providers import ProviderProfile, register_provider
+    from providers import ProviderProfile
 
     codex_url = PROVIDER_REGISTRY["openai-codex"].inference_base_url
     assert _session_override_uses_managed_oauth({"provider": "codex", "base_url": codex_url})
@@ -417,16 +420,10 @@ def test_oauth_alias_override_canonicalizes_and_registry_api_key_stops_fallthrou
 
     slug = "test-api-key-setup-oauth-plugin"
     endpoint = "https://api-key-plugin.invalid/v1"
-    register_provider(ProviderProfile(
+    _register_temp_provider(request, ProviderProfile(
         name=slug,
         auth_type="oauth_external",
         registry_auth_type="api_key",
         base_url=endpoint,
-    ))
-    request.addfinalizer(lambda: (
-        providers._REGISTRY.pop(slug, None),
-        providers._SOURCES.pop(slug, None),
-        hermes_cli.auth.PROVIDER_REGISTRY.pop(slug, None),
-        auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(slug),
     ))
     assert not _session_override_uses_managed_oauth({"provider": slug, "base_url": endpoint})

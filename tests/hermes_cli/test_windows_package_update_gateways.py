@@ -4,6 +4,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
+import gateway.control_socket
+import hermes_cli.gateway
 from hermes_cli import windows_package_update_gateways as release
 
 APPS = r"C:\Program Files\WindowsApps"
@@ -51,6 +55,31 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
         "gateways": [{"pid": 41, "profile": "default", "home": str(tmp_path / "default"),
                       "paused": True, "waiting_on": 1}],
     }
+
+
+def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeypatch):
+    record = tmp_path / "pause.json"
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+        _gateway(42, "work", tmp_path / "work"),
+    ])
+
+    def pause(home):
+        if home.name == "work":
+            raise TimeoutError
+        return {"pausing": True, "pid": 41, "waiting_on": [{"kind": "turn"}]}
+
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", pause)
+    with pytest.raises(TimeoutError):
+        release.pause(4242, record)
+
+    assert record.exists()
+    saved = json.loads(record.read_text(encoding="utf-8"))
+    assert saved["owner_pid"] == 4242
+    assert [(g["pid"], g["paused"]) for g in saved["gateways"]] == [(41, True)]
 
 
 def test_cancel_lets_the_paused_gateways_keep_serving_and_drops_the_record(tmp_path, monkeypatch):

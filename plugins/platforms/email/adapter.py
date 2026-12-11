@@ -884,8 +884,14 @@ class EmailAdapter(BasePlatformAdapter):
         original_msg_id = reply_to_msg_id or ctx.get("message_id")
         threading = (("In-Reply-To", original_msg_id), ("References", original_msg_id)) if original_msg_id else ()
         msg_id = f"<hermes-{uuid.uuid4().hex[:12]}@{self._message_id_domain()}>"
+        # RFC 3834: mark every outbound message as machine-generated. The receiving side already
+        # drops ``Auto-Submitted`` other than "no" (_AUTOMATED_HEADERS), so an operator who points a
+        # cron delivery at a mailbox this adapter polls no longer starts a reply loop — including when
+        # the home address differs from EMAIL_ADDRESS (plus-addressing, alias) and the self-sender
+        # guard in _sender_accepted() cannot see the match.
         for key, value in (("From", self._address), ("To", to_addr), ("Subject", subject), *threading,
-                           ("Date", formatdate(localtime=True)), ("Message-ID", msg_id)):
+                           ("Date", formatdate(localtime=True)), ("Message-ID", msg_id),
+                           ("Auto-Submitted", "auto-generated")):
             msg[key] = value
         if body or attach_empty_body:
             msg.attach(MIMEText(body, "plain", "utf-8"))
@@ -991,7 +997,8 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
     try:
         msg = MIMEText(message, "plain", "utf-8")
-        for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
+        for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True)),
+                           ("Auto-Submitted", "auto-generated")):
             msg[key] = value
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
         server.login(address, password)

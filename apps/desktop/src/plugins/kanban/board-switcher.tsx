@@ -100,7 +100,13 @@ const NO_PROJECTS: KanbanAgentProject[] = []
 
 function useAgentProjects(): KanbanAgentProject[] {
   const scope = useKanbanScope()
-  const { data } = useQuery({ queryKey: projectsKey(scope), queryFn: fetchAgentProjects, staleTime: 30_000 })
+  // Refetched whenever a picker opens: a project just made on any agent must be offered at once.
+  const { data } = useQuery({
+    queryKey: projectsKey(scope),
+    queryFn: fetchAgentProjects,
+    refetchOnMount: 'always',
+    staleTime: 30_000
+  })
 
   // A stable empty list: the settings dialog re-derives its choice when this changes.
   return data?.projects ?? NO_PROJECTS
@@ -336,6 +342,11 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
       open={Boolean(board)}
       title={board ? k.boardSettingsFor(board.name || board.slug) : k.settingsDots}
     >
+      {board?.project_owner_missing && board.project_profile && (
+        <p className="text-[0.6875rem] leading-relaxed text-ds-warning" role="status">
+          {k.projectOwnerMissing(board.project_profile)}
+        </p>
+      )}
       <ProjectPicker onChange={setProject} value={project} />
     </BoardDialog>
   )

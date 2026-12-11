@@ -1416,9 +1416,10 @@ def _resolve_project(
     return proj.id, proj.name, (proj.primary_path or None), owner
 
 
-def _project_names() -> Callable[[Optional[str], Optional[str]], Optional[str]]:
-    """``name(project_id, owner)`` for board annotation: the recorded owner's live project, else
-    the requesting agent's (archived included); None when unresolved."""
+def _project_names() -> Callable[[Optional[str], Optional[str]], tuple[Optional[str], bool]]:
+    """``lookup(project_id, owner) -> (name, owner_missing)`` for board annotation: the recorded
+    owner's live project, else the requesting agent's (archived included). ``owner_missing``: the
+    recorded owner no longer has the project, so the board shows it and offers re-pointing."""
     from hermes_cli import projects_db as pdb
     try:
         with pdb.connect_closing() as pconn:
@@ -1426,14 +1427,14 @@ def _project_names() -> Callable[[Optional[str], Optional[str]], Optional[str]]:
     except (sqlite3.Error, OSError):
         local = {}
 
-    def name(project_id: Optional[str], owner: Optional[str]) -> Optional[str]:
+    def lookup(project_id: Optional[str], owner: Optional[str]) -> tuple[Optional[str], bool]:
         if not project_id:
-            return None
+            return None, False
         if not owner:
-            return local.get(project_id)
+            return local.get(project_id), False
         proj = pdb.get_profile_project(owner, project_id)
-        return proj.name if proj else None
-    return name
+        return (proj.name, False) if proj else (None, True)
+    return lookup
 
 
 def _board_counts(slug: str) -> dict[str, int]:
@@ -1461,7 +1462,9 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 def _annotate_board_meta(meta: dict) -> dict:
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
-    _, meta["project_name"], _, _ = _resolve_project(meta.get("project_id"), meta.get("project_profile"))
+    # Display only: an unresolved project (its owner agent gone) must not 400 a rename or re-point.
+    lookup = _project_names()
+    meta["project_name"], meta["project_owner_missing"] = lookup(meta.get("project_id"), meta.get("project_profile"))
     return meta
 
 
@@ -1497,7 +1500,7 @@ def list_boards(include_archived: bool = Query(False)):
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
-        b["project_name"] = project_name(pid, b.get("project_profile"))
+        b["project_name"], b["project_owner_missing"] = project_name(pid, b.get("project_profile"))
     return {"boards": boards, "current": current}
 
 

@@ -164,6 +164,8 @@ export interface BoardMeta {
   project_name?: null | string
   /** Agent (profile) whose projects hold project_id; absent on boards made before it was recorded. */
   project_profile?: null | string
+  /** The recorded owner agent no longer has the project (renamed away, deleted, archived). */
+  project_owner_missing?: boolean
 }
 
 /** POST /boards/{slug}/export — the archive the backend wrote. */

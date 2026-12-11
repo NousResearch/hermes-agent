@@ -426,3 +426,116 @@ exit $LASTEXITCODE
   },
   40_000
 )
+
+// Hermes has quit; the gateway it started (4242) runs from the package's payload and the app paused
+// it (pause-for-update: restart when idle). It has a shell child (4343); 77 runs from elsewhere, and
+// 88 only reuses a dead parent's PID (born before 4242). Windows refuses the swap while 4242 or 4343 runs.
+function packageReleaseWrapper(root: string, opts: { gatewayPolls: number; drainSeconds: number }): string {
+  const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`
+  const calls = path.join(root, 'calls.txt')
+  const record = path.join(root, 'gateway-pause.json')
+  const fallback = path.join(root, 'update.appinstaller')
+  fs.writeFileSync(fallback, '<AppInstaller />')
+
+  return `\uFEFF
+$global:opened = $false
+$global:polls = 0
+$install = 'C:\\Program Files\\WindowsApps\\audit-only_1.0.0.0_x64__e60prshbsznhj'
+$born = [datetime]'2026-12-11T13:06:00'
+function Start-Sleep { param($Milliseconds, $Seconds) }
+function Get-Process {
+  param($Id, $ErrorAction)
+  # The quitting app records the gateway it paused while the waiter waits for it to exit.
+  Set-Content -LiteralPath ${quote(record)} -Value ('{"owner_pid": ' + $PID + ', "gateways": [{"pid": 4242, "paused": true}]}')
+  return $null
+}
+function Get-AppxPackage {
+  param($Name)
+  $version = if ($global:opened) { '2.0.0.0' } else { '1.0.0.0' }
+  return [pscustomobject]@{ Version = $version; PackageFamilyName = 'audit-only_e60prshbsznhj'; PackageFullName = "audit-only_$($version)_x64__e60prshbsznhj"; InstallLocation = $install }
+}
+function Get-AppxPackageManifest {
+  return [pscustomobject]@{ Package = [pscustomobject]@{ Applications = [pscustomobject]@{ Application = [pscustomobject]@{ Id = 'Hermes' } } } }
+}
+function Get-CimInstance {
+  param($ClassName)
+  $global:polls++
+  $others = @(
+    [pscustomobject]@{ ProcessId = 88; ParentProcessId = 4242; Name = 'svchost.exe'; ExecutablePath = 'C:\\Windows\\System32\\svchost.exe'; CreationDate = $born.AddDays(-1) },
+    [pscustomobject]@{ ProcessId = 77; ParentProcessId = 1; Name = 'explorer.exe'; ExecutablePath = 'C:\\Windows\\explorer.exe'; CreationDate = $born }
+  )
+  if ($global:polls -gt ${opts.gatewayPolls}) { return $others }
+  Add-Content -LiteralPath ${quote(calls)} -Value 'gateway-alive' -Encoding UTF8
+  @(
+    [pscustomobject]@{ ProcessId = 4242; ParentProcessId = 10504; Name = 'python.exe'; ExecutablePath = "$install\\app\\resources\\agent-payload\\python.exe"; CreationDate = $born },
+    [pscustomobject]@{ ProcessId = 4343; ParentProcessId = 4242; Name = 'cmd.exe'; ExecutablePath = 'C:\\Windows\\System32\\cmd.exe'; CreationDate = $born.AddMinutes(1) }
+  ) + $others
+}
+function Stop-Process {
+  param($Id, [switch]$Force, $ErrorAction)
+  Add-Content -LiteralPath ${quote(calls)} -Value "stop:$Id" -Encoding UTF8
+}
+function Add-Type {
+  Add-Content -LiteralPath ${quote(calls)} -Value 'register' -Encoding UTF8
+  throw 'WinRT projection unavailable'
+}
+function Start-Process {
+  param($FilePath)
+  Add-Content -LiteralPath ${quote(calls)} -Value $FilePath -Encoding UTF8
+  if ($FilePath -like '*.appinstaller') { $global:opened = $true }
+}
+& ${quote(scriptPath)} -ProcessId $PID -ProcessStartTimeMs 1 -IdentityName audit-only -ReadyFile ${quote(path.join(root, 'ready.txt'))} -TimeoutSeconds 300 -PollMillis 1 -PackageExitGraceSeconds 0 -GatewayDrainSeconds ${opts.drainSeconds} -GatewayPauseRecord ${quote(record)} -StagedPackageFullName 'audit-only_2.0.0.0_x64__e60prshbsznhj' -FallbackInstallerFile ${quote(fallback)}
+exit $LASTEXITCODE
+`
+}
+
+function runPackageRelease(opts: { gatewayPolls: number; drainSeconds: number }): { lines: string[]; log: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relaunch-package-release-'))
+  const wrapper = path.join(root, 'run.ps1')
+  fs.writeFileSync(wrapper, packageReleaseWrapper(root, opts), 'utf8')
+
+  try {
+    const result = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', wrapper], {
+      encoding: 'utf8',
+      env: { ...process.env, TEMP: root, TMP: root },
+      timeout: 30_000
+    })
+
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    const log = path.join(root, 'hermes-relaunch-waiter.log')
+
+    return {
+      lines: fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').trim().split(/\r?\n/),
+      log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(!powershell)(
+  'a gateway the app paused drains and exits on its own before the swap: nothing is stopped',
+  (): void => {
+    const { lines, log } = runPackageRelease({ gatewayPolls: 3, drainSeconds: 120 })
+
+    // The swap waits for the gateway to leave (3 polls see it alive), and nothing is stopped.
+    assert.deepEqual(lines.slice(0, 4), ['gateway-alive', 'gateway-alive', 'gateway-alive', 'register'])
+    assert.match(lines[4] ?? '', /update\.appinstaller$/)
+    assert.deepEqual(lines.slice(5), ['shell:AppsFolder\\audit-only_e60prshbsznhj!Hermes'])
+    assert.match(log, /waiting up to \d+s for paused gateway pid=4242 to finish its work and exit/)
+  },
+  40_000
+)
+
+test.skipIf(!powershell)(
+  'what still runs from the old package after its drain window is stopped, with its children, before the swap',
+  (): void => {
+    const { lines, log } = runPackageRelease({ gatewayPolls: 1_000_000, drainSeconds: 0 })
+    const register = lines.indexOf('register')
+
+    assert.deepEqual(lines.slice(0, register).filter(line => line.startsWith('stop:')).sort(), ['stop:4242', 'stop:4343'])
+    assert.equal(lines.slice(register).filter(line => line.startsWith('stop:')).length, 0)
+    assert.match(log, /stopping pid=4242 python\.exe: the paused gateway did not exit within its drain window/)
+  },
+  40_000
+)

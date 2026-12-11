@@ -1,0 +1,70 @@
+"""The packaged desktop app's update pause for the gateways that run from its MSIX package."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from hermes_cli import windows_package_update_gateways as release
+
+APPS = r"C:\Program Files\WindowsApps"
+OLD = "NousResearch.HermesBundled_1.0.2.0_arm64__e60prshbsznhj"
+PAYLOAD_PYTHON = rf"{APPS}\{OLD}\app\resources\agent-payload\tools\python\python.exe"
+
+
+def _gateway(pid, profile, home):
+    return SimpleNamespace(pid=pid, profile=profile, path=Path(home))
+
+
+def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_the_waiter(tmp_path, monkeypatch):
+    import gateway.control_socket
+    import hermes_cli.gateway
+
+    exes = {
+        41: PAYLOAD_PYTHON,                                         # the gateway Desktop ensured
+        42: r"C:\Users\me\AppData\Local\hermes\venv\Scripts\python.exe",  # a CLI install's gateway
+        43: None,                                                   # exited before its exe was read
+    }
+    requests = []
+
+    def pause(home, **kwargs):
+        requests.append((Path(home).name, kwargs))
+        return {"pausing": True, "pid": 41, "waiting_on": [{"kind": "turn"}], "force": False}
+
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", exes.get)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+        _gateway(42, "work", tmp_path / "work"),
+        _gateway(43, "gone", tmp_path / "gone"),
+    ])
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", pause)
+    record = tmp_path / "pause.json"
+
+    release.pause(4242, record)
+
+    # The ordinary update pause (restart when idle), never the force that stops live work.
+    assert requests == [("default", {})]
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "owner_pid": 4242,
+        "package": OLD,
+        "gateways": [{"pid": 41, "profile": "default", "home": str(tmp_path / "default"),
+                      "paused": True, "waiting_on": 1}],
+    }
+
+
+def test_cancel_lets_the_paused_gateways_keep_serving_and_drops_the_record(tmp_path, monkeypatch):
+    import gateway.control_socket
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "home": str(tmp_path / "default"), "paused": True},
+        {"pid": 42, "home": str(tmp_path / "work"), "paused": False},
+    ]}), encoding="utf-8")
+    cancelled = []
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause",
+                        lambda home, **_: cancelled.append(Path(home).name) or {"cancelled": True})
+
+    assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": True}]}
+    assert cancelled == ["default"]
+    assert not record.exists()

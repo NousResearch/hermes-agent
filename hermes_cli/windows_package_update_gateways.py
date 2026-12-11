@@ -1,0 +1,122 @@
+"""Ask the gateways that run from this MSIX package to drain and exit before the package is replaced.
+
+Windows replaces a package only once nothing runs from it: registering the new version fails with
+ERROR_PACKAGES_IN_USE (0x80073D02) while a process from the old package's folder is alive. The
+desktop app starts its gateway with ``gateway ensure`` from the payload inside the package, and that
+gateway outlives the app by design, so an in-app update could never finish while it ran.
+
+This sends each such gateway the same ``pause-for-update`` request ``hermes update`` sends on
+Windows: restart when idle, so in-flight turns, cron runs and messaging drain instead of being
+killed, and the gateway then exits by its own graceful path. Nothing supervises a desktop-started
+gateway, so it stays down; the new version's first launch starts it again (``gateway ensure``).
+
+The relaunch waiter (``apps/desktop/scripts/update-relaunch-waiter.ps1``) reads the record this writes,
+gives the paused gateways their drain window, and only stops what is still running after it.
+
+Run with the BUNDLED payload python, by the desktop app, before it quits for the update:
+
+    python.exe -P -m hermes_cli.windows_package_update_gateways pause --owner-pid <pid> --record <file>
+    python.exe -P -m hermes_cli.windows_package_update_gateways cancel --record <file>
+
+``cancel`` undoes a pause when the update fails before the app quits. Both print one JSON line and
+exit 0; a gateway that does not answer is reported, never stopped here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Iterable, Mapping, Sequence
+
+from hermes_platform.resolver.windows_package import package_full_name
+
+
+@dataclass(frozen=True)
+class PackageGateway:
+    pid: int
+    profile: str
+    home: Path
+
+
+def package_gateways(processes: Iterable, own_package: str, exe_of: Callable[[int], str | None],
+                     environ: Mapping[str, str]) -> list[PackageGateway]:
+    """The profile gateways whose executable lies in ``own_package``'s folder. A gateway of another
+    install (a CLI checkout sharing this Hermes home) does not hold this package and keeps running."""
+    selected = []
+    for proc in processes:
+        exe = exe_of(int(proc.pid))
+        if exe and package_full_name(exe, environ) == own_package:
+            selected.append(PackageGateway(int(proc.pid), str(proc.profile), Path(proc.path)))
+    return selected
+
+
+def _process_exe(pid: int) -> str | None:
+    import psutil
+
+    try:
+        return psutil.Process(pid).exe()
+    except (psutil.Error, OSError):
+        return None
+
+
+def pause(owner_pid: int, record: Path) -> dict:
+    """Pause every gateway of this package and record the ones that accepted for the waiter."""
+    from gateway.control_socket import pause_gateway_for_update
+    from hermes_cli.gateway import find_profile_gateway_processes
+
+    record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
+    own_package = package_full_name(sys.executable, os.environ)
+    if own_package is None:
+        return {"package": None, "gateways": []}
+    entries = []
+    for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
+        ack = pause_gateway_for_update(gateway.home)
+        accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
+        entries.append({
+            "pid": gateway.pid, "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
+            # Units are named by count only: their goals and commands are user content.
+            "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
+        })
+    result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
+    if any(entry["paused"] for entry in entries):
+        record.write_text(json.dumps(result), encoding="utf-8")
+    return result
+
+
+def cancel(record: Path) -> dict:
+    """Let the gateways a failed update paused keep serving; a stop already begun cannot be undone."""
+    from gateway.control_socket import cancel_gateway_update_pause
+
+    try:
+        recorded = json.loads(record.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {"gateways": []}
+    outcomes = []
+    for entry in recorded.get("gateways") or []:
+        if entry.get("paused"):
+            ack = cancel_gateway_update_pause(Path(entry["home"]))
+            outcomes.append({"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))})
+    record.unlink(missing_ok=True)
+    return {"gateways": outcomes}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="windows_package_update_gateways")
+    verbs = parser.add_subparsers(dest="verb", required=True)
+    pause_verb = verbs.add_parser("pause")
+    pause_verb.add_argument("--owner-pid", type=int, required=True)
+    pause_verb.add_argument("--record", type=Path, required=True)
+    cancel_verb = verbs.add_parser("cancel")
+    cancel_verb.add_argument("--record", type=Path, required=True)
+    args = parser.parse_args(argv)
+    result = pause(args.owner_pid, args.record) if args.verb == "pause" else cancel(args.record)
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

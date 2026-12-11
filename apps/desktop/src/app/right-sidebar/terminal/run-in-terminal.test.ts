@@ -64,9 +64,18 @@ it('a disconnect is queued for the one tab it picked, not whichever same-machine
   expect($terminalInjection.get()).toEqual({ command: 'external logout', terminalId: $activeTerminalId.get() })
 })
 
-it('the Webapp keeps its terminal disconnect for a saved URL gateway, which it reaches through its relay', () => {
+it('the Webapp runs a disconnect on the settings machine through its relay, never in the tab in front on another', () => {
   document.documentElement.dataset.hermesDesktopHost = 'browser'
   ;(window as { hermesDesktop?: unknown }).hermesDesktop = { terminal: {} }
+  $terminals.set([{ auto: true, connectionId: 'mini', cwd: '', id: 'mini-tab', kind: 'user', title: 'bash' }])
+  $activeTerminalId.set('mini-tab')
 
   expect(terminalReaches('homelab', null, registry)).toBe(true)
+  expect(runInTerminal('external logout', 'homelab')).toBe(true)
+
+  const picked = $activeTerminal.get()
+
+  expect(picked?.id).not.toBe('mini-tab')
+  expect(picked?.connectionId).toBe('homelab')
+  expect($terminalInjection.get()).toEqual({ command: 'external logout', terminalId: picked?.id })
 })

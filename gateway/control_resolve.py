@@ -73,15 +73,15 @@ def _verdict(payload: dict, requested: Optional[Path], own: Path):
     profile has none of its own (``_served_by_multiplexer``, then the lock verdict). None (a home
     outside this gateway's root, see :func:`_contained_home`) is not this gateway's to judge."""
     from hermes_cli import gateway_runtime as runtime
+    from hermes_cli.gateway_lock_repair import lock_decision
     if requested is None:
         return None, runtime.GatewayDiscovery("inaccessible", reason_code="profile_mismatch")
     if requested == own:
         return "self", runtime._endpoint(payload, requested)
     verdict = runtime._endpoint(payload, requested, control_home=own)
     if verdict.state == "inaccessible" and verdict.reason_code == "profile_mismatch":
-        with runtime.lock_decision(requested) as repair:
-            verdict = (runtime._parked_by_multiplexer(payload, requested)
-                       or runtime._missing_owner_verdict(requested, repair=repair))
+        with lock_decision(requested):  # held: the runtime helpers below take it without a keyword
+            verdict = runtime._parked_by_multiplexer(payload, requested) or runtime._missing_owner_verdict(requested)
     return "host", verdict
 
 
@@ -93,13 +93,14 @@ def _contained_home(home: str, own: Path) -> Optional[Path]:
     private overlay lock followed, and its owner home must pass the same check before it is read or
     tightened, so a rejected request leaves every path outside the root untouched."""
     from hermes_cli import gateway_runtime as runtime
+    from hermes_cli.gateway_lock_repair import lock_decision
     requested = Path(runtime._canonical_home(home))
     if not _in_scope(requested, own):
         return None
     try:
-        with runtime.lock_decision(requested) as repair:
+        with lock_decision(requested):
             owner = runtime._overlay_owner_home(
-                requested, repair=repair, within=lambda target: _in_scope(Path(runtime._canonical_home(target)), own))
+                requested, within=lambda target: _in_scope(Path(runtime._canonical_home(target)), own))
     except runtime.OverlayOutsideScope:
         return None
     return Path(runtime._canonical_home(owner))

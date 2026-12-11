@@ -1,4 +1,4 @@
-"""How the account of an installed system unit is read (``gateway_service_owner.unit_service_user``):
+"""How the account of an installed system unit is read (``gateway_systemd_unit_text.unit_service_user``):
 systemd's line rules, the fail-closed cases, and the keys Hermes itself writes."""
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import pytest
 
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_service_owner as gso
+from hermes_cli import gateway_systemd_unit_text as unit_text
 
 pytestmark = pytest.mark.platforms("linux")  # system units are Linux-only
 
@@ -35,8 +36,8 @@ def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, s
     unit.write_text("[Unit]\nUser=unit-section-ignored\n[Service]\n" + service_lines
                     + "[Install]\nUser=install-section-ignored\n", encoding="utf-8")
 
-    assert gso.unit_service_user(unit) == expected
-    assert gso.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
+    assert unit_text.unit_service_user(unit) == expected
+    assert unit_text.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
     # every other reader of the installed User= (linger, display, unit home) gets no account when unknown
     assert gw._read_systemd_user_from_unit(unit) == (expected[1] if expected[0] else None)
 
@@ -48,8 +49,8 @@ def test_an_unreadable_unit_has_no_known_account(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied"))
                         if self == unit else real_read(self, *a, **k))
 
-    assert gso.unit_service_user(unit) == (False, None)
-    assert gso.installed_unit_account(unit) is None
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
 
 
 @pytest.mark.parametrize("spelling", ["User=nobody", "  User = nobody"], ids=["canonical", "spaced"])
@@ -87,14 +88,14 @@ def test_unit_lines_follow_systemds_comment_and_continuation_order(tmp_path, ser
     unit = tmp_path / "hermes-gateway.service"
     unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
 
-    readable, user = gso.unit_service_user(unit)
+    readable, user = unit_text.unit_service_user(unit)
 
     assert readable == expected[0]
     if readable:
         assert user == expected[1]
-        assert gso.installed_unit_account(unit) == (expected[1] or "root")
+        assert unit_text.installed_unit_account(unit) == (expected[1] or "root")
     else:
-        assert gso.installed_unit_account(unit) is None
+        assert unit_text.installed_unit_account(unit) is None
 
 
 @pytest.mark.parametrize(("environment_end", "expected"), [
@@ -113,8 +114,8 @@ def test_only_an_odd_final_backslash_continues_and_a_continuation_never_yields_r
     unit.write_text(f"[Service]\nEnvironment=A=1 {environment_end}\nUser=nobody\nExecStart=/usr/bin/true\n",
                     encoding="utf-8")
 
-    assert gso.unit_service_user(unit) == expected
-    assert gso.installed_unit_account(unit) == (expected[1] if expected[0] else None)
+    assert unit_text.unit_service_user(unit) == expected
+    assert unit_text.installed_unit_account(unit) == (expected[1] if expected[0] else None)
 
 
 @pytest.mark.parametrize("service_lines", [
@@ -129,15 +130,15 @@ def test_a_service_section_with_a_backslash_ended_line_and_no_user_is_not_roots(
     unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n",
                     encoding="utf-8")
 
-    assert gso.unit_service_user(unit) == (False, None)
-    assert gso.installed_unit_account(unit) is None
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
 
 
 def test_a_continuation_outside_the_service_section_keeps_the_root_default(tmp_path):
     unit = tmp_path / "hermes-gateway.service"
     unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\nExecStart=/usr/bin/true\n", encoding="utf-8")
 
-    assert gso.installed_unit_account(unit) == "root"
+    assert unit_text.installed_unit_account(unit) == "root"
 
 
 
@@ -150,7 +151,7 @@ def test_a_continued_or_dangling_service_line_leaves_the_account_unknown(tmp_pat
     unit = tmp_path / "hermes-gateway.service"
     unit.write_text(text, encoding="utf-8")
 
-    assert gso.installed_unit_account(unit) is None
+    assert unit_text.installed_unit_account(unit) is None
 
 
 @pytest.mark.parametrize(("service_lines", "expected"), [
@@ -175,9 +176,9 @@ def test_a_dynamic_user_is_not_a_static_account(tmp_path, service_lines, expecte
     unit = tmp_path / "hermes-gateway.service"
     unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
 
-    assert gso.installed_unit_account(unit) == expected
+    assert unit_text.installed_unit_account(unit) == expected
     if expected is None:
-        assert gso.unit_service_user(unit) == (False, None)
+        assert unit_text.unit_service_user(unit) == (False, None)
 
 
 def _generated_root_unit(tmp_path, monkeypatch, extra: str = "") -> Path:
@@ -228,11 +229,11 @@ WantedBy=multi-user.target
 def test_units_hermes_generates_without_user_keep_the_root_default(tmp_path, monkeypatch):
     """Upgrades keep working: a current generated unit (watchdog, bundled environment) and an old one
     (RestartMaxDelaySec=/RestartSteps=) carry only keys Hermes writes, so no ``User=`` is still root."""
-    assert gso.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch)) == "root"
+    assert unit_text.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch)) == "root"
     old = tmp_path / "old.service"
     old.write_text(_OLD_GENERATED_ROOT_UNIT, encoding="utf-8")
-    assert gso.installed_unit_account(old) == "root"
-    assert gso.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch, "DynamicUser=no\nPrivateUsers=off\n")) == "root"
+    assert unit_text.installed_unit_account(old) == "root"
+    assert unit_text.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch, "DynamicUser=no\nPrivateUsers=off\n")) == "root"
 
 
 @pytest.mark.parametrize("extra", ["PrivateUsers=managed\n", "PrivateUsers=yes\n", "PrivateUsers=self\n",
@@ -245,8 +246,8 @@ def test_a_unit_without_user_carrying_keys_hermes_does_not_write_is_unknown(tmp_
     any key Hermes does not generate may change the identity in ways not modelled here: unknown."""
     unit = _generated_root_unit(tmp_path, monkeypatch, extra)
 
-    assert gso.unit_service_user(unit) == (False, None)
-    assert gso.installed_unit_account(unit) is None
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
 
 
 def test_a_static_user_is_kept_whatever_else_the_unit_carries(tmp_path):
@@ -254,7 +255,7 @@ def test_a_static_user_is_kept_whatever_else_the_unit_carries(tmp_path):
     unit.write_text("[Service]\nUser=nobody\nPrivateUsers=managed\nProtectSystem=strict\nExecStart=/usr/bin/true\n",
                     encoding="utf-8")
 
-    assert gso.installed_unit_account(unit) == "nobody"
+    assert unit_text.installed_unit_account(unit) == "nobody"
 
 
 def test_the_allowlist_is_what_the_generator_writes():

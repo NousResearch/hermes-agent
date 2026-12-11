@@ -74,7 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
-from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, render_systemd_unit
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, installed_unit_account, render_systemd_unit, unit_service_user
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -2617,7 +2617,7 @@ def _system_service_identity(run_as_user: str | None = None) -> tuple[str, str, 
 
 def _read_systemd_user_from_unit(unit_path: Path) -> str | None:
     """The unit's ``[Service]`` ``User=`` (``unit_service_user``); None when absent or unreadable."""
-    readable, user = gateway_service_owner.unit_service_user(unit_path)
+    readable, user = unit_service_user(unit_path)
     return user if readable else None
 
 
@@ -3125,11 +3125,11 @@ def systemd_unit_is_current(system: bool = False) -> bool:
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
-    if not unit_path.exists() or (system and gateway_service_owner.installed_unit_account(unit_path) is None):
+    if not unit_path.exists() or (system and installed_unit_account(unit_path) is None):
         return False  # an installed account it cannot read is not confirmed current
 
     installed = unit_path.read_text(encoding="utf-8-sig")
-    expected_user = gateway_service_owner.installed_unit_account(unit_path) if system else None
+    expected_user = installed_unit_account(unit_path) if system else None
     expected = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
@@ -3170,7 +3170,7 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     elif current:
         return False
 
-    expected_user = gateway_service_owner.installed_unit_account(unit_path) if system else None
+    expected_user = installed_unit_account(unit_path) if system else None
     new_unit = generate_systemd_unit(system=system, run_as_user=expected_user)
 
     # Test safety belt: the user unit path is under Path.home(), which conftest does NOT sandbox, and a

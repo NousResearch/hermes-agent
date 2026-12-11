@@ -55,7 +55,7 @@ def _system_unit_uid(unit_path: Path) -> Optional[int]:
     when the name is unknown."""
     import pwd
 
-    from hermes_cli.gateway_service_owner import installed_unit_account
+    from hermes_cli.gateway_systemd_unit_text import installed_unit_account
     if (account := installed_unit_account(unit_path)) is None:  # User= unreadable: unknown
         return None
     with contextlib.suppress(KeyError):

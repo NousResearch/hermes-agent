@@ -256,8 +256,8 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     client's reconnect lands on the next one instead of a refusal. ``settle_s`` (default ``_SETTLE_S``)
     bounds the whole call: each ensure/discover is given the time left."""
     from hermes_cli.gateway_runtime import (GatewayDiscovery, attachable, discover_gateway_endpoint,
-                                           ensure_gateway_runtime, gateway_profile_home, lock_decision,
-                                           run_elsewhere_verdict)
+                                           ensure_gateway_runtime, gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return refused
     with lock_decision(home):  # one decision for the home asked about and its resolved owner

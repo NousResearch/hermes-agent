@@ -2,7 +2,8 @@
 
 ``generate_systemd_unit`` (``hermes_cli.gateway``) resolves every value; ``render_systemd_unit`` lays
 them out. ``generated_service_keys`` renders a reference system unit with every optional block present,
-so the set of keys Hermes writes is read from the renderer itself.
+so the set of keys Hermes writes is read from the renderer itself. ``unit_service_user`` and
+``installed_unit_account`` read the account an installed unit runs as, the way systemd reads its file.
 """
 
 from __future__ import annotations
@@ -123,3 +124,82 @@ def generated_service_keys() -> frozenset[str]:
     service = text.split("[Service]\n", 1)[1].split("\n[", 1)[0]
     keys = {line.split("=", 1)[0] for line in service.splitlines() if "=" in line}
     return frozenset(keys | set(_SYSTEMD_OPTIONAL_DIRECTIVES))
+
+
+def _unit_lines(text: str):
+    """``(logical line, ends_in_backslash)`` of a unit file in systemd's order: a line whose first non-blank
+    character is ``#`` or ``;`` is a comment, never continued and skipped inside a continuation; any other
+    physical line whose very last characters are an ODD number of backslashes continues onto the next
+    (that backslash becomes a space; ``\\\\``, or a backslash before trailing blanks, does not).
+    *ends_in_backslash*: some physical line of it ends in a backslash, blanks aside."""
+    pending, marked = None, False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line[:1] in ("#", ";"):
+            continue
+        marked = marked or line.endswith("\\")
+        if (len(raw) - len(raw.rstrip("\\"))) % 2:
+            pending = f"{pending} {line[:-1]}" if pending is not None else line[:-1]
+            continue
+        yield (f"{pending} {line}".strip() if pending is not None else line), marked
+        pending, marked = None, False
+    if pending is not None:
+        yield pending.strip(), True
+
+
+_IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}
+_SYSTEMD_FALSE = ("0", "no", "false", "off")
+_FALSE_ONLY_KEYS = ("DynamicUser", "PrivateUsers")  # accepted without User= only as a clean false
+
+
+def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
+    """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it
+    (``_unit_lines``; whitespace around the key and ``=`` ignored, other sections skipped, the last
+    assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file), with a
+    cleanly parsed ``[Service]``. ``(False, hint)``: unreadable file, a ``[Service]`` line without
+    ``=``, a user line this cannot interpret (another case or spacing of the key, quotes, whitespace,
+    escapes or ``%`` specifiers in the value), ``DynamicUser=`` other than a clean false (systemd then
+    allocates the account, named by ``User=`` or the unit, or uses a static one of that name if it
+    exists at start: no static account is known here), or no ``User=`` in a ``[Service]`` that is not
+    one Hermes writes: a line ending in a backslash (a continuation could hide one), or any key outside
+    ``generated_service_keys()`` other than a clean-false ``DynamicUser=``/``PrivateUsers=`` (hand-added
+    keys such as ``PrivateUsers=managed`` can run it as another host uid). The account is then unknown
+    rather than root. *hint* is an uninterpretable ``User=`` value without surrounding quotes, or None."""
+    if not unit_path.exists():
+        return True, None
+    try:
+        text = unit_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False, None
+    section, user, continued, values = None, None, False, {}
+    for line, marked in _unit_lines(text):
+        if not line or line.startswith("["):
+            section = line or section
+            continue
+        key, sep, value = line.partition("=")
+        if section != "[Service]":
+            continue
+        continued = continued or marked
+        key, value = key.strip(), value.strip()
+        ident = key.lower().replace(" ", "").replace("\t", "")
+        if not sep or ident in _IDENTITY_KEYS and (key != _IDENTITY_KEYS[ident] or marked) or (
+                key == "User" and set(value) & set(" \t\"'%\\")):
+            return False, (value.strip("\"'") or None) if ident == "user" else None
+        if key == "User":
+            user = value or None
+        values[key] = value.lower()
+    foreign = set(values) - generated_service_keys() - set(_FALSE_ONLY_KEYS)
+    if values.get("DynamicUser", "no") not in _SYSTEMD_FALSE or user is None and (
+            continued or foreign or any(values.get(k, "no") not in _SYSTEMD_FALSE for k in _FALSE_ONLY_KEYS)):
+        return False, None
+    return True, user
+
+
+def installed_unit_account(unit_path: Path) -> str | None:
+    """The account an installed system unit runs as, for judging or regenerating that unit: its
+    ``[Service]`` ``User=`` (``unit_service_user``), or root when it names none, as systemd runs it, and
+    never the installer's default for a new unit (``SUDO_USER``, then ``USER``). None when that line
+    cannot be read: the account is unknown, so the unit is not rewritten and its home is not this
+    process's (``gateway_service_owner._installed_unit_uid``)."""
+    readable, user = unit_service_user(unit_path)
+    return (user or "root") if readable else None

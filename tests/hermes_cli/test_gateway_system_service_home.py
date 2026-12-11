@@ -21,6 +21,7 @@ import pytest
 import hermes_constants
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_service_owner as gso
+from hermes_cli.gateway_systemd_unit_text import unit_service_user
 from hermes_cli.subcommands.gateway import build_gateway_parser
 
 SERVICE_USER = "hermes-test-svc"
@@ -1715,7 +1716,7 @@ def test_an_unknown_installed_account_fails_install_and_names_a_repair_that_work
     _cli(*command[2:], "--no-start-now")
 
     assert f"User={SERVICE_USER}" in unit.read_text().splitlines()
-    assert gso.unit_service_user(unit) == (True, SERVICE_USER)
+    assert unit_service_user(unit) == (True, SERVICE_USER)
 
 
 def test_status_as_root_does_not_compare_a_dynamic_user_unit_as_roots(service_account, monkeypatch, capsys):

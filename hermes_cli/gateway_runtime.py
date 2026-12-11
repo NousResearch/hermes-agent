@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import ipaddress
 import math
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Iterator, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 from urllib.parse import urlsplit
+
+from hermes_cli.gateway_lock_repair import decided, holding, lock_decision
 
 if TYPE_CHECKING:
     from gateway.runtime_contract import RuntimeState
@@ -79,24 +80,6 @@ def _canonical_home(home: str | Path) -> str:
     return os.path.normcase(str(Path(home).expanduser().resolve()))
 
 
-@contextmanager
-def lock_decision(home: str | Path) -> Iterator[bool]:
-    """Whether this discovery request may narrow a same-owner ``gateway.lock``
-    (``gateway_service_owner.may_repair_lock``). The outermost entry decides it for the home it was
-    asked about, before any overlay is resolved; nested entries (``ensure``'s discoveries of the
-    resolved owner home, a caller resolving then discovering) reuse it instead of judging a path."""
-    from hermes_cli.gateway_runtime_discovery import _LOCK_REPAIR, lock_repair_for
-    held = _LOCK_REPAIR.get()
-    if held is not None:
-        yield held
-        return
-    token = _LOCK_REPAIR.set(lock_repair_for(Path(home), None))
-    try:
-        yield bool(_LOCK_REPAIR.get())
-    finally:
-        _LOCK_REPAIR.reset(token)
-
-
 def gateway_profile_home(home: str | Path) -> Path:
     """The profile home whose gateway serves *home*: the home itself, or for a private overlay home
     (a task dir mirroring a profile through symlinks, its ``gateway.lock`` among them) the profile its
@@ -117,11 +100,12 @@ def _overlay_owner_home(home: Path, *, repair: bool | None = None,
     With *within*, an owner home that fails it raises :class:`OverlayOutsideScope` before that
     home or its lock is inspected or tightened (``resolve-profile`` stays inside its own root).
     *repair*: the request's ``lock_decision``, applied to the target lock as given; a caller that
-    passes none gets the decision for *home* (``lock_repair_for``), taken before the link is followed."""
+    passes none (the previous release's ``control_resolve``) gets the held decision or the one for
+    *home*, taken before the link is followed (``gateway_lock_repair.decided``)."""
     if os.name == "nt":
         return home
-    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_lock, _private_node, lock_repair_for
-    repair = lock_repair_for(home, repair)
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node
+    repair = decided(home, repair)
     lock = home / "gateway.lock"
     try:
         # An overlay home intentionally shares only the owner's lock.  Do not turn an arbitrary
@@ -134,10 +118,39 @@ def _overlay_owner_home(home: Path, *, repair: bool | None = None,
         if within is not None and not within(target.parent):
             raise OverlayOutsideScope(str(target.parent))
         _private_node(target.parent, kind="directory", home=True)
-        _private_lock(target, repair=repair)
+        _checked_lock(target, repair)
     except (FileNotFoundError, OSError, DiscoveryError):
         return home
     return target.parent
+
+
+def _checked_lock(lock: Path, repair: bool) -> None:
+    """Validate *lock* as discovery does, narrowing an upgraded same-owner lock only with *repair*.
+    Without it only ``_private_node`` runs, which never writes, so a gateway still holding the previous
+    release's discovery module (whose ``_private_lock`` always narrows) does not write either. Calls
+    use the previous release's signatures."""
+    from hermes_cli.gateway_runtime_discovery import _private_lock, _private_node
+    if not repair:
+        _private_node(lock, kind="file")
+        return
+    with holding(True):
+        _private_lock(lock)
+
+
+def _owner_state(home: Path, repair: bool) -> Literal["starting", "absent", "inaccessible"]:
+    """``missing_owner_state`` under *repair*. Without it the lock is checked first, read-only: one
+    that is not private reads ``inaccessible`` before any discovery module (the previous release's
+    always narrows) touches it."""
+    from hermes_cli.gateway_runtime_discovery import DiscoveryError, _private_node, missing_owner_state
+    if not repair and os.name != "nt":
+        try:
+            _private_node(home / "gateway.lock", kind="file")
+        except FileNotFoundError:
+            return "absent"
+        except (OSError, DiscoveryError):
+            return "inaccessible"
+    with holding(repair):
+        return missing_owner_state(home)
 
 
 def _endpoint(payload: dict, home: Path, control_home: Path | None = None) -> GatewayDiscovery:
@@ -210,11 +223,10 @@ def _starting_multiplexer_root(home: Path, *, repair: bool | None = None) -> Pat
     A ``gateway.standalone: true`` secondary is never served by it, so a reserved (or ready) root
     must not make its client wait out the deadline instead of starting the profile's own owner.
     One uncached config parse plus a lock probe: call it once per ensure iteration."""
-    from hermes_cli.gateway_runtime_discovery import lock_repair_for, missing_owner_state
     from hermes_cli.gateway_runtime_multiplex import implied_host_root
-    repair = lock_repair_for(home, repair)  # for the home asked about, not the root
+    repair = decided(home, repair)  # for the home asked about, not the root
     root = implied_host_root(home)
-    return root if root is not None and missing_owner_state(root, repair=repair) == "starting" else None
+    return root if root is not None and _owner_state(root, repair) == "starting" else None
 
 
 def _standalone_multiplexer_reason(root: Path) -> str | None:
@@ -344,8 +356,7 @@ def _missing_owner_verdict(home: Path, *, repair: bool | None = None) -> Gateway
     """Discovery's verdict when no control socket answers for *home*: its lock state, plus the
     repair for a lock another user left behind. The control socket's ``resolve-profile`` verb
     answers an unserved secondary with this same verdict."""
-    from hermes_cli.gateway_runtime_discovery import missing_owner_state
-    state = missing_owner_state(home, repair=repair)
+    state = _owner_state(home, decided(home, repair))
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):

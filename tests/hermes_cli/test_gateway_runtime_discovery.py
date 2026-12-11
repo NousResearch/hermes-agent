@@ -346,8 +346,8 @@ def test_an_overlay_lock_is_checked_with_the_decision_for_the_home_asked_about(t
     import os
     import stat
 
+    import hermes_cli.gateway_lock_repair as lock_repair
     import hermes_cli.gateway_runtime as runtime
-    import hermes_cli.gateway_service_owner as owner_rules
 
     owner = tmp_path / "owner"
     overlay = tmp_path / "task-home"
@@ -357,7 +357,7 @@ def test_an_overlay_lock_is_checked_with_the_decision_for_the_home_asked_about(t
     lock.touch()
     os.chmod(lock, 0o644)  # an upgraded lock
     (overlay / "gateway.lock").symlink_to(lock)
-    monkeypatch.setattr(owner_rules, "may_repair_lock",
+    monkeypatch.setattr(lock_repair, "may_repair_lock",
                         lambda home: asked_may_repair if Path(home) == overlay else True)
 
     # Read-only: the unnarrowed lock fails the private check, so the overlay is not followed.
@@ -369,11 +369,12 @@ def test_an_operation_that_adopted_another_accounts_home_repairs_no_lock(tmp_pat
     """Whatever home discovery is asked about, a command that adopted a home judged another account's
     (or unconfirmed) narrows no lock: the decision is the command's, not the path's."""
     from hermes_cli import gateway_service_owner as owner_rules
+    from hermes_cli.gateway_lock_repair import may_repair_lock
 
     with owner_rules.service_operation():
-        assert owner_rules.may_repair_lock(tmp_path / "anywhere")
+        assert may_repair_lock(tmp_path / "anywhere")
         owner_rules._operation.get().unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
-        assert not owner_rules.may_repair_lock(tmp_path / "anywhere")
+        assert not may_repair_lock(tmp_path / "anywhere")
 
 
 @pytest.mark.platforms("linux", "macos")
@@ -387,6 +388,7 @@ def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_
     import stat
 
     import hermes_cli.gateway_runtime as runtime
+    from hermes_cli.gateway_lock_repair import lock_decision
     from hermes_cli import gateway_service_owner as owner_rules
 
     def upgraded(caller):
@@ -414,9 +416,9 @@ def test_a_caller_loaded_before_the_repair_parameter_gets_the_same_decision(tmp_
         # The calls of 0eede3c076's gateway/control_resolve.py, as a cached module makes them.
         old_owner = runtime._overlay_owner_home(old_overlay, within=lambda target: True)
         runtime._missing_owner_verdict(old_unserved)
-        with runtime.lock_decision(new_overlay) as repair:
+        with lock_decision(new_overlay) as repair:
             new_owner = runtime._overlay_owner_home(new_overlay, repair=repair, within=lambda target: True)
-        with runtime.lock_decision(new_unserved) as repair:
+        with lock_decision(new_unserved) as repair:
             runtime._missing_owner_verdict(new_unserved, repair=repair)
 
     expected = {"own": (0o600, 0o600), "adopted-foreign": (0o644, 0o644), "overlay-home-moved": (0o644, 0o600)}

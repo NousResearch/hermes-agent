@@ -3,7 +3,6 @@ upgraded same-owner ``gateway.lock`` is narrowed to 0600, see :func:`_private_lo
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 import errno
 import json
 import os
@@ -227,22 +226,6 @@ def _identify_response(data: bytes) -> dict:
     return response["result"]
 
 
-_LOCK_REPAIR: ContextVar[bool | None] = ContextVar("gateway_lock_repair", default=None)
-
-
-def lock_repair_for(home: Path, repair: bool | None) -> bool:
-    """*repair* as passed. A caller that passes none (one loaded before the parameter existed, such as
-    a gateway's ``gateway.control_resolve`` kept across ``hermes update``) gets the request's held
-    decision (``gateway_runtime.lock_decision``), else ``gateway_service_owner.may_repair_lock(home)``:
-    what a current caller asking about *home* decides, never a blind repair."""
-    if repair is None:
-        repair = _LOCK_REPAIR.get()
-    if repair is None:
-        from hermes_cli.gateway_service_owner import may_repair_lock
-        repair = may_repair_lock(home)
-    return repair
-
-
 def _private_lock(lock: Path, *, repair: bool | None = None) -> None:
     """Validate ``gateway.lock``; narrow an upgraded same-owner lock to 0600 first.
 
@@ -250,9 +233,10 @@ def _private_lock(lock: Path, *, repair: bool | None = None) -> None:
     never replaced, so without this an upgraded home reads ``inaccessible`` forever and nothing
     auto-starts its owner. Only the mode is touched, only on a regular single-link inode this user
     owns, through a NOFOLLOW descriptor; a foreign or non-regular node still raises. Without *repair*
-    (the request's ``gateway_runtime.lock_decision``; ``lock_repair_for`` the lock's home when not
-    passed) nothing is narrowed: it raises."""
-    repair = lock_repair_for(lock.parent, repair)
+    (``gateway_lock_repair.decided``: the request's held decision, else the one for the lock's home)
+    nothing is narrowed: it raises."""
+    from hermes_cli.gateway_lock_repair import decided
+    repair = decided(lock.parent, repair)
     try:
         _private_node(lock, kind="file")
     except DiscoveryError as exc:
@@ -270,8 +254,9 @@ def _private_lock(lock: Path, *, repair: bool | None = None) -> None:
 def missing_owner_state(home: Path, *, repair: bool | None = None) -> Literal["starting", "absent", "inaccessible"]:
     """A reservation before PID/control publication already excludes a new owner. *repair*: as for
     :func:`_private_lock`, decided for *home* when not passed."""
-    repair = lock_repair_for(home, repair)
     from gateway.status import _is_gateway_runtime_lock_active_strict
+    from hermes_cli.gateway_lock_repair import decided
+    repair = decided(home, repair)
     lock = home / "gateway.lock"
     try:
         if os.name != "nt":

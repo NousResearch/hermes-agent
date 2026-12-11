@@ -27,7 +27,7 @@ from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
-from hermes_cli.gateway_systemd_unit_text import repair_command_prefix
+from hermes_cli.gateway_systemd_unit_text import installed_unit_account, repair_command_prefix, unit_service_user
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -422,18 +422,6 @@ def foreign_service_home_account(home: str | Path) -> str | None:
     return _home_decision(home)[1]
 
 
-def may_repair_lock(home: str | Path) -> bool:
-    """Whether endpoint discovery asked about *home* may narrow a same-owner ``gateway.lock`` to 0600.
-    No when this operation judged *home*, or any home it adopted, another account's (or could not
-    confirm whose): the decision belongs to the command, not to whatever path a lock resolves to (an
-    overlay lock's target home has no record of its own). Discovery takes it once per request
-    (``gateway_runtime.lock_decision``) and passes it down."""
-    operation = _operation.get()
-    if operation is not None and any(account for account, _referent in operation.unit_homes.values()):
-        return False
-    return foreign_service_home_account(home) is None
-
-
 def _home_decision(home: str | Path) -> tuple[bool, str | None]:
     """(whether this operation judged *home*, ``foreign_service_home_account``'s answer for it)."""
     operation = _operation.get()
@@ -461,76 +449,6 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     return not (judged and uid == _installed_unit_uid())
 
 
-def _unit_lines(text: str):
-    """``(logical line, ends_in_backslash)`` of a unit file in systemd's order: a line whose first non-blank
-    character is ``#`` or ``;`` is a comment, never continued and skipped inside a continuation; any other
-    physical line whose very last characters are an ODD number of backslashes continues onto the next
-    (that backslash becomes a space; ``\\\\``, or a backslash before trailing blanks, does not).
-    *ends_in_backslash*: some physical line of it ends in a backslash, blanks aside."""
-    pending, marked = None, False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line[:1] in ("#", ";"):
-            continue
-        marked = marked or line.endswith("\\")
-        if (len(raw) - len(raw.rstrip("\\"))) % 2:
-            pending = f"{pending} {line[:-1]}" if pending is not None else line[:-1]
-            continue
-        yield (f"{pending} {line}".strip() if pending is not None else line), marked
-        pending, marked = None, False
-    if pending is not None:
-        yield pending.strip(), True
-
-
-_IDENTITY_KEYS = {"user": "User", "dynamicuser": "DynamicUser"}
-_SYSTEMD_FALSE = ("0", "no", "false", "off")
-_FALSE_ONLY_KEYS = ("DynamicUser", "PrivateUsers")  # accepted without User= only as a clean false
-
-
-def unit_service_user(unit_path: Path) -> tuple[bool, str | None]:
-    """``(readable, User=)`` of the unit file's ``[Service]`` section, read as systemd reads it
-    (``_unit_lines``; whitespace around the key and ``=`` ignored, other sections skipped, the last
-    assignment wins and an empty one resets it). ``(True, None)``: no ``User=`` (or no file), with a
-    cleanly parsed ``[Service]``. ``(False, hint)``: unreadable file, a ``[Service]`` line without
-    ``=``, a user line this cannot interpret (another case or spacing of the key, quotes, whitespace,
-    escapes or ``%`` specifiers in the value), ``DynamicUser=`` other than a clean false (systemd then
-    allocates the account, named by ``User=`` or the unit, or uses a static one of that name if it
-    exists at start: no static account is known here), or no ``User=`` in a ``[Service]`` that is not
-    one Hermes writes: a line ending in a backslash (a continuation could hide one), or any key outside
-    ``generated_service_keys()`` other than a clean-false ``DynamicUser=``/``PrivateUsers=`` (hand-added
-    keys such as ``PrivateUsers=managed`` can run it as another host uid). The account is then unknown
-    rather than root. *hint* is an uninterpretable ``User=`` value without surrounding quotes, or None."""
-    from hermes_cli.gateway_systemd_unit_text import generated_service_keys
-    if not unit_path.exists():
-        return True, None
-    try:
-        text = unit_path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
-        return False, None
-    section, user, continued, values = None, None, False, {}
-    for line, marked in _unit_lines(text):
-        if not line or line.startswith("["):
-            section = line or section
-            continue
-        key, sep, value = line.partition("=")
-        if section != "[Service]":
-            continue
-        continued = continued or marked
-        key, value = key.strip(), value.strip()
-        ident = key.lower().replace(" ", "").replace("\t", "")
-        if not sep or ident in _IDENTITY_KEYS and (key != _IDENTITY_KEYS[ident] or marked) or (
-                key == "User" and set(value) & set(" \t\"'%\\")):
-            return False, (value.strip("\"'") or None) if ident == "user" else None
-        if key == "User":
-            user = value or None
-        values[key] = value.lower()
-    foreign = set(values) - generated_service_keys() - set(_FALSE_ONLY_KEYS)
-    if values.get("DynamicUser", "no") not in _SYSTEMD_FALSE or user is None and (
-            continued or foreign or any(values.get(k, "no") not in _SYSTEMD_FALSE for k in _FALSE_ONLY_KEYS)):
-        return False, None
-    return True, user
-
-
 def refuse_unknown_unit_account(unit_path: Path) -> bool:
     """True, with the repair command, when the installed unit's account cannot be read
     (``unit_service_user``): it is not rewritten for any guessed account."""
@@ -555,16 +473,6 @@ def require_known_unit_account(unit_path: Path, system: bool) -> None:
     an existing system unit whose account is unknown."""
     if system and refuse_unknown_unit_account(unit_path):
         sys.exit(1)
-
-
-def installed_unit_account(unit_path: Path) -> str | None:
-    """The account an installed system unit runs as, for judging or regenerating that unit: its
-    ``[Service]`` ``User=`` (``unit_service_user``), or root when it names none, as systemd runs it, and
-    never the installer's default for a new unit (``SUDO_USER``, then ``USER``). None when that line
-    cannot be read: the account is unknown, so the unit is not rewritten and its home is not this
-    process's (``_installed_unit_uid``)."""
-    readable, user = unit_service_user(unit_path)
-    return (user or "root") if readable else None
 
 
 def _installed_unit_uid() -> int | None:

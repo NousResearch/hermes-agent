@@ -100,7 +100,8 @@ def attach_gateway(home: str | Path, *, start: bool, recover: bool = False, time
     A failed mint (control socket I/O, a refused or changed grant) raises ``TicketUnavailable``.
     """
     from hermes_cli.gateway_runtime import (attachable, discover_gateway_endpoint, ensure_gateway_runtime,
-                                           gateway_profile_home, lock_decision, run_elsewhere_verdict)
+                                           gateway_profile_home, run_elsewhere_verdict)
+    from hermes_cli.gateway_lock_repair import lock_decision
 
     if (refused := run_elsewhere_verdict(home)) is not None:  # as given: resolving may lead out of the root
         return GatewayAttach(refused)

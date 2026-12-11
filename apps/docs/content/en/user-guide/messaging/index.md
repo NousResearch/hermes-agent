@@ -193,6 +193,39 @@ standalone profiles); run `hermes gateway status` as that account for them. Inst
 unit, or `uninstall --decline`, does not record `gateway.service_install_choice` in that
 account's config either.
 
+The command also skips these writes into that account's tree, with a note for each:
+`stop` writes no planned-stop marker: the `ExecStop=` hook of units installed by current Hermes
+writes it as the service's account (`hermes gateway install --system --force`, run with that unit's
+`HERMES_HOME` as the note prints it, adds the hook to an older unit). `restart --all` writes no restart marker, so that gateway comes back without its online
+notice to home channels; there is no manual equivalent. A stale `gateway.pid` there is left for the
+gateway to replace when it starts; when systemd names the account, the note shows the
+`sudo -u <user> -- rm -- <file>` command to remove it sooner. A `--system` install does not
+publish the launcher into a checkout that account can change: one where any directory or link the
+path to `<checkout>/.hermes/bin` passes through (followed as the kernel follows it, `..` included)
+is the account's, or is a directory it can write. Sticky-bit protection applies to existing entries
+during traversal, not to the directory where the launcher files or missing directories would be
+created. The note names
+the command that publishes it as that account,
+`sudo -u <user> -- <python> -I <checkout>/hermes_cli/_launchers.py <checkout>/.hermes/bin`, and the
+install stops when no launcher is there yet. A checkout only root controls is published into the
+real directories that were checked, and stays root's. A directory it creates there is made
+`0700` and then opened to `0755` through its own descriptor, whatever the umask; an existing one the
+service account cannot enter stops the install with the `chmod` for the account's class. This is a check, not a confinement: it and the
+publication are separate steps, so a change made between them is not seen. If stopping such a unit fails or times out, `stop`,
+`stop --all` and `restart --all` exit with an error and leave the gateway to systemd; there is no
+safe manual stop from the command. Whose home it is comes from `systemctl show` (`User=`, with
+drop-ins; empty means root), asked once per unit per command. When systemd gives no complete answer, or the unit uses
+`DynamicUser=`, all of this, including the config checks above, applies to any service home other
+than your own. A home whose link points elsewhere than when it was first checked is no longer
+confirmed to be yours, and stays so for the rest of the command.
+
+An installed system unit without `User=` is compared and refreshed as root's only when its
+`[Service]` section holds nothing but keys Hermes writes, with `PrivateUsers=` and `DynamicUser=`
+absent or set to `0`, `no`, `false` or `off` (any case). Another key (`ProtectSystem=`, ...), any other
+`PrivateUsers=` or `DynamicUser=` value, or a `User=` line Hermes cannot read leaves the
+unit untouched: `install --system` exits 1. Use the printed repair instructions: the forced reinstall
+needs the intended account and, for a non-default unit, the same service home.
+
 ### Stack dump on demand (`SIGUSR2`)
 
 On Linux and macOS, `kill -USR2 <gateway pid>` appends a dump of every thread's

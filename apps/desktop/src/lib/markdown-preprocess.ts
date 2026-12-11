@@ -33,6 +33,11 @@ const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/gi
 const FENCE_LINE_RE = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_OPEN_LINE_RE = /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)(`{3,}|~{3,})([^\n]*)$/
 const FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*\r?$/
+// Unambiguous lead-in in the noise scrub: "```Heads up - a bunny got added".
+// Don't restore bare markers, language labels or inline backtick noise.
+const SCRUBBED_LEAD_IN_RE = /^( {0,3}(?:(?:[-+*]|\d+[.)]) )?)(`{3,})(?=\p{L}+(?: +\p{L}+)+ +[-–—] +\p{L})/u
+const INDENTED_CODE_RE = /^(?: {4}| *\t)/
+const CONTAINER_LINE_RE = /^[ \t]*(?:>|(?:[-+*]|\d+[.)])[ \t])/
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 // Math spans as remark-math will see them: a `$$…$$` block, which may span
 // lines, or a same-line `$…$`. A delimiter escaped as `\$` is prose — that is
@@ -508,6 +513,11 @@ function hasCloseFenceLine(body: string, marker: string): boolean {
   return false
 }
 
+function literalMarker(run: string): string {
+  // References survive the subsequent inline-code and fence scans as plain text.
+  return (run[0] === '`' ? '&#96;' : '&#126;').repeat(run.length)
+}
+
 function scrubBacktickNoise(text: string): string {
   const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
   const protectedRanges: { end: number; start: number }[] = []
@@ -558,6 +568,17 @@ function scrubBacktickNoise(text: string): string {
     // which the markdown parser then treats as ONE giant code block.
     out = out.replace(/(?<!`)``(?!`)\s*(?<!`)``(?!`)/g, '')
     out = out.replace(/(^|[^`])``(?=\s|[.,;:!?)\]'"\u2014\u2013-]|$)/g, '$1')
+  }
+
+  // A reply may start with the marker glued to a sentence rather than a
+  // language tag. The scrub above already removed it. Only restore it at the
+  // start of the message (possibly a list item), never inside another block.
+  if (protectedRanges[0]?.start !== 0) {
+    const sentence = SCRUBBED_LEAD_IN_RE.exec(text)
+    if (sentence) {
+      const [, prefix, marker] = sentence
+      return prefix + literalMarker(marker) + out.slice(prefix.length)
+    }
   }
 
   return out
@@ -1219,12 +1240,32 @@ function extend(out: string[], lines: string[]) {
   }
 }
 
-function pushProseFence(out: string[], indent: string, info: string, lines: string[]) {
-  if (info) {
-    out.push(`${indent}${info}`.trimEnd())
+function pushProseFence(out: string[], opener: RegExpMatchArray, lines: string[], closer?: string) {
+  const [, indent, marker, info] = opener
+  // An exposed inner fence can own the rest of the answer. Indented code
+  // prints escapes verbatim; lists and quotes can absorb a marker line as a
+  // lazy continuation. Don't add blank lines or change containers to fix that.
+  const containerAtOpen = !info.trim() && CONTAINER_LINE_RE.test(lines[0] ?? '')
+  const containerAtClose = closer && lines.at(-1)?.trim() && lines.some(line => CONTAINER_LINE_RE.test(line))
+  const showMarkers = !containerAtOpen && !containerAtClose && !INDENTED_CODE_RE.test(indent) &&
+    !INDENTED_CODE_RE.test(closer ?? '') && !lines.some(line => FENCE_OPEN_LINE_RE.test(line))
+  if (showMarkers) {
+    out.push(opener[0].replace(marker, literalMarker(marker)).trimEnd())
+  } else if (info.trim()) {
+    out.push(indent + info.trim())
   }
 
   extend(out, lines)
+  if (showMarkers && closer !== undefined) {
+    out.push(closer.replace(/`{3,}|~{3,}/, literalMarker).trimEnd())
+  }
+}
+
+// An invalid opener whose info is a URL keeps its marker visible as text.
+function invalidFenceLine(line: string, indent: string, marker: string, info: string): string {
+  const visible = /^https?:\/\//i.test(info) && !INDENTED_CODE_RE.test(indent)
+
+  return visible ? line.replace(marker, literalMarker(marker)).trimEnd() : `${indent}${info}`
 }
 
 function findClosingFence(lines: string[], start: number, marker: string): number {
@@ -1286,7 +1327,8 @@ function normalizeFenceBlocks(text: string): string {
     const openerValid = !infoRaw || Boolean(language)
 
     if (!openerValid) {
-      out.push(`${indent}${infoRaw}`.trimEnd())
+      // Keep the existing one-line advance: a following fence owns its closer.
+      out.push(invalidFenceLine(line, indent, marker, infoRaw))
       index += 1
 
       continue
@@ -1323,7 +1365,7 @@ function normalizeFenceBlocks(text: string): string {
       }
 
       if (isLikelyProseFence(infoRaw, body)) {
-        pushProseFence(out, indent, infoRaw, bodyLines)
+        pushProseFence(out, match, bodyLines)
       } else if (isMathFence(language)) {
         // Streaming math fence — rewrite the language tag to "math".
         // remark-math + rehype-katex pick up ```math fenced blocks via
@@ -1342,7 +1384,7 @@ function normalizeFenceBlocks(text: string): string {
     }
 
     if (isLikelyProseFence(infoRaw, body)) {
-      pushProseFence(out, indent, infoRaw, bodyLines)
+      pushProseFence(out, match, bodyLines, sourceLines[closeIndex])
       index = closeIndex + 1
 
       continue

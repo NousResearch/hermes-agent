@@ -76,6 +76,7 @@ import {
 import { requestNewAgent } from '@/store/new-agent-request'
 import { notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { cyclePortalSidebarGrouping } from '@/store/portal-sidebar-grouping'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
@@ -431,7 +432,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
       // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
       // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) { return }
+      if (requestSimplifiedNewSession()) {
+        return
+      }
       // Match the sidebar New Session button. A plain keyboard new chat should
       // target the current live profile, not a stale per-profile quick-create
       // selection from a prior action.
@@ -462,7 +465,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
     // Narrow-viewport reveal is handled inside the store toggles now.
     'view.toggleSidebar': toggleSidebarOpen,
-    'view.cycleSidebarGrouping': cycleSidebarGrouping,
+    'view.cycleSidebarGrouping': () => {
+      if ($portalShell.get()) {
+        cyclePortalSidebarGrouping()
+
+        return
+      }
+
+      cycleSidebarGrouping()
+    },
     // ⌘J toggles the physical right side — whatever column lives there in the
     // live tree (the Browser preview column, the files column). Falls back to
     // the terminal when nothing lives on the right (terminal-on-bottom).
@@ -487,9 +498,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     },
     'view.toggleReview': toggleReview,
     'view.toggleStatusbar': () =>
-      $portalShell.get()
-        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
-        : toggleStatusbarVisible(),
+      $portalShell.get() ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen() : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),

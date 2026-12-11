@@ -28,6 +28,13 @@ import {
   type SidebarOrdering,
   toggleSidebarStatusFilter
 } from '@/store/layout'
+import {
+  $portalSidebarGrouping,
+  DEFAULT_PORTAL_SIDEBAR_GROUPING,
+  PORTAL_SIDEBAR_GROUPINGS,
+  type PortalSidebarGrouping,
+  setPortalSidebarGrouping
+} from '@/store/portal-sidebar-grouping'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
 import {
@@ -52,28 +59,32 @@ function OptionGlyph({ option }: { option: FilterOption }) {
     return <span aria-hidden className={cn('shrink-0', option.dot)} />
   }
 
-  return option.icon ? <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" /> : null
+  return option.icon ? (
+    <Codicon aria-hidden className="text-muted-foreground" name={option.icon} size="0.8125rem" />
+  ) : null
 }
 
-/** Reset only the filter & sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
+/** Reset only the filter, grouping, and sort options surfaced in the redesigned sidebar (preserving Classic manual drag order). */
 export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   $sidebarStatusFilter.set([])
   setSidebarShowArchived(false)
   applySidebarHideMessagingChange(false, via)
+  setPortalSidebarGrouping(DEFAULT_PORTAL_SIDEBAR_GROUPING)
 
   if (effectivePortalOrdering($sidebarOrdering.get()) !== 'updated') {
     setSidebarOrdering('updated')
   }
 }
 
-/** Whether the sidebar's filter & sort view differs from its default, i.e. the list is narrowed or reordered. */
+/** Whether the sidebar's filter, grouping, or sort view differs from its default. */
 export function usePortalFilterCustomized(): boolean {
+  const grouping = useStore($portalSidebarGrouping)
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, grouping)
 }
 
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
@@ -81,6 +92,7 @@ export function usePortalFilterCustomized(): boolean {
 export function PortalFilterMenu() {
   const { t } = useI18n()
   const f = t.sidebar.filter
+  const grouping = useStore($portalSidebarGrouping)
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
@@ -88,6 +100,17 @@ export function PortalFilterMenu() {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
+
+  const groupingOptions: Record<PortalSidebarGrouping, Omit<FilterOption<PortalSidebarGrouping>, 'id'>> = {
+    date: { icon: 'clock', label: f.updated },
+    none: { icon: 'list-flat', label: t.settings.config.none },
+    project: { icon: 'root-folder', label: f.project },
+    status: { icon: 'pulse', label: f.status }
+  }
+  const groupings: FilterOption<PortalSidebarGrouping>[] = PORTAL_SIDEBAR_GROUPINGS.map(id => ({
+    id,
+    ...groupingOptions[id]
+  }))
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -123,6 +146,23 @@ export function PortalFilterMenu() {
       </Tip>
 
       <DropdownMenuContent align="end" className="min-w-52">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{f.grouping}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            onValueChange={value => setPortalSidebarGrouping(value as PortalSidebarGrouping)}
+            value={grouping}
+          >
+            {groupings.map(option => (
+              <DropdownMenuRadioItem key={option.id} onSelect={keepOpen} value={option.id}>
+                <OptionGlyph option={option} />
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+
+        <DropdownMenuSeparator />
+
         <DropdownMenuGroup>
           <DropdownMenuLabel>{f.ordering}</DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -204,14 +244,22 @@ export function PortalFilterMenu() {
 export function PortalActiveFilterBar() {
   const { t } = useI18n()
   const f = t.sidebar.filter
+  const grouping = useStore($portalSidebarGrouping)
   const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
   const statusFilter = useStore($sidebarStatusFilter)
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
 
-  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)) {
+  if (!isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging, grouping)) {
     return null
+  }
+
+  const groupingLabels: Record<PortalSidebarGrouping, string> = {
+    date: f.updated,
+    none: t.settings.config.none,
+    project: f.project,
+    status: f.status
   }
 
   const orderLabels: Record<SidebarOrdering, string> = {
@@ -243,6 +291,10 @@ export function PortalActiveFilterBar() {
 
   for (const status of statusFilter) {
     parts.push(statusLabels[status])
+  }
+
+  if (grouping !== DEFAULT_PORTAL_SIDEBAR_GROUPING) {
+    parts.push(`${f.grouping}: ${groupingLabels[grouping]}`)
   }
 
   if (ordering !== 'updated') {

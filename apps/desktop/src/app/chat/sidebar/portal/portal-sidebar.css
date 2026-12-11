@@ -2839,6 +2839,58 @@ button.portal-section-title:hover {
   white-space: nowrap;
 }
 
+/* Per-agent Date / Status subgroup headers inside PortalGroupedSessions. */
+.portal-grouped-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.portal-session-group-header {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
+  padding-block: 0.25rem;
+  padding-inline: var(--portal-sidebar-chat-pad);
+  border-radius: var(--portal-sidebar-chat-radius);
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: start;
+}
+
+.portal-session-group-header:is(:hover, :focus-visible) {
+  color: var(--ui-text-secondary);
+}
+
+.portal-session-group-chevron {
+  width: 0.75rem;
+  height: 0.75rem;
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+
+.portal-session-group-header[data-open='false'] .portal-session-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.portal-session-group-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-session-group-count {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
 /* HADESK-436: chat crossfade yields to reduced motion and the renderer's paused flag, including when
    either turns on mid-fade. */
 @media (prefers-reduced-motion: reduce) {

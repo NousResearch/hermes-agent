@@ -47,6 +47,7 @@ import {
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
+import { $portalSidebarGrouping, type PortalSidebarGrouping } from '@/store/portal-sidebar-grouping'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
@@ -84,6 +85,7 @@ import {
   PortalNewGroupChatAction,
   useGroupChatMatches
 } from './portal-group-chats'
+import { PortalGroupedSessions } from './portal-grouped-sessions'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
@@ -336,6 +338,7 @@ function buildAgentChatLimits(params: {
   agentsViewportHeight: number
   screenChromePx: number
   compact: boolean
+  grouping: PortalSidebarGrouping
   groupRows: number
   pinnedRows: number
   /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
@@ -379,42 +382,45 @@ function buildAgentChatLimits(params: {
 
     provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
-    const projectCounts = new Map<string, number>()
+    if (params.grouping === 'project') {
+      const projectCounts = new Map<string, number>()
 
-    for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
-      const view = mergePortalProjectView({
-        agentProjects,
-        allAgentSessionsById,
-        archivedIds: params.archivedIds,
-        backendEntry: portalProjectSessionsEntry(
-          project,
+      for (const project of agentProjects.projects) {
+        const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+        const view = mergePortalProjectView({
+          agentProjects,
+          allAgentSessionsById,
+          archivedIds: params.archivedIds,
+          backendEntry: portalProjectSessionsEntry(
+            project,
+            owner,
+            params.projectSessionsCache,
+            params.localProjectSessions
+          ),
+          backendOwnerMap,
+          backendSupportsProjectId,
+          isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
+          loadedProjectSessions: loaded,
+          optimisticMap: params.optimisticMap,
           owner,
-          params.projectSessionsCache,
-          params.localProjectSessions
-        ),
-        backendOwnerMap,
-        backendSupportsProjectId,
-        isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
-        loadedProjectSessions: loaded,
-        optimisticMap: params.optimisticMap,
-        owner,
-        project,
-        removedIds: params.removedIds,
-        searching: false
-      })
-      projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
+          project,
+          removedIds: params.removedIds,
+          searching: false
+        })
+        projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
+      }
+
+      projectRowsOverhead += countExpandedProjectRows(
+        activePortalProjects(agentProjects.projects),
+        params.expandedProjects,
+        resolved.map,
+        projectCounts
+      )
     }
 
-    projectRowsOverhead += countExpandedProjectRows(
-      activePortalProjects(agentProjects.projects),
-      params.expandedProjects,
-      resolved.map,
-      projectCounts
-    )
     openAgents.push({
       key,
-      count: resolved.looseCount,
+      count: params.grouping === 'project' ? resolved.looseCount : countPortalTopLevelClusters(agentSessions),
       showAll: false,
       active: agent.connectionId === params.activeConnection && agent.profile === params.activeProfile
     })
@@ -489,6 +495,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
+  const grouping = useStore($portalSidebarGrouping)
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
@@ -668,6 +675,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       compact: compactDensity,
       expanded,
       expandedProjects,
+      grouping,
       groupRows: groups ? groups.rooms.length + groups.names.length : 0,
       optimisticMap,
       pinnedKeys: shared.pinnedIds,
@@ -740,13 +748,13 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
-              const allAgentSessionsById = new Map(
-                sessions.filter(row => !row.provisional).map(row => [row.id, row])
-              )
+              const allAgentSessionsById = new Map(sessions.filter(row => !row.provisional).map(row => [row.id, row]))
               const loadedByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []
 
-              if (showArchived) {
+              const useProjects = grouping === 'project' && !showArchived
+
+              if (!useProjects) {
                 looseSessions.push(...ordered)
               } else {
                 // A draft tab's provisional row is never filed into a project:
@@ -780,7 +788,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectFailed = new Map<string, boolean>()
               const filterProjectRow = projectSessionFilter(statusFilter, dotStates, hideMessaging)
 
-              if (!showArchived) {
+              if (useProjects) {
                 for (const project of agentProjects.projects) {
                   const view = mergePortalProjectView({
                     agentProjects,
@@ -820,10 +828,48 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               // Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
               // measure stored top-level clusters only.
               const looseClusterCount = countPortalTopLevelClusters(looseSessions.filter(row => !row.provisional))
+              const agentCap: SessionListCap = {
+                extra: extraChats,
+                limit: baseLimit,
+                loadMore: agentLoadMore({
+                  baseLimit,
+                  hasMore: agentHasMore(agent),
+                  key,
+                  loaded: looseClusterCount,
+                  loading: loading || loadingMore,
+                  loadMore,
+                  setExtraChats: setExtraChatsByAgent
+                }),
+                showAll: false,
+                onShowLess: () =>
+                  setExtraChatsByAgent(current => {
+                    const { [key]: _dropped, ...rest } = current
+
+                    return rest
+                  }),
+                onShowMore: () =>
+                  setExtraChatsByAgent(current => {
+                    const remaining = Math.max(0, looseClusterCount - (baseLimit + (current[key] ?? 0)))
+
+                    return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
+                  }),
+                onToggle: () =>
+                  setExtraChatsByAgent(current =>
+                    (current[key] ?? 0) > 0
+                      ? Object.fromEntries(Object.entries(current).filter(([k]) => k !== key))
+                      : {
+                          ...current,
+                          [key]: Math.max(
+                            looseClusterCount - baseLimit,
+                            computeShowMoreStep(looseClusterCount - baseLimit)
+                          )
+                        }
+                  )
+              }
 
               return (
                 <div className="portal-agent-sessions">
-                  {!showArchived && (
+                  {useProjects && (
                     <PortalAgentProjects
                       agent={agent}
                       allAgentSessionIds={allAgentSessionIds}
@@ -849,53 +895,27 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       sessionsByProject={sessionsByProject}
                     />
                   )}
-                  <SimplifiedSessionList
-                    {...shared}
-                    cap={{
-                      extra: extraChats,
-                      limit: baseLimit,
-                      loadMore: agentLoadMore({
-                        baseLimit,
-                        hasMore: agentHasMore(agent),
-                        key,
-                        loaded: looseClusterCount,
-                        loading: loading || loadingMore,
-                        loadMore,
-                        setExtraChats: setExtraChatsByAgent
-                      }),
-                      showAll: false,
-                      onShowLess: () =>
-                        setExtraChatsByAgent(current => {
-                          const { [key]: _dropped, ...rest } = current
-
-                          return rest
-                        }),
-                      onShowMore: () =>
-                        setExtraChatsByAgent(current => {
-                          const remaining = Math.max(0, looseClusterCount - (baseLimit + (current[key] ?? 0)))
-
-                          return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
-                        }),
-                      onToggle: () =>
-                        setExtraChatsByAgent(current =>
-                          (current[key] ?? 0) > 0
-                            ? Object.fromEntries(Object.entries(current).filter(([k]) => k !== key))
-                            : {
-                                ...current,
-                                [key]: Math.max(
-                                  looseClusterCount - baseLimit,
-                                  computeShowMoreStep(looseClusterCount - baseLimit)
-                                )
-                              }
-                        )
-                    }}
-                    onReorder={
-                      ordering === 'updated' || ordering === 'manual'
-                        ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
-                        : undefined
-                    }
-                    sessions={looseSessions}
-                  />
+                  {grouping === 'date' || grouping === 'status' ? (
+                    <PortalGroupedSessions
+                      {...shared}
+                      cap={agentCap}
+                      dotStates={dotStates}
+                      grouping={grouping}
+                      searching={searching}
+                      sessions={looseSessions}
+                    />
+                  ) : (
+                    <SimplifiedSessionList
+                      {...shared}
+                      cap={agentCap}
+                      onReorder={
+                        ordering === 'updated' || ordering === 'manual'
+                          ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))
+                          : undefined
+                      }
+                      sessions={looseSessions}
+                    />
+                  )}
                 </div>
               )
             }}

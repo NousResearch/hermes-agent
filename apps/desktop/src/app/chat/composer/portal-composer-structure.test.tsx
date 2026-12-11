@@ -361,3 +361,21 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     )
   })
 })
+
+describe('portal composer placeholder over a draft (#166717)', () => {
+  it('takes the cycling headline down for a typed space, as the classic editor does', async () => {
+    const { container } = renderPortal('rt-space')
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+    expect(placeholder()).toBeTruthy()
+
+    editor!.textContent = ' '
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeNull())
+
+    editor!.textContent = ''
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeTruthy())
+  })
+})

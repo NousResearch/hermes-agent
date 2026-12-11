@@ -33,15 +33,17 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
-  empty: boolean
   queued: boolean
+  text: string
 }) {
   return {
     showAttachments: state.attachments > 0 && !state.dictating,
-    // An IME keeps its preedit in the editor before committing it to composer
-    // state, so `empty` stays true the whole time; the cycling headline must
-    // not paint over that text (#164399).
-    showPlaceholder: state.empty && !state.dictating && !state.composing,
+    // Any typed character takes the hint down, a space included, as in the classic editor
+    // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
+    // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
+    // composer state, so the text stays empty the whole time; the cycling headline must not
+    // paint over that text either (#164399).
+    showPlaceholder: !/[^\r\n]/.test(state.text) && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
 }
@@ -134,7 +136,7 @@ export function PortalComposer(props: PortalComposerProps) {
   })
 
   const queued = queuedPrompts[0]
-  const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
+  const view = composerView({ attachments: attachments.length, composing, dictating, queued: Boolean(queued), text })
   const placeholder = useCyclingPlaceholder({
     agent,
     scopeKey,

@@ -472,8 +472,8 @@ def _bundle_missing(web) -> str | None:
 STARTING = {"state": "starting", "url": None, "reason": None}
 _STILL_STARTING = "The Webapp is still starting; try again in a moment."
 #: How long the ``webapp-reload`` control verb waits for the shielded reload task before returning
-#: ``STARTING`` so the caller can poll ``webapp-status``.
-_RELOAD_VERB_TIMEOUT_SECONDS = 15.0
+#: ``STARTING`` so the caller can poll ``webapp-status`` well within the 5 s control-socket timeout.
+_RELOAD_VERB_TIMEOUT_SECONDS = 2.5
 
 
 def webapp_status_snapshot(runner) -> dict:
@@ -519,6 +519,14 @@ def _sign_out_sync(runner, home, serving_fn) -> dict:
     }
 
 
+def _consume_background_reload_error(done) -> None:
+    if done.cancelled():
+        return
+    exc = done.exception()
+    if exc is not None:
+        logger.warning("Background webapp-reload task failed: %s", exc)
+
+
 def _make_webapp_reload_handler(runner, home, loop):
     import asyncio
     import concurrent.futures
@@ -530,23 +538,32 @@ def _make_webapp_reload_handler(runner, home, loop):
         if getattr(runner, "_draining", False):
             raise RuntimeError("Cannot reload Webapp while the gateway is draining.")
 
-        async def _start_shielded():
-            from gateway.run_runtime_listener import reload_webapp_listener
+        async def _enqueue_and_wait():
+            from gateway.run_runtime_listener import drain_webapp_reloads
 
-            existing = getattr(runner, "_webapp_reload_task", None)
-            if existing is not None and not existing.done():
-                task = existing
-            else:
-                task = asyncio.create_task(reload_webapp_listener(runner, home=home), name="webapp-reload")
-                runner._webapp_reload_task = task
-            return await asyncio.shield(task)
+            wanted_seq = getattr(runner, "_webapp_reload_seq", 0) + 1
+            runner._webapp_reload_seq = wanted_seq
+            result = webapp_status_snapshot(runner)
+            while getattr(runner, "_webapp_reload_applied_seq", 0) < wanted_seq:
+                existing = getattr(runner, "_webapp_reload_task", None)
+                if existing is None or existing.done():
+                    existing = asyncio.create_task(
+                        drain_webapp_reloads(runner, home=Path(home)), name="webapp-reload",
+                    )
+                    existing.add_done_callback(_consume_background_reload_error)
+                    runner._webapp_reload_task = existing
+                result = await asyncio.shield(existing)
+            return result
 
-        future = asyncio.run_coroutine_threadsafe(_start_shielded(), active_loop)
+        future = asyncio.run_coroutine_threadsafe(_enqueue_and_wait(), active_loop)
         try:
             return future.result(timeout=_RELOAD_VERB_TIMEOUT_SECONDS)
         except concurrent.futures.TimeoutError:
-            # Never cancel the in-flight reload task: return current status (STARTING) so the caller polls.
-            return webapp_status_snapshot(runner)
+            # Cancel only the outer waiter (asyncio.shield protects the background reload task)
+            # and return STARTING before the 5 s control-socket deadline so callers poll status.
+            future.cancel()
+            status = webapp_status_snapshot(runner)
+            return status if status.get("state") == "starting" else dict(STARTING)
 
     return webapp_reload
 
@@ -636,7 +653,10 @@ def register_control_verbs(
             if not running_here:
                 async def _locked_sign_out():
                     from gateway.run_runtime_listener import _webapp_lifecycle_lock
-                    async with _webapp_lifecycle_lock(runner):
+                    lock = _webapp_lifecycle_lock(runner)
+                    if lock.locked() and getattr(runner, "webapp_status", {}).get("state") == "starting":
+                        raise RuntimeError(_STILL_STARTING)
+                    async with lock:
                         return await asyncio.to_thread(_sign_out_sync, runner, home, serving)
 
                 return asyncio.run_coroutine_threadsafe(_locked_sign_out(), active_loop).result(timeout=15.0)

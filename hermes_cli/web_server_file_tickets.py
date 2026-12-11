@@ -83,6 +83,9 @@ class _Ticket:
     #: while it is current, so a sign-out that lands between the request's admission and the mint
     #: still ends it.
     generation: str | None = None
+    #: Listener UI surface that minted this ticket (e.g. ``"webapp"``), or None for surface-agnostic
+    #: direct unit-test mints. When set, redemption is refused on any other listener surface.
+    surface: str | None = None
 
 
 _lock = threading.Lock()
@@ -109,10 +112,17 @@ def session_token_of(request: Request) -> str | None:
 
 
 def mint(route: str, query: Mapping[str, str], *, authority: FileAuthority,
-         session_token: str | None = None) -> str:
+         session_token: str | None = None, surface: str | None = None) -> str:
     """Ticket for GET/HEAD of ``ROUTES[route]`` with exactly ``query`` (plus ``ticket``); minted for
     a request admitted with *session_token*, it records that browser credential's generation and
-    redeems only while it is current."""
+    redeems only while it is current. Records the issuing listener *surface* (falling back to the
+    active listener overlay's surface when one is bound) so tickets cannot cross listeners."""
+    from hermes_cli.web_server_surface import active_listener_state, surface as listener_surface
+
+    if surface is None:
+        overlay = active_listener_state()
+        if overlay is not None:
+            surface = listener_surface(overlay)
     route_path = ROUTES[route]
     download = route == "download"
     now = time.monotonic()
@@ -123,6 +133,7 @@ def mint(route: str, query: Mapping[str, str], *, authority: FileAuthority,
         uses_left=DOWNLOAD_MAX_REDEMPTIONS if download else None,
         authority=authority,
         generation=None if session_token is None else browser_credential.generation_of(session_token),
+        surface=surface,
     )
     with _lock:
         for stale in [key for key, value in _tickets.items() if value.expires_at <= now]:
@@ -157,14 +168,20 @@ def _spend_use(ticket: str, entry: _Ticket) -> None:
 
 def redeem(request: Request) -> bool:
     """True when ``?ticket=`` authorizes this exact request; spends one of a download ticket's uses.
-    A ticket minted under a browser credential that has since been replaced is dropped instead."""
+    A ticket minted under a browser credential that has since been replaced is dropped instead, and
+    a ticket bound to an issuing surface is rejected on any other listener surface."""
+    from hermes_cli.web_server_surface import surface as listener_surface
+
     ticket = request.query_params.get("ticket", "")
     if not ticket or request.method not in ("GET", "HEAD"):
         return False
+    req_surface = listener_surface(request.app.state)
     scope = _scope(request.url.path, ((k, v) for k, v in request.query_params.multi_items() if k != "ticket"))
     with _lock:
         entry = _tickets.get(ticket)
         if entry is None or entry.scope != scope or entry.expires_at <= time.monotonic():
+            return False
+        if entry.surface is not None and entry.surface != req_surface:
             return False
         if entry.generation is not None and not browser_credential.is_current(entry.generation):
             del _tickets[ticket]

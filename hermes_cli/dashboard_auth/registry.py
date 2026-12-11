@@ -111,24 +111,96 @@ def unregister_global_provider(name: str, provider: DashboardAuthProvider) -> bo
     return False
 
 
-_refreshed_plugin_providers: dict[str, set[str]] = {}
+_refreshed_plugin_providers: dict[str, dict[str, DashboardAuthProvider]] = {}
 
 
-def _refresh_one_auth_plugin(plugin_key: str, loaded, disabled: set[str]) -> None:
-    """Re-evaluate a single bundled ``dashboard_auth/*`` plugin without touching other plugins."""
+def _is_auth_plugin_disabled(plugin_key: str, loaded, disabled: set[str], all_keys: frozenset[str]) -> bool:
+    """Match ``plugins.disabled`` entries using the loader's own canonical identity rules."""
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+
     name = getattr(getattr(loaded, "manifest", None), "name", "")
-    prev_names = {
-        reg.key for reg in getattr(loaded, "registrations", ())
-        if getattr(reg, "kind", None) == "dashboard_auth_provider"
-    } | set(_refreshed_plugin_providers.get(plugin_key, ()))
-    if plugin_key in disabled or name in disabled:
-        for prov_name in prev_names:
+    return plugin_listed(keyed_identity(plugin_key, name, all_keys), disabled)
+
+
+def _owned_auth_handles(manager, plugin_key: str) -> list:
+    """Active ``dashboard_auth_provider`` handles recorded in ``manager._ownership_ledger``."""
+    lock = getattr(manager, "_discovery_lock", None)
+    if lock is not None:
+        with lock:
+            entries = list((getattr(manager, "_ownership_ledger", None) or {}).get(plugin_key, ()))
+    else:
+        entries = list((getattr(manager, "_ownership_ledger", None) or {}).get(plugin_key, ()))
+    return [
+        reg for reg in entries
+        if getattr(reg, "kind", None) == "dashboard_auth_provider" and getattr(reg, "active", True)
+    ]
+
+
+def _dispose_owned_auth_handles(owned_handles: list, registered: dict[str, DashboardAuthProvider]) -> None:
+    """Dispose prior ownership-ledger handles, preserving any same-instance re-registration."""
+    for reg in owned_handles:
+        new_obj = registered.get(getattr(reg, "key", ""))
+        reg.dispose()
+        if new_obj is not None:
             with _lock:
-                _providers.pop(prov_name, None)
+                if _providers.get(new_obj.name) is not new_obj:
+                    _providers[new_obj.name] = new_obj
+
+
+def _track_refreshed_handles(manager, loaded, registered: dict[str, DashboardAuthProvider]) -> None:
+    """Record refreshed auth providers back into ``manager._ownership_ledger`` when possible."""
+    manifest = getattr(loaded, "manifest", None)
+    track = getattr(manager, "_track_registration", None)
+    if manifest is None or not callable(track) or not registered:
+        return
+    lock = getattr(manager, "_discovery_lock", None)
+    if lock is not None:
+        with lock:
+            for prov_name, prov_obj in registered.items():
+                track(
+                    manifest, "dashboard_auth_provider", prov_name,
+                    lambda n=prov_name, p=prov_obj: unregister_global_provider(n, p),
+                    persistent=True,
+                )
+    else:
+        for prov_name, prov_obj in registered.items():
+            track(
+                manifest, "dashboard_auth_provider", prov_name,
+                lambda n=prov_name, p=prov_obj: unregister_global_provider(n, p),
+                persistent=True,
+            )
+
+
+def _refresh_one_auth_plugin(
+    manager,
+    plugin_key: str,
+    loaded,
+    disabled: set[str],
+    all_keys: frozenset[str],
+) -> None:
+    """Re-evaluate a single bundled ``dashboard_auth/*`` plugin without touching other plugins."""
+    owned_handles = _owned_auth_handles(manager, plugin_key)
+    prev_refreshed = dict(_refreshed_plugin_providers.get(plugin_key, ()))
+    if _is_auth_plugin_disabled(plugin_key, loaded, disabled, all_keys):
+        for reg in owned_handles:
+            reg.dispose()
+        for prov_name, prov_obj in prev_refreshed.items():
+            unregister_global_provider(prov_name, prov_obj)
         _refreshed_plugin_providers.pop(plugin_key, None)
         return
     module = getattr(loaded, "module", None)
-    register_fn = getattr(module, "register", None) if module is not None else None
+    if module is None:
+        manifest = getattr(loaded, "manifest", None)
+        load_plugin = getattr(manager, "_load_plugin", None)
+        if manifest is not None and callable(load_plugin) and not getattr(loaded, "load_failed", False):
+            lock = getattr(manager, "_discovery_lock", None)
+            if lock is not None:
+                with lock:
+                    load_plugin(manifest)
+            else:
+                load_plugin(manifest)
+        return
+    register_fn = getattr(module, "register", None)
     if not callable(register_fn):
         return
     registered: dict[str, DashboardAuthProvider] = {}
@@ -143,10 +215,15 @@ def _refresh_one_auth_plugin(plugin_key: str, loaded, disabled: set[str]) -> Non
     except Exception:  # health: allow BLE001 -- one broken auth plugin must not block sibling providers or crash reload
         _log.warning("dashboard-auth: refresh of %s failed", plugin_key, exc_info=True)
         return
-    _refreshed_plugin_providers[plugin_key] = set(registered)
-    for stale_name in prev_names - set(registered):
-        with _lock:
-            _providers.pop(stale_name, None)
+    _dispose_owned_auth_handles(owned_handles, registered)
+    for prov_name, prov_obj in prev_refreshed.items():
+        if registered.get(prov_name) is not prov_obj:
+            unregister_global_provider(prov_name, prov_obj)
+    _track_refreshed_handles(manager, loaded, registered)
+    if registered:
+        _refreshed_plugin_providers[plugin_key] = registered
+    else:
+        _refreshed_plugin_providers.pop(plugin_key, None)
 
 
 def refresh_dashboard_auth_providers() -> None:
@@ -170,10 +247,11 @@ def refresh_dashboard_auth_providers() -> None:
         _log.debug("dashboard-auth refresh: could not read plugins.disabled", exc_info=True)
         disabled = set()
     plugins = dict(getattr(manager, "_plugins", {}) or {})
+    all_keys = frozenset(plugins)
     for plugin_key, loaded in plugins.items():
         if not plugin_key.startswith("dashboard_auth/"):
             continue
-        _refresh_one_auth_plugin(plugin_key, loaded, disabled)
+        _refresh_one_auth_plugin(manager, plugin_key, loaded, disabled, all_keys)
 
 
 clear_providers = _registry.reset_for_tests  # Test-only: drop all registrations.

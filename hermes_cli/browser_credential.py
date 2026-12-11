@@ -59,11 +59,14 @@ def clear_webapp_credential(overlay: Any = None) -> None:
 def current() -> str:
     """The browser credential in use now."""
     from hermes_cli import web_server
-    from hermes_cli.web_server_surface import active_listener_state
+    from hermes_cli.web_server_surface import active_listener_state, session_token_for, surface
 
     overlay = active_listener_state()
-    if overlay is not None and hasattr(overlay, "webapp_session_token"):
-        return overlay.webapp_session_token or ""
+    if overlay is not None:
+        if surface(overlay) != "webapp":
+            return session_token_for(overlay)
+        if hasattr(overlay, "webapp_session_token"):
+            return overlay.webapp_session_token or ""
     with _lock:
         if _webapp_credential is not None:
             return _webapp_credential

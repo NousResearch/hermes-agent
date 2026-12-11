@@ -52,6 +52,23 @@ class GatewayUnreachable(Exception):
     """The gateway for that home did not start or does not answer on its control socket."""
 
 
+class GatewayTimeout(GatewayUnreachable):
+    """The gateway control socket timed out waiting for a response after accepting the request."""
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return isinstance(exc, (GatewayTimeout, TimeoutError)) or "timed out" in str(exc).lower()
+
+
+def _is_post_send_error(exc: BaseException) -> bool:
+    """True when a control-socket failure may have occurred after the request reached a live gateway."""
+    return (
+        _is_timeout_error(exc)
+        or isinstance(exc, (BrokenPipeError, ConnectionResetError))
+        or "invalid gateway bootstrap response" in str(exc).lower()
+    )
+
+
 def _gateway_home(home: Path) -> Path:
     """The home whose gateway serves *home*: the default gateway for a named profile it serves (the
     route native Desktop takes), else the profile's own."""
@@ -94,6 +111,8 @@ def _control(home, verb: str, params: dict | None = None) -> dict:
         data = private_control_query(Path(home), request)
         return json.loads(data.split(b"\n", 1)[0])
     except Exception as exc:  # no socket, a refused peer, a timeout or a garbled answer
+        if _is_timeout_error(exc):
+            raise GatewayTimeout(str(exc)) from exc
         raise GatewayUnreachable(str(exc)) from exc
 
 
@@ -560,9 +579,17 @@ def _reload_or_restart(target: Path, *, moved: bool, allow_restart_fallback: boo
     """Ask a running gateway to hot-reload its Webapp listener via ``webapp-reload``.
 
     Returns ``(ok, error)``. Falls back to :func:`_restart_once` only when talking to an older
-    gateway whose control socket does not know ``webapp-reload`` and *allow_restart_fallback* is True.
+    gateway whose control socket returns an explicit ``unknown verb`` error and
+    *allow_restart_fallback* is True. A timeout or connection hiccup after send polls
+    ``webapp-status`` until settled rather than restarting the gateway.
     """
-    response = _control(target, "webapp-reload")
+    try:
+        response = _control(target, "webapp-reload")
+    except GatewayUnreachable as exc:
+        if _is_post_send_error(exc) or _gateway_state(target) != "absent":
+            if _settled_status(target):
+                return True, None
+        raise
     if response.get("ok"):
         result = response.get("result") or {}
         if result.get("state") == "starting":

@@ -277,6 +277,51 @@ async def _abort_dual_startup(runner: Any, run_api: Any, private: Any) -> None:
     await _close_host_if_present(runner)
 
 
+async def _start_boot_webapp(
+    runner: Any,
+    home: Path,
+    run_api: Any,
+    private: Any,
+    *,
+    host: str,
+    port: int,
+    webapp: Any,
+    address_wait: float,
+) -> bool:
+    """Start the initial Webapp listener at boot under ``_webapp_lifecycle_lock``.
+
+    Returns False if shutdown/abort interrupted startup (after tearing down *private*).
+    """
+    from gateway.run_common import startup_should_abort
+
+    collision = _port_collision_reason(runner, port)
+    if collision is not None:
+        logger.error("Webapp unavailable: %s", collision)
+        runner.webapp_status = {"state": "unavailable", "url": None, "reason": collision}
+        return True
+    try:
+        webapp_handle = await _start_gateway_api_waiting_for_address(
+            run_api, runner, host=host, port=port, webapp=webapp, wait_seconds=address_wait,
+        )
+    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- Webapp listener bind/credential/auth-gate failures keep private session_api alive and record reason in webapp_status
+        if startup_should_abort(runner):
+            await _abort_dual_startup(runner, run_api, private)
+            return False
+        await _record_webapp_failure(runner, home, exc, host=host, port=port, run_api=run_api)
+        return True
+    except BaseException:
+        # CancelledError / KeyboardInterrupt: tear down the private listener we started and propagate.
+        await _abort_dual_startup(runner, run_api, private)
+        raise
+    if webapp_handle is None:
+        await _abort_dual_startup(runner, run_api, private)
+        return False
+    runner.webapp_api = webapp_handle
+    _watch_webapp_task(runner, webapp_handle)
+    runner.webapp_status = _serving_status(host, port)
+    return True
+
+
 async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDRESS_WAIT_SECONDS):
     from gateway import run_api, run_runtime
     from gateway.run_common import startup_should_abort
@@ -290,60 +335,45 @@ async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDR
     runner._webapp_loop = loop
     if getattr(runner, "_listen_override", None) is None:
         runner._listen_override = resolve_listen_override()
-    runner.webapp_api = None
-    _webapp_lifecycle_lock(runner)
+    if not hasattr(runner, "webapp_api"):
+        runner.webapp_api = None
+    lock = _webapp_lifecycle_lock(runner)
     # The bootstrap registered these before its control socket answered; a runner started without it
     # (an embedded gateway) gets them here, before the listener's slow start.
     register_control_verbs(runner, home, loop=loop)
-    host, port, webapp, unusable = await asyncio.to_thread(
-        listener_plan, home, listen=runner._listen_override,
-    )
-    # A webapp: block that asks for the Webapp but cannot be used is reported with its reason.
-    runner.webapp_status = ({"state": "unavailable", "url": None, "reason": unusable} if unusable
-                            else {"state": "off", "url": None, "reason": None} if webapp is None
-                            else dict(STARTING))
-    api_port = await asyncio.to_thread(private_listener_port)
-    runner._private_ignores_dashboard_public_url = (webapp is not None or unusable is not None) and api_port == 0
-    try:
-        private = await _start_private_listener(run_api, runner)
-    except BaseException:
-        if startup_should_abort(runner):
-            await _abort_dual_startup(runner, run_api, None)
+    async with lock:
+        host, port, webapp, unusable = await asyncio.to_thread(
+            listener_plan, home, listen=runner._listen_override,
+        )
+        already_reloaded = getattr(runner, "_webapp_reload_applied_seq", 0) > 0 or runner.webapp_api is not None
+        if not already_reloaded:
+            # A webapp: block that asks for the Webapp but cannot be used is reported with its reason.
+            runner.webapp_status = ({"state": "unavailable", "url": None, "reason": unusable} if unusable
+                                    else {"state": "off", "url": None, "reason": None} if webapp is None
+                                    else dict(STARTING))
+        api_port = await asyncio.to_thread(private_listener_port)
+        runner._private_ignores_dashboard_public_url = (webapp is not None or unusable is not None) and api_port == 0
+        try:
+            private = await _start_private_listener(run_api, runner)
+        except BaseException:
+            if startup_should_abort(runner):
+                await _abort_dual_startup(runner, run_api, None)
+                return
+            await _close_host_if_present(runner)
+            raise
+        if await _close_listener_if_stopping(run_api, runner, private):
+            runner.session_api = None
+            await _close_host_if_present(runner)
             return
-        await _close_host_if_present(runner)
-        raise
-    if await _close_listener_if_stopping(run_api, runner, private):
-        runner.session_api = None
-        await _close_host_if_present(runner)
-        return
-    runner.session_api = private
+        runner.session_api = private
 
-    if webapp is not None:
-        collision = _port_collision_reason(runner, port)
-        if collision is not None:
-            logger.error("Webapp unavailable: %s", collision)
-            runner.webapp_status = {"state": "unavailable", "url": None, "reason": collision}
-        else:
-            try:
-                webapp_handle = await _start_gateway_api_waiting_for_address(
-                    run_api, runner, host=host, port=port, webapp=webapp, wait_seconds=address_wait,
-                )
-            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- Webapp listener bind/credential/auth-gate failures keep private session_api alive and record reason in webapp_status
-                if startup_should_abort(runner):
-                    await _abort_dual_startup(runner, run_api, private)
-                    return
-                await _record_webapp_failure(runner, home, exc, host=host, port=port, run_api=run_api)
-            except BaseException:
-                # CancelledError / KeyboardInterrupt: tear down the private listener we started and propagate.
-                await _abort_dual_startup(runner, run_api, private)
-                raise
-            else:
-                if webapp_handle is None:
-                    await _abort_dual_startup(runner, run_api, private)
-                    return
-                runner.webapp_api = webapp_handle
-                _watch_webapp_task(runner, webapp_handle)
-                runner.webapp_status = _serving_status(host, port)
+        if not already_reloaded and webapp is not None:
+            started = await _start_boot_webapp(
+                runner, home, run_api, private,
+                host=host, port=port, webapp=webapp, address_wait=address_wait,
+            )
+            if not started:
+                return
 
     runner.session_runtime_descriptor['api_origin'] = runner.session_api.api_origin
     for authority in run_runtime._authorities(runner):
@@ -358,15 +388,14 @@ def _dup_handle_sockets(handle: Any) -> tuple[socket.socket, socket.socket | Non
     dup_primary = primary.dup()
     dup_companion = None
     try:
+        dup_primary.setblocking(False)
         companion = getattr(handle, "companion", None)
         if companion is not None:
             dup_companion = companion.dup()
+            dup_companion.setblocking(False)
     except BaseException:
-        dup_primary.close()
+        _close_socket_pair((dup_primary, dup_companion))
         raise
-    dup_primary.setblocking(False)
-    if dup_companion is not None:
-        dup_companion.setblocking(False)
     return dup_primary, dup_companion
 
 
@@ -377,6 +406,35 @@ def _close_socket_pair(pair: tuple[socket.socket, socket.socket | None] | None) 
         if sock is not None:
             with suppress(OSError):
                 sock.close()
+
+
+def _same_host(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    from gateway.webapp_listener import _bare_host, _canonical_host
+
+    return _canonical_host(_bare_host(str(left))) == _canonical_host(_bare_host(str(right)))
+
+
+def _classify_bind_transition(old_handle: Any, host: str, port: int) -> str:
+    """Classify the bind transition from *old_handle* to *(host, port)*:
+    ``"none"``, ``"same"`` (identical normalized host/port/companion -> dup),
+    ``"overlapping"`` (same port, different host or companion -> stop old first), or
+    ``"disjoint"`` (different port -> start new before stopping old)."""
+    from gateway.webapp_listener import loopback_companion
+
+    if old_handle is None:
+        return "none"
+    old_state = getattr(getattr(old_handle, "app", None), "state", None)
+    old_port = _bound_port_of(old_handle)
+    if old_state is None or old_port != port:
+        return "disjoint"
+    if (
+        _same_host(getattr(old_state, "bound_host", None), host)
+        and _same_host(getattr(old_state, "loopback_companion", None), loopback_companion(host))
+    ):
+        return "same"
+    return "overlapping"
 
 
 def _prevalidate_webapp_sync(host: str, webapp: Any) -> bool:
@@ -408,15 +466,15 @@ def _can_refresh_in_place(old_handle: Any, host: str, port: int, webapp: Any, ne
     old_state = getattr(getattr(old_handle, "app", None), "state", None)
     if old_state is None:
         return False
-    if getattr(old_state, "bound_host", None) != host or _bound_port_of(old_handle) != port:
+    if not _same_host(getattr(old_state, "bound_host", None), host) or _bound_port_of(old_handle) != port:
         return False
-    if getattr(old_state, "loopback_companion", None) != loopback_companion(host):
+    if not _same_host(getattr(old_state, "loopback_companion", None), loopback_companion(host)):
         return False
     if bool(getattr(old_state, "auth_required", False)) != new_auth_required:
         return False
-    # If Web Access registered or updated its own Nous Portal client, cycle so listener_client swaps.
+    # If Web Access added, updated, or removed its own Nous Portal client, cycle so listener_client swaps.
     desired_client = sign_in_client(webapp.home)
-    if desired_client != listener_client.current() and desired_client is not None:
+    if desired_client != listener_client.current():
         return False
     return True
 
@@ -432,7 +490,7 @@ async def _cycle_webapp_listener(
     webapp: Any,
     address_wait: float,
 ) -> dict[str, Any]:
-    from gateway.webapp_listener import STARTING, loopback_companion, webapp_status_snapshot
+    from gateway.webapp_listener import STARTING, webapp_status_snapshot
 
     collision = _port_collision_reason(runner, port)
     if collision is not None:
@@ -460,15 +518,23 @@ async def _cycle_webapp_listener(
         return webapp_status_snapshot(runner)
 
     old_state = getattr(getattr(old_handle, "app", None), "state", None)
-    same_bind = (
-        old_handle is not None
-        and old_state is not None
-        and getattr(old_state, "bound_host", None) == host
-        and _bound_port_of(old_handle) == port
-        and getattr(old_state, "loopback_companion", None) == loopback_companion(host)
-    )
+    transition = _classify_bind_transition(old_handle, host, port)
+    duped = None
+    if transition == "same":
+        try:
+            duped = _dup_handle_sockets(old_handle)
+        except OSError as exc:
+            logger.error("Webapp socket dup() failed during hot rebind; keeping live listener: %s", exc)
+            return webapp_status_snapshot(runner)
+
     runner.webapp_status = dict(STARTING)
-    duped = _dup_handle_sockets(old_handle) if same_bind else None
+    if transition == "overlapping":
+        # Same port on a different host (e.g. 127.0.0.1:P <-> 0.0.0.0:P or specific IP with
+        # loopback_companion): pre-validation already passed, so release the old bind first to
+        # avoid EADDRINUSE against our own retiring listener.
+        await _stop_webapp_handle(runner, old_handle, run_api, close_sockets=True)
+        old_handle = None
+
     try:
         if duped is not None:
             new_handle = await run_api.start_webapp_api(
@@ -497,6 +563,26 @@ async def _cycle_webapp_listener(
         auth_flipped = bool(getattr(old_state, "auth_required", False)) != new_auth_required
         await _stop_webapp_handle(runner, old_handle, run_api, close_sockets=auth_flipped)
     return webapp_status_snapshot(runner)
+
+
+async def drain_webapp_reloads(
+    runner: Any,
+    home: Path,
+    *,
+    address_wait: float | None = None,
+) -> dict[str, Any]:
+    """Drain queued ``webapp-reload`` sequence numbers until ``_webapp_reload_applied_seq`` catches up."""
+    from gateway.webapp_listener import webapp_status_snapshot
+
+    result = webapp_status_snapshot(runner)
+    while getattr(runner, "_webapp_reload_applied_seq", 0) < getattr(runner, "_webapp_reload_seq", 0):
+        target_seq = runner._webapp_reload_seq
+        try:
+            result = await reload_webapp_listener(runner, home=home, address_wait=address_wait)
+        finally:
+            if getattr(runner, "_webapp_reload_applied_seq", 0) < target_seq:
+                runner._webapp_reload_applied_seq = target_seq
+    return result
 
 
 async def reload_webapp_listener(

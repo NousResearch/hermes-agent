@@ -239,7 +239,7 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws, redeem_audio_ws
     from hermes_cli.web_server import app
     from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL
-    from hermes_cli.web_server_surface import session_token_for
+    from hermes_cli.web_server_surface import session_token_for, surface
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, authenticate_plugin_ws, track
     auth_required = bool(getattr(app.state, "auth_required", False))
@@ -359,9 +359,11 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     token = ws.query_params.get("token", "")
     if not token:
         return "no_credential", "none"
-    expected_token = session_token_for(app.state)
+    ws_state = getattr(getattr(ws, "app", None), "state", None) or app.state
+    expected_token = session_token_for(ws_state)
     if expected_token and hmac.compare_digest(token.encode(), expected_token.encode()):
-        track(ws, generation_of(token))
+        if surface(ws_state) == "webapp":
+            track(ws, generation_of(token))
         return None, "token"
     from hermes_cli.web_server_boundary import matches_loopback_session_token
     if matches_loopback_session_token(token, "", app.state):

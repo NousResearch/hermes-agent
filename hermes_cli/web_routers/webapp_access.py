@@ -64,11 +64,19 @@ def _reported(record: Optional[dict]) -> Optional[dict]:
     return None if record is None else {"step": record["step"], "started_at": record["started_at"]}
 
 
+def _gateway_webapp_state(status: dict) -> Optional[str]:
+    """Read Webapp listener state from either nested ``access_status()`` or a flat status dict."""
+    gateway = status.get("gateway")
+    if isinstance(gateway, dict) and gateway.get("state") is not None:
+        return gateway.get("state")
+    return status.get("state")
+
+
 def _restart_settled(record: dict, status: dict, instance: Optional[tuple]) -> bool:
     """A Start whose request answered ends once its hot reload or replacement gateway serves the
     config it wrote, or its restart exited without replacing it."""
     if record.get("reloaded"):
-        return webapp_access.serves_config(status) or status.get("state") != "starting"
+        return webapp_access.serves_config(status) or _gateway_webapp_state(status) != "starting"
     if "restart_pid" not in record:
         return False
     failure = status.get("restart_failure") or {}
@@ -164,16 +172,22 @@ async def _one_change_at_a_time():
 def _try_hot_reload_sync() -> Optional[dict]:
     """Attempt ``webapp-reload`` on the gateway's control socket; return None to fall back to restart.
 
-    Returns ``{"restart_started": True, "reloaded": True}`` when the running gateway hot-reloaded
-    its Webapp listener, ``{"restart_started": False, "restart_error": ...}`` on an explicit refusal
-    (e.g. draining), or None when no gateway answered or the gateway is older than ``webapp-reload``.
+    Returns ``{"restart_started": True, "reloaded": True}`` when the running gateway accepted or is
+    still running ``webapp-reload``, ``{"restart_started": False, "restart_error": ...}`` on an
+    explicit refusal (e.g. draining), or None ONLY when no gateway is running or an older gateway
+    returns an explicit ``unknown verb`` error. A timeout or post-send hiccup never triggers a
+    gateway restart.
     """
-    from hermes_cli.webapp_launcher import GatewayUnreachable, _control, _is_unknown_verb
+    from hermes_cli.webapp_launcher import (
+        GatewayUnreachable, _control, _gateway_state, _is_post_send_error, _is_unknown_verb,
+    )
 
     target = webapp_access.gateway_home()
     try:
         response = _control(target, "webapp-reload")
-    except GatewayUnreachable:
+    except GatewayUnreachable as exc:
+        if _is_post_send_error(exc) or _gateway_state(target) != "absent":
+            return {"restart_started": True, "reloaded": True}
         return None
     if response.get("ok"):
         return {"restart_started": True, "reloaded": True}
@@ -250,7 +264,7 @@ async def start_webapp_access(body: StartBody, profile: Optional[str] = None):
                 _drop_followed(gateway)
                 record.update(restart_pid=result["restart_pid"], replaces=replaces,
                               follow_until=time.monotonic() + _RESTART_FOLLOW_SECONDS)
-            elif result.get("reloaded") and result.get("state") == "starting":
+            elif result.get("reloaded") and _gateway_webapp_state(result) == "starting":
                 _drop_followed(gateway)
                 record.update(reloaded=True, follow_until=time.monotonic() + _RESTART_FOLLOW_SECONDS)
             else:

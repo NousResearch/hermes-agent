@@ -9,10 +9,13 @@ builds its provider, a plugin reload included.
 """
 from __future__ import annotations
 
+import logging
 from typing import Callable, Optional
 
+_log = logging.getLogger(__name__)
 _current: Optional[tuple[str, str]] = None
-_owner: Optional[object] = None
+_stack: list[tuple[object, tuple[str, str]]] = []
+_active_restore: Optional[Callable[[], None]] = None
 _swap: Optional[Callable[[], Callable[[], None]]] = None
 
 
@@ -28,31 +31,51 @@ def offer(swap: Callable[[], Callable[[], None]]) -> None:
     _swap = swap
 
 
+def _apply_top() -> None:
+    """Reconcile ``_current`` and the active provider swap with the top of ``_stack``."""
+    global _current, _active_restore
+    restore, _active_restore = _active_restore, None
+    if restore is not None:
+        restore()
+    if not _stack:
+        _current = None
+        return
+    _current = _stack[-1][1]
+    if _swap is not None:
+        _active_restore = _swap()
+
+
 def use(client_id: str, portal_url: str) -> Optional[Callable[[], None]]:
     """Sign in with *client_id* on *portal_url* until the returned undo runs, which puts the
     configured provider (or none) back. None, changing nothing, where the Nous sign-in plugin is
-    not loaded (``plugins.disabled``). Identity-conditional so a superseded listener's undo during
-    a hot rebind never clears its replacement's client."""
-    global _current, _owner
+    not loaded (``plugins.disabled``). Stack-backed and idempotent so out-of-order undos during
+    hot rebinds never restore a retired listener's client."""
     if _swap is None:
         return None
-    previous_current, previous_owner = _current, _owner
-    marker = object()
-    _current = (client_id, portal_url)
-    _owner = marker
+    token = object()
+    _stack.append((token, (client_id, portal_url)))
     try:
-        restore = _swap()
+        _apply_top()
     except BaseException:
-        if _owner is marker:
-            _current, _owner = previous_current, previous_owner
+        for idx in range(len(_stack) - 1, -1, -1):
+            if _stack[idx][0] is token:
+                del _stack[idx]
+                break
+        try:
+            _apply_top()
+        except Exception:  # health: allow BLE001 -- preserve original swap exception while logging rollback failure
+            _log.warning("listener_client: failed to restore prior client after swap error", exc_info=True)
         raise
 
     def undo() -> None:
-        global _current, _owner
-        if _owner is not marker:
-            return
-        _current = previous_current
-        _owner = previous_owner
-        restore()
+        was_top = bool(_stack and _stack[-1][0] is token)
+        removed = False
+        for idx in range(len(_stack) - 1, -1, -1):
+            if _stack[idx][0] is token:
+                del _stack[idx]
+                removed = True
+                break
+        if removed and was_top:
+            _apply_top()
 
     return undo

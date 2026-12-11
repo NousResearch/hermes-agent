@@ -45,20 +45,17 @@ async def _connect_relay(runner: Any) -> None:
 
 async def apply_claim(runner: Any) -> dict[str, Any]:
     from gateway.run import _reload_runtime_env_preserving_config_authority
+    from gateway.run_runtime_listener import _webapp_lifecycle_lock
     from gateway.webapp_listener import webapp_settings
     from hermes_constants import get_process_hermes_home
 
     # The claim's env vars reached the dashboard's process, not this one: every step below reads them.
     await asyncio.to_thread(_reload_runtime_env_preserving_config_authority)
-    lock = getattr(runner, "_webapp_lifecycle_lock", None)
-    target_api = getattr(runner, "webapp_api", None) or getattr(runner, "session_api", None)
-    refresh = getattr(getattr(target_api, "app", None), "refresh_public_url", None)
-    if refresh is not None:
-        public_url = (await asyncio.to_thread(webapp_settings, get_process_hermes_home())).public_url
-        if lock is not None:
-            async with lock:
-                refresh(public_url)
-        else:
+    async with _webapp_lifecycle_lock(runner):
+        target_api = getattr(runner, "webapp_api", None) or getattr(runner, "session_api", None)
+        refresh = getattr(getattr(target_api, "app", None), "refresh_public_url", None)
+        if refresh is not None:
+            public_url = (await asyncio.to_thread(webapp_settings, get_process_hermes_home())).public_url
             refresh(public_url)
     await _swap_cron_scheduler(runner)
     # Only now: boot never arms an unclaimed slot, so this is its one sleep watcher.

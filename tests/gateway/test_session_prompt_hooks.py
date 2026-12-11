@@ -160,7 +160,7 @@ def test_clarify_fires_with_the_id_that_answers_it(owner, plugin):
     assert (opened["kind"], opened["prompt_id"]) == ("clarify", "q-1")
     assert opened["params"]["question"] == "Red or blue?" and opened["params"]["choices"] == ["red", "blue"]
     reply = owner.live.controls.respond("s", owner.generation, opened["prompt_id"], {"answer": "blue"},
-                                        kind="clarify")
+                                        kind="clarify", session_key=owner.live.route)
     assert reply["status"] == "resolved"
     assert entry.event.is_set() and entry.response == "blue"
     [settled] = plugin.wait(SETTLED)

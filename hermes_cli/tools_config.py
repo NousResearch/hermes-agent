@@ -158,6 +158,9 @@ _NOUS = {"requires_nous_auth": True}
 _OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys")
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
+# xAI rows sign in with Grok OAuth (their post_setup); this key is the runtime's other accepted
+# credential, offered beside the sign-in, never required (readiness is the post_setup check).
+_XAI_ALT_KEY = [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]
 
 TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "tts": {
@@ -167,7 +170,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row("Nous Subscription", "subscription", "Managed OpenAI TTS billed to your subscription", tts_provider="openai",
                  **_NOUS, managed_nous_feature="tts", override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
             _row("OpenAI TTS", "paid", "High quality voices", [_OPENAI_VOICE_KEY], tts_provider="openai"),
-            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok"),
+            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
             _row("ElevenLabs", "paid", "Most natural voices", [_ELEVENLABS_KEY], tts_provider="elevenlabs"),
             # Mistral Voxtral TTS — `mistralai` SDK lazy-installs on first use.
             _row("Mistral (Voxtral TTS)", "paid", "Multilingual, native Opus",
@@ -193,7 +197,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row("OpenAI", "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
             _row("Groq", "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
                  [_key("GROQ_API_KEY", "Groq API key", "https://console.groq.com/keys")], stt_provider="groq"),
-            _row("xAI", tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok"),
+            _row("xAI", tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
             _row("ElevenLabs Scribe", "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
                  stt_provider="elevenlabs"),
             _row("Mistral Voxtral", "paid", "voxtral-mini-latest — multilingual",

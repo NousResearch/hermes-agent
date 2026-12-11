@@ -222,6 +222,81 @@ describe('ConfigSettings voice providers', () => {
     expect(saved.some(patch => patch.stt && 'provider' in patch.stt)).toBe(false)
     await waitFor(() => expect(picker.textContent).toContain('Groq'))
   }, 20_000)
+  const sttRow = (name: string, sttProvider: string, status: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    stt_provider: sttProvider,
+    status,
+    env_vars: [],
+    post_setup: null,
+    is_active: false,
+    tag: '',
+    ...extra
+  })
+
+  it('names what autodetect runs for an unset provider and warns only when nothing can run', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'groq',
+      providers: [
+        sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' }),
+        sttRow('Groq', 'groq', 'ready')
+      ]
+    })
+
+    const { unmount } = renderVoiceSettings()
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toBe('Automatic: Groq'))
+    expect(screen.queryByText(/isn’t ready|can run for this agent/)).toBeNull()
+    unmount()
+
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: 'none',
+      providers: [sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' })]
+    })
+    renderVoiceSettings()
+    const none = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(none.textContent).toBe('Automatic: nothing ready'))
+    expect(await screen.findByText(/No speech-to-text provider can run for this agent yet/)).toBeTruthy()
+  })
+
+  it('offers plans, not sign-in, to a signed-in Nous user whose plan lacks it; xAI also takes a key', async () => {
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'nous' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: null,
+      providers: [
+        sttRow('Nous Subscription', 'openai', 'needs_auth', {
+          managed_nous_feature: 'stt',
+          auth_detail: 'not_entitled'
+        })
+      ]
+    })
+
+    const { unmount } = renderVoiceSettings()
+    expect(await screen.findByRole('button', { name: 'View plans' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+    unmount()
+
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true, provider: 'xai' } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      stt_auto_provider: null,
+      providers: [
+        sttRow('xAI', 'xai', 'needs_auth', {
+          post_setup: 'xai_grok',
+          alt_env_vars: [{ key: 'XAI_API_KEY', prompt: 'xAI API key', is_set: false }]
+        })
+      ]
+    })
+    renderVoiceSettings()
+    expect(await screen.findByText('XAI_API_KEY')).toBeTruthy()
+  })
 })
 
 async function fieldCombobox(key: string): Promise<HTMLElement> {

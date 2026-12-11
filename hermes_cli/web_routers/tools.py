@@ -366,12 +366,14 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
                 for prov in _visible_providers(cat, config, force_fresh=True):
-                    env_vars = [
-                        {
-                            "key": e["key"], "prompt": e.get("prompt", e["key"]),
-                            "url": e.get("url"), "default": e.get("default"),
-                            "is_set": bool(get_env_value(e["key"]))}
-                        for e in prov.get("env_vars", [])]
+                    def _env_rows(entries):
+                        return [
+                            {
+                                "key": e["key"], "prompt": e.get("prompt", e["key"]),
+                                "url": e.get("url"), "default": e.get("default"),
+                                "is_set": bool(get_env_value(e["key"]))}
+                            for e in entries]
+                    env_vars = _env_rows(prov.get("env_vars", []))
                     # Same active-provider determination as the CLI picker, so the
                     # GUI highlights the provider actually written to config.
                     is_active = _is_provider_active(prov, config, force_fresh=True)
@@ -393,6 +395,12 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # post_setup installs).
                         "status": provider_readiness_status(
                             prov, config, features=features, is_active=is_active)}
+                    if prov.get("alt_env_vars"):
+                        # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
+                        row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
+                    if row["managed_nous_feature"] and row["status"] == "needs_auth":
+                        # Signing in cannot fix a plan that does not include the feature.
+                        row["auth_detail"] = "not_entitled" if features.nous_auth_present else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.
@@ -407,6 +415,12 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}
+            if name == "stt":
+                # The provider an unset stt.provider actually runs (the transcriber's resolver, in
+                # this profile's scope), so the picker names it instead of assuming Local Whisper.
+                # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
+                from speech.transcription.transcriber import auto_stt_provider
+                payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
             if name == "web":
                 # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
                 # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway

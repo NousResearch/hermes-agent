@@ -1310,6 +1310,10 @@ export interface ToolProvider {
    *  for the managed row instead), doubling as its stt.<key>.* section. Plugin rows carry their
    *  registered name. Absent on other toolsets and older backends. */
   stt_provider?: string
+  /** A credential the runtime also accepts instead of this row's sign-in (xAI's XAI_API_KEY). */
+  alt_env_vars?: ToolEnvVar[]
+  /** Managed (Nous) rows that need auth: signed out, or signed in on a plan without this feature. */
+  auth_detail?: 'signed_out' | 'not_entitled'
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]
@@ -1337,6 +1341,9 @@ export interface ToolsetConfig {
    *  Tool Gateway (billed to the subscription) instead of the user's own key. */
   search_via_nous?: boolean
   extract_via_nous?: boolean
+  /** STT toolset only: what an unset stt.provider runs right now ('none' when nothing can), null
+   *  for an explicit pick. Absent on older backends. */
+  stt_auto_provider?: string | null
 }
 
 /** Health status of a terminal execution backend row.

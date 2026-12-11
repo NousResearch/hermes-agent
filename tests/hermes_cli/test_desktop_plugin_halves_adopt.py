@@ -59,6 +59,15 @@ def test_the_marker_and_the_agent_row_read_an_unquoted_version_the_same_way(tmp_
     assert marker["version"] == _read_manifest_info(package, "")[1] == loaded.version == "1.10"
 
 
+
+def test_a_manifest_that_is_not_utf8_declares_no_version_and_breaks_no_listing(tmp_path):
+    package = tmp_path / "plugins" / "latin"
+    package.mkdir(parents=True)
+    (package / "plugin.yaml").write_bytes("name: latin\nversion: 1.0\ndescription: caf\xe9\n".encode("latin-1"))
+
+    assert _read_manifest_info(package, "")[1] == ""
+
+
 @pytest.mark.platforms("posix")
 def test_a_refused_update_of_a_picked_copy_keeps_it_and_says_so(tmp_path):
     root = tmp_path / "hermes"

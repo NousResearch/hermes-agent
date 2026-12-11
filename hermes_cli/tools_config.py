@@ -346,17 +346,27 @@ def _disabled_entry_tools(name: str) -> set[str]:
     return universe - kept
 
 
-def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dict[str, tuple[list[str], list[str], str]]:
+def toolsets_partially_stripped(
+    config: dict, enabled_toolsets: set[str], *, platform: str = "cli",
+) -> dict[str, tuple[list[str], list[str], str]]:
     """``{toolset: (stripped tools, disabled entries stripping them, repair hint)}`` for enabled toolsets
     that ``agent.disabled_toolsets`` cuts down without removing (``web`` minus ``web_search`` via ``search``,
     #134593). ``_prune_toolsets_stripped_by_disabled`` keeps such a toolset "enabled" because some of its
-    tools survive, so inspection surfaces need this to say which ones did not. The hint offers
-    ``hermes tools enable`` only when that save clears every entry (``_save_platform_tools`` coverage)."""
+    tools survive, so inspection surfaces need this to say which ones did not. Prefer enabling
+    the disabled entries directly. For legacy subset names, suggest the container only if
+    the CLI accepts it and enabling it clears all those entries."""
     from agent.skill_utils import parse_config_string_list
     from tools.toolsets import _apply_toolset_selection
     from tools.toolsets import resolve_toolset, validate_toolset
 
     disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
+    if not disabled:
+        return {}
+    enableable = {
+        key for key in _configurable_keys() | _get_plugin_toolset_keys()
+        if ":" not in key and _toolset_allowed_for_platform(key, platform)
+    }
+    platform_flag = "" if platform == "cli" else f" --platform {platform}"
     report: dict[str, tuple[list[str], list[str], str]] = {}
     for name in sorted(enabled_toolsets):
         tools = set(resolve_toolset(name)) if validate_toolset(name) else set()
@@ -368,9 +378,12 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
                 by[entry] = tools - kept
         if by:
             entries = sorted(by)
-            clears = all(_disabled_entry_tools(e) <= tools for e in entries)
-            hint = (f"run `hermes tools enable {name}` to restore" if clears
-                    else f"remove {', '.join(entries)} from agent.disabled_toolsets to restore")
+            if by.keys() <= enableable:
+                hint = f"run `hermes tools enable {' '.join(entries)}{platform_flag}` to restore"
+            elif name in enableable and all(_disabled_entry_tools(e) <= tools for e in entries):
+                hint = f"run `hermes tools enable {name}{platform_flag}` to restore"
+            else:
+                hint = f"remove {', '.join(entries)} from agent.disabled_toolsets to restore"
             report[name] = (sorted(set().union(*by.values())), entries, hint)
     return report
 

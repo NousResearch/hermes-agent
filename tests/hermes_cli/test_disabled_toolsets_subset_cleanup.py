@@ -2,9 +2,21 @@
 enabling `web` via `hermes tools` left it there, silently stripping web_search."""
 from unittest.mock import patch
 
+import pytest
+
 from hermes_cli.setup_quick import _blank_slate_minimal_toolsets
 from hermes_cli.tools_config import _save_platform_tools, toolsets_partially_stripped
 from tools.toolsets import _get_platform_tools
+
+
+@pytest.mark.parametrize(("platform", "platform_flag"), [("cli", ""), ("telegram", " --platform telegram")])
+def test_partial_posture_hint_enables_the_disabled_toolset(platform, platform_flag):
+    config = {"platform_toolsets": {platform: ["coding", "file"]},
+              "agent": {"disabled_toolsets": ["connections"]}}
+    enabled = _get_platform_tools(config, platform, include_default_mcp_servers=False)
+    assert toolsets_partially_stripped(config, enabled, platform=platform)["coding"] == (
+        ["manage_connections"], ["connections"], f"run `hermes tools enable connections{platform_flag}` to restore",
+    )
 
 
 def test_blank_slate_list_excludes_search_but_keeps_kanban():

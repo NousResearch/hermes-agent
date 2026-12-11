@@ -280,7 +280,10 @@ def tools_disable_enable_command(args):
     if action == "list":
         from hermes_cli.tools_config import toolsets_partially_stripped
         enabled = _get_platform_tools(config, platform, include_default_mcp_servers=False)
-        _print_tools_list(enabled, config.get("mcp_servers") or {}, platform, toolsets_partially_stripped(config, enabled))
+        _print_tools_list(
+            enabled, config.get("mcp_servers") or {}, platform,
+            toolsets_partially_stripped(config, enabled, platform=platform),
+        )
         return
 
     targets: list[str] = args.names

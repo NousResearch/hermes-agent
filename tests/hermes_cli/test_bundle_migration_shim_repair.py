@@ -101,10 +101,12 @@ def test_dangling_posix_source_link_is_removed_but_healthy_one_kept(env):
     (live / "hermes-acp").write_text("#!/bin/sh\n", encoding="utf-8")
     os.symlink(live / "hermes-acp", local_bin / "hermes-acp")
 
-    result = _repair(home, "linux")
+    command = _payload_command(tmp_path)
+    result = _repair_posix(home, command.parent)
     assert result.ok is True and result.status == "cleaned_dangling_shims"
     assert result.removed_shims == (str(local_bin / "hermes"),)
-    assert not (local_bin / "hermes").is_symlink() and (local_bin / "hermes-acp").is_symlink()
+    assert os.readlink(local_bin / "hermes") == str(command)
+    assert os.readlink(local_bin / "hermes-acp") == str(live / "hermes-acp")
 
 
 def _link(local_bin: Path, name: str, target: Path) -> Path:
@@ -152,8 +154,9 @@ def test_managed_missing_target_is_reported_repairable_and_removed(env, monkeypa
     shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
     report = _inspect_linux(tmp_path, home, monkeypatch)
     assert report["repairable_shims"] == [str(shim)] and str(shim) in report["dangling_shims"]
-    result = _repair(home, "linux")
-    assert result.ok is True and result.removed_shims == (str(shim),) and not shim.is_symlink()
+    command = _payload_command(tmp_path)
+    result = _repair_posix(home, command.parent)
+    assert result.ok is True and result.removed_shims == (str(shim),) and os.readlink(shim) == str(command)
     assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == []
 
 
@@ -191,9 +194,11 @@ def test_unavailable_secondary_cli_does_not_block_main_cli(env):
     main = _link(local_bin, "hermes", venv_bin / "hermes")
     acp = _link(local_bin, "hermes-acp", venv_bin / "hermes-acp")
 
-    result = _repair(home, "linux", lambda _p, s: "no acp launcher" if s.name == "hermes-acp" else None)
+    command = _payload_command(env[0])
+    result = _repair_posix(home, command.parent, lambda _p, s: "no acp launcher" if s.name == "hermes-acp" else None)
     assert result.ok is False and result.status == "failed"
-    assert result.removed_shims == (str(main),) and not main.is_symlink() and acp.is_symlink()
+    assert result.removed_shims == (str(main),) and os.readlink(main) == str(command)
+    assert os.readlink(acp) == str(venv_bin / "hermes-acp")
     assert str(acp) in (result.error or "") and "no acp launcher" in (result.error or "")
 
 
@@ -258,6 +263,9 @@ def test_posix_availability_requires_running_payload_launcher(monkeypatch, tmp_p
     monkeypatch.setattr(pm_env, "payload_command_dir", lambda _root: payload_bin)
     assert "no hermes launcher" in bundled_cli_unavailable_reason("linux", shim)
     (payload_bin / "hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+    (payload_bin / "hermes").chmod(0o644)
+    assert "not executable" in bundled_cli_unavailable_reason("linux", shim)
+    (payload_bin / "hermes").chmod(0o755)
     assert bundled_cli_unavailable_reason("linux", shim) is None
 
 
@@ -309,3 +317,92 @@ def test_cli_flag_runs_only_the_repair_and_keeps_failure_visible(ok, code, monke
     assert payload["ok"] is ok and payload["deleted_checkout"] is False
     if not ok:
         assert "still present" in payload["error"]
+
+
+def _payload_command(tmp_path: Path, name: str = "hermes") -> Path:
+    command = tmp_path / "agent-payload" / "bin" / name
+    command.parent.mkdir(parents=True, exist_ok=True)
+    command.write_text("#!/bin/sh\necho bundled\n", encoding="utf-8")
+    command.chmod(0o755)
+    return command
+
+
+def _repair_posix(home: Path, payload_bin: Path, fn=_available):
+    from hermes_cli.bundle_migration.shim_repair import repair_dangling_source_shims
+
+    return repair_dangling_source_shims(
+        hermes_home=home, platform="linux", cli_available_fn=fn, bundled_command_fn=lambda s: payload_bin / s.name
+    )
+
+
+def test_commented_managed_path_in_working_custom_wrapper_is_never_repaired(env, monkeypatch):
+    from hermes_cli.bundle_migration.launchers import is_repairable_managed_shim
+
+    tmp_path, fake_home, home = env
+    working = tmp_path / "working-hermes"
+    working.write_text("#!/bin/sh\necho custom \"$@\"\n", encoding="utf-8")
+    working.chmod(0o755)
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    body = f'#!/bin/sh\n# exec {home}/hermes-agent/.hermes/bin/hermes "$@"\nexec {working} --profile work "$@"\n'
+    shim.write_text(body, encoding="utf-8")
+    shim.chmod(0o755)
+    payload_bin = _payload_command(tmp_path).parent
+
+    assert is_repairable_managed_shim(shim, home, "linux") is False
+    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == []
+    result = _repair_posix(home, payload_bin)
+    assert result.ok is True and result.status == "nothing_to_migrate"
+    assert shim.read_bytes() == body.encode() and not shim.is_symlink()
+
+
+def test_real_managed_wrapper_is_replaced_by_bundled_command(env, monkeypatch):
+    tmp_path, fake_home, home = env
+    shim = fake_home / ".local" / "bin" / "hermes"
+    shim.parent.mkdir(parents=True)
+    shim.write_text(f'#!/bin/sh\nexec {home}/hermes-agent/.hermes/bin/hermes "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    command = _payload_command(tmp_path)
+
+    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == [str(shim)]
+    result = _repair_posix(home, command.parent)
+    assert result.ok is True and result.status == "cleaned_dangling_shims"
+    assert shim.is_symlink() and os.readlink(shim) == str(command) and os.access(shim, os.X_OK)
+
+
+def test_failed_staging_keeps_stale_launcher_then_retry_replaces_it(env, monkeypatch):
+    import hermes_cli.bundle_migration.shim_repair as repair_mod
+
+    tmp_path, fake_home, home = env
+    local_bin = fake_home / ".local" / "bin"
+    shim = _link(local_bin, "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
+    command = _payload_command(tmp_path)
+
+    # Symlink creation and the atomic rename are the two real failure points at the new boundary.
+    for fault in ("symlink", "replace"):
+        def boom(*_a, **_kw):
+            raise OSError(95, f"simulated {fault} failure")
+
+        with monkeypatch.context() as m:
+            m.setattr(repair_mod.os, fault, boom)
+            failed = _repair_posix(home, command.parent)
+        assert failed.ok is False and failed.status == "failed" and str(shim) in (failed.error or "")
+        assert any(f"simulated {fault} failure" in w for w in failed.warnings)
+        # The stale launcher stays as retry evidence and no staged link is left behind.
+        assert shim.is_symlink() and os.readlink(shim) == str(home / "hermes-agent" / "venv" / "bin" / "hermes")
+        assert sorted(p.name for p in local_bin.iterdir()) == ["hermes"]
+
+    retry = _repair_posix(home, command.parent)
+    assert retry.ok is True and retry.status == "cleaned_dangling_shims" and retry.removed_shims == (str(shim),)
+    assert os.readlink(shim) == str(command) and sorted(p.name for p in local_bin.iterdir()) == ["hermes"]
+    assert _repair_posix(home, command.parent).status == "nothing_to_migrate"
+
+
+def test_non_executable_bundled_command_fails_closed(env, tmp_path):
+    _, fake_home, home = env
+    shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
+    command = _payload_command(tmp_path)
+    command.chmod(0o644)
+    result = _repair_posix(home, command.parent)
+    assert result.ok is False and shim.is_symlink() and os.readlink(shim) != str(command)
+    assert len(list(shim.parent.iterdir())) == 1

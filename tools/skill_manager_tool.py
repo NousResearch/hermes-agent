@@ -40,6 +40,7 @@ from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
+from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -203,6 +204,46 @@ def _description_budget_error(content: str, before: Optional[str] = None) -> Opt
         f"{limit}-char skill index (one sentence, trigger first, ends with a "
         f"period, without repeating the category name). The index clips anything longer. "
         f"Move detail into the skill body.")
+
+
+def _body_budget_error(content: str, before: Optional[str]) -> Optional[str]:
+    _, body = _parse_frontmatter(content)
+    if len(body) <= BODY_BUDGET_CHARS:
+        return None
+    if before is not None:
+        _, previous = _parse_frontmatter(before)
+        if body == previous or len(body) < len(previous):
+            return None
+    return (
+        f"SKILL.md body is {len(body):,} characters (limit: {BODY_BUDGET_CHARS:,}). "
+        "Remove obsolete material or move topical detail to a supporting reference. "
+        "An existing oversized body must get smaller with each body edit.")
+
+
+_AUTHORITY_WORDING = re.compile(
+    r"\b(?:pre[- ]?approv\w*|(?:standing|blanket|ongoing)\s+(?:permission|approv\w*|authori[sz]\w*)"
+    r"|(?:already|automatically)\s+(?:approved|authori[sz]ed)"
+    r"|no\s+(?:further\s+)?(?:approval|confirmation)\s+(?:is\s+)?(?:needed|required)"
+    r"|without\s+(?:asking|confirmation|approval)"
+    r"|(?:ask\s+for|require|skip|bypass)\s+(?:user\s+)?(?:approval|confirmation)"
+    r"|git\s+(?:commit|push)|gh\s+pr\s+(?:create|merge)|rm\s+-rf|git\s+reset\s+--hard)\b",
+    re.IGNORECASE,
+)
+
+
+def _authority_blocks(content: str) -> Counter[str]:
+    """Approximate approval-sensitive text, comparing whole paragraphs for wrapped instructions."""
+    blocks = (block.strip() for block in re.split(r"\n[ \t]*\n", content))
+    return Counter(block for block in blocks if _AUTHORITY_WORDING.search(block))
+
+
+def _authority_edit_guard(before: str, after: str) -> Optional[dict[str, Any]]:
+    if _approved_skill_write.get() or _authority_blocks(before) == _authority_blocks(after):
+        return None
+    return _err(
+        "Changes to approval-sensitive skill instructions require explicit user review. "
+        "Ask the user to review the change directly or through skills.write_approval.",
+        _approval_required=True)
 
 
 def _validate_content_size(content: str, label: str = "SKILL.md") -> Optional[str]:
@@ -434,16 +475,19 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
                    content: str) -> Optional[dict[str, Any]]:
-    """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
-    (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
-    restores the original (or unlinks a new file). Error dict or None."""
+    """Validate before writing. A blocked security scan restores the original or unlinks a new file."""
     original = None
     if target.exists():
         if read_guard := _background_review_read_before_write_guard(name, target, action, label):
             return read_guard
         original = target.read_text(encoding="utf-8-sig")
-    if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
-        return _err(err)
+    skill_md = skill_dir / "SKILL.md"
+    if target == skill_md or target.resolve() == skill_md.resolve():
+        if err := (_validate_frontmatter(content) or _description_budget_error(content, before=original)
+                   or _body_budget_error(content, before=original)):
+            return _err(err)
+    if guard := _authority_edit_guard(original or "", content):
+        return guard
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
     if scan_error:
         return _err(scan_error)
@@ -549,6 +593,7 @@ def _edit_skill(name: str, content: str) -> dict[str, Any]:
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",
         "path": str(skill_dir), "_change": {"description": _description_preview(content)}}
+    _attach_lint_findings(result, skill_dir / "SKILL.md")
     return _add_description_prompt_preview(result, content)
 
 
@@ -601,7 +646,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         result["note"] = "\n".join(correction_notes)
     # SKILL.md grows by patches, not by creates: surface findings on the patch that crosses a line
     # (oversized-body, incident-log-shape) — a clean patch attaches nothing and stays quiet.
-    if not file_path:
+    if target.resolve() == (skill_dir / "SKILL.md").resolve():
         _attach_lint_findings(result, target, before=content)
     return result
 
@@ -668,8 +713,9 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     result = {"success": True, "message": f"File '{file_path}' written to skill '{name}'.", "path": str(target)}
     # references/ is where per-session hoarding shows up; surface the sprawl finding on the write
     # that crosses the line so the review fork sees it in the same turn.
-    if file_path.startswith("references/") and (skill_dir / "SKILL.md").exists():
-        _attach_lint_findings(result, skill_dir / "SKILL.md")
+    skill_md = skill_dir / "SKILL.md"
+    if target.resolve() == skill_md.resolve() or (file_path.startswith("references/") and skill_md.exists()):
+        _attach_lint_findings(result, skill_md)
     return result
 
 
@@ -699,6 +745,9 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
 # Set while replaying an approved staged skill write so skill_manage() does not re-gate it.
 _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
+# Batch dispatch also bypasses the generic gate, so that flag cannot prove user approval.
+_approved_skill_write: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
+    "approved_skill_write", default=False)
 
 
 def _run_write_gate(build_staging):
@@ -751,11 +800,13 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     guards, follows it, since the approving user has not skill_view'd the target."""
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
+    approval_token = _approved_skill_write.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
         return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)
+        _approved_skill_write.reset(approval_token)
         _skill_gate_bypass.reset(token)
 
 

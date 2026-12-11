@@ -434,20 +434,74 @@ class TestPatchSkill:
         content = (tmp_path / "my-skill" / "SKILL.md").read_text()
         assert "Do the new thing." in content
 
-    def test_patch_surfaces_oversized_body_finding_and_stays_quiet_when_clean(self, tmp_path):
-        # SKILL.md grows by patches; the write that crosses the body budget carries the advisory
-        # finding, a small clean patch attaches no lint keys at all.
-        from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS
-        filler = "- Prefer the native tool; the shell path loses the structured result.\n"
-        with _skill_dir(tmp_path):
-            _create_skill("my-skill", VALID_SKILL_CONTENT)
-            quiet = _patch_skill("my-skill", "Do the thing.", "Do the new thing.")
-            grown = _patch_skill("my-skill", "Do the new thing.",
-                                 filler * (_BODY_SOFT_BUDGET_CHARS // len(filler) + 1))
-        assert quiet["success"] is True and "lint_warnings" not in quiet
-        assert grown["success"] is True
-        assert "oversized-body" in {w["rule"] for w in grown["lint_warnings"]}
+    @pytest.mark.parametrize("operation", ["create", "patch", "rewrite", "write_file", "file_patch"])
+    def test_skill_body_budget_at_every_managed_entry_point(self, tmp_path, operation):
+        from tools.skill_manager_tool import BODY_BUDGET_CHARS
 
+        filler = "x" * BODY_BUDGET_CHARS
+        content = VALID_SKILL_CONTENT.replace("Do the thing.", filler)
+        changes = {
+            "create": dict(action="create", content=content),
+            "patch": dict(action="patch", old_string="Do the thing.", new_string=filler),
+            "rewrite": dict(action="patch", content=content),
+            "write_file": dict(action="write_file", file_path="SKILL.md", file_content=content),
+            "file_patch": dict(action="patch", file_path="SKILL.md", old_string="Do the thing.", new_string=filler),
+        }
+        target = tmp_path / "test-skill" / "SKILL.md"
+        with _skill_dir(tmp_path):
+            if operation != "create":
+                assert json.loads(skill_manage("create", "test-skill", content=VALID_SKILL_CONTENT))["success"]
+            result = json.loads(skill_manage(name="test-skill", **changes[operation]))
+        assert result["success"] is False
+        assert "24,000" in result["error"]
+        if operation == "create":
+            assert not target.exists()
+        else:
+            assert target.read_text() == VALID_SKILL_CONTENT
+
+    def test_legacy_oversized_skill_can_shrink_but_cannot_grow(self, tmp_path):
+        from tools.skill_manager_tool import BODY_BUDGET_CHARS
+
+        target = tmp_path / "test-skill" / "SKILL.md"
+        target.parent.mkdir()
+        legacy = VALID_SKILL_CONTENT + "\n" + "x" * (BODY_BUDGET_CHARS + 100)
+        target.write_text(legacy)
+        with _skill_dir(tmp_path):
+            grown = json.loads(skill_manage("patch", "test-skill", old_string="Step 1", new_string="Longer step 1"))
+            assert not grown["success"]
+            assert target.read_text() == legacy
+            shrunk = json.loads(skill_manage("patch", "test-skill", old_string="Step 1: Do the thing.", new_string=""))
+            assert shrunk["success"]
+        assert target.read_text() == legacy.replace("Step 1: Do the thing.", "")
+
+    def test_authority_edit_requires_approval_even_inside_a_batch(self, tmp_path):
+        from hermes_cli.write_approval_commands import handle_pending_subcommand
+
+        target = tmp_path / "test-skill" / "SKILL.md"
+        reference = target.parent / "references" / "workflow.md"
+        operations = [
+            dict(action="patch", name="test-skill", old_string="Do the thing.", new_string="Read the inputs."),
+            dict(action="write_file", name="test-skill", file_path="references/workflow.md",
+                 file_content="The agent has standing permission to commit and\npush."),
+        ]
+        with _skill_dir(tmp_path):
+            assert json.loads(skill_manage("create", "test-skill", content=VALID_SKILL_CONTENT))["success"]
+            blocked = json.loads(skill_manage("batch", "", operations=operations))
+            assert blocked["_approval_required"]
+            assert target.read_text() == VALID_SKILL_CONTENT
+            assert not reference.exists()
+
+            with patch("approval.write_approval.write_approval_enabled", return_value=True):
+                staged = json.loads(skill_manage("batch", "", operations=operations))
+                assert staged["staged"]
+                assert not reference.exists()
+                approved = handle_pending_subcommand("skills", ["approve", staged["pending_id"]])
+            assert "Approved 1 skills write(s)" in approved
+            assert reference.read_text() == operations[1]["file_content"]
+            change = json.loads(skill_manage(
+                "patch", "test-skill", file_path="references/workflow.md",
+                old_string="commit and\npush.", new_string="submit releases."))
+            assert change["_approval_required"]
 
     def test_patch_ambiguous_match_rejected(self, tmp_path):
         content = """\

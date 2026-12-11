@@ -61,10 +61,23 @@ _INCIDENT_REF_PER_KCHAR = 0.5  # the 100k incident-log SKILL.md this targets sat
 # shape this catches was 443 one-per-session files.
 _MAX_REFERENCE_FILES = 60
 # oversized-body: SKILL.md is loaded whole by skill_view and then rides in context for every later
-# call of the session, so body size is paid per turn, not once. The authoring standard is ~200 lines;
-# this budget is ~3x that (bundled skills average ~20k chars). The hard cap in skill_manager_tool
-# (100k) is a safety stop, not a target — agent-authored skills grew to sit right under it.
+# call of the session, so body size is paid per turn. The linter warns and the skill manager
+# enforces the same budget on writes, allowing existing oversized bodies to shrink.
 _BODY_SOFT_BUDGET_CHARS = 24_000
+
+# Look for snapshot-shaped prose. Relative paths and fenced examples are normal procedure.
+_STATE_PATTERNS = (
+    ("absolute-path", r"(?<![\w:/.-])(?:/(?:home|Users|root|tmp|private/tmp|var/tmp)/|[A-Z]:[\\/])[^\s`]+",
+     "Use a relative path or a runtime lookup for machine-specific locations."),
+    ("commit-hash", r"\b(?:[0-9a-f]{40}|[0-9a-f]{64}|(?:commit|sha(?:1|256)?)\s*[:=]?\s*`?[0-9a-f]{7,64})\b",
+     "Move pinned revision snapshots to a dated project record."),
+    ("calendar-date", r"\b20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b",
+     "Move dated progress to the project record."),
+    ("score-snapshot", r"\b(?:score|accuracy|pass rate|benchmark result)\s*(?:[:=]|was|is)\s*\d",
+     "Move measured scores to a dated project record and keep the measurement procedure."),
+    ("session-narrative", r"\b(?:I|we)\s+(?:tried|ran|found|fixed|observed|discovered|stopped|decided)\b",
+     "Write the reusable instruction and move session history out of the skill."),
+)
 
 ERROR = "error"
 WARNING = "warning"
@@ -145,6 +158,9 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
                     f"linked from the body.")
     # Only backtick-wrapped mentions in PROSE (not fenced code): bare words are too noisy.
     prose = _strip_code_blocks(body)
+    for rule, pattern, hint in _STATE_PATTERNS:
+        if re.search(pattern, prose, re.IGNORECASE):
+            yield _warn(rule, hint)
     for util, tool in _SHELL_UTIL_TO_TOOL.items():
         if re.search(rf"`{re.escape(util)}`", prose):
             yield _warn("shell-utility-reference",

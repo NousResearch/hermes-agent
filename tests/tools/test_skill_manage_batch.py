@@ -58,13 +58,23 @@ class TestSkillManageBatch(unittest.TestCase):
     def test_advisory_findings_ride_on_the_op_result(self):
         # operations[] is the only call shape, so a finding the per-op handler attaches must
         # survive into the batch row or the linter is silent for every model call.
-        from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
-        r = self._call("probe", [{"action": "patch", "old_string": "Step 1.",
-                                  "new_string": "- rule; why.\n" * (_BODY_SOFT_BUDGET_CHARS // 12 + 1)}])
+        snapshot = (
+            "We tried the benchmark on 2026-12-10 in `/home/operator/project`. "
+            "Commit `abc1234`. Score: 93%."
+        )
+        example = (
+            "Run from `./project`. See https://example.com/home/operator/project.\n"
+            f"```text\n{snapshot}\n```"
+        )
+        r = self._call("probe", [
+            {"action": "patch", "old_string": "Step 1.", "new_string": example},
+            {"action": "patch", "old_string": example, "new_string": snapshot},
+        ])
         self.assertTrue(r["success"], r)
-        rules = {w["rule"] for w in r["results"][0]["lint_warnings"]}
-        self.assertIn("oversized-body", rules)
+        self.assertNotIn("lint_warnings", r["results"][0])
+        rules = {w["rule"] for w in r["results"][1]["lint_warnings"]}
+        self.assertEqual(rules, {"absolute-path", "commit-hash", "calendar-date", "score-snapshot", "session-narrative"})
 
     def test_midbatch_failure_rolls_back_existing_skill(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])

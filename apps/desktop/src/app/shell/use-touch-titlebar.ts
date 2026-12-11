@@ -13,7 +13,7 @@ import type { HermesConnection } from '@/global'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
-import { $nativeChromeTop } from '@/store/native-chrome'
+import { $windowControlsRect, type WindowControlsRect } from '@/store/native-chrome'
 import { $connection } from '@/store/session'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
@@ -78,16 +78,24 @@ function drawsCustomWindowControls(connection: HermesConnection | null): boolean
   )
 }
 
-/** The bottom of the window controls (see windowControlsBottom), for floating menus to clear. Only
- *  the redesign clears them: classic keeps main's plain 8px menu edge. */
-const $windowControlsBottom = computed([$connection, $portalShell], (connection, portal) =>
-  portal
-    ? windowControlsBottom({
-        customControls: drawsCustomWindowControls(connection),
-        nativeTop: connection?.nativeChrome?.top ?? 0
-      })
-    : 0
-)
+/** Where the redesign's window controls sit (see WindowControlsRect), for floating menus to clear.
+ *  Only the redesign clears them: classic keeps main's plain 8px menu edge. */
+const $controlsRect = computed([$connection, $portalShell], (connection, portal): WindowControlsRect | null => {
+  const chrome = connection?.nativeChrome
+  const customControls = drawsCustomWindowControls(connection)
+  const bottom = windowControlsBottom({ customControls, nativeTop: chrome?.top ?? 0 })
+
+  if (!portal || bottom <= 0) {
+    return null
+  }
+
+  // The self-drawn cluster owns the trailing corner only; native controls report both sides.
+  return {
+    bottom,
+    end: chrome?.end ?? connection?.nativeOverlayWidth ?? 0,
+    start: customControls ? 0 : (chrome?.start ?? 0)
+  }
+})
 
 /** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start
  *  as `--portal-band-start`. The shell scopes `--titlebar-height` (zero inside content, the band on its
@@ -127,7 +135,14 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     }
   })
 
-  const stopControls = $windowControlsBottom.subscribe(bottom => $nativeChromeTop.set(bottom))
+  // A new object per connection update would re-render every open menu; publish real changes only.
+  const stopControls = $controlsRect.subscribe(rect => {
+    const prev = $windowControlsRect.get()
+
+    if (prev?.bottom !== rect?.bottom || prev?.start !== rect?.start || prev?.end !== rect?.end) {
+      $windowControlsRect.set(rect)
+    }
+  })
 
   return () => {
     stopHeight()
@@ -135,7 +150,7 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     stopChrome()
     stopControls()
     root.style.removeProperty('--window-native-start')
-    $nativeChromeTop.set(0)
+    $windowControlsRect.set(null)
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
     root.removeAttribute('data-window-controls-end')

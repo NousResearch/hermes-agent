@@ -309,28 +309,30 @@ class LSPService:
         if not (ws_root and gated):
             return ResolveResult(cands[0], reason="no workspace")
         self._note_operator_roots()
-        skipped: Optional[ResolveResult] = None
+        skipped: Optional[tuple[ServerDef, str, str]] = None
         for srv in cands:
             root = self._root_for(srv, file_path, ws_root)
             if self._root_excluded(root):
                 eventlog.log_root_excluded(srv.server_id, root, file_path, invalid=self._exclude_roots is None)
                 return ResolveResult(srv, root, "excluded")
             if self._is_broken((srv.server_id, root)):
-                skipped = skipped or ResolveResult(srv, root, "broken")
+                skipped = skipped or (srv, root, "broken")
                 continue
             if not self._binary_runnable(srv, root):
-                skipped = skipped or ResolveResult(srv, root, "no binary")
+                skipped = skipped or (srv, root, "no binary")
                 continue
             if self._untrusted_denied(srv, root, file_path, self._trusted(root)):
                 return ResolveResult(srv, root, "untrusted")
             return ResolveResult(srv, root)
-        assert skipped is not None and skipped.server is not None and skipped.root is not None
-        if skipped.reason == "broken":
-            eventlog.log_skipped_broken(skipped.server.server_id, skipped.root, file_path,
-                                        retry_in=self._broken_retry_in((skipped.server.server_id, skipped.root)))
+        if skipped is None:
+            return ResolveResult(reason="no server")
+        skip_srv, skip_root, skip_reason = skipped
+        if skip_reason == "broken":
+            eventlog.log_skipped_broken(skip_srv.server_id, skip_root, file_path,
+                                        retry_in=self._broken_retry_in((skip_srv.server_id, skip_root)))
         else:
-            eventlog.log_server_unavailable(skipped.server.server_id, skipped.server.server_id)
-        return skipped
+            eventlog.log_server_unavailable(skip_srv.server_id, skip_srv.server_id)
+        return ResolveResult(skip_srv, skip_root, skip_reason)
 
     @staticmethod
     def _root_for(srv: ServerDef, file_path: str, ws_root: str) -> str:
@@ -341,13 +343,14 @@ class LSPService:
             logger.debug("LSP root resolution failed for %s", file_path, exc_info=True)
             return ws_root
 
-    def _binary_runnable(self, srv: ServerDef, root: str) -> bool:
-        """A running client proves its binary; otherwise probe it the way the spawn would find it."""
-        if self._install_strategy == "auto":
-            return True
+    def _running_client(self, srv: ServerDef, root: str) -> bool:
         with self._state_lock:
             client = self._clients.get(self._live_key(srv, root))
-        if client is not None and client.is_running:
+        return client is not None and client.is_running
+
+    def _binary_runnable(self, srv: ServerDef, root: str) -> bool:
+        """A running client proves its binary; otherwise probe it the way the spawn would find it."""
+        if self._install_strategy == "auto" or self._running_client(srv, root):
             return True
         return resolve_command(srv, root, self._context(root, self._trusted(root))) is not None
 
@@ -416,11 +419,9 @@ class LSPService:
             return self._wait_timeout
         srv = srv or self._server_for(file_path)
         key = self._broken_key(srv, file_path) if srv is not None else None
-        if key is None:
+        if key is None or srv is None:
             return self._wait_timeout
-        with self._state_lock:
-            client = self._clients.get(self._live_key(srv, key[1]))
-        return self._wait_timeout if client is not None and client.is_running else self._warmup_timeout
+        return self._wait_timeout if self._running_client(srv, key[1]) else self._warmup_timeout
 
     def start_edit_check(self, file_path: str, *, pre_text: Optional[str], post_text: Optional[str] = None,
                          owner: Optional[str] = None, carry: tuple = (), resolved: Optional[ResolveResult] = None):
@@ -502,12 +503,21 @@ class LSPService:
 
     async def _client_for(self, file_path: str, srv: Optional[ServerDef]) -> tuple[Optional[LSPClient], Optional[ServerDef]]:
         """A client for ``file_path`` from ``srv`` or, when ``srv`` cannot start (``_get_or_spawn`` marks a
-        missing binary or a crash at spawn broken), from the next candidate, within this same request."""
+        missing binary or a crash at spawn broken), from a later candidate within this same request.
+        Advancing strictly forward never backtracks to an earlier candidate ``resolve_server`` skipped."""
         while True:
             client = await self._get_or_spawn(file_path, srv)
-            nxt = self._server_for(file_path)
-            if client is not None or nxt is None or nxt is srv:
+            if client is not None or srv is None:
                 return client, srv
+            cands = [s for s in self._candidates(file_path) if not self._declined(s, file_path)]
+            idx = next((i for i, c in enumerate(cands) if c.server_id == srv.server_id), len(cands))
+            nxt = next(
+                (c for c in cands[idx + 1:]
+                 if (key := self._broken_key(c, file_path)) is None or not self._is_broken(key)),
+                None,
+            )
+            if nxt is None:
+                return None, srv
             srv = nxt
 
     async def _get_or_spawn(self, file_path: str, srv: Optional[ServerDef] = None) -> Optional[LSPClient]:

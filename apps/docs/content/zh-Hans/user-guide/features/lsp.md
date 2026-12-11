@@ -22,8 +22,13 @@ LSP 以 **git 工作区检测**为前提条件。当 agent 的工作目录（或
 休眠——这对消息网关（gateway）场景很有用，此时 cwd 为用户主目录，没有可诊断的项目。
 
 检查分层进行：首先进行进程内语法检查（微秒级），语法通过后再进行 LSP 语义诊断。
-不稳定或缺失的语言服务器永远不会导致写入失败——所有 LSP 失败路径均静默回退至
-仅语法检查的结果。
+不稳定或缺失的语言服务器永远不会导致写入失败——当该语言没有可运行的语言服务器时，
+Hermes 会静默回退至按文件执行的 shell linter（如 `go vet`、`rustfmt --check`、本地 `tsc`）
+或仅语法检查的结果。
+
+默认情况下（`lsp.install_strategy: manual`），Hermes 不会在后台静默下载任何语言服务器——
+它直接使用 PATH 或 `<HERMES_HOME>/lsp/bin/` 中已有的二进制文件；如需安装，请显式运行
+`hermes lsp install <id>`，或在配置中设置 `lsp.install_strategy: auto`。
 
 具体而言，每次成功执行 `write_file` 或 `patch` 时：
 
@@ -136,8 +141,8 @@ Hermes 会自动检测 PATH 上或 `<HERMES_HOME>/lsp/bin/` 中的二进制文�
 
 部分服务器需要与 npm 不会自动拉取的对等依赖一同安装。当前的典型情况是
 `typescript-language-server`，它要求 `typescript` SDK 可从同一 `node_modules`
-目录树中导入——当你运行 `hermes lsp install typescript` 或首次使用时触发自动安装时，
-Hermes 会同时安装这两个包。
+目录树中导入——当你运行 `hermes lsp install typescript`（或在设置 `install_strategy: auto`
+后于首次使用时自动安装）时，Hermes 会同时安装这两个包。
 
 ## CLI
 

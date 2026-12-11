@@ -179,7 +179,7 @@ def test_missing_preferred_server_falls_through_without_marking_broken(world):
         assert resolved.server.server_id == "pyright"
         result = _settle(svc.start_edit_check(str(src), pre_text=None, post_text="x: int = 1\n"))
         assert result is not None and result.diagnostics and result.diagnostics[0]["source"] == "mock-lsp"
-        assert "ty" not in svc._broken
+        assert not any(sid == "ty" for sid, _ in svc._broken)
     finally:
         svc.shutdown()
 

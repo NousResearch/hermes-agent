@@ -51,13 +51,11 @@ def check_edit(path: str, *, pre_content: Optional[str] = None, post_content: Op
     later read of the file, which another session may already have rewritten.  The write waits only
     until ``inline_wait(started)`` (``started`` = ``time.monotonic()`` at write entry); a slower verdict
     reaches the same session with a later tool result (``agent.lsp.deferred``)."""
-    try:
-        svc = agent.lsp.get_service()
-        resolved = svc.resolve_server(path) if svc is not None else None
-    except Exception:
-        logger.debug("LSP resolve failed for %s", path, exc_info=True)
+    resolved = resolve_server(path)
+    if not resolved.runnable:
         return ""
-    if svc is None or resolved is None or not resolved.runnable:
+    svc = agent.lsp.get_service()
+    if svc is None:
         return ""
     abs_path = os.path.abspath(path)
     owner = deferred.current_owner()

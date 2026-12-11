@@ -16,15 +16,16 @@ from tools.file_operations_common import ExecuteResult, LintResult
 # it hits the "No linter" skip and LSP covers it when enabled.
 LINTERS = {
     '.js': 'node --check {file} 2>&1',
-    '.ts': 'npx tsc --noEmit {file} 2>&1',
+    '.ts': 'npx --no-install tsc --noEmit {file} 2>&1',
     '.go': 'go vet {file} 2>&1',
     '.rs': 'rustfmt --check {file} 2>&1',
 }
 
 # Node linters Hermes runs on the host (local backend) under its PM-managed Node,
 # never the user's: the terminal PATH puts the user's dirs first, and ``npx tsc``
-# re-execs ``env node`` through that PATH.
-_MANAGED_NODE_LINTERS = {'.js': ('node', '--check'), '.ts': ('npx', 'tsc', '--noEmit')}
+# re-execs ``env node`` through that PATH. ``--no-install`` prevents surprise downloads
+# under the default ``lsp.install_strategy: manual``.
+_MANAGED_NODE_LINTERS = {'.js': ('node', '--check'), '.ts': ('npx', '--no-install', 'tsc', '--noEmit')}
 
 # Per-file shell linters that flood phantom errors on real projects (single-file
 # ``tsc`` ignores tsconfig, ``go vet`` fails outside a module, ``rustfmt --check``

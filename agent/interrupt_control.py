@@ -228,6 +228,15 @@ def abort_turn_exit_reason(agent) -> tuple[str, Any]:
     return "interrupted_by_system(unrecorded)", tool_reason
 
 
+def interrupted_turn_result(interrupt_text, messages, api_call_count, turn_exit_reason, tool_reason) -> dict:
+    """The ``interrupted`` result dict an abort exit returns, carrying its classified stop."""
+    return {
+        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
+        "completed": False, "interrupted": True,
+        "turn_exit_reason": turn_exit_reason, "tool_interrupt_reason": tool_reason,
+    }
+
+
 def queued_followup_stop_notice(response: Any, result: dict) -> Optional[str]:
     """Return a reasoned system-stop notice for queued-followup delivery, else None for user steers."""
     exit_reason = str(result.get("turn_exit_reason") or "")

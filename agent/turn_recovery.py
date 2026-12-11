@@ -1424,17 +1424,10 @@ def abort_turn_on_interrupt(
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     agent._persist_session(messages, conversation_history)
-    # Capture the classified stop before the interrupt is cleared: ``settle_turn_end_steer``
-    # below wipes ``_tool_interrupt_reason``. An interrupt before any tool leaves a user tail,
-    # so the durable closer is the only writer of the user-visible notice — and it reads the
-    # result, not the agent.
-    from agent.interrupt_control import abort_turn_exit_reason
+    # Capture the stop before ``settle_turn_end_steer`` clears ``_tool_interrupt_reason``.
+    from agent.interrupt_control import abort_turn_exit_reason, interrupted_turn_result
     turn_exit_reason, tool_reason = abort_turn_exit_reason(agent)
-    result = {
-        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
-        "completed": False, "interrupted": True,
-        "turn_exit_reason": turn_exit_reason, "tool_interrupt_reason": tool_reason,
-    }
+    result = interrupted_turn_result(interrupt_text, messages, api_call_count, turn_exit_reason, tool_reason)
     # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its

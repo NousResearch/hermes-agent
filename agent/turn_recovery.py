@@ -949,6 +949,8 @@ def _welcome_tier_guidance(classified: Any, *, model: Any, in_chat: bool, door: 
 _WELCOME_SURFACE_KINDS = {
     "rate_limited": "rate_limited", "at_capacity": "at_capacity", "admission_closed": "at_capacity",
     "model_not_free": "model_not_free", "feature_not_free": "model_not_free",
+    # The lifetime allowance is spent: the sign-in card, never a Retry (nothing refills).
+    "free_trial_used": "refused",
 }
 
 

@@ -982,6 +982,8 @@ def _restart_default(
         return f"restarted the default gateway via {kind}"
     if target is not None:
         kind, system = target
+        if system and run_as_user == UNKNOWN_ACCOUNT:  # recorded as unreadable: never an account to install as
+            raise RuntimeError(_UNKNOWN_TARGET_ACCOUNT)
         _service_op(kind, system, "install", default_home, run_as_user=run_as_user)
         _service_op(kind, system, "start", default_home)
         return f"installed and started the default gateway via {kind}"
@@ -1025,6 +1027,11 @@ def _remove_secondary_gateways(plan: MigrationPlan) -> None:
             print(f"  ✓ {p.name}: stopped standalone gateway (pid {p.pid})")
 
 
+_UNKNOWN_TARGET_ACCOUNT = ("a system unit's User= cannot be read here, so the account the default's new system "
+                           "unit would run as is unknown; fix that unit, or install the default with "
+                           "`hermes gateway install --system --run-as-user <account>`")
+
+
 def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], run_as_user: Optional[str]) -> Optional[str]:
     """A failure of the destructive phase that is knowable from the plan alone, refused BEFORE any
     working per-profile gateway is stopped: rollback is the fallback for surprises, not the plan.
@@ -1042,10 +1049,9 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
             gw._require_root_for_system_service("migration")
         except Exception as exc:
             return str(exc)
-    if run_as_user == UNKNOWN_ACCOUNT:  # a unit's User= could not be read: no account to install for
-        return ("a system unit's User= cannot be read here, so the account the multiplexer would run as is "
-                "unknown; fix or reinstall that unit with --run-as-user <account> first")
-    if plan.default.service is None and target == ("systemd", True):
+    if plan.default.service is None and target == ("systemd", True):  # a new system unit for the default
+        if run_as_user == UNKNOWN_ACCOUNT:  # a unit's User= could not be read: no account to install for
+            return f"default: {_UNKNOWN_TARGET_ACCOUNT}"
         if run_as_user is not None and account_ids(run_as_user) is None:  # a numeric User= is a uid
             return f"default: the recorded service user '{run_as_user}' does not exist on this host"
         try:  # the #110850 refusal (implicit root) and an unrenderable Group=, before anything is removed

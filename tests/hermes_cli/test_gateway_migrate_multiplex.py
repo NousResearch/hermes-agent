@@ -1195,3 +1195,56 @@ def test_a_secondary_unit_whose_user_cannot_be_read_is_refused_before_any_remova
     assert gm.apply_migration(plan, served_wait=0.1) is False
     assert "before changing anything" in capsys.readouterr().out
     assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()
+
+
+
+@pytest.mark.parametrize("which", ["default-user-service", "user-target", "rollback", "resume"])
+def test_an_unreadable_secondary_user_blocks_only_a_new_system_unit_for_it(fleet, monkeypatch, tmp_path, capsys,
+                                                                           which):
+    """Secondaries' system units whose ``User=`` cannot be read (continued lines) leave the account unknown.
+    That matters only when a NEW system unit needs it: an installed default user service, or an elected
+    user-scope target, migrates as before. A manifest recording the unknown account never hands it to the
+    installer: rollback and resume refuse that install with the ``--run-as-user`` repair and fall back to a
+    detached gateway, as for any install they cannot drive."""
+    import pwd
+
+    from hermes_cli import gateway as gw
+    units = tmp_path / "units"; units.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", units)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)
+    name = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setenv("SUDO_USER", name)
+    fleet.pids.clear()
+    fleet.services.update(coder=("systemd", True), ops=("systemd", True))
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    if which == "user-target":
+        fleet.services["coder"] = ("systemd", False)
+    if which == "default-user-service":
+        fleet.services["default"] = ("systemd", False)
+    for sub in ("coder", "ops"):
+        with gm._home_env(fleet.root / "profiles" / sub):
+            gw.get_systemd_unit_path(system=True).write_text(
+                f"[Service]\nUser={name}\\\n\nExecStart=/usr/bin/true\n", encoding="utf-8")
+    plan = gm.build_migration_plan()
+    installs, recorded = [], gm._service_op
+
+    def service_op(kind, system, verb, home, **kw):
+        if verb == "install" and system:
+            installs.append(kw.get("run_as_user"))
+        return recorded(kind, system, verb, home, **kw)
+    monkeypatch.setattr(gm, "_service_op", service_op)
+    monkeypatch.setattr(gm, "_spawn_detached_gateway", lambda home: True)
+    if which in ("rollback", "resume"):
+        gm._write_manifest(fleet.root, {"version": 1, "flag_was": False, "default": plan.default.to_dict(),
+                                        "secondaries": [p.to_dict() for p in plan.standalone_secondaries]})
+        plan = gm.build_migration_plan()
+        assert plan.manifest is not None
+
+    result = gm.rollback_migration(fleet.root) if which == "rollback" else gm.apply_migration(plan, served_wait=0.1)
+
+    assert gm.UNKNOWN_ACCOUNT not in installs, installs
+    if which in ("rollback", "resume"):
+        out = capsys.readouterr().out
+        assert "--run-as-user <account>" in out and "falling back to a detached gateway" in out
+    else:
+        assert result, fleet.ops

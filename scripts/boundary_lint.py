@@ -129,15 +129,21 @@ def _in_module(target: str, root: Path, modules: list[Path]) -> bool:
     return False
 
 
-def core_to_module(root: Path = ROOT) -> list[str]:
+def core_to_module(root: Path = ROOT, parsed: dict[Path, ast.Module | None] | None = None) -> list[str]:
     """``["<rel>:<line> <module path>", ...]`` for every core import that names a specific module."""
     modules = module_dirs(root)
     found: set[tuple[str, int, str]] = set()
     for path, rel in _core_files(root, modules):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+            text = path.read_text(encoding="utf-8-sig")
+            tree = ast.parse(text)
         except (OSError, SyntaxError, ValueError):
+            if parsed is not None:
+                parsed[path] = None
             continue
+        if parsed is not None:
+            is_shim = blindfold_lint._SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3])
+            parsed[path] = None if is_shim else tree
         skipped = _type_checking_nodes(tree)
         for node in ast.walk(tree):
             if id(node) in skipped:
@@ -149,18 +155,23 @@ def core_to_module(root: Path = ROOT) -> list[str]:
     return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(found)]
 
 
-def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
+def blindfold(root: Path = ROOT, parsed: dict[Path, ast.Module | None] | None = None) -> dict[str, list[str]]:
     """``{rule: ["<rel>:<line> <target>", ...]}`` for every Blindfold Wiring site in the core files
     (paths pre-move); names and signature helpers are indexed over every shipped file, modules included."""
     modules = module_dirs(root)
     core = ((path, Path(original_path(rel.as_posix()))) for path, rel in _core_files(root, modules))
     shipped = _core_files(root, [])
     catalog = root / tree_moves(root).current(blindfold_lint.PROVIDER_CATALOG)
-    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog, original_module)
+    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog, original_module, parsed)
 
 
 def collect(root: Path = ROOT) -> dict[str, list[str]]:
-    return {"module_to_core": module_to_core(root), "core_to_module": core_to_module(root), **blindfold(root)}
+    parsed: dict[Path, ast.Module | None] = {}
+    return {
+        "module_to_core": module_to_core(root),
+        "core_to_module": core_to_module(root, parsed),
+        **blindfold(root, parsed),
+    }
 
 
 def _key(site: str, rule: str) -> str:

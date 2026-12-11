@@ -733,7 +733,7 @@ export const zhHantSettings = {
           'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gemini-live：由全雙工 Google 語音模型（Gemini Live）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。需要 Gemini API 金鑰。',
         geminiLive: {
           model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',
-          voice: 'Gemini Live 模式使用的音色。',
+          voice: 'Gemini Live 模式選用的聲線。',
           instructions: '附加至 Gemini Live 語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。',
           googleSearch: '允許 Gemini Live 使用 Google 搜尋輔助快速語音回覆。',
           turnDetection: 'Gemini Live 語音活動與回合偵測靈敏度。'

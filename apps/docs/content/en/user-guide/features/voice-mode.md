@@ -244,7 +244,7 @@ How it works: pressing the voice button opens a constrained WebSocket from the d
 
 `google_search: true` (the default) additionally allows Gemini Live's built-in Google Search grounding for factual questions the voice model answers itself; set it to `false` to keep every answer delegated to Hermes. `turn_detection` tunes turn-taking: `patient` waits longer before deciding you finished speaking, `balanced` is the default, and `snappy` responds as soon as you pause.
 
-:::note Migration
+:::note[Migration]
 Existing configs with `voice_chat_mode: gpt-live` are treated as `gemini-live`. Rename the `gpt_live:` block to `gemini_live:` and update `model`/`voice` to Gemini Live values (or delete the block to use the defaults above).
 :::
 

@@ -180,7 +180,8 @@ def _list_run_artifacts(
     token: str,
     per_page: int,
     api_get: Callable[[str, str, dict[str, Any] | None], dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
+    """The run's artifacts, and whether the page bound cut the listing short."""
     path = f"/repos/{repo}/actions/runs/{run_id}/artifacts"
     collected: list[dict[str, Any]] = []
     raw_seen = 0
@@ -193,7 +194,9 @@ def _list_run_artifacts(
         collected.extend(batch)
         if not _has_more_pages(len(batch), per_page, raw_seen, payload.get("total_count")):
             break
-    return collected
+    else:
+        return collected, True
+    return collected, False
 
 
 def collect_github_observations(
@@ -237,9 +240,14 @@ def collect_github_observations(
             timestamp = str(run.get("created_at") or "")
             head_sha = str(run.get("head_sha") or "")
 
-            artifacts = _list_run_artifacts(
+            artifacts, truncated = _list_run_artifacts(
                 repo=repo, run_id=run_id, token=token, per_page=per_page, api_get=api_get
             )
+            if truncated:
+                # Reports past the bound are unseen, so this run cannot prove anything recovered.
+                failures += 1
+                print(f"::warning::run {run_id} has more than {len(artifacts)} artifacts; listing truncated",
+                      file=sys.stderr)
             for art in artifacts:
                 if art.get("expired"):
                     continue

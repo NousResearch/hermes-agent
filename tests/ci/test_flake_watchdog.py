@@ -563,6 +563,28 @@ def test_collect_github_observations_artifact_without_a_report_prevents_auto_clo
     assert res.complete is False
 
 
+def test_collect_github_observations_truncated_artifact_listing_prevents_auto_close():
+    """Past the artifact page bound a run's flake report may be unseen: that is not a clean run."""
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    run = {"id": 3201, "status": "completed", "conclusion": "success", "event": "push",
+           "head_branch": "main", "head_sha": "sha-3201", "created_at": "2026-12-09T10:00:00Z"}
+    report = {"name": "flake-report-python-sha-3201", "expired": False, "archive_download_url": "https://dl/junit"}
+    filler = [{"name": f"coverage-{i}", "expired": False, "archive_download_url": f"https://dl/{i}"} for i in range(99)]
+    green = _zip_files({"junit.xml": '<testsuite><testcase classname="tests.ci.test_demo" name="test_ok"/></testsuite>'})
+
+    def fake_api_get(path: str, token: str, params=None):
+        if path.endswith("/runs"):
+            return {"workflow_runs": [run]}
+        return {"artifacts": [report, *filler], "total_count": 100_000}  # every page full, more remain
+
+    res = fw.collect_github_observations(
+        repo="o/r", token="tok", workflows=("ci.yaml",), now=now,
+        api_get=fake_api_get, download_zip=lambda url, token: green,
+    )
+    assert res.observations and res.failures == 1
+    assert res.complete is False
+
+
 # ── Single rolling GitHub issue lifecycle ───────────────────────────────────
 
 

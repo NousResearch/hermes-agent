@@ -291,6 +291,7 @@ still reports them when it is recovered; messages never contain secrets or data 
 | `home.copy(src, dst)` | verbatim copy of a file to a new path; exempt from the parse check below |
 | `home.copy_text(src, dst, encoding=, newline=)` | copy as text the way a release does (decode, drop the byte-order mark, chosen line ends); exempt from the parse check, verified as exactly that transformation |
 | `home.mkdir(rel, mode=, exist_ok=)` | create an empty directory at commit; never changes an existing one |
+| `home.chmod(rel, mode)` | set the permission bits of an existing file or directory at commit; rollback restores them |
 | `home.info(rel, follow_symlinks=)` | read-only metadata (`EntryInfo`: kind, mode, owner, identity, size, times, link target) as the overlay shows it |
 | `home.location(rel)` | the real absolute path of an entry, for comparing with paths recorded in the data; never for I/O |
 | `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
@@ -332,8 +333,9 @@ Rules for steps:
    `docs/catalogue/WRITERS.md` records the writer of every file for every span of releases; the
    golden data (section 10) holds the bytes to compare with.
 9. **Permissions travel with the staged file.** A step sets the mode of a file by `chmod` on the
-   staged path (`home.writable`, `home.create`); commit installs that inode. The retained
-   original keeps its own mode until `finalize`.
+   staged path (`home.writable`, `home.create`); commit installs that inode. For a directory, or
+   a file the step does not otherwise change, it calls `home.chmod`. The retained original keeps
+   its own mode until `finalize`.
 
 `engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
 skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`

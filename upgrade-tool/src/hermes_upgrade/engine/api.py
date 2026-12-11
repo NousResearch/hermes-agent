@@ -141,6 +141,15 @@ class HomeView(Protocol):
         """Create an empty directory at commit (missing parents included); never changes an existing one."""
         ...
 
+    def chmod(self, rel: str, mode: int) -> None:
+        """Set the permission bits of an existing file or directory at commit.
+
+        The original keeps its mode until commit; rollback restores it. On a file that the
+        transaction also rewrites, the staged copy gets the mode. A symlink is followed. On
+        Windows the call is accepted and changes nothing.
+        """
+        ...
+
     def info(self, rel: str = "", *, follow_symlinks: bool = True) -> EntryInfo | None:
         """Metadata of an entry as the overlay shows it, ``None`` when it does not exist. Read-only."""
         ...

@@ -112,8 +112,15 @@ export function mediaName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() || path
 }
 
+function encodeMarkdownHrefPath(path: string): string {
+  // Escape `~` and parentheses so home-relative paths (`~/...`) and filenames
+  // like `Screenshot (1).png` cannot trigger GFM strikethrough, lone-tilde
+  // escaping, or premature Markdown link termination.
+  return encodeURIComponent(path).replace(/~/g, '%7E').replace(/\(/g, '%28').replace(/\)/g, '%29')
+}
+
 export function mediaMarkdownHref(path: string): string {
-  return `#media:${encodeURIComponent(path)}`
+  return `#media:${encodeMarkdownHrefPath(path)}`
 }
 
 const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
@@ -176,13 +183,7 @@ export function isBlockedRemoteFileMediaPath(target: string): boolean {
 }
 
 export function mediaImageMarkdownHref(path: string): string {
-  // Escape `~` and parentheses so home-relative paths (`~/...`) and filenames
-  // like `Screenshot (1).png` cannot trigger GFM strikethrough, lone-tilde
-  // escaping, or premature Markdown link termination.
-  return `${MEDIA_IMAGE_HREF_PREFIX}${encodeURIComponent(path)
-    .replace(/~/g, '%7E')
-    .replace(/\(/g, '%28')
-    .replace(/\)/g, '%29')}`
+  return `${MEDIA_IMAGE_HREF_PREFIX}${encodeMarkdownHrefPath(path)}`
 }
 
 /**

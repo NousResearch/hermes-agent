@@ -192,13 +192,19 @@ const _MEDIA_EXT_ALTERNATION = [...MEDIA_DELIVERY_EXTS].sort((a, b) => b.length 
 const _MEDIA_PATH_ANCHORED = `(?:~/|/|[A-Za-z]:[/\\\\])\\S+?(?:[^\\S\\n]+\\S+?)*?\\.(?:${_MEDIA_EXT_ALTERNATION})(?=[\\s\`"'*_,;:)\\]}]|MEDIA:|$)`
 
 // Bare-word fallback for paths the anchored branch misses (relative paths,
-// unknown extensions). Stop before backtick and double-quote so an inline-code
-// closer is not swallowed. Apostrophes stay legal inside the path.
-const _MEDIA_PATH_BARE = '[^\\s`"]+'
+// unknown extensions). Do not start on a quote/backtick (handled by the
+// dedicated quoted branches) and stop before backtick/double-quote so an
+// inline-code closer is not swallowed. Interior apostrophes stay legal.
+const _MEDIA_PATH_BARE = '[^\\s`"\'][^\\s`"]*'
+const _MEDIA_PATH_BARE_NO_SINGLE_QUOTE = '[^\\s`"\']+'
 
 // Sentence punctuation that can trail a bare capture when the tag sits in
 // prose (`open MEDIA:/tmp/a.pdf.`).
 const _MEDIA_TRAILING_PUNCTUATION = '.,;:!?'
+
+const _FENCE_OPEN_LINE_RE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*(`{3,}|~{3,})([^\n]*)$/
+const _FENCE_CLOSE_LINE_RE = /^[ \t]*(?:>[ \t]*)*(`{3,}|~{3,})[ \t]*$/
+const _MEDIA_BEFORE_BACKTICK_PATH_RE = /(?:^|[^`"'])MEDIA:[ \t]*$/
 
 /**
  * Whether a capture can name a real deliverable: a path separator, or a dot
@@ -211,15 +217,34 @@ function isPlausibleMediaPath(value: string): boolean {
   return value.includes('/') || value.includes('\\') || /\.[^.]/.test(value)
 }
 
-const MEDIA_LINE_RE = new RegExp(
-  `(^|\\n)[\\t ]*[\`"']?MEDIA:\\s*(?<line>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?[\\t ]*(\\n|$)`,
+// Whole inline-code span containing a single MEDIA:<path> directive
+// (e.g. `` `MEDIA:/tmp/report.md` ``). Bare `` `MEDIA:` `` or commands like
+// `` `echo MEDIA:/tmp/a.png` `` do not match and stay literal inline code.
+const MEDIA_WHOLE_INLINE_CODE_RE = new RegExp(
+  `^MEDIA:\\s*(?<path>"[^"\\n]+"|'[^'\\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})$`
+)
+
+// Prose-level MEDIA: matcher. Outer-quoted whole tags (`"MEDIA:/a.md"`,
+// `'MEDIA:/a.md'`) are separated from path-quoted tags (`MEDIA:"/a b.md"`,
+// `MEDIA:'/a b.md'`, ``MEDIA:`/a b.md` ``) so a bare quoted token like
+// `"MEDIA:"` or `'MEDIA:'` cannot reuse its closing quote to open a path span
+// across the rest of the line.
+const MEDIA_PROSE_TAG_RE = new RegExp(
+  [
+    `"MEDIA:\\s*(?<outerDouble>${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})"`,
+    `'MEDIA:\\s*(?<outerSingle>${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE_NO_SINGLE_QUOTE})'`,
+    '(?<!")MEDIA:\\s*(?<dq>"[^"\\n]+")',
+    "(?<!')MEDIA:\\s*(?<sq>'[^'\\n]+')",
+    '(?<!`)MEDIA:\\s*(?<bt>`[^`\\n]+`)',
+    `MEDIA:\\s*(?<unquoted>${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"]?`
+  ].join('|'),
   'g'
 )
 
-const MEDIA_TAG_RE = new RegExp(
-  `[\`"']?MEDIA:\\s*(?<inline>\`[^\`\n]+\`|"[^"\n]+"|'[^'\n]+'|${_MEDIA_PATH_ANCHORED}|${_MEDIA_PATH_BARE})[\`"']?`,
-  'g'
-)
+interface CapturedMediaTag {
+  quoted: boolean
+  value: string
+}
 
 function unquoteMediaPath(value: string): string {
   const trimmed = value.trim()
@@ -259,47 +284,359 @@ function splitTrailingPunctuation(value: string): { path: string; punctuation: s
   return { path: value.slice(0, end), punctuation: value.slice(end) }
 }
 
-function mediaLink(value: string): string | null {
-  const raw = value.trim()
-  const quote = raw[0]
-  const quoted = quote && quote === raw.at(-1) && ['"', "'", '`'].includes(quote)
+function resolveCapturedMedia(
+  capture: CapturedMediaTag
+): { path: string; punctuation: string; rawValue: string } | null {
+  const raw = capture.value.trim()
 
-  // Quoted captures are the escape hatch for odd names — punctuation inside
-  // the quotes is part of the path, so only a BARE capture is split.
-  const { path, punctuation } = quoted
-    ? { path: unquoteMediaPath(raw), punctuation: '' }
-    : splitTrailingPunctuation(unquoteMediaPath(raw))
+  if (capture.quoted) {
+    const path = unquoteMediaPath(raw)
 
-  return isPlausibleMediaPath(path) ? `[${mediaDisplayLabel(path)}](${mediaMarkdownHref(path)})${punctuation}` : null
+    // Prose jumped from a closing quote to the next opening quote starts or
+    // ends with whitespace (`" to chat ... during "`), not a path.
+    if (/^\s|\s$/.test(path) || !isPlausibleMediaPath(path)) {
+      return null
+    }
+
+    return { path, punctuation: '', rawValue: raw }
+  }
+
+  const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(raw))
+
+  if (!isPlausibleMediaPath(path)) {
+    return null
+  }
+
+  const rawValue = punctuation ? raw.slice(0, -punctuation.length || undefined) : raw
+
+  return { path, punctuation, rawValue }
+}
+
+function formatMediaLink(capture: CapturedMediaTag): string | null {
+  const resolved = resolveCapturedMedia(capture)
+
+  return resolved
+    ? `[${mediaDisplayLabel(resolved.path)}](${mediaMarkdownHref(resolved.path)})${resolved.punctuation}`
+    : null
+}
+
+function hasOddDoubleQuotesBefore(text: string, index: number): boolean {
+  let count = 0
+
+  for (let i = 0; i < index; i += 1) {
+    if (text[i] === '"') {
+      count += 1
+    }
+  }
+
+  return count % 2 === 1
+}
+
+function captureFromProseMatch(match: RegExpExecArray, linePrefix: string): CapturedMediaTag | null {
+  const groups = match.groups
+
+  if (!groups) {
+    return null
+  }
+
+  if (groups.outerDouble) {
+    return { quoted: false, value: groups.outerDouble }
+  }
+
+  if (groups.outerSingle) {
+    return { quoted: false, value: groups.outerSingle }
+  }
+
+  if (groups.dq) {
+    // An odd number of `"` earlier on the line means `MEDIA:` sits inside an
+    // already-open quoted phrase (e.g. `Say "use MEDIA:" to ... "other"`), so
+    // the quote right after `MEDIA:` closes that phrase rather than opening a path.
+    if (hasOddDoubleQuotesBefore(linePrefix, linePrefix.length)) {
+      return null
+    }
+
+    return { quoted: true, value: groups.dq }
+  }
+
+  if (groups.sq) {
+    return { quoted: true, value: groups.sq }
+  }
+
+  if (groups.bt) {
+    return { quoted: true, value: groups.bt }
+  }
+
+  return groups.unquoted ? { quoted: false, value: groups.unquoted } : null
+}
+
+function findClosingBacktickRun(line: string, from: number, tickLen: number): number {
+  let cursor = from
+
+  while (cursor < line.length) {
+    if (line[cursor] !== '`') {
+      cursor += 1
+      continue
+    }
+
+    let end = cursor
+
+    while (end < line.length && line[end] === '`') {
+      end += 1
+    }
+
+    if (end - cursor === tickLen) {
+      return cursor
+    }
+
+    cursor = end
+  }
+
+  return -1
+}
+
+type LineSegment =
+  | { kind: 'inline-code'; inner: string; start: number; text: string }
+  | { kind: 'prose'; start: number; text: string }
+
+function splitLineInlineCode(line: string): LineSegment[] {
+  const segments: LineSegment[] = []
+  let proseStart = 0
+  let prose = ''
+  let cursor = 0
+
+  const flushProse = () => {
+    if (prose) {
+      segments.push({ kind: 'prose', start: proseStart, text: prose })
+      prose = ''
+    }
+  }
+
+  while (cursor < line.length) {
+    if (line[cursor] !== '`') {
+      if (!prose) {
+        proseStart = cursor
+      }
+
+      prose += line[cursor]
+      cursor += 1
+      continue
+    }
+
+    let tickEnd = cursor
+
+    while (tickEnd < line.length && line[tickEnd] === '`') {
+      tickEnd += 1
+    }
+
+    const tickLen = tickEnd - cursor
+    const closeStart = findClosingBacktickRun(line, tickEnd, tickLen)
+
+    if (closeStart < 0) {
+      if (!prose) {
+        proseStart = cursor
+      }
+
+      prose += line.slice(cursor, tickEnd)
+      cursor = tickEnd
+      continue
+    }
+
+    const spanEnd = closeStart + tickLen
+
+    // Backtick-quoted path immediately after unquoted `MEDIA:` (`MEDIA:`/a b.md``).
+    if (tickLen === 1 && _MEDIA_BEFORE_BACKTICK_PATH_RE.test(prose)) {
+      prose += line.slice(cursor, spanEnd)
+      cursor = spanEnd
+      continue
+    }
+
+    flushProse()
+    segments.push({
+      inner: line.slice(tickEnd, closeStart),
+      kind: 'inline-code',
+      start: cursor,
+      text: line.slice(cursor, spanEnd)
+    })
+    cursor = spanEnd
+  }
+
+  flushProse()
+
+  return segments
+}
+
+function captureFromInlineCode(inner: string): CapturedMediaTag | null {
+  const match = MEDIA_WHOLE_INLINE_CODE_RE.exec(inner.trim())
+  const raw = match?.groups?.path
+
+  if (!raw) {
+    return null
+  }
+
+  const first = raw[0]
+  const quoted = Boolean(first && first === raw.at(-1) && (first === '"' || first === "'"))
+
+  return { quoted, value: raw }
+}
+
+function scanProseSegment(
+  segmentText: string,
+  line: string,
+  segmentStart: number,
+  onCapture: (before: string, capture: CapturedMediaTag) => boolean
+): string {
+  let lastIndex = 0
+  MEDIA_PROSE_TAG_RE.lastIndex = 0
+
+  for (let match = MEDIA_PROSE_TAG_RE.exec(segmentText); match !== null; match = MEDIA_PROSE_TAG_RE.exec(segmentText)) {
+    const capture = captureFromProseMatch(match, line.slice(0, segmentStart + match.index))
+
+    if (capture && onCapture(segmentText.slice(lastIndex, match.index), capture)) {
+      lastIndex = match.index + match[0].length
+      continue
+    }
+
+    // Rewind to just past this rejected `MEDIA:` keyword so a real `MEDIA:` tag
+    // inside a skipped quoted span (e.g. `Say "use MEDIA:" to send MEDIA:/a.png or "x"`)
+    // is still visited on the next iteration.
+    const keywordOffset = match[0].indexOf('MEDIA:')
+
+    MEDIA_PROSE_TAG_RE.lastIndex = match.index + (keywordOffset >= 0 ? keywordOffset + 'MEDIA:'.length : 1)
+  }
+
+  return segmentText.slice(lastIndex)
+}
+
+function renderMediaLine(line: string): string {
+  if (!line.includes('MEDIA:')) {
+    return line
+  }
+
+  let output = ''
+  let replacedCount = 0
+  let nonWhitespaceOutside = false
+
+  for (const segment of splitLineInlineCode(line)) {
+    if (segment.kind === 'inline-code') {
+      const capture = captureFromInlineCode(segment.inner)
+      const link = capture ? formatMediaLink(capture) : null
+
+      if (link) {
+        output += link
+        replacedCount += 1
+      } else {
+        output += segment.text
+        nonWhitespaceOutside = nonWhitespaceOutside || Boolean(segment.text.trim())
+      }
+
+      continue
+    }
+
+    const tail = scanProseSegment(segment.text, line, segment.start, (before, capture) => {
+      const link = formatMediaLink(capture)
+
+      if (!link) {
+        return false
+      }
+
+      nonWhitespaceOutside = nonWhitespaceOutside || Boolean(before.trim())
+      output += before + link
+      replacedCount += 1
+
+      return true
+    })
+
+    nonWhitespaceOutside = nonWhitespaceOutside || Boolean(tail.trim())
+    output += tail
+  }
+
+  return replacedCount === 1 && !nonWhitespaceOutside ? output.trim() : output
+}
+
+function collectMediaLineValues(line: string, outValues: string[]): string {
+  if (!line.includes('MEDIA:')) {
+    return line
+  }
+
+  for (const segment of splitLineInlineCode(line)) {
+    if (segment.kind === 'inline-code') {
+      const capture = captureFromInlineCode(segment.inner)
+      const resolved = capture ? resolveCapturedMedia(capture) : null
+
+      if (resolved) {
+        outValues.push(resolved.rawValue)
+      }
+
+      continue
+    }
+
+    scanProseSegment(segment.text, line, segment.start, (_before, capture) => {
+      const resolved = resolveCapturedMedia(capture)
+
+      if (!resolved) {
+        return false
+      }
+
+      outValues.push(resolved.rawValue)
+
+      return true
+    })
+  }
+
+  return line
+}
+
+function walkOutsideFencedCode(text: string, onLine: (line: string) => string): string {
+  const parts = text.split(/(\r?\n)/)
+  let openFence: { char: string; len: number } | null = null
+
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i] ?? ''
+
+    if (openFence) {
+      const close = _FENCE_CLOSE_LINE_RE.exec(line)
+
+      if (close?.[1] && close[1][0] === openFence.char && close[1].length >= openFence.len) {
+        openFence = null
+      }
+
+      continue
+    }
+
+    const open = _FENCE_OPEN_LINE_RE.exec(line)
+
+    if (open?.[1] && (open[1][0] !== '`' || !(open[2] ?? '').includes('`'))) {
+      openFence = { char: open[1][0], len: open[1].length }
+      continue
+    }
+
+    parts[i] = onLine(line)
+  }
+
+  return parts.join('')
 }
 
 export function renderMediaTags(text: string): string {
-  return text
-    .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
-      const link = mediaLink(value)
+  if (!text.includes('MEDIA:')) {
+    return text
+  }
 
-      return link ? `${lead}${link}${trailer}` : match
-    })
-    .replace(MEDIA_TAG_RE, (match, value: string) => mediaLink(value) ?? match)
+  return walkOutsideFencedCode(text, renderMediaLine)
 }
 
 /** Raw `MEDIA:` values in `text`, quotes intact — the one parser Artifacts and chat share.
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
-  return [...text.matchAll(MEDIA_TAG_RE)]
-    .map(match => match[1] ?? '')
-    .flatMap(value => {
-      const { path, punctuation } = splitTrailingPunctuation(unquoteMediaPath(value))
+  if (!text.includes('MEDIA:')) {
+    return []
+  }
 
-      if (!isPlausibleMediaPath(path)) {
-        return []
-      }
+  const values: string[] = []
 
-      // Bare captures shed the prose punctuation (it trails the raw value
-      // too); quoted captures keep every character inside their quotes.
-      return [punctuation ? value.slice(0, -punctuation.length || undefined) : value]
-    })
+  walkOutsideFencedCode(text, line => collectMediaLineValues(line, values))
+
+  return values
 }
 
 /** A reply part with its MEDIA tags rendered; the raw text rides along as `mediaSource`,

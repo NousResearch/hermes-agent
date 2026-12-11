@@ -97,8 +97,9 @@
    (this variant) flatten everything into one shared scroll. See ChatSidebar. */
 @custom-variant compact (@media (max-height: 768px));
 
-/* JetBrains Mono — bundled terminal font (Apache-2.0) so bold/italic share the
-   regular face's metrics instead of squeezing against a system fallback. */
+/* JetBrains Mono — bundled terminal font (SIL OFL 1.1, v2.305; licence text in
+   public/licenses/fonts/) so bold/italic share the regular face's metrics instead of squeezing
+   against a system fallback. */
 @font-face {
   font-family: 'JetBrains Mono';
   font-style: normal;

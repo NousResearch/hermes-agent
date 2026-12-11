@@ -26,6 +26,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from agent.outbound_webhooks import WebhookTarget, _build_delivery
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from tests.waiting import async_wait_until
@@ -415,6 +416,21 @@ class TestEventFilter:
                 json={"action": "opened"},
                 headers={"X-GitHub-Event": "pull_request"},
             )
+            assert resp.status == 202
+
+    @pytest.mark.asyncio
+    async def test_event_filter_matches_hermes_outbound_event(self):
+        """A ``hooks.outbound`` delivery carries its event in ``X-Hermes-Event`` (the body has no
+        ``event_type`` or ``type``), so a route filtering on that event must accept it (#127471)."""
+        routes = {"peer": {"secret": _INSECURE_NO_AUTH, "events": ["post_tool_call"], "prompt": "x"}}
+        adapter = _make_adapter(routes=routes)
+        adapter.handle_message = AsyncMock()
+        target = WebhookTarget(url="http://127.0.0.1/webhooks/peer", events=["post_tool_call"])
+        delivery = _build_delivery("post_tool_call", target, b'{"hook_event_name": "post_tool_call"}', "d-1")
+
+        app = _create_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post("/webhooks/peer", data=delivery["body"], headers=delivery["headers"])
             assert resp.status == 202
 
 

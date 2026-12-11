@@ -154,7 +154,7 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
 
     monkeypatch.setattr(update_cmd, "_check_and_apply_config_migration", broken_migration)
     monkeypatch.setattr(maint, "_print_verified_update_completion", lambda message: calls.append("verdict") or True)
-    monkeypatch.setattr(maint, "_print_post_update_notices_and_self_heals", lambda: calls.append("notices"))
+    monkeypatch.setattr(maint, "_print_post_update_notices_and_self_heals", lambda **_kw: calls.append("notices"))
     update_receipt.begin_update_receipt()
     owed: list = []
     assert maint._run_post_update_maintenance(

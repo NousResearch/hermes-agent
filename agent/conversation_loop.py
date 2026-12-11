@@ -1869,6 +1869,12 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            _origin_tok = getattr(agent, "_current_turn_origin_token", None)
+            if _origin_tok is not None:
+                from agent.client_origin import reset_current_turn_origin
+
+                reset_current_turn_origin(_origin_tok)
+                agent._current_turn_origin_token = None
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.
     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth

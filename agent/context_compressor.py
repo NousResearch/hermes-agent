@@ -63,6 +63,7 @@ from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.patch_parser import patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
+from agent.client_origin import attach_compaction_last_origin
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
@@ -5068,9 +5069,8 @@ Write only the summary body. Do not include any preamble or prefix."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
         summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
-        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
-            self._summary_placement(compressed, tail_messages, compress_start)
-        )
+        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = self._summary_placement(
+            compressed, tail_messages, compress_start)
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
@@ -5090,7 +5090,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
             compressed.append(msg)
-        return compressed
+        return attach_compaction_last_origin(messages, compress_end, compressed)
 
 
 def is_user_originated_turn(message: Any) -> bool:

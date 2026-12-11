@@ -3048,6 +3048,7 @@ export interface PromptSubmitParams {
   voice_context?: string | null
   voice_turn?: boolean | null
   title_preview?: string | null
+  client_origin?: ClientOrigin | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
   truncate_before_message_id?: string | null
@@ -3055,6 +3056,12 @@ export interface PromptSubmitParams {
   confirm_empty_truncate?: boolean | null
   confirm_deep_truncate?: boolean | null
   rebind_survivor_row_ids?: number[] | null
+}
+/** Per-message originating client and input modality (persisted in ``display_metadata``). */
+export interface ClientOrigin {
+  client_id: string
+  input_kind?: string | null
+  device_label?: string | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -5692,6 +5699,7 @@ export interface CanonicalSubmitParams {
   voice_turn?: boolean
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  client_origin?: ClientOrigin | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
@@ -5740,6 +5748,7 @@ export interface CanonicalReplaceQueuedParams {
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  client_origin?: ClientOrigin | null
 }
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]

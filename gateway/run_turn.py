@@ -29,7 +29,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.response_filters import (
     display_kind_for_event, display_metadata_for_event, is_machinery_display_kind, persisted_user_metadata_for_event,
-    reply_expected_metadata,
+    reply_expected_metadata, with_platform_client_origin,
 )
 from gateway.warning_notifications import diagnostic_metadata, diagnostic_turn_muted, diagnostic_wake_muted
 from gateway.session import (
@@ -203,13 +203,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 title_user_message=prepared.title_user_message,
                 persist_user_message=prepared.persist_user_message,
                 persist_user_timestamp=prepared.persist_user_timestamp,
-                persist_user_display_kind=prepared.persist_user_display_kind,
-                reply_expected=event.reply_expected,
-                persist_user_display_metadata={
+                persist_user_display_kind=prepared.persist_user_display_kind, reply_expected=event.reply_expected,
+                persist_user_display_metadata=with_platform_client_origin(source, event, {
                     "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
-                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
-                message_type=event.message_type,
-                scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
+                    **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)}),
+                message_type=event.message_type, scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
 
@@ -1715,9 +1713,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,
                     persist_user_message=next_persist_message, persist_user_display_kind=next_display_kind,
-                    reply_expected=next_reply_expected, persist_user_display_metadata={
-                        **display_metadata_for_event(pending_event),
-                        **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
+                    reply_expected=next_reply_expected, persist_user_display_metadata=with_platform_client_origin(
+                        next_source, pending_event, {
+                            **display_metadata_for_event(pending_event), **reply_expected_metadata(next_reply_expected),
+                            **diagnostic_metadata(pending_event)}) or None,
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(

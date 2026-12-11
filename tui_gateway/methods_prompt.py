@@ -4,7 +4,7 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import Any, Optional
 import contextlib
 
 from tui_gateway import user_device_sidecar
@@ -641,7 +641,7 @@ def _reopen_if_finalized(db, session_id: str) -> None:
             persistence.sessions.reopen(session_id)
 
 
-def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
+def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, display_metadata=None):
     """Lazily persist the DB row now that the user sent a message (a branch becomes real
     here), then the message itself (#111868: a freeze during the first build must leave a
     resumable transcript); the error reply is the only user-visible signal (desktop maps it to a toast)."""
@@ -661,7 +661,7 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None):
             with _session_db(session) as db:
                 if db is not None:
                     _reopen_if_finalized(db, str(session.get("session_key") or ""))
-            _persist_submit_user_row(session, text, display_kind)
+            _persist_submit_user_row(session, text, display_kind, display_metadata=display_metadata)
             return None
     except Exception as exc:
         failure = describe_storage_failure(exc)
@@ -856,9 +856,10 @@ def _claim_submit_turn(
 from gateway.session_surface import SURFACES as _CLIENT_SURFACES
 
 
-@method("prompt.submit")
-def _(rid, params: dict) -> dict:
+def _submit_precheck(rid, params: dict) -> tuple[Any, Optional[str], Optional[dict[str, Any]], Optional[dict]]:
+    from agent.client_origin import CLIENT_ORIGIN_KEY, normalize_wire_origin
     from hermes_cli.input_sanitize import sanitize_user_prompt_text
+
     sid = params.get("session_id", "")
     raw_text = params.get("text", "")
     text = sanitize_user_prompt_text(raw_text) if isinstance(raw_text, str) else raw_text
@@ -866,17 +867,33 @@ def _(rid, params: dict) -> dict:
     # whitelisted to "hidden" — this RPC must not mint kinds.
     display_kind = "hidden" if params.get("display_kind") == "hidden" else None
     title_preview = params.get("title_preview")
-    display_metadata = (
-        {"title_preview": title_preview[:1000]}
-        if isinstance(title_preview, str) and title_preview.strip()
-        else None
-    )
+    try:
+        client_origin = normalize_wire_origin(
+            params.get("client_origin"),
+            voice_hint=bool(params.get("voice_turn") is True or params.get("surface") == "voice-live"),
+        )
+    except ValueError as exc:
+        return text, display_kind, None, _err(rid, 4000, f"invalid params for prompt.submit: client_origin: {exc}")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    meta: dict[str, Any] = {}
+    if isinstance(title_preview, str) and title_preview.strip():
+        meta["title_preview"] = title_preview[:1000]
+    if client_origin is not None:
+        meta[CLIENT_ORIGIN_KEY] = client_origin
     if (stopped := _typed_stop_phrase_response(rid, text, sid)) is not None:
-        return stopped
+        return text, display_kind, None, stopped
     if params.get("interrupted"):
         # Client-side barge-in: latch so this turn's model message carries the note.
         from speech.synthesis.streaming import mark_speech_interrupted
         mark_speech_interrupted()
+    return text, display_kind, (meta or None), None
+
+
+@method("prompt.submit")
+def _(rid, params: dict) -> dict:
+    sid = params.get("session_id", "")
+    text, display_kind, display_metadata, early = _submit_precheck(rid, params)
+    if early is not None:
+        return early
     session, err = _sess_nowait(params, rid)
     if err:
         return err
@@ -948,7 +965,7 @@ def _(rid, params: dict) -> dict:
             return _err(rid, 4009, "session busy")
         busy_response = _handle_busy_submit(
             rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind)
+            display_kind=display_kind, display_metadata=display_metadata)
         if busy_response is not None:
             return busy_response
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
@@ -994,7 +1011,9 @@ def _(rid, params: dict) -> dict:
         logger.warning(
             "compute-host dispatch failed for session %s; falling back inline: %s", sid,
             isolated_response["error"].get("message", "unknown error"))
-    if (err := _persist_session_row_for_submit(rid, session, text, display_kind)) is not None:
+    if (err := _persist_session_row_for_submit(
+        rid, session, text, display_kind, display_metadata=display_metadata
+    )) is not None:
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
     staged_user = session.get("_submit_user_row") or {}

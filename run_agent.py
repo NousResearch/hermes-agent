@@ -235,6 +235,11 @@ class AIAgent(
         self._base_url_lower = value.lower() if value else ""
         self._base_url_hostname = base_url_hostname(value)
 
+    @property
+    def current_turn_origin(self) -> Optional[dict[str, str]]:
+        """Latest user turn's normalized client origin (or carried compaction origin)."""
+        return getattr(self, "_current_turn_origin", None)
+
     def __init__(
         self,
         base_url: str | None = None, api_key: str | None = None, provider: str | None = None, api_mode: str | None = None,
@@ -439,6 +444,8 @@ class AIAgent(
         self._compaction_prompt_drift_logged = False
         # Who wrote the current turn. build_turn_context() sets it at the start of every turn.
         self._turn_author = None
+        self._current_turn_origin = None
+        self._current_turn_origin_token = None
         # Provider hooks that failed in the old session (agent.provider_route_hooks) are asked again.
         self._provider_hook_failures = set()
         # True for the first API call of a user turn, False for tool-loop follow-ups (provider request_headers).

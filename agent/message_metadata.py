@@ -5,6 +5,12 @@ from __future__ import annotations
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
+from agent.client_origin import (
+    CLIENT_ORIGIN_KEY as CLIENT_ORIGIN,
+    COMPACTION_LAST_ORIGIN_KEY as COMPACTION_LAST_ORIGIN,
+    extract_compaction_last_origin,
+    extract_message_origin,
+)
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
     INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
@@ -256,11 +262,17 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
-    """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    """``scaffolding_replay_fields`` plus durable stamps (``typed_ask``, ``client_origin``, ``compaction_last_origin``)."""
     fields = scaffolding_replay_fields(msg)
+    meta_updates: dict[str, Any] = {}
     if (typed := typed_ask_text(msg)) is not None:
-        fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+        meta_updates[TYPED_ASK] = typed
+    if (origin := extract_message_origin(msg)) is not None:
+        meta_updates[CLIENT_ORIGIN] = origin
+    if (carried := extract_compaction_last_origin(msg)) is not None:
+        meta_updates[COMPACTION_LAST_ORIGIN] = carried
+    if meta_updates:
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), **meta_updates}
     return fields
 
 

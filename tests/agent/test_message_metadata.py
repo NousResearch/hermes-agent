@@ -119,6 +119,39 @@ def test_a_fold_drops_the_typed_ask_so_the_row_reads_as_without_stamps(case):
     assert _previous(stamped) == _previous(plain)
 
 
+def test_replay_keeps_client_origin_and_compaction_last_origin_without_scaffolding():
+    from agent.client_origin import CLIENT_ORIGIN_KEY, COMPACTION_LAST_ORIGIN_KEY
+
+    user_row = {
+        "role": "user",
+        "content": "hi",
+        "display_metadata": {
+            CLIENT_ORIGIN_KEY: {"client_id": "kyllene", "input_kind": "voice"},
+            "other": 1,
+        },
+    }
+    assert replay_metadata_fields(user_row) == {
+        "display_metadata": {CLIENT_ORIGIN_KEY: {"client_id": "kyllene", "input_kind": "voice"}}
+    }
+    assert not is_compaction_scaffolding(user_row)
+
+    summary_row = {
+        "role": "user",
+        "content": "summary",
+        "_compressed_summary": True,
+        "display_metadata": {
+            COMPACTION_LAST_ORIGIN_KEY: {"client_id": "desktop", "input_kind": "text"}
+        },
+    }
+    assert replay_metadata_fields(summary_row) == {
+        "_compressed_summary": True,
+        "display_metadata": {
+            COMPACTION_LAST_ORIGIN_KEY: {"client_id": "desktop", "input_kind": "text"}
+        },
+    }
+
+
+
 @pytest.mark.parametrize("force_user_leading", [True, False], ids=["summary-first", "prior-context-first"])
 def test_a_wrapped_turn_restated_by_the_next_compaction_keeps_its_typed_ask(force_user_leading):
     """Compaction wraps the in-flight stamped turn (no fold: the row is still that one turn) and the next

@@ -7,7 +7,7 @@ import { type SetURLSearchParams, useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -46,8 +46,10 @@ import { AgentConfigFields } from './agent-config-fields'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
-  sameConfigValue,
-  saveDraftSnapshot
+  ownedChanges,
+  saveDraftSnapshot,
+  withOwnedFrom,
+  withWritten
 } from './config-draft'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
@@ -515,8 +517,8 @@ function ConfigSettingsInner({
         version: 0,
         savedVersion: 0,
         removals: [],
-        backendPicks: [],
-        pickBursts: {},
+        ownedKeys: [],
+        ownedIntent: {},
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -538,8 +540,7 @@ function ConfigSettingsInner({
       return
     }
 
-    // An in-flight backend pick is a pending edit too: a refetch must not paint it away.
-    if (pending.version !== pending.savedVersion || pending.removals.length > 0 || pending.backendPicks.length > 0) {
+    if (pending.version !== pending.savedVersion || pending.removals.length > 0) {
       return
     }
 
@@ -664,10 +665,100 @@ function ConfigSettingsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
+  // Backend-owned keys (the STT provider) are written only by their own writes, in the page's
+  // save order: a pick through `PUT .../provider`, or a plain save of just those keys. The page's
+  // value for them comes from the write's answer, so it always equals what the backend has.
+  const runBackendWrite = <T extends { written?: Record<string, unknown> }>(
+    write: () => Promise<T>,
+    expected: Record<string, unknown>
+  ) => {
+    const pending = draft.current
+
+    if (!pending) {
+      return write()
+    }
+
+    registerOwnedKeys(Object.keys(expected))
+
+    for (const [key, value] of Object.entries(expected)) {
+      pending.ownedIntent[key] = { value, open: (pending.ownedIntent[key]?.open ?? 0) + 1 }
+    }
+
+    const close = () => {
+      for (const key of Object.keys(expected)) {
+        const intent = pending.ownedIntent[key]
+
+        if (intent && --intent.open === 0) {
+          delete pending.ownedIntent[key]
+        }
+      }
+    }
+
+    const run = pending.queue
+      .then(write)
+      .finally(close)
+      .then(async result => {
+        // Older backends do not report what the pick wrote: it wrote what was asked.
+        const written = result.written ?? expected
+        pending.baseline = withWritten(pending.baseline, written)
+        pending.config = withWritten(pending.config, written)
+        await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+        hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
+        setConfig(pending.config)
+
+        return result
+      })
+
+    pending.queue = run.then(
+      () => undefined,
+      () => undefined
+    )
+
+    return run
+  }
+
+  /** A plain save of just the owned keys *owned* (dotted key -> value; null: removed). */
+  const runOwnedSave = (owned: Record<string, unknown>) => {
+    const entries = Object.entries(owned)
+    const patch = entries.reduce(
+      (next, [key, value]) => (value === null ? next : setNested(next, key, value)),
+      {} as HermesConfigRecord
+    )
+    const unset = entries.filter(([, value]) => value === null).map(([key]) => key.split('.'))
+
+    return runBackendWrite(async () => {
+      const result = await saveHermesConfig(patch, draft.current?.writeScope, { unset })
+
+      if (!result.ok) {
+        throw new Error(c.autosaveFailed)
+      }
+
+      return { written: owned }
+    }, owned)
+  }
+
+  /** Register the keys the backend owns for this page (from `selection_keys`). */
+  const registerOwnedKeys = (keys: readonly string[]) => {
+    const pending = draft.current
+
+    if (pending && keys.some(key => !pending.ownedKeys.includes(key))) {
+      pending.ownedKeys = [...new Set([...pending.ownedKeys, ...keys])]
+    }
+  }
+
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
-  const applyConfig = (next: HermesConfigRecord, removed: readonly string[][] = []) => {
+  const applyConfig = (proposed: HermesConfigRecord, removed: readonly string[][] = []) => {
     if (!draft.current) {
       return
+    }
+
+    // An edit of a backend-owned key (an import, a config.yaml command provider) is written as
+    // its own backend write; the page shows it once the backend has it.
+    const owned = ownedChanges(draft.current, proposed)
+    const next = withOwnedFrom(proposed, draft.current.config, draft.current.ownedKeys)
+
+    if (Object.keys(owned).length > 0) {
+      void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
     }
 
     const version = draft.current.version + 1
@@ -696,6 +787,24 @@ function ConfigSettingsInner({
     }
 
     applyConfig(next, removed)
+  }
+
+  // An import replaces the backend-owned keys too: each one it sets differently from where the
+  // queued writes are heading is written after them; the rest is an ordinary edit.
+  const importConfig = (imported: HermesConfigRecord) => {
+    const pending = draft.current
+
+    if (!pending) {
+      return
+    }
+
+    const owned = ownedChanges(pending, imported, 'intent')
+
+    if (Object.keys(owned).length > 0) {
+      void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
+    }
+
+    updateConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
   }
 
   const sectionFields = useMemo(() => {
@@ -771,7 +880,7 @@ function ConfigSettingsInner({
 
     reader.onload = () => {
       try {
-        updateConfig(JSON.parse(String(reader.result)))
+        importConfig(JSON.parse(String(reader.result)))
         notify({ kind: 'success', title: c.imported, message: t.common.saving })
       } catch (err) {
         notifyError(err, c.invalidJson)
@@ -880,68 +989,6 @@ function ConfigSettingsInner({
   // The agent whose backend answers what a row can do (host probes, removals).
   const hostScope = () => writeScope ?? requestScope
 
-  // A field the backend writes itself (the STT provider pick runs `hermes tools`' selection). The
-  // draft and baseline take the value the moment it is chosen, so later edits and saves are
-  // ordered after it and never re-send what it replaced; the write joins the autosave queue, and
-  // a failed write rolls the field back unless a newer choice replaced it meanwhile.
-  const runBackendWrite = (key: string, value: unknown, write: () => Promise<unknown>) => {
-    const pending = draft.current
-
-    if (!pending) {
-      return write()
-    }
-
-    const pick = { path: key.split('.'), value }
-    const burst = (pending.pickBursts[key] ??= { confirmed: getNested(pending.baseline, key), latest: value })
-
-    burst.latest = value
-    pending.backendPicks.push(pick)
-    pending.baseline = setNested(pending.baseline, key, value)
-    pending.config = setNested(pending.config, key, value)
-    setConfig(pending.config)
-
-    // The last pick of a burst to resolve leaves the key on what actually landed: the latest
-    // confirmed pick, else the value from before the burst. A page edit or import made meanwhile stays.
-    const settle = () => {
-      pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
-
-      if (pending.backendPicks.some(other => other.path.join('.') === key)) {
-        return
-      }
-
-      delete pending.pickBursts[key]
-      pending.baseline = setNested(pending.baseline, key, burst.confirmed)
-
-      // The draft still shows the latest pick: nothing else (page edit, import) has set the key since.
-      if (sameConfigValue(getNested(pending.config, key), burst.latest)) {
-        pending.config = setNested(pending.config, key, burst.confirmed)
-      }
-    }
-
-    const run = pending.queue
-      .then(write)
-      .then(
-        () => {
-          burst.confirmed = value
-          settle()
-        },
-        (err: unknown) => {
-          settle()
-
-          throw err
-        }
-      )
-      .finally(async () => {
-        await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
-        hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
-        setConfig(pending.config)
-      })
-
-    pending.queue = run.catch(() => undefined)
-
-    return run
-  }
-
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
@@ -957,7 +1004,8 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value => updateConfig(setConfigField(config, key, value))}
-          onSelect={(value, write) => runBackendWrite(key, value, write)}
+          onOwnedKeys={registerOwnedKeys}
+          onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
           profile={hostScope()}
           schema={field}
         />

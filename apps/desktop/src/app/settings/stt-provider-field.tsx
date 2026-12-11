@@ -1,8 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { getToolsetConfig, type ProfileScope, profileScopeKey, selectToolsetProvider } from '@/hermes'
+import {
+  getToolsetConfig,
+  type ProfileScope,
+  profileScopeKey,
+  selectToolsetProvider,
+  type SelectToolsetProviderResponse
+} from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 import { asText } from '@/lib/text'
@@ -24,6 +30,7 @@ import { EnvVarField, PostSetupRunner } from './toolset-config-panel'
 import { type OAuthPendingState, ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 
 const STT_KEY = 'stt.provider'
+const LEGACY_OWNED_KEYS = [STT_KEY]
 // Plans live in Settings > Billing; a plan without speech-to-text is fixed there, not by signing in.
 const PLANS_ROUTE = '/settings?tab=billing'
 
@@ -39,12 +46,10 @@ export function selectedSttRow(rows: readonly ToolProvider[], value: string): To
   return rows.find(row => sttSelectionValue(row).toLowerCase() === current)
 }
 
-/** The row autodetect runs for an unset stt.provider: a ready match first (OpenAI and the managed
- *  Nous row share the `openai` backend). */
+/** The row autodetect runs for an unset stt.provider: the backend names it by selection value
+ *  (`nous` when OpenAI rides the managed gateway), so no tie-break happens here. */
 export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolProvider | undefined {
-  const matches = rows.filter(row => row.stt_provider === auto)
-
-  return matches.find(row => (row.status ?? 'ready') === 'ready') ?? matches[0]
+  return rows.find(row => sttSelectionValue(row) === auto)
 }
 
 export const sttToolsetQueryKey = (profile: ProfileScope) => ['toolset-config', 'stt', profileScopeKey(profile)]
@@ -56,11 +61,13 @@ interface SttPickerInput {
   auto: string | undefined
   commands: readonly string[]
   statusLabel: Record<ToolProviderStatus, string | null>
+  /** The tag for a signed-in user whose plan lacks the feature (`auth_detail: not_entitled`). */
+  notInPlanLabel: string
   agentCopy: ReturnType<typeof useAgentSettingsEditorCopy>
 }
 
 /** The picker's options, labels, readiness hints, shown value and pending setup for one config. */
-function sttPicker({ rows, value, auto, commands, statusLabel, agentCopy }: SttPickerInput) {
+function sttPicker({ rows, value, auto, commands, statusLabel, notInPlanLabel, agentCopy }: SttPickerInput) {
   const rowStatus = (row: ToolProvider): ToolProviderStatus => row.status ?? 'ready'
   const rowValues = rows.map(sttSelectionValue)
   const extraCommands = commands.filter(name => !rowValues.includes(name))
@@ -68,7 +75,7 @@ function sttPicker({ rows, value, auto, commands, statusLabel, agentCopy }: SttP
 
   const hints = Object.fromEntries(
     rows.flatMap(row => {
-      const status = statusLabel[rowStatus(row)]
+      const status = row.auth_detail === 'not_entitled' ? notInPlanLabel : statusLabel[rowStatus(row)]
 
       return status ? [[sttSelectionValue(row), status]] : []
     })
@@ -81,7 +88,11 @@ function sttPicker({ rows, value, auto, commands, statusLabel, agentCopy }: SttP
 
   if (automatic) {
     labels[''] =
-      auto === 'none' ? agentCopy.sttAutomaticNone : agentCopy.sttAutomatic(autoSttRow(rows, auto)?.name ?? auto)
+      auto === 'disabled'
+        ? agentCopy.sttAutomaticOff
+        : auto === 'none'
+          ? agentCopy.sttAutomaticNone
+          : agentCopy.sttAutomatic(autoSttRow(rows, auto)?.name ?? auto)
   }
 
   const unknown = shown && !rowValues.includes(shown) && !extraCommands.includes(shown) ? [shown] : []
@@ -108,10 +119,12 @@ interface SttProviderFieldProps {
   labelOverride?: string
   descriptionOverride?: string
   /** Run *write* (the backend's own `stt.provider` selection, as `hermes tools` makes it) in the
-   *  page's save order, then mirror *value* into the page. */
-  onSelect: (value: string, write: () => Promise<unknown>) => Promise<unknown>
-  /** A config.yaml command provider has no picker row: the page saves it like any field. */
+   *  page's save order; the page shows what the backend reports it wrote. */
+  onSelect: (value: string, write: () => Promise<SelectToolsetProviderResponse>) => Promise<unknown>
+  /** A config.yaml command provider has no picker row: the page writes it as an owned-key edit. */
   onCommandProvider: (value: string) => void
+  /** The keys the backend's provider selection writes (`selection_keys`): only it saves them. */
+  onOwnedKeys: (keys: readonly string[]) => void
 }
 
 /**
@@ -128,7 +141,8 @@ export function SttProviderField({
   labelOverride,
   descriptionOverride,
   onSelect,
-  onCommandProvider
+  onCommandProvider,
+  onOwnedKeys
 }: SttProviderFieldProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
@@ -142,6 +156,15 @@ export function SttProviderField({
     queryFn: () => getToolsetConfig('stt', profile),
     staleTime: 30_000
   })
+
+  // Older backends name no keys: the pick's own key is still the backend's.
+  const ownedKeys = data ? (data.selection_keys ?? LEGACY_OWNED_KEYS) : undefined
+
+  useEffect(() => {
+    if (ownedKeys) {
+      onOwnedKeys(ownedKeys)
+    }
+  }, [ownedKeys, onOwnedKeys])
 
   const refresh = async () => {
     await refetch()
@@ -182,6 +205,7 @@ export function SttProviderField({
       needs_auth: copy.needsSignIn,
       needs_setup: copy.needsSetup
     },
+    notInPlanLabel: agentCopy.sttNotInPlan,
     value
   })
 

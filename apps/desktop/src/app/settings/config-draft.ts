@@ -20,34 +20,70 @@ export interface ConfigSettingsDraft {
   /** Explicit removals not yet saved. Only these become `unset`: a key a snapshot merely lacks
    *  (an import that leaves a block out) stays on disk, as the merge keeps it. */
   removals: DraftRemoval[]
-  /** Values the backend is writing itself (the STT provider pick), in the order they were chosen.
-   *  The draft and baseline show each one from the moment it is chosen, and every saved baseline
-   *  keeps it until its write resolves, so a save queued around a pick never re-sends what the
-   *  pick replaced and the last choice of a key is the one that stays. */
-  backendPicks: BackendPick[]
-  /** Per key with picks in flight: the last value the backend confirmed and the latest value
-   *  picked, so the last pick to resolve leaves the key on what actually landed unless something
-   *  else (a page edit, an import) changed it since. */
-  pickBursts: Record<string, PickBurst>
+  /** Keys the backend owns (`selection_keys`: what `PUT .../provider` writes, e.g. `stt.provider`).
+   *  The plain config save never sends them, and the page takes their value only from the
+   *  backend's answer to a write of them (or its re-read), so no queued, stale or rolled-back
+   *  snapshot can write one, whatever the timing. */
+  ownedKeys: string[]
+  /** Per owned key with writes queued: the value the latest one asks for (what the page is
+   *  heading to), and how many are still open. An edit is compared against it, not the page. */
+  ownedIntent: Record<string, { value: unknown; open: number }>
   queue: Promise<void>
 }
 
 /** Same config value (plain JSON data). */
 export const sameConfigValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-export interface BackendPick {
-  path: readonly string[]
-  value: unknown
+/** *path* (dotted) is an owned key or lies under one. */
+export function isOwnedPath(ownedKeys: readonly string[], path: readonly string[]): boolean {
+  const dotted = path.join('.')
+
+  return ownedKeys.some(key => dotted === key || dotted.startsWith(`${key}.`))
 }
 
-export interface PickBurst {
-  confirmed: unknown
-  latest: unknown
+/** *config* with every owned key taken from *source* (removed where *source* lacks it). */
+export function withOwnedFrom(
+  config: HermesConfigRecord,
+  source: HermesConfigRecord,
+  ownedKeys: readonly string[]
+): HermesConfigRecord {
+  return ownedKeys.reduce((next, key) => {
+    const path = key.split('.')
+    const entry = entryAt(source, path)
+
+    return entry ? withEntry(next, path, entry.value) : withoutEntry(next, path)
+  }, config)
 }
 
-/** *config* with every in-flight backend pick applied, latest last. */
-export function withBackendPicks(config: HermesConfigRecord, picks: readonly BackendPick[]): HermesConfigRecord {
-  return picks.reduce((next, pick) => withEntry(next, pick.path, pick.value), config)
+/** Owned keys whose value *proposed* changes (dotted key -> new value; null: removed), compared
+ *  with what the page shows (an edit) or, for an import that replaces them all, with where the
+ *  queued writes are heading. */
+export function ownedChanges(
+  pending: ConfigSettingsDraft,
+  proposed: HermesConfigRecord,
+  reference: 'page' | 'intent' = 'page'
+): Record<string, unknown> {
+  return Object.fromEntries(
+    pending.ownedKeys.flatMap(key => {
+      const path = key.split('.')
+      const value = entryAt(proposed, path)?.value ?? null
+      const page = entryAt(pending.config, path)?.value ?? null
+      const intent = key in pending.ownedIntent ? (pending.ownedIntent[key].value ?? null) : page
+
+      return sameConfigValue(value, reference === 'page' ? page : intent) ? [] : [[key, value]]
+    })
+  )
+}
+
+/** *config* with the entries the backend reported writing (dotted key -> value; null: removed). */
+export function withWritten(config: HermesConfigRecord, written: Record<string, unknown>): HermesConfigRecord {
+  return Object.entries(written).reduce(
+    (next, [key, value]) =>
+      value === null || value === undefined
+        ? withoutEntry(next, key.split('.'))
+        : withEntry(next, key.split('.'), value),
+    config
+  )
 }
 
 /** The owner route retains one editor draft when its presentation changes. */
@@ -77,6 +113,27 @@ function withEntry(patch: HermesConfigRecord, path: readonly string[], value: un
   return { ...patch, [key]: rest.length === 0 ? value : withEntry(nested as HermesConfigRecord, rest, value) }
 }
 
+/** *patch* without the entry at *path* (objects on the way copied; a missing path is a no-op). */
+function withoutEntry(patch: HermesConfigRecord, path: readonly string[]): HermesConfigRecord {
+  const [key, ...rest] = path
+
+  if (!Object.prototype.hasOwnProperty.call(patch, key)) {
+    return patch
+  }
+
+  if (rest.length === 0) {
+    const { [key]: _removed, ...kept } = patch
+
+    return kept
+  }
+
+  const child = patch[key]
+
+  return typeof child === 'object' && child !== null && !Array.isArray(child)
+    ? { ...patch, [key]: withoutEntry(child as HermesConfigRecord, rest) }
+    : patch
+}
+
 /** Write draft version *v* (*snapshot*) and advance the baseline; returns the patch it sent and
  *  throws (draft untouched, so the next save retries) when the backend refuses.
  *
@@ -93,16 +150,21 @@ export async function saveDraftSnapshot(
   snapshot: HermesConfigRecord,
   failedMessage: string
 ): Promise<HermesConfigRecord> {
-  const asked = pending.removals.filter(removal => removal.version <= v)
+  const asked = pending.removals.filter(
+    removal => removal.version <= v && !isOwnedPath(pending.ownedKeys, removal.path)
+  )
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
+
+  // Owned keys are the backend's: whatever the snapshot holds for them is never sent.
+  const plain = withOwnedFrom(snapshot, pending.baseline, pending.ownedKeys)
 
   const patch = unset.reduce(
     (next, path) => {
-      const recreated = entryAt(snapshot, path)
+      const recreated = entryAt(plain, path)
 
       return recreated ? withEntry(next, path, recreated.value) : next
     },
-    diffConfig(pending.baseline, snapshot)
+    diffConfig(pending.baseline, plain)
   )
 
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
@@ -114,9 +176,11 @@ export async function saveDraftSnapshot(
   // The saved snapshot becomes the new baseline, so the next autosave diffs against what's
   // actually on disk instead of the page-load (or last-baseline) copy — otherwise reverting a
   // field to its pre-save value diffs to nothing and the revert never reaches disk.
-  pending.baseline = withBackendPicks(snapshot, pending.backendPicks)
+  pending.baseline = plain
   pending.savedVersion = v
-  pending.removals = pending.removals.filter(removal => removal.version > v)
+  pending.removals = pending.removals.filter(
+    removal => removal.version > v && !isOwnedPath(pending.ownedKeys, removal.path)
+  )
 
   return patch
 }

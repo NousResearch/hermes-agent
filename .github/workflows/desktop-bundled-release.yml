@@ -553,8 +553,12 @@ jobs:
           CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
         run: python -m scripts.releases.channel_publish request --out "$RUNNER_TEMP/channel-request.json"
 
+      # Healthy restores take 0.3-4.5 min; a stall or cache outage degrades to a cold
+      # preparation instead of failing or hanging the build.
       - name: Restore desktop dependency inputs
         id: build-cache
+        timeout-minutes: 12
+        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: restore
@@ -568,7 +572,10 @@ jobs:
         shell: bash
         env:
           HERMES_BUNDLE_ENV_JSON: ${{ inputs.bundle_env }}
+          CACHE_RESTORE_OUTCOME: ${{ steps.build-cache.outcome }}
         run: |
+          # A restore killed by its timeout may have left torn files: prepare cold.
+          if [ "$CACHE_RESTORE_OUTCOME" = failure ]; then rm -rf "$GITHUB_WORKSPACE/.cache/desktop-inputs"; fi
           args=(--tag "$HERMES_PAYLOAD_TAG")
           if [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then args=(--commit "$HERMES_BUILD_COMMIT"); fi
           if [ -n "$HERMES_RELEASE_COMMIT" ]; then args+=(--release-commit "$HERMES_RELEASE_COMMIT"); fi
@@ -584,6 +591,8 @@ jobs:
 
       - name: Save dependency inputs before building
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
+        timeout-minutes: 10
+        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: save
@@ -600,6 +609,8 @@ jobs:
       # Commit builds hold a read-only cache token, so their save is skipped here.
       - name: Save the bundle-assembly caches
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.target.label == 'win32-x64' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
+        timeout-minutes: 5
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1181,8 +1192,12 @@ jobs:
           CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
         run: python -m scripts.releases.channel_publish request --out "$RUNNER_TEMP/channel-request.json"
 
+      # Healthy restores take 0.3-4.5 min; a stall or cache outage degrades to a cold
+      # preparation instead of failing or hanging the build.
       - name: Restore desktop dependency inputs
         id: build-cache
+        timeout-minutes: 12
+        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: restore
@@ -1196,7 +1211,10 @@ jobs:
         shell: bash
         env:
           HERMES_BUNDLE_ENV_JSON: ${{ inputs.bundle_env }}
+          CACHE_RESTORE_OUTCOME: ${{ steps.build-cache.outcome }}
         run: |
+          # A restore killed by its timeout may have left torn files: prepare cold.
+          if [ "$CACHE_RESTORE_OUTCOME" = failure ]; then rm -rf "$GITHUB_WORKSPACE/.cache/desktop-inputs"; fi
           args=(--tag "$HERMES_PAYLOAD_TAG")
           if [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then args=(--commit "$HERMES_BUILD_COMMIT"); fi
           if [ -n "$HERMES_RELEASE_COMMIT" ]; then args+=(--release-commit "$HERMES_RELEASE_COMMIT"); fi
@@ -1212,6 +1230,8 @@ jobs:
 
       - name: Save dependency inputs before building
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
+        timeout-minutes: 10
+        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: save

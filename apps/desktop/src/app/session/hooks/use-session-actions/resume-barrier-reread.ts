@@ -16,7 +16,7 @@ import type { SessionMessage, SessionMessagesResponse, SessionResumeResult } fro
 
 import type { ClientSessionState } from '../../../types'
 
-import { reconcileDurableHistory } from './utils'
+import { reconcileDurableHistory, sessionShouldHaveTranscript } from './utils'
 
 export interface GraftedTranscriptPage {
   page: SessionMessagesResponse
@@ -69,7 +69,9 @@ export async function graftTranscriptPage(
  * missing reply.
  */
 export async function rereadPageAfterResumeBarrier(
-  resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued' | 'transcript_target'> & { running?: boolean },
+  resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued' | 'transcript_target'> & {
+    running?: boolean
+  },
   early: GraftedTranscriptPage | null,
   storedSessionId: string,
   scope: ProfileScope
@@ -78,7 +80,9 @@ export async function rereadPageAfterResumeBarrier(
   const target = resumed.transcript_target
   if (target && target !== (early?.page.session_id ?? storedSessionId)) {
     const page = await getLatestSessionMessages(target, scope)
-    if (page.session_id !== target) { throw new Error('Transcript target changed during resume') }
+    if (page.session_id !== target) {
+      throw new Error('Transcript target changed during resume')
+    }
     return { page: await graftTranscriptPage(page, [], target, scope), owner }
   }
   const tail = early?.snapshot.at(-1)
@@ -201,4 +205,29 @@ export function prefetchServesResume(
   const sameSession = !pageSessionId || !resumedSessionId || pageSessionId === resumedSessionId
 
   return sameSession && !resumeSnapshotSupersedesPage(resumed.messages, page?.messages)
+}
+
+// "Should have a transcript" is not the cached sessions-list row alone.
+// That row is a cache of backend truth and lags the two flows that
+// report a vanished thread: after a wake/reconnect the list can still
+// carry the respawned backend's session at message_count 0, and a
+// compression tip can show 0 rows while the stored transcript is
+// intact. Conditioning the latch on it alone paints a blank thread
+// UNLATCHED — no retry, no error, just an empty chat that looks like
+// lost history. The resume RPC is authoritative and always reports the
+// stored size (`message_count`, filled from state.db even when
+// `messages_omitted`), so treat it — and a non-empty REST page — as the
+// other rungs of the same ladder.
+export function resumeExpectsTranscript(
+  stored: Parameters<typeof sessionShouldHaveTranscript>[0],
+  storedSessionId: string,
+  resumed: Pick<SessionResumeResult, 'message_count' | 'transcript_target'>,
+  page: SessionMessagesResponse | null
+): boolean {
+  return (
+    (!(resumed.transcript_target && resumed.transcript_target !== storedSessionId && resumed.message_count === 0) &&
+      sessionShouldHaveTranscript(stored)) ||
+    (resumed.message_count || 0) > 0 ||
+    Boolean(page?.messages.length)
+  )
 }

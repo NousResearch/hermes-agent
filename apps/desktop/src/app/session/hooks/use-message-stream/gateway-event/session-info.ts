@@ -405,7 +405,7 @@ function recordRedundantModelCommit(
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
 export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
-  const { deps, event, payload, sessionId } = ctx
+  const { event, payload, sessionId } = ctx
 
   if ((event.type as string) !== 'session.updated') {
     return false
@@ -424,6 +424,18 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   if (!sessionId || (payloadSessionId && payloadSessionId !== sessionId) || revision === undefined) {
     return true
   }
+
+  return applyCommittedSessionUpdate(ctx, sessionId, record, revision)
+}
+
+/** Project a validated canonical commit; receipt admission stays in the event handler. */
+function applyCommittedSessionUpdate(
+  ctx: GatewayEventContext,
+  sessionId: string,
+  record: Record<string, unknown> | undefined,
+  revision: number
+): boolean {
+  const { deps, event } = ctx
 
   if (record?.operation === 'reset' && record.preserve_place === true) {
     if (ctx.fromActiveSource()) {

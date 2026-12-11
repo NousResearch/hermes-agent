@@ -690,7 +690,8 @@ export function mergeSessionPage(
         _lineage_ids: session._lineage_ids ?? sameTarget?._lineage_ids
       }
       const withLineage = Object.entries(carried).every(([key, value]) => session[key as keyof SessionInfo] === value)
-        ? session : { ...session, ...carried }
+        ? session
+        : { ...session, ...carried }
       return carrySessionBranchMeta(withLineage, prev, { connection_id, last_active, title })
     })
 

@@ -234,6 +234,25 @@ describe('transcript row identity', () => {
     ])
   })
 
+  it('rebinds a standalone answer when a page starts after its prompt and the live id retires', async () => {
+    const answer = (id: string, text: string): ThreadMessage => ({
+      id,
+      role: 'assistant',
+      content: [{ type: 'text', text }],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: assistantMeta({ rowId: 12 })
+    })
+    const { container, rerender } = render(<Harness messages={[answer('assistant-stream-s1', 'first paragraph')]} />)
+    await waitFor(() => expect(container.textContent).toContain('first paragraph'))
+    const [row] = turnRows(container)
+
+    rerender(<Harness messages={[answer('stored-answer', 'complete answer')]} />)
+    await waitFor(() => expect(container.textContent).toContain('complete answer'))
+    expect(turnRows(container)[0]).toBe(row)
+    expect(container.textContent).not.toContain('first paragraph')
+  })
+
   it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {
     // Remounted at settle, the reasoning preview the reader watched snapped shut
     // above them and everything below jumped up.

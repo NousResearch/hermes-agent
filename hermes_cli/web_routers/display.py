@@ -117,13 +117,17 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
 
 
 async def _open_rfb(profile_home: Path):
-    """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
+    """``(reader, writer, relay)`` for THIS profile's screen. A plugin provider serving it hands over the
+    stream (default: a Unix connection to the socket it reports); gateway-hosted: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
     Popen; None for a socket). Raises OSError when nothing is running."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from bots.desktop import runtime as _bd_runtime
     token = set_hermes_home_override(profile_home)
     try:
+        if (screen := _bd_runtime.screen_provider()) is not None:
+            reader, writer = await screen[0].open_rfb()
+            return reader, writer, None
         if _bd_runtime.sandbox_screen_running():
             relay = _bd_runtime.open_rfb_stream()
         else:

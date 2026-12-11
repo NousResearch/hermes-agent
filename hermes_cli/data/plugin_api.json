@@ -37,6 +37,7 @@
         "agent.vault_store:VaultItemMeta",
         "agent.video_gen_provider",
         "agent.web_search_provider",
+        "bots.desktop.screen_provider",
         "cli",
         "gateway.config",
         "gateway.platform_registry",

@@ -27,7 +27,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
@@ -612,6 +612,17 @@ def is_running() -> bool:
     return bool(published_env().get("DISPLAY"))
 
 
+def screen_available() -> bool:
+    """True when this profile has a screen that a viewer can be attached to: a plugin provider serving it,
+    the host RFB socket, or a sandbox-hosted screen. ``display.observe``'s precondition."""
+    if (screen := screen_provider()) is not None:
+        try:
+            return bool(screen[0].status(screen[1]).get("running"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Bot Screen provider '%s' failed status(): %s", screen[0].name, exc)
+    return rfb_socket_path() is not None or sandbox_screen_running()
+
+
 def open_rfb_stream() -> subprocess.Popen:
     """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
     from bots.desktop import sandbox_host
@@ -631,6 +642,9 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
     from browser import desktop_profile as _bd_browser
     from bots.desktop import resources
     from bots.desktop import sandbox_host
+    if (screen := screen_provider()) is not None:
+        # A plugin serves this profile: its answer is the whole status, never merged with the host's.
+        return _from_provider(screen, profile)
     where = placement.resolve()
     if where.where == placement.TERMINAL or sandbox_host._read_marker():
         # A screen already running inside a sandbox is reported (and stoppable) even after the placement
@@ -717,6 +731,68 @@ def _profile_name() -> str:
         return "default"
 
 
+# ── plugin screen providers ───────────────────────────────────────────────────────────────────────
+# A plugin may serve this profile's screen itself (``PluginContext.register_screen_provider``). Core
+# then keeps auth, tickets and the lease and asks the provider for state, start/stop, a thumbnail and
+# an RFB stream only (``bots.desktop.screen_provider``). No provider registered (the common case)
+# means every helper below returns before touching anything, so the Linux path is unchanged.
+
+
+def screen_provider():
+    """``(provider, profile_key)`` serving the ACTIVE profile, or ``None``.
+
+    ``profile_key`` is the profile home the answer was judged for, handed back to the provider verbatim.
+    """
+    try:
+        from bots.desktop import screen_registry
+        provider = screen_registry.active()
+    except Exception:  # noqa: BLE001 - a broken registry must not take the screen down
+        logger.warning("Bot Screen provider lookup failed; using core behaviour", exc_info=True)
+        return None
+    return (provider, str(get_hermes_home())) if provider is not None else None
+
+
+def _from_provider(screen, profile: Optional[str]) -> DesktopStatus:
+    """A provider's status mapping as a :class:`DesktopStatus`, merged over core's defaults."""
+    from bots.desktop.screen_provider import STATUS_FIELDS
+
+    provider, profile_key = screen
+    try:
+        raw = provider.status(profile_key)
+    except Exception as exc:  # noqa: BLE001 - a broken provider still owes the pane a reason
+        logger.warning("Bot Screen provider '%s' failed status(): %s", provider.name, exc)
+        return DesktopStatus(
+            profile=profile or _profile_name(), supported=False, installed=False, missing=[],
+            running=False, pid=None, display=None, socket=None, geometry=geometry(),
+            install_command=None, browser=None, blocker=f"{provider.display_name} is unavailable: {exc}",
+        )
+    values = {k: v for k, v in dict(raw or {}).items() if k in STATUS_FIELDS}
+    running = bool(values.pop("running", False))
+    if "socket" not in values:
+        sock = provider.socket_path() if running else None
+        values["socket"] = str(sock) if sock is not None else None
+    fields: dict[str, Any] = {
+        "profile": profile or values.pop("profile", None) or _profile_name(),
+        "supported": True, "installed": True, "missing": [], "pid": None, "display": None,
+        "geometry": geometry(), "install_command": None, "browser": None, "blocker": None,
+        "memory_available_mb": None, "memory_limit_mb": None, "placement": "gateway",
+    }
+    fields.update(values)
+    fields["running"] = running
+    return DesktopStatus(**fields)
+
+
+def _provider_start(screen, wait_seconds: float) -> DesktopStatus:
+    provider, _profile_key = screen
+    provider.start(wait_seconds=wait_seconds)
+    return _from_provider(screen, None)
+
+
+def _provider_stop(screen) -> bool:
+    provider, _profile_key = screen
+    return bool(provider.stop())
+
+
 # The gate lives in ``resources`` so start() and status() cannot disagree about it. Measured in the
 # official image: gateway idle 304 MiB, +216 for Xvnc/Xfce, 1073 MiB with one Chromium page. The OOM
 # killer picks by score, so on a small instance the casualty is the dashboard or the gateway, not the
@@ -736,6 +812,16 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
     display-allocation lock, held only until this Xvnc has written ``/tmp/.X<n>-lock`` (a second profile
     picking the same number before that would fail and its stale-lock cleanup could remove our socket).
     Holding it for the whole Xfce bring-up serialized every profile's start behind one desktop launch."""
+    if (screen := screen_provider()) is not None:
+        # A provider's RuntimeError is its user-facing refusal and travels as core's own would; any
+        # other failure is a broken plugin, which falls back to the Linux path below.
+        try:
+            return _provider_start(screen, wait_seconds)
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Bot Screen provider '%s' failed start(): %s; using core behaviour",
+                           screen[0].name, exc)
     where = placement.resolve()
     if where.where == placement.REFUSED:
         raise RuntimeError(where.reason)
@@ -907,6 +993,12 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
     was signalled. ``still_due`` is asked again before anything is killed (under ``start.lock`` for a screen on
     this host); False there leaves the screen running."""
     from bots.desktop import sandbox_host
+    if (screen := screen_provider()) is not None:
+        try:
+            return _provider_stop(screen)
+        except Exception as exc:  # noqa: BLE001 - a broken provider must not wedge Stop
+            logger.warning("Bot Screen provider '%s' failed stop(): %s; using core behaviour",
+                           screen[0].name, exc)
     if sandbox_host._read_marker() or placement.resolve().where == placement.TERMINAL:
         if still_due is not None and not still_due():
             return False

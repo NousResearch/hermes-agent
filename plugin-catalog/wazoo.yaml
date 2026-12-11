@@ -1,0 +1,21 @@
+name: wazoo
+repo: https://github.com/wazootech/wazoo-hermes
+sha: 4812c12b39b3a7386dd54b5e12b6304b0a13f948
+version: "1.0.2"
+description: Wazoo world-model memory provider — typed memories (decision, preference, person,
+  project, finding, correction) in an RDF graph with retraction provenance, background recall
+  prefetch, keyword search (plus vector search with your own embedding key), and SPARQL for
+  structural questions. Works against the hosted Wazoo cloud (provisions a world automatically from
+  a platform token) or a self-hosted worlds endpoint with a locally minted key.
+maintainer: wazootech
+tier: community
+category: memory
+docs_url: https://github.com/wazootech/wazoo-hermes#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - WORLDS_TOKEN
+  - WAZOO_API_KEY
+  - WORLD_ID

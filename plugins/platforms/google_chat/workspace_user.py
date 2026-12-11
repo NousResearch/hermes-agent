@@ -28,6 +28,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from gateway.platforms.helpers import hash_for_log
+
 logger = logging.getLogger("gateway.platforms.google_chat")
 
 REACTIONS_SCOPE = "https://www.googleapis.com/auth/chat.messages.reactions"
@@ -208,7 +210,7 @@ class WorkspaceUser:
             self.available = False
             return
         logger.info("[GoogleChat] Workspace user %s via domain-wide delegation: reaction=%s, listening in %d space(s), "
-                    "answering DMs=%s", self.settings.email, self.settings.thinking_reaction or "off",
+                    "answering DMs=%s", hash_for_log(self.settings.email), self.settings.thinking_reaction or "off",
                     len(self.settings.listen_spaces), "on" if self.settings.answer_dms else "off")
         if not (self.settings.listening or self.settings.answer_dms):
             return
@@ -292,7 +294,7 @@ class WorkspaceUser:
         if self._thinking_chat.get(chat_id) == message_id:
             self._thinking_chat.pop(chat_id, None)
         logger.info("[GoogleChat] thinking reaction as %s refused in %s (%s); using the marker message there for %ds%s",
-                    self.settings.email, chat_id, gc._redact_sensitive(str(exc))[:200], int(backoff),
+                    hash_for_log(self.settings.email), chat_id, gc._redact_sensitive(str(exc))[:200], int(backoff),
                     " (is the user a member of that space?)" if refused else "")
         logger.debug("[GoogleChat] thinking reaction failure detail", exc_info=exc)
 

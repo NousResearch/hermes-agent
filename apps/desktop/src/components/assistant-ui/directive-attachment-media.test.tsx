@@ -1,0 +1,58 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { DirectiveContent } from './directive-content'
+
+const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
+const PNG = 'data:image/png;base64,iVBORw0KGgo='
+
+afterEach(() => {
+  cleanup()
+  delete desktopWindow.hermesDesktop
+})
+
+function installBridge(readFileDataUrl: (path: string) => Promise<unknown>) {
+  const openExternal = vi.fn().mockResolvedValue(undefined)
+
+  desktopWindow.hermesDesktop = { openExternal, readFileDataUrl } as unknown as Window['hermesDesktop']
+
+  return openExternal
+}
+
+// A sent attachment must be the thing itself, or at least open it. A video,
+// audio clip or picker-chosen image arrives as `@file:`, and an unreadable
+// `@image:` used to leave a placeholder pulsing forever: a reloaded turn showed
+// a label you could not click, preview or copy.
+describe('a sent attachment in the transcript', () => {
+  it('shows an image or video sent as a file ref as the media itself, not a chip', async () => {
+    installBridge(async () => PNG)
+    const { container } = render(
+      <DirectiveContent text="@file:/home/u/Pictures/shot.png @file:/home/u/Videos/clip.mp4" />
+    )
+
+    await waitFor(() => expect(container.querySelector('[data-slot="aui_directive-image"] img')).not.toBeNull())
+    await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toBeTruthy())
+    expect(container.querySelector('[data-slot="aui_directive-chip"]')).toBeNull()
+  })
+
+  it('opens a non-media file ref when clicked, and an unreadable image falls back to that open chip', async () => {
+    const openExternal = installBridge(async () => ({ code: 'ENOENT', error: 'missing' }))
+    const { container } = render(<DirectiveContent text="@file:/home/u/report.pdf @image:/home/u/gone.png" />)
+
+    const chips = await waitFor(() => {
+      const found = container.querySelectorAll<HTMLElement>('[role="button"][data-slot="aui_directive-chip"]')
+      expect(found).toHaveLength(2)
+
+      return found
+    })
+
+    expect(container.querySelector('.animate-pulse')).toBeNull()
+    chips.forEach(chip => fireEvent.click(chip))
+    expect(openExternal).toHaveBeenCalledTimes(2)
+    expect(openExternal.mock.calls.map(([href]) => href)).toEqual([
+      expect.stringContaining('report.pdf'),
+      expect.stringContaining('gone.png')
+    ])
+  })
+})

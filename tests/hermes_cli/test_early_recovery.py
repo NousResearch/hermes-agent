@@ -135,7 +135,7 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     pid = os.fork()
     assert pid >= 0
     if pid == 0:
-        os._exit(0)  # noqa: P111 — child exits without running pytest teardown
+        os._exit(0)  # child exits without running pytest teardown
 
     # Do NOT wait() yet: the child must linger unreaped (a zombie). Poll until
     # the state probe actually reports 'Z' so the assertion can't race the exit.

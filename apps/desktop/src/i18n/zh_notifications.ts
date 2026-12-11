@@ -26,6 +26,10 @@ export const zhNotifications = {
       label: '后台任务完成',
       description: '后台终端命令已完成。'
     },
+    inbox: {
+      label: '定时任务结果',
+      description: '定时任务已完成，结果已送达收件箱。'
+    },
     credits: {
       label: '额度提醒',
       description: '额度访问被暂停或恢复。'
@@ -45,6 +49,15 @@ export const zhNotifications = {
       insecure: '需要 HTTPS,例如 Tailscale serve。使用普通 HTTP 时只有标签页标题会闪烁。',
       unsupported: '此浏览器无法显示通知。标签页标题仍会闪烁。'
     }
+  },
+  phonePresence: {
+    title: '此电脑（手机通知）',
+    description: '此窗口告诉 Hermes 你是否在这里。如何处理由手机通知插件决定。',
+    unsupported: '在此后端上，手机通知不受你的活动影响。',
+    disconnected: '未连接。',
+    watchingComputer: (time: string) => `当此窗口中打开对话时，Hermes 会得知你上次使用这台电脑的时间。上次输入在 ${time} 前。`,
+    watchingWindow: (time: string) => `当此窗口中打开对话时，Hermes 会得知你上次使用此窗口的时间。上次输入在 ${time} 前。`,
+    watchingWindowNoInput: '当此窗口中打开对话时，Hermes 会得知你上次使用此窗口的时间。尚未检测到任何输入。'
   },
   test: '发送测试通知',
   testTitle: 'Hermes',

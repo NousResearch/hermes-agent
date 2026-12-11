@@ -173,7 +173,7 @@ class TestCallbackSubprocess:
             seen.append((tool_name, reason, kwargs.get("rule_key")))
             return {"approved": False, "message": "denied by human"}
 
-        monkeypatch.setattr("tools.approval.request_tool_approval", _gate)
+        monkeypatch.setattr("approval.gate.request_tool_approval", _gate)
         assert plugins.resolve_pre_tool_block("terminal", {"command": "rm"}) == "denied by human"
         assert seen == [("terminal", "risky", "terminal:rm")]
 
@@ -373,15 +373,15 @@ class TestAllowlistConcurrency:
         p.parent.mkdir(parents=True, exist_ok=True)
 
         tmp_paths_seen: list = []
-        import utils
-        real_mkstemp = utils.tempfile.mkstemp
+        import utils.files
+        real_mkstemp = utils.files.tempfile.mkstemp
 
         def spying_mkstemp(*args, **kwargs):
             fd, path = real_mkstemp(*args, **kwargs)
             tmp_paths_seen.append(path)
             return fd, path
 
-        monkeypatch.setattr(utils.tempfile, "mkstemp", spying_mkstemp)
+        monkeypatch.setattr(utils.files.tempfile, "mkstemp", spying_mkstemp)
 
         shell_hooks.save_allowlist({"approvals": [{"event": "a", "command": "x"}]})
         shell_hooks.save_allowlist({"approvals": [{"event": "b", "command": "y"}]})
@@ -716,7 +716,7 @@ class TestRoutedProfileEnv:
 @pytest.mark.platforms("windows")
 def test_bare_script_hook_path_executes_on_windows(tmp_path):
     """A hook whose command is a bare script path — the shape every example in
-    ``website/docs/user-guide/features/hooks.md`` uses — must run. POSIX gets there through the
+    ``apps/docs/content/en/user-guide/features/hooks.md`` uses — must run. POSIX gets there through the
     kernel's shebang handling; CreateProcess has no equivalent, so the same config failed on
     Windows while working everywhere else. A path that is not a file must still be reported as
     missing rather than laundered through an interpreter."""

@@ -3,7 +3,6 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
-import itertools
 import logging
 import os
 import re
@@ -14,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from tools.threat_patterns import first_threat_message as _first_threat_message
+from approval.threat_patterns import first_threat_message as _first_threat_message
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -225,7 +224,10 @@ class MemoryStore:
         Threat hits are replaced by a ``[BLOCKED: …]`` placeholder in the SNAPSHOT only;
         live lists keep the raw text so the user can see and remove poisoned entries
         (dropping them silently would hide the attack)."""
-        from tools.threat_patterns import scan_for_threats
+        from approval.threat_patterns import scan_for_threats
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("builtin_memory"):
+            return  # hosted: this profile's MEMORY.md/USER.md are never the agent's
 
         def _sanitize(entry, filename):
             # Strict scope, same as writes; empty / already-blocked entries pass through.
@@ -287,9 +289,12 @@ class MemoryStore:
             def _flock(unlock: bool):
                 if fcntl:
                     fcntl.flock(fd, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX)
-                else:
+                elif msvcrt is not None:
                     fd.seek(0)
-                    msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_LOCK, 1)
+                    locking = getattr(msvcrt, "locking", None)
+                    if callable(locking):
+                        mode = getattr(msvcrt, "LK_UNLCK" if unlock else "LK_LOCK", 0)
+                        locking(fd.fileno(), mode, 1)
             _flock(False)
             try:
                 yield
@@ -358,6 +363,9 @@ class MemoryStore:
         convention) — e.g. the full text a replace overwrote (#117952). ANY dict the closure
         returns is passed through verbatim and nothing is persisted: error dicts, or the
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``)."""
+        from tools.context import host_feature_enabled
+        if not host_feature_enabled("builtin_memory"):
+            return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)
         with self._file_lock(path):
             raw, read_ok = self._read_raw_checked(path)
@@ -591,7 +599,7 @@ class MemoryStore:
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
             for i, op in enumerate(ops):
-                act = op.get("action")
+                act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
@@ -728,13 +736,14 @@ class MemoryStore:
         each other, since a later delete's snapshot no longer holds what an earlier one removed."""
         path = self._path_for(target)
         stem = path.suffix + f".bak.{int(time.time())}"
-        for n in itertools.count():
+        n = 0
+        while True:
             bak_path = path.with_suffix(stem + (f".{n}" if n else ""))
             try:
                 with open(bak_path, "x", encoding="utf-8") as fh:
                     fh.write(raw)
                 return str(bak_path)
             except FileExistsError:
-                continue
+                n += 1
             except OSError:
                 return str(bak_path) + _BACKUP_FAILED

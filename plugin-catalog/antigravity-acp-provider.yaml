@@ -1,0 +1,22 @@
+name: antigravity-acp-provider
+title: Hermes Antigravity ACP
+repo: https://github.com/rhgo1749/hermes-antigravity-acp
+sha: 2cf90618bd0238eb99d4a5ae2bc8f312181942fb
+subdir: hermes-plugin/antigravity-acp
+version: "0.12.0"
+description: "Independent Hermes provider for Google's official Antigravity ACP server. Disclosure — runs Google's official Antigravity ACP server (installed by the project's installer from dl.google.com, sha256-pinned) as a child process that holds its own Google sign-in, kept in a per-profile isolated home under the plugin's data folder (upgrading from 0.10 needs one fresh login), and sends prompts, conversation context and files it reads to Google; the server's native shell and file-edit tools are refused, so shell and file work goes through Hermes' own approval-gated tools; with the default `collapse_effort_models` setting on, a change of reasoning effort switches the server to a sibling model variant, which loses the provider prompt cache; Google restricts third-party use of personal Antigravity OAuth, so check your account's terms; not affiliated with or endorsed by Google."
+maintainer: rhgo1749
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/rhgo1749/hermes-antigravity-acp/blob/2cf90618bd0238eb99d4a5ae2bc8f312181942fb/docs/hermes-compatibility.md
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows

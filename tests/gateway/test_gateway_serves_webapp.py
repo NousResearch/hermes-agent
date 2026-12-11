@@ -12,19 +12,13 @@ private one: no Webapp surface, no ticket route, no credential file, no launch l
 """
 import json
 from pathlib import Path
-import socket
 import subprocess
 import sys
 
 import pytest
 
 from tests.gateway.fixtures.local_recovery_probe import child_env
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _run(tmp_path, mode, platform="this platform"):
@@ -89,7 +83,7 @@ def test_a_browser_with_the_credential_opens_a_gateway_session(webapp_on):
 
 def test_the_launch_link_from_the_control_socket_hands_over_the_credential_once(webapp_on):
     port, report = webapp_on
-    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "reason": None}
+    assert report["status"] == {"state": "serving", "url": f"http://127.0.0.1:{port}", "bind_host": "127.0.0.1", "reason": None}
     assert (report["launch_ok"], report["launch_page"]) == (True, True)
     # Marked private (printed, never handed to a browser launcher) exactly where the platform cannot
     # check who redeems it.
@@ -125,7 +119,8 @@ def test_without_the_webapp_the_listener_stays_mains_private_one(webapp_off):
     _, report = webapp_off
     assert report["index_is_webapp"] is False
     assert report["surface"] != "webapp"
-    assert report["host_terminals"] is False
+    # Its own host terminal serves Desktop's remote terminals, behind the listener's credential.
+    assert report["host_terminals"] is True
     assert report["token_file"] is False
     assert report["ticket_status"] in {403, 404}
     assert report["status"] == {"state": "off", "url": None, "reason": None}

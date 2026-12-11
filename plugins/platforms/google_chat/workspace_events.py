@@ -397,6 +397,8 @@ class SpaceListener:
             catch_up(self, space)
 
     async def _run(self) -> None:
+        wake = self._wake
+        assert wake is not None, "start() sets the wake event before the task runs"
         last_err: Optional[str] = None
         while not self._adapter._shutting_down:
             try:
@@ -410,9 +412,9 @@ class SpaceListener:
                     logger.warning("[GoogleChat] Workspace Events subscription not ready (retrying every %ds): %s",
                                    int(self.RETRY_INTERVAL), msg, exc_info=True)
                 last_err, delay = msg, self.RETRY_INTERVAL
-            self._wake.clear()
+            wake.clear()
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=delay)
+                await asyncio.wait_for(wake.wait(), timeout=delay)
 
     @staticmethod
     def _adapter_redact(text: str) -> str:
@@ -475,7 +477,7 @@ class SpaceListener:
         space = {"spaceType": "SPACE", **(m.get("space") or {}), "name": space_name}
         msg = {**m, "space": space, "argumentText": text,
                "sender": {**sender, "email": email, "displayName": sender.get("displayName") or email}}
-        logger.info("[GoogleChat] listen_spaces: admitted %s from %s (%d chars)", name, email, len(text))
+        logger.info("[GoogleChat] listen_spaces: admitted %s from %s (%d chars)", name, sender_id, len(text))
         return msg, {"space": space, "message": msg}
 
 

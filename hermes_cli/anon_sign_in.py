@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, ContextManager, Iterator, Optional
 
 from hermes_cli.auth_constants import httpx
+from hermes_constants import profile_cli_selector
 
 
 UPGRADE_START = "Sign in with a Nous account to unlock more models and tools."
@@ -33,11 +34,22 @@ LOGIN_STARTING = "Starting sign-in..."
 LOGIN_DM_ONLY = "Sign in from a direct message with Hermes."
 LOGIN_BUSY_ELSEWHERE = "Another sign-in is already running on this Hermes. Try again in a few minutes."
 LOGIN_NOT_ALLOWED = "Only an operator of this Hermes can sign it in."
-# The card form (a surface with its own sign-in button) and the chat form (names /login).
+# The card form (a surface with its own buttons) and the chat form (names `hermes model` and /login).
+# No refresh time: the allowance is several limits at once, so the soonest reset does not mean
+# the next message gets through.
 FREE_TIER_RATE_LIMIT_CARD = (
-    "You've used up the allowance for chatting without signing in. It refreshes in {reset}. "
-    "Sign in for a bigger allowance, it's free.")
-FREE_TIER_RATE_LIMIT_CHAT = FREE_TIER_RATE_LIMIT_CARD + " To sign in: /login."
+    "You've used up the free allowance for chatting without an account. "
+    "Sign in or sign up for Nous Portal to keep going, or connect a different provider.")
+
+
+def free_tier_provider_door() -> str:
+    """`/model` only switches between providers already connected; `hermes model` connects a new
+    one, pinned to the failing profile so setup in another terminal unblocks THIS chat."""
+    return f"To use a different provider: run `hermes {profile_cli_selector()}model`."
+
+
+def free_tier_rate_limit_chat() -> str:
+    return f"{FREE_TIER_RATE_LIMIT_CARD} {free_tier_provider_door()} To sign in: /login."
 
 
 def format_wait_line(expires_in: int) -> str:
@@ -249,6 +261,21 @@ def _handoff_status(results: list[dict[str, Any]], replaced: Optional[dict[str, 
     return wire_status(status) if status else None
 
 
+def holds_signed_in_account(state: Any) -> bool:
+    """Whether *state* is a named Nous account that is still signed in.
+
+    A grant the Portal refused (``invalid_grant`` after its lifetime) is quarantined: its tokens
+    are removed and a ``relogin_required`` marker is kept beside the account metadata. That
+    account is not signed in, and the copy every surface shows for it says to use ``/login``, so
+    a sign-in must replace it rather than answer "Already signed in." (#135518). A grant inside its
+    expiry warning window is due for renewal too: the warning tells the operator to send ``/login``.
+    """
+    from hermes_cli import anon_auth as _core
+    from hermes_cli.auth_nous import _terminal_quarantine_marker, nous_grant_expiring
+    return (isinstance(state, dict) and bool(state) and not _core.is_guest_state(state)
+            and _terminal_quarantine_marker(state) is None and not nous_grant_expiring(state))
+
+
 def run_sign_in(
     *,
     timeout_seconds: float = 15.0,
@@ -273,16 +300,16 @@ def run_sign_in(
     *replace_account* lets a signed-in install sign in again (the desktop's "connect another
     account"); without it a signed-in install yields ``AlreadySignedIn`` before any network.
     *persist_guard* lets a surface make its own cancel check and the save atomic under its own lock.
-    *scope* is entered only around the two non-network blocks (precondition, persist/settle), never
-    across a ``yield``: ``run_in_executor`` does not carry contextvars, so the scope has to be
-    entered inside the generator, on whichever thread is advancing it.
+    *scope* is entered around the precondition, the account state and the persist/settle, never
+    across a ``yield`` or the token wait: ``run_in_executor`` does not carry contextvars, so the
+    scope has to be entered inside the generator, on whichever thread is advancing it.
     *client_factory* is the HTTP client seam, ``client_factory(timeout_seconds, verify)``.
     """
     from hermes_cli import anon_auth as _core
     from hermes_cli.auth import PROVIDER_REGISTRY, _resolve_verify
     from hermes_cli.auth_device_flow import DeviceFlowCancelled, _request_device_code
     from hermes_cli.auth_error_copy import is_device_code_expired
-    from hermes_cli.auth_nous import _nous_http_client, _nous_portal_base_url
+    from hermes_cli.auth_nous import _nous_http_client, _nous_portal_base_url, nous_install_scope
     from hermes_cli.guest_handoff import drain
 
     is_cancelled = cancelled or (lambda: False)
@@ -299,13 +326,13 @@ def run_sign_in(
     except Exception as exc:  # health: allow BLE001 -- the generator's contract is one terminal state, never a raise
         yield Failed(reason="", detail=str(exc))
         return
-    if state and not _core.is_guest_state(state) and not replace_account:
+    if holds_signed_in_account(state) and not replace_account:
         yield AlreadySignedIn()
         return
 
     try:
         pconfig = PROVIDER_REGISTRY["nous"]
-        client_id, scope_str = pconfig.client_id, pconfig.scope
+        client_id, scope_str = pconfig.client_id, nous_install_scope(pconfig.scope)
         # A malformed CA bundle raises here, before the wire: inside the try, so it lands on Failed.
         verify = _resolve_verify(insecure=None, ca_bundle=None, auth_state=None)
         open_client = client_factory or _nous_http_client
@@ -324,9 +351,10 @@ def run_sign_in(
                 client=client, portal_base_url=portal, client_id=client_id,
                 device_code=str(device["device_code"]), expires_in=max(1, int(deadline - time.monotonic())),
                 poll_interval=interval, cancelled=is_cancelled)
-        account_state = _core._account_state_from_token(
-            token_data, portal_base_url=portal, client_id=client_id, scope=scope_str,
-            verify=verify, timeout_seconds=timeout_seconds)
+        with open_scope():  # the inference URL allowlist reads the profile's NOUS_INFERENCE_BASE_URL
+            account_state = _core._account_state_from_token(
+                token_data, portal_base_url=portal, client_id=client_id, scope=scope_str,
+                verify=verify, timeout_seconds=timeout_seconds)
     except DeviceFlowCancelled:
         yield Cancelled()
         return

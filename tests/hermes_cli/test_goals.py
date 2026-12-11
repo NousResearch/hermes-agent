@@ -7,6 +7,7 @@ import time
 from unittest.mock import patch, MagicMock
 
 import pytest
+from tests.fixtures.storage_holder import raw_holder
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -16,7 +17,7 @@ import pytest
 
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
-    """Isolated HERMES_HOME so SessionDB.state_meta writes don't clobber the real one."""
+    """Isolated HERMES_HOME so state_meta writes don't clobber the real one."""
     from pathlib import Path
 
     home = tmp_path / ".hermes"
@@ -263,32 +264,28 @@ class TestSessionDbCacheAfterProfileDelete:
     def test_delete_then_recreate_gets_a_live_store(self, hermes_home):
         import shutil
 
-        import hermes_state
-        import hermes_state_registry as registry
         from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from persistence_assembly import close_stores_under
         from hermes_cli.goals import GoalState, _get_session_db, load_goal, save_goal
 
-        # conftest re-points DEFAULT_DB_PATH at one fixed file; the registry must resolve the
-        # scoped profile home here, as production does.
-        with patch.object(hermes_state, "DEFAULT_DB_PATH", hermes_state._IMPORT_DEFAULT_DB_PATH):
-            profile = hermes_home / "profiles" / "p1"
+        profile = hermes_home / "profiles" / "p1"
+        profile.mkdir(parents=True)
+        token = set_hermes_home_override(profile)
+        try:
+            save_goal("s1", GoalState(goal="before delete"))
+            stale = raw_holder(_get_session_db())
+            assert close_stores_under(profile) == 1
+            shutil.rmtree(profile)
             profile.mkdir(parents=True)
-            token = set_hermes_home_override(profile)
-            try:
-                save_goal("s1", GoalState(goal="before delete"))
-                stale = _get_session_db()
-                assert registry.close_all_under(profile) == 1
-                shutil.rmtree(profile)
-                profile.mkdir(parents=True)
 
-                save_goal("s2", GoalState(goal="after recreate"))
+            save_goal("s2", GoalState(goal="after recreate"))
 
-                assert _get_session_db() is not stale
-                assert (profile / "state.db").exists()
-                assert load_goal("s2").goal == "after recreate"
-            finally:
-                reset_hermes_home_override(token)
-                registry.close_all_under(profile)
+            assert raw_holder(_get_session_db()) is not stale
+            assert (profile / "state.db").exists()
+            assert load_goal("s2").goal == "after recreate"
+        finally:
+            reset_hermes_home_override(token)
+            close_stores_under(profile)
 
 
 class TestGoalManagerSubgoals:
@@ -492,7 +489,7 @@ class TestGatherBackgroundProcessesOwnership:
                     {"session_id": "proc_done", "status": "exited", "owner_task_id": "root-sid", "task_id": "default"},
                 ]
 
-        import tools.process_registry as pr
+        import terminal_backends.process_registry as pr
         monkeypatch.setattr(pr, "process_registry", _Reg())
         assert [p["session_id"] for p in goals.gather_background_processes()] == ["proc_mine", "proc_child"]
         assert [p["session_id"] for p in goals.gather_background_processes(owner_task_id="root-sid")] == ["proc_mine"]
@@ -636,7 +633,7 @@ class TestSessionTriggerBarrier:
     @staticmethod
     def _inject(sid, *, watch_patterns=None, exited=False):
         import time as _t
-        from tools.process_registry import process_registry, ProcessSession
+        from terminal_backends.process_registry import process_registry, ProcessSession
         s = ProcessSession(id=sid, command="watcher.sh", task_id="t",
                            session_key="", cwd="/tmp", started_at=_t.time())
         if watch_patterns:
@@ -936,17 +933,48 @@ class TestBlockedVerdict:
 
 
 def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
-    """GoalManager must borrow the process-wide registry handle for ``state.db`` rather than
-    minting a bare ``SessionDB()``: a second writer per profile carries its own token-writer
-    thread and close-time checkpoint beside the gateway's handle (the #90837 corruption shape)."""
+    """GoalManager must borrow the process-wide registry store for ``state.db`` rather than
+    opening its own: a second writer per profile carries its own token-writer thread and
+    close-time checkpoint beside the gateway's handle (the #90837 corruption shape)."""
     from hermes_cli import goals
-    import hermes_state_registry as registry
+    from persistence.sqlite import _registry as registry
 
     db = goals._get_session_db()
     assert db is not None
     try:
-        assert any(shared is db for shared in registry.live_shared_session_dbs())
+        assert any(shared is raw_holder(db) for shared in registry.live_shared_session_dbs())
         assert goals._get_session_db() is db
     finally:
         goals._DB_CACHE.clear()
-        registry.release_or_close(db)
+        db.close()
+
+
+def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_home, monkeypatch):
+    """A ``/goal <new>`` committed between the judge's identity read and its write keeps its row:
+    the judged save is one compare-and-set, so the stale verdict writes nothing and is superseded."""
+    from hermes_cli import goals
+    from persistence.sqlite.housekeeping.state_meta import SQLiteStateMetaRepository
+
+    sid = "judge-write-race"
+    mgr = goals.GoalManager(session_id=sid)
+    mgr.set("old objective")
+    armed = []
+    real_get = SQLiteStateMetaRepository.get
+
+    def get(self, key):
+        raw = real_get(self, key)
+        if armed:  # the guard just read the old row: the replacement commits before the verdict write
+            armed.clear()
+            goals.GoalManager(session_id=sid).set("new objective")
+        return raw
+
+    def judge(*_args, **_kwargs):
+        armed.append(True)
+        return "done", "old goal finished", False, None, False
+
+    monkeypatch.setattr(SQLiteStateMetaRepository, "get", get)
+    monkeypatch.setattr(goals, "judge_goal", judge)
+    with mgr.unless_replaced():
+        mgr.evaluate_after_turn("finished the old work")
+    stored = goals.load_goal(sid)
+    assert (stored.goal, stored.status, stored.turns_used, mgr.superseded) == ("new objective", "active", 0, True)

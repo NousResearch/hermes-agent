@@ -189,3 +189,53 @@ def test_ttl_expiry_extends_a_live_hung_workers_claim_instead_of_respawning(tmp_
         finally:
             model.release.set()
             board.kill_workers()
+
+
+def test_unrecorded_spawn_survives_ttl_expiry_without_duplicate_execution(tmp_path) -> None:
+    """Deterministic SIGKILL-between-spawn-and-pid-record repro: the live worker self-registers
+    its PID so TTL expiry extends the claim instead of reclaiming and billing the card twice."""
+    ttl = 2
+    model = SlowModel()
+    with FakeLLMServer(model) as srv:
+        board = Board(tmp_path, srv.base_url, env_extra={"HERMES_KANBAN_CLAIM_TTL_SECONDS": str(ttl)})
+        try:
+            tid = board.create("unrecorded spawn card")
+            spawn_without_pid_record = (
+                "from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, "
+                "kanban_db_dispatch as kbd, kanban_db_workspace as kbw\n"
+                "with kbc.connect_closing() as conn:\n"
+                f"    claimed = kb.claim_task(conn, {tid!r}, ttl_seconds={ttl})\n"
+                "    ws = kbw.resolve_workspace(claimed)\n"
+                "    kbw.set_workspace_path(conn, claimed.id, str(ws))\n"
+                "    print(kbd._default_spawn(claimed, str(ws)), flush=True)\n"
+            )
+            proc = subprocess.run(
+                [PY, "-c", spawn_without_pid_record],
+                cwd=str(board.root), env=board.env(), capture_output=True, text=True, timeout=60, check=True,
+            )
+            pid = int(proc.stdout.strip().splitlines()[-1])
+            board.spawned_pids.add(pid)
+            wait_until(model.hanging.is_set, 90, f"worker to reach provider\n{board.diag(tid)}")
+            first_expiry = int(board.task(tid)["claim_expires"])
+            assert board.task(tid)["worker_pid"] == pid, board.diag(tid)
+            assert board.events(tid, "worker_registered"), board.diag(tid)
+
+            def settled() -> bool:
+                board.dispatch()
+                if board.events(tid, "reclaimed") or len(board.events(tid, "spawned")) > 0:
+                    return True
+                return (int(time.time()) > first_expiry + ttl
+                        and len(board.events(tid, "claim_extended")) >= 1)
+
+            wait_until(settled, 60, f"tick past claim TTL\n{board.diag(tid)}", interval=0.2)
+            assert not board.events(tid, "reclaimed"), board.diag(tid)
+            assert not board.events(tid, "spawned"), board.diag(tid)
+            assert model.first_calls == 1, board.diag(tid)
+            model.release.set()
+            board.wait_worker_exit(tid, pid)
+            wait_until(lambda: board.task(tid)["status"] == "done", 30, f"card done\n{board.diag(tid)}")
+            assert [r["outcome"] for r in board.runs(tid)] == ["completed"], board.diag(tid)
+            assert model.first_calls == 1, board.diag(tid)
+        finally:
+            model.release.set()
+            board.kill_workers()

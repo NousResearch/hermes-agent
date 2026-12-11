@@ -11,6 +11,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -30,6 +31,7 @@ function SelectTrigger({
         'flex items-center justify-between gap-2 whitespace-nowrap data-placeholder:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0',
         className
       )}
+      data-field-size={size ?? 'default'}
       data-slot="select-trigger"
       {...props}
     >
@@ -50,13 +52,16 @@ function SelectContent({
   children,
   collisionPadding = 8,
   position = 'popper',
+  ref,
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   // Portal into the enclosing dialog (if any) so the dropdown is a DOM
   // descendant of the dialog — keeps focus inside and stops the dialog closing
-  // when the dropdown is dismissed. Falls back to document.body outside a dialog.
-  const container = usePopoverPortalContainer()
+  // when the dropdown is dismissed. Falls back to the browser portal host on
+  // the Webapp and document.body on native Desktop.
+  const container = usePopoverPortalContainer(undefined, 'select')
+  const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
     <SelectPrimitive.Portal container={container}>
@@ -69,9 +74,10 @@ function SelectContent({
             'max-h-[min(18rem,var(--radix-select-content-available-height))] origin-(--radix-select-content-transform-origin)',
           className
         )}
-        collisionPadding={position === 'popper' ? collisionPadding : undefined}
+        collisionPadding={position === 'popper' ? chrome.collisionPadding : undefined}
         data-slot="select-content"
         position={position}
+        ref={chrome.ref}
         sideOffset={position === 'popper' ? sideOffset : undefined}
         {...props}
       >
@@ -108,7 +114,10 @@ function SelectItem({ className, children, ...props }: React.ComponentProps<type
       data-slot="select-item"
       {...props}
     >
-      <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground">
+      <span
+        className="absolute right-2 flex size-3.5 items-center justify-center text-foreground"
+        data-slot="select-item-indicator"
+      >
         <SelectPrimitive.ItemIndicator>
           <Codicon name="check" size="0.75rem" />
         </SelectPrimitive.ItemIndicator>

@@ -189,8 +189,15 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
 export function retainBackendProfileSkins(reported: ReadonlySet<string>, connectionId?: null | string): void {
   const active = normalizeProfileKey($activeGatewayProfile.get())
 
-  // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin).
-  for (const profile of ownedProfiles(ownerConnection(connectionId))) {
+  // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin), except
+  // the boot seed's, which no connection owns: the snapshot speaks for that profile too.
+  const profiles = new Set(ownedProfiles(ownerConnection(connectionId)))
+
+  if (bootSkin) {
+    profiles.add(bootSkin.profile)
+  }
+
+  for (const profile of profiles) {
     if (!reported.has(profile)) {
       ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active, connectionId })
     }

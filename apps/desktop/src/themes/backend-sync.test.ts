@@ -300,9 +300,9 @@ describe('ingestBackendSkin', () => {
   })
 
   // Electron's boot seed: `window.hermesDesktop.localSkin`, read once when the module loads.
-  async function bootWith(localSkin: ReturnType<typeof skin> & { customCSS?: string }) {
+  async function bootWith(localSkin: ReturnType<typeof skin> & { customCSS?: string }, bootProfile = 'default') {
     vi.resetModules()
-    vi.stubGlobal('hermesDesktop', { localSkin: { skin: localSkin, profile: 'default' } })
+    vi.stubGlobal('hermesDesktop', { localSkin: { skin: localSkin, profile: bootProfile } })
 
     try {
       const [sync, profile] = await Promise.all([import('./backend-sync'), import('@/store/profile')])
@@ -337,6 +337,22 @@ describe('ingestBackendSkin', () => {
     fresh.activateConnectionSkins('remote')
     expect(fresh.$backendProfileSkins.get()).toEqual({})
     expect(fresh.$backendCustomCSS.get()).toEqual({})
+  })
+
+  it('a complete snapshot that leaves out the boot profile retires the boot-time skin', async () => {
+    const fresh = await bootWith(skin('neon'), 'work')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ work: 'neon' })
+
+    // gateway.ready from the launch profile `default`; `work` is on the stock skin, so
+    // profile_skins omits it.
+    fresh.activateConnectionSkins('local')
+    fresh.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'default', connectionId: 'local' })
+    fresh.retainBackendProfileSkins(new Set(['default']), 'local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+
+    fresh.$activeGatewayProfile.set('work')
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
   })
 
   it('a reconnect gap that names no connection keeps the skins on screen', () => {

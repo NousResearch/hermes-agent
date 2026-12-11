@@ -1,0 +1,37 @@
+name: fleet-model-matrix
+title: "Fleet Model Matrix"
+repo: https://github.com/cygnostik/hermes-FMM
+sha: "3594ba1d6aec1d8df0cc308c20c5987d2ef7562f"
+description: >-
+  Unified multi-profile and cross-machine manager for Auxiliary task models,
+  Delegation model_map routes/presets, and Mixture-of-Agents (MoA) presets with
+  preflight readiness checks, structural diff preview, readback verification,
+  and one-click rollback. Disclosure — reads and writes the auxiliary,
+  delegation, and moa sections (plus main model, fallback_providers, and
+  non-secret provider endpoint stubs only when explicitly toggled on) in
+  selected profiles' config.yaml through public Hermes config and Gateway
+  JSON-RPC seams across machines registered in Hermes Desktop. Makes zero
+  third-party network calls, runs no background daemons, never opens .env or
+  auth.json, and strips credential literals from saved/exported preset packs
+  while preserving target api_key and ${ENV_VAR} references on write;
+  pre-change rollback snapshots of modified routing sections are stored locally
+  in 0700 directories with 0600 permissions.
+maintainer: "cygnostik"
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+docs_url: https://github.com/cygnostik/hermes-FMM#readme
+readme: true
+image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/3594ba1d6aec1d8df0cc308c20c5987d2ef7562f/docs/screenshots/catalog-banner-1200x600.png
+screenshots:
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/3594ba1d6aec1d8df0cc308c20c5987d2ef7562f/docs/screenshots/01-matrix-overview-dark.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/3594ba1d6aec1d8df0cc308c20c5987d2ef7562f/docs/screenshots/02-fleet-diff-preview.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/3594ba1d6aec1d8df0cc308c20c5987d2ef7562f/docs/screenshots/03-moa-and-delegation-editor.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/3594ba1d6aec1d8df0cc308c20c5987d2ef7562f/docs/screenshots/04-light-theme.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

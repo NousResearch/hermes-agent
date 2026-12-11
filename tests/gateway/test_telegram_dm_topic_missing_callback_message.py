@@ -103,6 +103,8 @@ async def test_message_less_exec_approval_tap_resolves_when_the_card_is_not_inde
     await adapter.send_exec_approval(str(USER), "rm -rf probe", session_key, request_id="rid-167987")
     approval_id = next(iter(adapter._approval_state))
     adapter._dm_prompt_index._messages.clear()  # the reported deployment: the card is not restorable
+    resumed = MagicMock()
+    monkeypatch.setattr(adapter, "resume_typing_for_chat", resumed)
 
     tap = _tap(f"ea:once:{approval_id}")
     await adapter._handle_callback_query(tap, MagicMock())
@@ -110,11 +112,31 @@ async def test_message_less_exec_approval_tap_resolves_when_the_card_is_not_inde
     resolved.assert_called_once_with(session_key, "once", "rid-167987", actor_id=USER, extra={})
     tap.callback_query.answer.assert_awaited()
     assert approval_id not in adapter._approval_state
+    resumed.assert_called_once_with(str(USER))
 
     unknown = _tap("ea:once:999999")
     await adapter._handle_callback_query(unknown, MagicMock())
     resolved.assert_called_once()  # an id this process never issued stays refused
     unknown.callback_query.answer.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_another_allowlisted_user_cannot_resolve_an_unindexed_dm_approval(adapter, monkeypatch):
+    """Who may approve is the session key, not the allowlist. Default ``approvals.approvers`` is
+    ``["*"]``, and 55555 is allowlisted, so a message-less ``ea:`` tap on a live approval issued to
+    USER's own DM topic must not resolve when the card index is gone (#167987)."""
+    resolved = MagicMock(return_value=1)
+    monkeypatch.setattr("approval.gate.resolve_gateway_approval_card", resolved)
+    session_key = f"agent:main:telegram:dm:{USER}:486133"
+    await adapter.send_exec_approval(str(USER), "rm -rf probe", session_key, request_id="rid-167987-other")
+    approval_id = next(iter(adapter._approval_state))
+    adapter._dm_prompt_index._messages.clear()
+
+    tap = _tap(f"ea:once:{approval_id}", user=55555)
+    await adapter._handle_callback_query(tap, MagicMock())
+
+    resolved.assert_not_called()
+    assert approval_id in adapter._approval_state
 
 
 def _native_tap(data, chat_id, message_id):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
+import json
 from typing import Any, Dict, List, Optional
 
 from agent.context_engine.contract import ContextEngine
@@ -480,6 +481,36 @@ def _resolve_aggregator_pricing_route(
     return model, provider, base_url
 
 
+def _estimate_local_request_tokens(agent: Any, messages: list[dict[str, Any]]) -> int:
+    """Conservative upper-bound token estimate for local messages, system prompts, and tools."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    total = estimate_messages_tokens_rough(messages) if isinstance(messages, list) and messages else 0
+    for attr in ("_cached_system_prompt", "ephemeral_system_prompt"):
+        text = getattr(agent, attr, None)
+        if isinstance(text, str) and text:
+            total += len(text) // 3
+    tools = getattr(agent, "tools", None)
+    if isinstance(tools, list) and tools:
+        with suppress(Exception):
+            total += len(json.dumps(tools, ensure_ascii=False, default=str)) // 3
+    return total
+
+
+def _is_implausible_cumulative_prompt_tokens(
+    agent: Any,
+    reported_prompt_tokens: int,
+    messages: list[dict[str, Any]],
+    compressor: Any,
+) -> tuple[bool, int, int]:
+    """Detect cumulative multi-step billing totals that exceed the model context window."""
+    context_length = int(getattr(compressor, "context_length", 0) or 0)
+    if reported_prompt_tokens <= 0 or context_length <= 0 or reported_prompt_tokens <= context_length:
+        return False, context_length, 0
+    local_estimate = _estimate_local_request_tokens(agent, messages)
+    return local_estimate < int(context_length * 0.75), context_length, local_estimate
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -541,51 +572,70 @@ def record_response_usage(
     # Context authority (compressor, image calibration, anchor, budget rearm) only from a response
     # whose output the transcript keeps; a dropped/reworked reply would price tokens it no longer holds.
     if accepted:
-        # Capture the boundary latch before update_from_response() consumes it: only the real
-        # prompt count right after a compaction rearms the budget.
-        _completed_compaction_pending = bool(
-            getattr(compressor, "_verify_compaction_cleared_threshold", False)
-        )
-        feed_compressor_usage(compressor, usage_dict)
-        # Usage-anchored accounting: snapshot exact provider usage against the durable
-        # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
-        # anchors on the turn's FIRST response: later same-turn responses inflate
-        # prompt_tokens with replayed thinking. Display-only; compression math uses real usage.
-        # The provider just priced this request exactly: if the delta since the previous anchor
-        # introduced images, the residual is their real per-image cost (learned before re-anchoring).
-        calibrate_from_usage(agent, messages, context_prompt_tokens or aggregator_usage.prompt_tokens)
-        _new_anchor = capture_usage_anchor(
-            context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
-            previous=agent._usage_anchor,
-        )
-        if _new_anchor is not None:
-            set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
-            agent._current_response_anchor = _new_anchor
-            reading_recorded(agent)  # this reading includes the Codex Persistent updates its request carried
-        _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
-        if _loop_mod()._should_rearm_compression_budget(
-            compression_attempts, completed_compaction_pending=_completed_compaction_pending,
-            prompt_tokens=usage_dict["prompt_tokens"], threshold_tokens=_compression_threshold,
-        ):
-            logger.info(
-                "Compression budget rearmed after provider-confirmed "
-                "recovery: prompt=%s < threshold=%s (attempts were %s/%s)",
-                f"{usage_dict['prompt_tokens']:,}",
-                f"{_compression_threshold:,}",
-                compression_attempts,
-                max_compression_attempts,
+        _implausible_usage, _ctx_len, _local_est = (
+            (False, 0, 0)
+            if context_prompt_tokens is not None
+            else _is_implausible_cumulative_prompt_tokens(
+                agent, usage_dict["prompt_tokens"], messages, compressor
             )
-            compression_attempts = 0
-            # Confirmed recovery also clears the loop's stale insufficient-progress verdict
-            # (``_preflight_compression_blocked``), else a later pressure spike grows unchecked.
-            rearmed = True
+        )
+        if _implausible_usage:
+            logger.warning(
+                "Ignoring implausible cumulative prompt_tokens=%d for context tracking "
+                "(context_length=%d, local_estimate=%d)",
+                usage_dict["prompt_tokens"],
+                _ctx_len,
+                _local_est,
+            )
+            unlatch_compressor_on_usage_less_response(compressor, accepted=True)
+        else:
+            # Capture the boundary latch before update_from_response() consumes it: only the real
+            # prompt count right after a compaction rearms the budget.
+            _completed_compaction_pending = bool(
+                getattr(compressor, "_verify_compaction_cleared_threshold", False)
+            )
+            feed_compressor_usage(compressor, usage_dict)
+            # Usage-anchored accounting: snapshot exact provider usage against the durable
+            # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
+            # anchors on the turn's FIRST response: later same-turn responses inflate
+            # prompt_tokens with replayed thinking. Display-only; compression math uses real usage.
+            # The provider just priced this request exactly: if the delta since the previous anchor
+            # introduced images, the residual is their real per-image cost (learned before re-anchoring).
+            calibrate_from_usage(agent, messages, context_prompt_tokens or aggregator_usage.prompt_tokens)
+            _new_anchor = capture_usage_anchor(
+                context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
+                previous=agent._usage_anchor,
+            )
+            if _new_anchor is not None:
+                set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)
+                agent._current_response_anchor = _new_anchor
+                reading_recorded(agent)  # this reading includes the Codex Persistent updates its request carried
+            _compression_threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
+            if _loop_mod()._should_rearm_compression_budget(
+                compression_attempts, completed_compaction_pending=_completed_compaction_pending,
+                prompt_tokens=usage_dict["prompt_tokens"], threshold_tokens=_compression_threshold,
+            ):
+                logger.info(
+                    "Compression budget rearmed after provider-confirmed "
+                    "recovery: prompt=%s < threshold=%s (attempts were %s/%s)",
+                    f"{usage_dict['prompt_tokens']:,}",
+                    f"{_compression_threshold:,}",
+                    compression_attempts,
+                    max_compression_attempts,
+                )
+                compression_attempts = 0
+                # Confirmed recovery also clears the loop's stale insufficient-progress verdict
+                # (``_preflight_compression_blocked``), else a later pressure spike grows unchecked.
+                rearmed = True
+
+            # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
+            # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
+            # Guarded here because cumulative prompt_tokens would misreport current headroom.
+            agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)
 
         # Stash canonical usage for on_turn_complete(); keep the latest call's.
         agent._last_turn_usage = dict(usage_dict)
         _note_answered_request(agent)
-        # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
-        # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
-        agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)
 
         # Persist only provider-confirmed context lengths, not probe tiers.
         if getattr(compressor, "_context_probed", False):

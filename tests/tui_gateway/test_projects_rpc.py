@@ -566,6 +566,25 @@ def test_home_container_dirs_are_never_a_workspace(tmp_path):
     assert not server._is_repo_junk(str(workspace))
 
 
+def test_configured_no_project_dirs_keep_a_session_root_in_home(monkeypatch, tmp_path):
+    """``desktop.no_project_dirs`` never auto-promotes the configured dir to a project.
+
+    Exact match only: rows whose cwd is the configured root (a session root such as
+    ``~/workspace``) belong in Home, while descendants still get their own projects.
+    """
+    root = tmp_path / "workspace"
+    child = root / "a-repo"
+    child.mkdir(parents=True)
+
+    monkeypatch.setattr(
+        server, "_load_cfg", lambda: {"desktop": {"no_project_dirs": [str(root)]}})
+
+    assert server._is_session_cwd_junk(str(root))
+    assert server._is_repo_junk(str(root))
+    assert not server._is_session_cwd_junk(str(child))
+    assert not server._is_repo_junk(str(child))
+
+
 def test_disabled_discovery_clears_cache_and_rejects_new_scan(monkeypatch, tmp_path):
     repo = tmp_path / "cached-repo"
     repo.mkdir()

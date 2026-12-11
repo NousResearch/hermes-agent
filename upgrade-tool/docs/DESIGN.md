@@ -271,6 +271,7 @@ makes a migration needed and is not counted as a step.
 | `home.create(rel) -> Path` | staged path for a file that does not exist yet |
 | `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
 | `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
+| `home.copy(src, dst)` | verbatim copy of a file to a new path; exempt from the parse check below |
 | `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
 | `home.store_reader(rel) -> sqlite3.Connection` | read-only connection, usable in `needed` and markers |
 | `home.store_exists(rel)` | without staging it |
@@ -305,8 +306,12 @@ Rules for steps:
 
 `engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
 skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`
-hooks, then the engine's own verification (`integrity_check` and `foreign_key_check` on every staged
-store, parse check on every staged YAML/JSON file), then commits.
+hooks, then the engine's own verification, then commits. The engine verifies that a migration made
+nothing worse: `integrity_check` on every staged store; `foreign_key_check`, failing only on
+violations the original store did not have; and a parse check on every staged YAML or JSON file
+(YAML read as Hermes reads it, duplicate keys allowed), skipped for a file whose original did not
+parse and for verbatim copies. A store whose original already fails `integrity_check` stops the run
+with an error that names it as damaged before the upgrade.
 
 ## 6. Detection
 

@@ -97,6 +97,13 @@ class HomeView(Protocol):
         """Rename within this home at commit; ``dst`` must not exist."""
         ...
 
+    def copy(self, src: str, dst: str) -> None:
+        """Create ``dst`` as a byte-for-byte copy of the file ``src``; ``dst`` must not exist.
+
+        A verbatim copy is exempt from the engine's parse check: it is as well-formed as its source.
+        """
+        ...
+
     def store(self, rel: str) -> sqlite3.Connection:
         """A read-write connection to the staged copy of a store (created when missing).
 

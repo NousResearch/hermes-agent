@@ -35,8 +35,10 @@ on:
         type: string
         default: x64
       timeout-minutes:
+        # Healthy legs take ~12 min (x64) and ~20 min (arm64); 50 still fits the local-copy
+        # fallback on arm64's slow network, and a broken leg fails instead of idling for 90.
         type: number
-        default: 90
+        default: 50
 
 permissions:
   contents: read

@@ -40,6 +40,13 @@ name: Install & Update E2E
 on:
   workflow_dispatch:
     inputs:
+      # Re-run one leg after the run that failed it: dispatch this workflow from the branch
+      # with the CI fix, pin the candidate here and select the leg by name in route.
+      commit:
+        description: 'Commit to test (e.g. the release candidate a failed leg ran against). Empty = the dispatch ref.'
+        required: false
+        type: string
+        default: ''
       route:
         description: 'Which legs to run: all = every OS; both/update/installer = the linux legs; windows-desktop / macos-desktop = that OS; bundled / windows-bundled / macos-bundled = the signed-bundle legs. Anything else selects legs by name (a leg or job name, or a fragment of one).'
         required: false
@@ -330,12 +337,81 @@ jobs:
       bundle-manifest-url: ${{ inputs.macos-bundle-manifest }}
       bundle-arch: ${{ needs.bundle-inputs.outputs.macos-arch }}
 
+  # What every leg of an OS would otherwise fetch on its own, fetched ONCE per OS per run and
+  # beside pick-releases, so it costs no wall time: the driver tools (setup-pm's tools cache,
+  # saved here and only restored by the legs) and the published bootstrap installers plus
+  # AutoHotkey (an artifact the legs copy from a file:// URL). A runner whose network went
+  # away then takes down one prepare job, not 40 legs each hung in its own setup step (rc.2-v1.0.2:
+  # 33 macOS legs spent 40-59 min there and hit the 60 min timeout). Best effort: a leg whose
+  # inputs are missing fetches them itself, with the same bounded retries.
+  prepare-inputs:
+    name: Prepare ${{ matrix.os }} leg inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, runner: blacksmith-4vcpu-ubuntu-2404, packages: ffmpeg, assets: '' }
+          - { os: macos, runner: blacksmith-6vcpu-macos-latest, packages: ffmpeg, assets: 'Hermes-Setup.dmg' }
+          - { os: windows, runner: blacksmith-4vcpu-windows-2025, packages: 'ffmpeg,ripgrep', assets: 'Hermes-Setup.exe AutoHotkey_2.0.19.zip' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          ref: ${{ inputs.tested-commit || inputs.commit }}
+      # The legs' exact setup-pm inputs: the tools cache key is target + toolchain + packages.
+      - name: Warm the driver tools cache
+        id: tools
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        continue-on-error: true
+        with:
+          toolchain: all
+          packages: ${{ matrix.packages }}
+          cache-python: false
+          cache-node: false
+      - name: Warm the driver tools cache (second try)
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        with:
+          toolchain: all
+          packages: ${{ matrix.packages }}
+          cache-python: false
+          cache-node: false
+      - name: Fetch the published installers once for every leg
+        if: matrix.assets != ''
+        shell: bash
+        env:
+          ASSETS: ${{ matrix.assets }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/e2e-inputs"
+          for name in $ASSETS; do
+            case "$name" in
+              AutoHotkey_*) url="https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/$name" ;;
+              *) url="https://hermes-assets.nousresearch.com/$name" ;;
+            esac
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 \
+              -o "$RUNNER_TEMP/e2e-inputs/$name" "$url"
+            ls -l "$RUNNER_TEMP/e2e-inputs/$name"
+          done
+      - name: Upload the leg inputs
+        if: matrix.assets != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: install-e2e-inputs-${{ matrix.os }}
+          path: ${{ runner.temp }}/e2e-inputs
+          retention-days: 3
+          if-no-files-found: error
+
   linux:
     name: ${{ matrix.name }}
     # The generator applies the route; an OS it selected no legs for is skipped
-    # (GitHub rejects an empty matrix).
-    if: needs.generate-matrix.outputs.linux-legs != '0'
-    needs: generate-matrix
+    # (GitHub rejects an empty matrix). prepare-inputs is best effort: its failure never
+    # skips a leg, which then fetches its own inputs.
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.linux-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       # One leg breaking is worth knowing about even if another already
       # failed, so let every leg report.
@@ -354,8 +430,8 @@ jobs:
 
   windows:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.windows-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.windows-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.windows) }}
@@ -363,6 +439,7 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
       tested-commit: ${{ inputs.tested-commit }}
+      inputs-artifact: install-e2e-inputs-windows
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}
@@ -372,8 +449,8 @@ jobs:
 
   macos:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.macos-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos) }}
@@ -391,8 +468,8 @@ jobs:
 
   macos-gui:
     name: ${{ matrix.name }}
-    if: needs.generate-matrix.outputs.macos-gui-legs != '0'
-    needs: generate-matrix
+    if: ${{ !cancelled() && needs.generate-matrix.result == 'success' && needs.generate-matrix.outputs.macos-gui-legs != '0' }}
+    needs: [generate-matrix, prepare-inputs]
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.generate-matrix.outputs.macos-gui) }}
@@ -400,6 +477,7 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
       tested-commit: ${{ inputs.tested-commit }}
+      inputs-artifact: install-e2e-inputs-macos
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}

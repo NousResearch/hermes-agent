@@ -529,6 +529,10 @@ export const arSettings = {
       'checkpoints.maxSnapshots': 'حد نقاط الحفظ',
       'voice.maxRecordingSeconds': 'أقصى مدة للتسجيل',
       'voice.autoTts': 'قراءة الردود صوتياً',
+      'voice.geminiLive.model': 'نموذج Gemini Live',
+      'voice.geminiLive.voice': 'صوت Gemini Live',
+      'voice.geminiLive.thinkingLevel': 'مستوى تفكير Gemini Live',
+      'voice.geminiLive.instructions': 'شخصية Gemini Live',
       'stt.enabled': 'تحويل الكلام إلى نص',
       'stt.provider': 'مزود تحويل الكلام إلى نص',
       'stt.local.model': 'نموذج التفريغ المحلي',
@@ -609,6 +613,13 @@ export const arSettings = {
       'auxiliary.compression.timeout':
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
+      'voice.geminiLive.model':
+        'نموذج Gemini Live. تُقبل معرّفات نماذج مخصصة. لا يقبل مستوى تفكير غير auto (بما في ذلك minimal) إلا gemini-4-live.',
+      'voice.geminiLive.voice': 'الصوت المستخدم في وضع Gemini Live. تُقبل أسماء أصوات مخصصة.',
+      'voice.geminiLive.thinkingLevel':
+        'لا يقبل مستوى تفكير غير auto (بما في ذلك minimal) إلا gemini-4-live، وتحتاج النماذج الأخرى إلى auto. على gemini-4-live يكون minimal الأسرع، بينما تفكر low وmedium وhigh في الخلفية.',
+      'voice.geminiLive.instructions':
+        'جمل إضافية لشخصية الصوت المباشر (النبرة والإيقاع واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'tts.xai.voiceId': 'معرف صوت xAI مثل eve أو معرف صوت مخصص.',
       'tts.xai.language': 'رمز لغة النطق، مثل en.',
       'tts.neutts.device': 'جهاز الاستدلال المحلي لـ NeuTTS.',

@@ -51,6 +51,7 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VoiceLiveCopy, VoiceNoticeCopy } from './types_voice_live'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
@@ -118,6 +119,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   appTour: AppTourTranslations
   inbox: InboxCopy
   firstRun: FirstRunCopy
+  voiceLive: VoiceLiveCopy
   externalOpenFailed: ExternalOpenFailedCopy
   githubPrLink: GithubPrLinkCopy
   linearIssueLink: LinearIssueLinkCopy
@@ -504,33 +506,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openGateways: string
       openMaintenance: string
     }
-    voice: {
-      configureSpeechToText: string
-      couldNotStartSession: string
-      microphoneAccessDenied: string
-      microphoneConstraintsUnsupported: string
-      microphoneFailed: string
-      microphoneInUse: string
-      microphoneNeedsHttps: string
-      microphonePermissionDenied: string
-      microphoneStartFailed: string
-      microphoneUnsupported: string
-      noMicrophone: string
-      noSpeechDetected: string
-      playbackFailed: string
-      recordingFailed: string
-      sayStopToEnd: (phrase: string) => string
-      transcriptionFailed: string
-      transcriptionUnavailable: string
-      tryRecordingAgain: string
-      unavailable: string
-      liveEnded: string
-      liveEndedConnectionLost: string
-      liveEndedClosed: string
-      liveError: string
-      liveDelegationFailed: string
-      liveUnavailable: (reason: string) => string
-    }
+    voice: VoiceNoticeCopy
     // Native OS notification copy (titles + generic fallback bodies). Dynamic
     // bodies (the agent's reply, a command, an error) are passed through raw.
     native: {

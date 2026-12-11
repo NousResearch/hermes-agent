@@ -1,4 +1,4 @@
-import { Suspense, useRef, useState } from 'react'
+import { Suspense, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation } from 'react-router'
 
 import { lazyView } from '@/lib/lazy-view'
@@ -8,6 +8,7 @@ import { PageFrameFallback } from '../overlays/page-frame-fallback'
 import { PROFILES_ROUTE } from '../routes'
 import { SettingsView as ClassicSettingsView } from '../settings'
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from '../settings/config-draft'
+import { SettingsOwnerContext } from '../settings/profile-scope'
 import type { SettingsPageProps } from '../settings/types'
 
 import { agentRouteOwner } from './overview-queries'
@@ -33,8 +34,12 @@ export function SettingsView(props: SettingsPageProps) {
     return <Navigate replace to={PROFILES_ROUTE} />
   }
 
-  if (!profile || !redesigned) {
+  if (!profile) {
     return <ClassicSettingsView {...props} />
+  }
+
+  if (!redesigned) {
+    return <ClassicOwnerSettings {...props} connectionId={connectionId} profile={profile} />
   }
 
   return (
@@ -44,6 +49,18 @@ export function SettingsView(props: SettingsPageProps) {
       key={JSON.stringify([connectionId, profile])}
       profile={profile}
     />
+  )
+}
+
+/** A link naming an agent (e.g. "Add Gemini key" from a Bot tile) must open that agent's pages in
+ *  Classic too: pinning the owner makes every page read and write it, not the window's active agent. */
+function ClassicOwnerSettings({ connectionId, profile, ...props }: AgentSettingsRouteProps) {
+  const owner = useMemo(() => agentRouteOwner(connectionId, profile), [connectionId, profile])
+
+  return (
+    <SettingsOwnerContext.Provider value={owner}>
+      <ClassicSettingsView {...props} />
+    </SettingsOwnerContext.Provider>
   )
 }
 

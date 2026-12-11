@@ -32,6 +32,7 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
+import { frVoiceLive, frVoiceSettings } from './fr_voice_live'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -1295,15 +1296,7 @@ export const frOverrides = {
         enabled: 'Points de contrôle de fichiers',
         maxSnapshots: 'Limite de points de contrôle'
       },
-      voice: {
-        maxRecordingSeconds: "Durée maximale d'enregistrement",
-        autoTts: 'Lire les réponses à haute voix',
-        voiceChatMode: 'Mode de conversation vocale',
-        gptLive: {
-          voice: 'Voix GPT-Live',
-          instructions: 'Personnalité GPT-Live'
-        }
-      },
+      voice: frVoiceSettings.fieldLabels,
       stt: {
         enabled: 'Reconnaissance vocale',
         echoTranscripts: 'Réémettre les transcriptions',
@@ -1475,16 +1468,7 @@ export const frOverrides = {
             'Secondes d’attente du modèle de compression auxiliaire par appel (120 par défaut). Augmentez pour les modèles locaux lents.'
         }
       },
-      voice: {
-        autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
-        voiceChatMode:
-          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
-        gptLive: {
-          voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
-          instructions:
-            'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). Hermes conserve son propre prompt système.'
-        }
-      },
+      voice: frVoiceSettings.fieldDescriptions,
       tts: {
         xai: {
           voiceId: 'ID de voix xAI (ex. eve) ou un ID de voix personnalisé.',
@@ -4599,6 +4583,7 @@ export const frOverrides = {
     openLogs: 'Ouvrir les journaux'
   },
   onboarding: frOnboarding,
+  voiceLive: frVoiceLive,
   pageDescriptions: {
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',

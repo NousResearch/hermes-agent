@@ -50,4 +50,23 @@ describe('hermesApi in-flight GET coalescing', () => {
 
     expect(api).toHaveBeenCalledTimes(5)
   })
+
+  it('lets a fresh read skip a pre-write GET, and later reads join the fresh one', async () => {
+    const before = Promise.withResolvers<{ n: number }>()
+    const after = Promise.withResolvers<{ n: number }>()
+    const api = vi.fn().mockReturnValueOnce(before.promise).mockReturnValueOnce(after.promise)
+    installMockApi(api)
+
+    const stale = hermesApi<{ n: number }>({ path: '/api/status' })
+    const fresh = hermesApi<{ n: number }>({ fresh: true, path: '/api/status' })
+    const joined = hermesApi<{ n: number }>({ path: '/api/status' })
+
+    expect(api).toHaveBeenCalledTimes(2)
+    // `fresh` is a client-side switch and never rides the IPC request.
+    expect(api.mock.calls[1][0]).not.toHaveProperty('fresh')
+
+    before.resolve({ n: 1 })
+    after.resolve({ n: 2 })
+    expect(await Promise.all([stale, fresh, joined])).toEqual([{ n: 1 }, { n: 2 }, { n: 2 }])
+  })
 })

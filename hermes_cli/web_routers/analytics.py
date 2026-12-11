@@ -12,6 +12,7 @@ import hermes_yaml as yaml
 from fastapi import APIRouter, HTTPException, Query
 
 from hermes_cli.config import get_config_path, read_raw_config
+from hermes_cli.config_value_checks import voice_live_config_errors
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import corrupt_store_as_status, http_failure
 from hermes_cli.web_server_profiles import (
@@ -66,7 +67,12 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
             # Full-document replacement: the editor owns the whole file; never
             # merge omitted sections back from disk.
             # See #62723.
-            approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
+            on_disk = read_raw_config()
+            # Same voice-live rules as the schema-driven save, so the raw editor is no way around
+            # them (an inline voice.gemini_live.api_key would be served back by GET /api/config).
+            if errors := voice_live_config_errors(parsed.get("voice"), on_disk.get("voice")):
+                raise HTTPException(status_code=400, detail="; ".join(errors))
+            approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(on_disk)
             save_config(parsed, merge_existing=False)
         # Same indicator refresh as the schema-driven save.
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):

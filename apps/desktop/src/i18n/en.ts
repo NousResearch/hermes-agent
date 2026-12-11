@@ -43,6 +43,7 @@ import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enVoiceLive, enVoiceNotices } from './en_voice_live'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -57,6 +58,7 @@ export const en: Translations = {
   appTour: enAppTour,
   inbox: enInbox,
   firstRun: enFirstRun,
+  voiceLive: enVoiceLive,
   // English editorial copy stays in the shipped JSONL; other locales override it.
   intro: { stock: {}, custom: () => [] },
   connectors: enConnectorCard,
@@ -470,34 +472,7 @@ export const en: Translations = {
       openGateways: 'Open Gateways',
       openMaintenance: 'Open Maintenance'
     },
-    voice: {
-      configureSpeechToText: 'Configure speech-to-text to use voice mode.',
-      couldNotStartSession: 'Could not start voice session',
-      microphoneAccessDenied: 'Microphone access denied.',
-      microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
-      microphoneFailed: 'Microphone failed',
-      microphoneInUse: 'Microphone is already in use by another app.',
-      microphoneNeedsHttps:
-        'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
-      microphonePermissionDenied: 'Microphone permission was denied.',
-      microphoneStartFailed: 'Could not start microphone recording.',
-      microphoneUnsupported: 'This runtime does not support microphone recording.',
-      noMicrophone: 'No microphone was found.',
-      noSpeechDetected: 'No speech detected',
-      playbackFailed: 'Voice playback failed',
-      recordingFailed: 'Voice recording failed',
-      sayStopToEnd: phrase => `Say "${phrase}" to end the voice chat.`,
-      transcriptionFailed: 'Voice transcription failed',
-      transcriptionUnavailable: 'Voice transcription is not available yet.',
-      tryRecordingAgain: 'Try recording again.',
-      unavailable: 'Voice unavailable',
-      liveEnded: 'Live voice session ended',
-      liveEndedConnectionLost: 'The live voice session lost its connection.',
-      liveEndedClosed: 'The live voice session was closed by the service.',
-      liveError: 'Live voice',
-      liveDelegationFailed: 'Could not hand the request to Hermes',
-      liveUnavailable: reason => `GPT-Live voice chat is not available: ${reason}. Using speech-to-text instead.`
-    },
+    voice: enVoiceNotices,
     native: {
       approvalTitle: 'Approval needed',
       approvalTitleNamed: session => `Approval needed — ${session}`,

@@ -35,6 +35,7 @@ function installWebRTC() {
 
   const PeerConnection = class {
     addEventListener = () => undefined
+    close = vi.fn()
     connectionState = 'new'
     createDataChannel = () => channel
     createOffer = async () => ({})
@@ -85,5 +86,61 @@ describe('GPT-Live owner routing', () => {
     expect(plain.profile).toBe('research')
     expect(plain.connectionId).toBe('gw-active')
     expect(plain.priority).toBeUndefined()
+  })
+
+  it('never POSTs when closed while the microphone prompt is open, and a later scope switch cannot redirect it', async () => {
+    installWebRTC()
+    const api = installApi()
+    let grant: (stream: unknown) => void = () => undefined
+    const stop = vi.fn()
+
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () =>
+          new Promise(resolve => {
+            grant = resolve
+          })
+      }
+    })
+    setApiRequestProfile('venture')
+
+    const session = new VoiceLiveSession(handlers, { connectionId: 'gw-a', profile: 'venture' })
+    const started = session.start([{ content: [{ text: 'venture only', type: 'input_text' }], role: 'user', type: 'message' }])
+    const rejected = expect(started).rejects.toThrow('closed before it started')
+
+    setApiRequestProfile('research')
+    session.close()
+    grant({ getAudioTracks: () => [], getTracks: () => [{ stop }] })
+    await rejected
+
+    expect(api).not.toHaveBeenCalled()
+    expect(stop).toHaveBeenCalled()
+  })
+
+  it('pins the POST to the constructed owner even when the ambient scope changes while the microphone prompt is open', async () => {
+    installWebRTC()
+    const api = installApi()
+    let grant: (stream: unknown) => void = () => undefined
+
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () =>
+          new Promise(resolve => {
+            grant = resolve
+          })
+      }
+    })
+    setApiRequestProfile('venture')
+
+    const session = new VoiceLiveSession(handlers, null)
+    const started = session.start([])
+
+    setApiRequestProfile('research')
+    grant({ getAudioTracks: () => [] })
+    await started
+
+    expect((api.mock.calls[0][0] as { profile?: string }).profile).toBe('venture')
   })
 })

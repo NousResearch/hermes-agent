@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
+import { LiveAudioUnsupportedError } from '@/lib/live-audio'
 import { chunkForCommentary, toLiveHistory, type VoiceLiveHandlers } from '@/lib/voice-live'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
@@ -50,6 +51,7 @@ function mountLive() {
       busy: false,
       consumePendingResponse: vi.fn(),
       enabled: true,
+      engine: 'gpt-live',
       onSubmit: vi.fn(),
       pendingResponse: () => null,
       seedHistory: () => []
@@ -121,6 +123,29 @@ describe('Voice-live toast copy', () => {
     await failedStart(new Error('Missing local SDP offer'))
 
     expect($notifications.get()[0].message).toBe('Missing local SDP offer')
+  })
+})
+
+describe('Voice-live unsupported-environment copy', () => {
+  beforeEach(resetToasts)
+  afterEach(cleanup)
+
+  it('names each missing capability, and never calls a missing mediaDevices an HTTPS problem', async () => {
+    const copy = en.voiceLive
+
+    await failedStart(new LiveAudioUnsupportedError('no-media-devices'))
+    expect($notifications.get()[0].message).toBe(copy.noMediaDevices)
+    expect(copy.noMediaDevices).not.toBe(copy.insecureContext)
+
+    cleanup()
+    resetToasts()
+    await failedStart(new LiveAudioUnsupportedError('insecure-context'))
+    expect($notifications.get()[0].message).toBe(copy.insecureContext)
+
+    cleanup()
+    resetToasts()
+    await failedStart(new LiveAudioUnsupportedError('no-audio-context'))
+    expect($notifications.get()[0].message).toBe(copy.noAudioContext)
   })
 })
 

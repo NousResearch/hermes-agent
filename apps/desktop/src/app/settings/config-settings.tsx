@@ -33,6 +33,7 @@ import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
+import { resolveVoiceLiveOwner } from '@/store/voice-live'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
@@ -88,8 +89,10 @@ import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 import { VoiceDesktopRows } from './voice-desktop-rows'
+import { disabledOptionsFor, fieldEnumOptions, refreshVoiceReadinessAfterSave, useGeminiLiveOffered } from './voice-live-field-options'
+import { VoiceLiveKeySlot } from './voice-live-key-slot'
 
-const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
+const VOICE_MODE_LABELS = { chained: 'Chained', 'gemini-live': 'Gemini Live', 'gpt-live': 'GPT-Live' }
 
 export function ConfigSettings({
   activeSectionId,
@@ -460,6 +463,7 @@ function ConfigSettingsInner({
     writeScope
   } = useHermesConfigRecord(requestScope)
   const queryClient = useQueryClient()
+  const geminiLiveOffered = useGeminiLiveOffered(writeScope, requestScope, activeSectionId === 'voice')
 
   const {
     data: schemaResponse,
@@ -603,6 +607,9 @@ function ConfigSettingsInner({
           return
         }
 
+        // Resolved before any await: a route switch mid-save must not move the readiness refresh.
+        const voiceOwner = resolveVoiceLiveOwner(pending.writeScope)
+
         try {
           const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
@@ -617,6 +624,8 @@ function ConfigSettingsInner({
           const savedScope = pending.writeScope
 
           recordSettingsSaved(patch, schema ?? {}, typeof savedScope === 'string' ? savedScope : savedScope?.profile)
+
+          refreshVoiceReadinessAfterSave(patch, voiceOwner)
 
           // The Memory summary's "active" provider is the saved one; reread it.
           if ('memory' in patch) {
@@ -904,11 +913,13 @@ function ConfigSettingsInner({
                 ? agentRows[key]?.[1]
                 : undefined
           }
-          enumOptions={
-            key === 'tts.elevenlabs.voice_id'
-              ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)
-              : enumOptionsFor(key, getNested(config, key), config)
-          }
+          disabledOptions={disabledOptionsFor(key, config, geminiLiveOffered)}
+          enumOptions={fieldEnumOptions(
+            key,
+            config,
+            geminiLiveOffered,
+            key === 'tts.elevenlabs.voice_id' ? (elevenLabsVoiceOptions ?? undefined) : undefined
+          )}
           labelOverride={compactAgent ? agentRows[key]?.[0] : undefined}
           onChange={value => updateConfig(setConfigField(config, key, value))}
           optionLabels={
@@ -1004,6 +1015,7 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? <VoiceDesktopRows subpage={subpage} /> : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+      <VoiceLiveKeySlot fields={fields} owner={owner} scope={hostScope()} />
     </>
   )
 

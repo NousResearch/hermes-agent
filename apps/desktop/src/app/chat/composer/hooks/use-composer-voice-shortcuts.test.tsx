@@ -39,6 +39,14 @@ vi.mock('./use-voice-live-conversation', () => ({
 
 vi.mock('./use-auto-speak-replies', () => ({ useAutoSpeakReplies: vi.fn() }))
 
+vi.mock('@/app/settings/use-scoped-voice-live-status', () => ({
+  useScopedVoiceLiveStatus: () => ({ owner: { connectionId: null, profile: undefined }, pending: false, status: null })
+}))
+
+vi.mock('../voice-owner', () => ({
+  useOwnerVoiceStatus: () => ({ owner: { connectionId: null, profile: undefined }, status: null })
+}))
+
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
@@ -176,5 +184,24 @@ describe('composer voice shortcuts', () => {
     })
     expect(mocks.dictate).toHaveBeenCalledTimes(2)
     expect(mocks.conversationEnabled).toContain(true)
+  })
+
+  it('ends the conversation synchronously inside the hotkey handler when toggled off', async () => {
+    renderComposers(mountComposer('main', false))
+
+    await act(async () => {
+      requestVoiceToggle('active')
+      await new Promise(resolve => window.setTimeout(resolve, 0))
+    })
+    expect(mocks.conversationEnabled.at(-1)).toBe(true)
+    expect(mocks.endConversation).not.toHaveBeenCalled()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('hermes:composer-voice-toggle', { detail: { target: 'main' } }))
+      // Cancelled before the handler returned, not on a later effect flush.
+      expect(mocks.endConversation).toHaveBeenCalledTimes(1)
+    })
+
+    expect(mocks.conversationEnabled.at(-1)).toBe(false)
   })
 })

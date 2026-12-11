@@ -76,6 +76,13 @@ def test_voice_live_session_vendor_error_is_redacted(client, monkeypatch):
     _assert_redacted(resp.json()["detail"])
 
 
+def test_gemini_live_token_vendor_error_is_redacted(client, monkeypatch):
+    monkeypatch.setattr("speech.voice.gemini_live.create_ephemeral_token", _raise)
+    resp = client.post("/api/audio/voice-live/gemini/token", json={})
+    assert resp.status_code == 502
+    _assert_redacted(resp.json()["detail"])
+
+
 @pytest.mark.parametrize("route, target", [
     ("/api/audio/tts-lease", "speech.synthesis.lifecycle.acquire_tts_lease"),
     ("/api/audio/stt-lease", "speech.transcription.lease.warm_stt_provider"),

@@ -259,7 +259,7 @@ describe('KeysSettings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })
 
-      expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', 'profile-b')
+      expect(setEnvVar).toHaveBeenCalledWith('serviceToken', 'secret-value', { connectionId: null, profile: 'profile-b' })
 
       // Stored now: masked, revealable for the same profile, and removable.
       await act(async () => {
@@ -280,7 +280,7 @@ describe('KeysSettings', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
       })
-      expect(deleteEnvVar).toHaveBeenCalledWith('serviceToken', 'profile-b')
+      expect(deleteEnvVar).toHaveBeenCalledWith('serviceToken', { connectionId: null, profile: 'profile-b' })
       await waitFor(() => expect(screen.queryByText('serviceToken')).toBeNull())
     } finally {
       cleanup()
@@ -315,7 +315,7 @@ describe('KeysSettings', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     })
-    expect(deleteEnvVar).toHaveBeenCalledWith('EMPTY_TOKEN', 'default')
+    expect(deleteEnvVar).toHaveBeenCalledWith('EMPTY_TOKEN', { connectionId: null, profile: 'default' })
     await waitFor(() => expect(screen.queryByText('EMPTY_TOKEN')).toBeNull())
   })
 
@@ -388,7 +388,7 @@ describe('KeysSettings', () => {
       await act(async () => {
         fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       })
-      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'new-secret', 'profile-b')
+      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'new-secret', { connectionId: null, profile: 'profile-b' })
       await act(async () => {
         answerReveal({ key: 'SHARED_TOKEN', value: 'old-secret' })
       })
@@ -403,7 +403,7 @@ describe('KeysSettings', () => {
       setEnvVar.mockImplementation(() => new Promise(resolve => (answerSave = resolve)))
       fireEvent.change(await screen.findByPlaceholderText('Paste SHARED_TOKEN key'), { target: { value: 'v1' } })
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'v1', 'profile-c')
+      expect(setEnvVar).toHaveBeenCalledWith('SHARED_TOKEN', 'v1', { connectionId: null, profile: 'profile-c' })
       getEnvVars.mockResolvedValue({ SHARED_TOKEN: envVar('custom', { is_set: false }) })
       await act(async () => {
         $settingsScopeOverride.set('profile-b')

@@ -14,9 +14,12 @@ import threading
 import asyncio
 import json
 import os
+import time
 import urllib.parse
 import urllib.request
+from collections import deque
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
 from hermes_cli.web_deps import late
@@ -24,9 +27,11 @@ from hermes_cli.web_server_chat import _ws_auth_ok, _ws_request_is_allowed
 from hermes_cli.web_server_gateway import _read_dashboard_json_response, _split_text_for_speak_stream
 from hermes_cli.web_server_surface import policy
 from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET
+from hermes_constants import get_hermes_home
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
+    GeminiLiveTokenRequest,
     STTLeaseRequest,
     TTSSpeakRequest,
     TTSLeaseRequest,
@@ -182,11 +187,13 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live``) and whether GPT-Live
-    can start. Non-secret: the desktop decides which conversation engine to mount from this."""
-    from speech.voice.live import resolve_gpt_live_status
-    with http_failure("GPT-Live status resolution failed", 500, "GPT-Live status failed"):
-        result = await _run_config_scoped(profile, resolve_gpt_live_status)
+    """Which voice chat mode the profile selected (``chained`` | ``gpt-live`` | ``gemini-live``)
+    and whether each live engine can start. Non-secret: the desktop decides which conversation
+    engine to mount from this. The top-level ``available``/``model``/``voice`` stay GPT-Live's
+    (an older Desktop enables its GPT-Live radio from them); ``engines`` reports each engine."""
+    from speech.voice.live import resolve_voice_live_status
+    with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
+        result = await _run_config_scoped(profile, resolve_voice_live_status)
     return {"ok": True, **result}
 
 
@@ -211,6 +218,74 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}
+
+
+# Ephemeral tokens are credentials: no response of the mint route may be cached anywhere.
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+class _MintRateLimited(Exception):
+    """The profile started more Gemini Live sessions than the sliding window allows."""
+
+
+class _SlidingWindowLimiter:
+    """At most ``limit`` events per ``window`` seconds per key, in this process. Each mint spends
+    the profile's Gemini quota, so a runaway client (or a stolen dashboard token) is capped."""
+
+    def __init__(self, limit: int, window: float, clock=time.monotonic) -> None:
+        self._limit, self._window, self._clock = limit, window, clock
+        self._events: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        with self._lock:
+            now = self._clock()
+            # Drop every drained window so idle profiles do not keep a bucket forever.
+            for stale in [k for k, events in self._events.items() if not events or now - events[-1] >= self._window]:
+                del self._events[stale]
+            events = self._events.setdefault(key, deque())
+            while events and now - events[0] >= self._window:
+                events.popleft()
+            if len(events) >= self._limit:
+                return False
+            events.append(now)
+            return True
+
+
+_GEMINI_MINT_LIMITER = _SlidingWindowLimiter(limit=20, window=60.0)
+
+
+@router.post("/api/audio/voice-live/gemini/token")
+async def create_gemini_live_token(payload: GeminiLiveTokenRequest, profile: Optional[str] = None):
+    """Mint a locked, short-lived Gemini Live ephemeral token for the renderer.
+
+    The Gemini API key stays on this host; the renderer receives only the token, the constrained
+    WebSocket URL and non-secret session facts. Persona, voice and seeded history are locked into
+    the token, so they are never returned. No ``http_failure`` here: it logs tracebacks and a
+    vendor failure must not reach the log with its detail.
+    """
+    from speech.voice.gemini_live import create_ephemeral_token
+    history = [item.model_dump() for item in payload.history] if payload.history else None
+
+    def mint() -> dict[str, Any]:
+        # Keyed by the resolved home, so ?profile=a and the launch profile never share a window.
+        if not _GEMINI_MINT_LIMITER.allow(str(get_hermes_home().resolve())):
+            raise _MintRateLimited
+        return create_ephemeral_token(history, payload.resume_handle)
+
+    try:
+        result = await _run_config_scoped(profile, mint)
+    except HTTPException as exc:  # an unknown/invalid profile: still never cacheable
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail,
+                            headers={**(exc.headers or {}), **_NO_STORE}) from None
+    except _MintRateLimited:
+        raise HTTPException(status_code=429, detail="Too many Gemini Live sessions started; wait a minute",
+                            headers=_NO_STORE)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=client_error(exc), headers=_NO_STORE)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=client_error(exc), headers=_NO_STORE)
+    return JSONResponse({"ok": True, **result}, headers=_NO_STORE)
 
 
 def _elevenlabs_voice_label(voice: dict[str, Any]) -> str:

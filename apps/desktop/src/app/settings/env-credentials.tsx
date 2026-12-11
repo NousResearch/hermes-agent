@@ -6,6 +6,7 @@ import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { noteVoiceLiveKeyWritten, resolveVoiceLiveOwner } from '@/store/voice-live'
 import type { EnvVarInfo } from '@/types/hermes'
 
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
@@ -157,9 +158,10 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
+    const owner = resolveVoiceLiveOwner(profile)
 
     try {
-      await setEnvVar(key, value, profile)
+      await setEnvVar(key, value, owner)
 
       // The write landed in the profile it was typed for; a switch since then owns the rows.
       if (!requested.closed) {
@@ -169,6 +171,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -190,9 +193,10 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
+    const owner = resolveVoiceLiveOwner(profile)
 
     try {
-      await setEnvVar(key, trimmed, profile)
+      await setEnvVar(key, trimmed, owner)
 
       if (!requested.closed) {
         patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
@@ -201,6 +205,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -252,12 +257,14 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       return
     }
 
+    const owner = resolveVoiceLiveOwner(profile)
+
     setSaving(key)
     bumpWrite(key)
     const requested = scopeToken
 
     try {
-      await deleteEnvVar(key, profile)
+      await deleteEnvVar(key, owner)
 
       if (!requested.closed) {
         patchVar(key, { is_set: false, redacted_value: null })
@@ -267,6 +274,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
 
       invalidateEnvConsumers()
+      void noteVoiceLiveKeyWritten(key, owner)
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))

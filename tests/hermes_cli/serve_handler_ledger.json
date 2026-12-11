@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 373
+   "undecided": 374
   },
   "rpc": {
    "authority": 121,
@@ -223,6 +223,7 @@
   {"current_path": "hermes_cli.web_routers.audio:stt_lease", "decision": "undecided", "handler": "POST /api/audio/stt-lease", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:transcribe_audio_upload", "decision": "undecided", "handler": "POST /api/audio/transcribe", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:tts_lease", "decision": "undecided", "handler": "POST /api/audio/tts-lease", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.audio:create_gemini_live_token", "decision": "undecided", "handler": "POST /api/audio/voice-live/gemini/token", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.audio:create_voice_live_session", "decision": "undecided", "handler": "POST /api/audio/voice-live/session", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:api_auth_ws_ticket", "decision": "undecided", "handler": "POST /api/auth/ws-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.uploads:upload_chat_file; surface: browser_files", "decision": "undecided", "handler": "POST /api/chat/file-upload", "kind": "http", "ref": ""},

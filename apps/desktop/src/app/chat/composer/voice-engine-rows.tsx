@@ -1,24 +1,93 @@
 import { useStore } from '@nanostores/react'
 
+import type { OwnerScope } from '@/api/client'
+import { apiKeysTarget, isMissingKeyReason, settingsOwnerFor, voiceSettingsTarget } from '@/app/settings/helpers'
 import {
+  DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   dropdownMenuRow
 } from '@/components/ui/dropdown-menu'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { liveEngineStatus, type LiveVoiceEngine, type VoiceChatMode, type VoiceLiveStatus } from '@/lib/voice-live'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
-import { $voiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
+import { $speakerBargeIn, selectedVoiceChatMode, setVoiceChatMode, speakerBargeInAllowed } from '@/store/voice-live'
 
-const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
+import { useOwnerVoiceStatus } from './voice-owner'
+
+const GEMINI_KEY = 'GEMINI_LIVE_API_KEY'
+
+interface EngineRow {
+  label: string
+  mode: VoiceChatMode
+  /** Fallback line for the "open Voice settings" row when the backend gives no reason. */
+  needsKey: string
+  short: string
+}
+
+// Radio order. Chained is always offered; each live engine is offered only when
+// the backend reports it (see `shownEngineRows`).
+function engineRows(t: Translations): EngineRow[] {
+  return [
+    {
+      label: t.composer.voiceEngineChained,
+      mode: 'chained',
+      needsKey: '',
+      short: t.composer.voiceEngineChainedShort
+    },
+    {
+      label: t.composer.voiceEngineLive,
+      mode: 'gpt-live',
+      needsKey: t.composer.voiceEngineLiveNeedsKey,
+      short: t.composer.voiceEngineLiveShort
+    },
+    {
+      label: t.voiceLive.engineGemini,
+      mode: 'gemini-live',
+      needsKey: t.voiceLive.engineGeminiNeedsKey,
+      short: t.voiceLive.engineGeminiShort
+    }
+  ]
+}
+
+// GPT-Live stays listed even when the backend omits it, so the user sees why it
+// cannot be picked; Gemini Live is hidden on a backend that predates it (an
+// absent engine means "not offered", never "needs a key").
+function isShown(status: VoiceLiveStatus, mode: VoiceChatMode): boolean {
+  return mode !== 'gemini-live' || liveEngineStatus(status, 'gemini-live') !== null
+}
+
+interface LiveEngineRow extends EngineRow {
+  mode: LiveVoiceEngine
+}
+
+const isLiveRow = (row: EngineRow): row is LiveEngineRow => row.mode !== 'chained'
+
+function isEngineAvailable(status: VoiceLiveStatus, mode: VoiceChatMode): boolean {
+  return mode === 'chained' || Boolean(liveEngineStatus(status, mode)?.available)
+}
+
+// A missing Gemini key is fixed on the owner's keys page; every other reason is a Voice setting.
+// One predicate drives both the row title and where the click goes, so they cannot disagree.
+const isGeminiKeyRow = (row: LiveEngineRow, status: VoiceLiveStatus): boolean =>
+  row.mode === 'gemini-live' && isMissingKeyReason(liveEngineStatus(status, row.mode)?.reason)
+
+function settingsTargetFor(row: LiveEngineRow, status: VoiceLiveStatus, scope: OwnerScope): string {
+  const owner = settingsOwnerFor(scope)
+
+  return isGeminiKeyRow(row, status) ? apiKeysTarget(GEMINI_KEY, owner) : voiceSettingsTarget(owner)
+}
+
 /**
  * Which engine the next voice conversation mounts: the chained
- * speech-to-text → Hermes → speech loop, or GPT-Live delegating to Hermes.
+ * speech-to-text → Hermes → speech loop, GPT-Live or Gemini Live, the last two
+ * delegating to Hermes.
  *
- * Radio rows, not a toggle: the user is choosing between two named things and
+ * Radio rows, not a toggle: the user is choosing between named things and
  * the checked row tells them which one the next press starts. Rendered inside
  * whichever menu the layout has room for (the folded voice menu, or the
  * right-click menu on the start button), so the same rows appear in both.
@@ -28,51 +97,80 @@ const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
 export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
   const { t } = useI18n()
   const c = t.composer
-  const status = useStore($voiceLiveStatus)
+  const { owner, status } = useOwnerVoiceStatus()
+  const bargeIn = useStore($speakerBargeIn)
 
   if (status === null) {
     return null
   }
 
-  const liveAvailable = status.available
+  const rows = engineRows(t).filter(row => isShown(status, row.mode))
+  const selected = selectedVoiceChatMode(status)
+  const unavailable = rows.filter(isLiveRow).filter(row => !isEngineAvailable(status, row.mode))
 
   return (
     <>
       <DropdownMenuLabel>{c.voiceEngine}</DropdownMenuLabel>
       <DropdownMenuRadioGroup
         onValueChange={value => {
-          if (value !== 'chained' && value !== 'gpt-live') {
+          const row = rows.find(candidate => candidate.mode === value)
+
+          if (!row) {
             return
           }
 
           triggerHaptic('open')
-          setVoiceChatMode(value).catch(error => notifyError(error, c.voiceEngineChangeFailed))
+          setVoiceChatMode(row.mode, owner).catch(error => notifyError(error, c.voiceEngineChangeFailed))
         }}
-        value={selectedVoiceChatMode(status)}
+        value={selected}
       >
-        <DropdownMenuRadioItem className={dropdownMenuRow} disabled={disabled} value="chained">
-          {c.voiceEngineChained}
-        </DropdownMenuRadioItem>
-        <DropdownMenuRadioItem className={dropdownMenuRow} disabled={disabled || !liveAvailable} value="gpt-live">
-          {c.voiceEngineLive}
-        </DropdownMenuRadioItem>
+        {rows.map(row => (
+          <DropdownMenuRadioItem
+            className={dropdownMenuRow}
+            disabled={disabled || !isEngineAvailable(status, row.mode)}
+            key={row.mode}
+            value={row.mode}
+          >
+            {row.label}
+          </DropdownMenuRadioItem>
+        ))}
       </DropdownMenuRadioGroup>
-      {liveAvailable ? null : (
+      {unavailable.map(row => (
         <DropdownMenuItem
           className={dropdownMenuRow}
+          key={row.mode}
           onSelect={() => {
             triggerHaptic('open')
-            requestRoute(VOICE_SETTINGS_ROUTE)
+            requestRoute(settingsTargetFor(row, status, owner))
           }}
         >
           <span className="flex min-w-0 flex-col">
-            <span>{t.settings.subpages.voiceConversation}</span>
+            <span>
+              {isGeminiKeyRow(row, status) ? t.voiceLive.addGeminiKey : t.settings.subpages.voiceConversation}
+            </span>
             <span className="text-muted-foreground truncate text-xs">
-              {status.reason ?? c.voiceEngineLiveNeedsKey}
+              {liveEngineStatus(status, row.mode)?.reason ?? row.needsKey}
             </span>
           </span>
         </DropdownMenuItem>
-      )}
+      ))}
+      {selected === 'gemini-live' ? (
+        <DropdownMenuCheckboxItem
+          checked={speakerBargeInAllowed(bargeIn)}
+          className={dropdownMenuRow}
+          onCheckedChange={allowed => {
+            triggerHaptic('open')
+            $speakerBargeIn.set(allowed)
+          }}
+          // Stay open: the user is tuning a setting, not dismissing the menu.
+          onSelect={event => event.preventDefault()}
+        >
+          <span className="flex min-w-0 flex-col">
+            <span>{t.voiceLive.speakerBargeIn}</span>
+            <span className="text-muted-foreground text-xs">{t.voiceLive.speakerBargeInHint}</span>
+          </span>
+        </DropdownMenuCheckboxItem>
+      ) : null}
     </>
   )
 }
@@ -80,13 +178,13 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
 /** Short engine name for tooltips, or null until the backend has answered. */
 export function useVoiceEngineName(): null | string {
   const { t } = useI18n()
-  const status = useStore($voiceLiveStatus)
+  const { status } = useOwnerVoiceStatus()
 
   if (status === null) {
     return null
   }
 
-  return selectedVoiceChatMode(status) === 'gpt-live'
-    ? t.composer.voiceEngineLiveShort
-    : t.composer.voiceEngineChainedShort
+  const selected = selectedVoiceChatMode(status)
+
+  return engineRows(t).find(row => row.mode === selected)?.short ?? t.composer.voiceEngineChainedShort
 }

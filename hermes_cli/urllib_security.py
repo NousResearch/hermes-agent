@@ -71,10 +71,18 @@ def _strip_headers(request, keep: frozenset[str]) -> None:
 
 class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Refuse every redirect: urllib would repeat the request's headers, ``Authorization``
-    included, to wherever the reply points. The 3xx reply surfaces as an ``HTTPError``."""
+    included, to wherever the reply points. The 3xx reply surfaces as an ``HTTPError``.
+
+    The ``http_error_3xx`` hooks raise before the base class parses ``Location``, so a malformed
+    one cannot escape as a ``ValueError`` instead of the refusal."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+    def _refuse(self, req, fp, code, msg, headers):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_302 = http_error_303 = http_error_307 = http_error_308 = _refuse
 
 
 class SafeCredentialRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -215,6 +223,7 @@ def open_credentialed_url(
     timeout: float,
     opener_factory: Callable[..., Any] | None = None,
     ssl_context=None,
+    follow_redirects: bool = True,
 ):
     """Open a request without forwarding credentials across origins.
 
@@ -228,10 +237,19 @@ def open_credentialed_url(
     ``ssl_ca_cert`` / ``ssl_verify`` on the ``/models`` discovery path, which
     otherwise falls back to the process-wide platform trust store
     (``agent.ssl_verify.install_truststore``).
+
+    ``follow_redirects=False`` refuses every redirect (the 3xx surfaces as ``HTTPError``) for a
+    request whose credential must reach exactly the URL it was built for, same origin included.
     """
     if opener_factory is None:
-        return _open_with(_secure_opener_from_installed_policy(request.full_url, ssl_context=ssl_context), request, timeout)
-    return opener_factory(SafeCredentialRedirectHandler(request.full_url)).open(request, timeout=timeout)
+        redirects = None if follow_redirects else NoRedirectHandler()
+        return _open_with(
+            _secure_opener_from_installed_policy(request.full_url, ssl_context=ssl_context, redirect_handler=redirects),
+            request,
+            timeout,
+        )
+    redirects = SafeCredentialRedirectHandler(request.full_url) if follow_redirects else NoRedirectHandler()
+    return opener_factory(redirects).open(request, timeout=timeout)
 
 
 def open_tls_or_loopback_url(request: urllib.request.Request, *, timeout: float):

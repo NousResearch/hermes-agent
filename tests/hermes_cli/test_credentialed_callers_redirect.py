@@ -153,3 +153,30 @@ def test_redirect_carries_the_credential_only_within_its_origin(call, cross_orig
             assert not any("secret" in value or value in bearers for value in headers.values())
         else:
             assert headers.get("authorization") in bearers
+
+
+@pytest.mark.parametrize("cross_origin", [True, False], ids=["cross-origin", "same-origin"])
+def test_gemini_live_mint_refuses_every_redirect(cross_origin, monkeypatch):
+    """The permanent key rides the mint: a 3xx is refused, so no redirect target ever sees it."""
+    from speech.voice import gemini_live
+
+    source = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    sink = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    for server in (source, sink):
+        Thread(target=server.serve_forever, daemon=True).start()
+    _Handler.sent = []
+    _Handler.seen = []
+    _Handler.redirect_to = (f"http://localhost:{sink.server_port}/sink" if cross_origin
+                            else f"http://127.0.0.1:{source.server_port}/sink")
+    base = f"http://127.0.0.1:{source.server_port}/redirect"
+    monkeypatch.setattr(gemini_live, "gemini_live_section", lambda voice=None: {"base_url": base})
+    monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key", lambda: "AIza-secret")
+    try:
+        with pytest.raises(RuntimeError, match="302"):
+            gemini_live.create_ephemeral_token()
+    finally:
+        source.shutdown()
+        sink.shutdown()
+
+    assert [headers.get("x-goog-api-key") for headers in _Handler.sent] == ["AIza-secret"]
+    assert _Handler.seen == []

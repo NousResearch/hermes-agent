@@ -62,9 +62,9 @@ import {
 import { isSessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
-  applyWakeStartResult,
   applyWakeStatus,
   applyWakeStopResult,
+  startWakeWord,
   type WakeInputDeviceStatus,
   type WakeStartResponse,
   type WakeStatusResponse,
@@ -1156,17 +1156,22 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             }
 
             if (action === 'on') {
-              const started = await requestGateway<WakeStartResponse>(
-                'wake.start',
-                { persist: true, surface: 'gui', client_capture: true },
-                WAKE_START_TIMEOUT_MS
+              const started = await startWakeWord(() =>
+                requestGateway<WakeStartResponse>(
+                  'wake.start',
+                  { persist: true, surface: 'gui', client_capture: true },
+                  WAKE_START_TIMEOUT_MS
+                )
               )
 
-              applyWakeStartResult(started)
+              // Fenced by a voice handoff: the mic belongs to voice, so there is nothing to report.
+              if (!started) {
+                return
+              }
 
-              if (!started?.started) {
+              if (!started.started) {
                 renderSlashOutput(
-                  `Failed to start wake word: ${started?.hint?.trim() || started?.reason?.trim() || 'unknown error'}`
+                  `Failed to start wake word: ${started.hint?.trim() || started.reason?.trim() || 'unknown error'}`
                 )
 
                 return

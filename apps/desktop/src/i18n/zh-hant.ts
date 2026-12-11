@@ -15,6 +15,7 @@ import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
+import { zhHantVoiceLive } from './zh-hant_voice_live'
 
 export const zhHantOverrides = {
   githubPrLink: {
@@ -177,6 +178,7 @@ export const zhHantOverrides = {
     stripDetails: '詳細資訊'
   },
   firstRun: zhHantFirstRun,
+  voiceLive: zhHantVoiceLive,
   inbox: zhHantInbox,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,

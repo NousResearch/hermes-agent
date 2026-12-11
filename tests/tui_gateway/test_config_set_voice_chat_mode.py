@@ -31,8 +31,25 @@ def test_engine_choice_reaches_the_config_file_and_round_trips(config_home):
     assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "chained"
 
 
+def test_gemini_live_engine_is_accepted_and_normalised_on_write(config_home):
+    assert _set("gemini-live")["result"] == {"key": "voice.voice_chat_mode", "value": "gemini-live"}
+    assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gemini-live"
+
+    assert _set(" Gemini-Live ")["result"]["value"] == "gemini-live"
+    assert yaml.safe_load(config_home.read_text())["voice"]["voice_chat_mode"] == "gemini-live"
+
+
 def test_unknown_engine_is_refused_rather_than_written(config_home):
     answer = _set("realtime")
 
     assert answer["error"]["code"] == 4002
+    assert not config_home.exists()
+
+
+def test_gemini_live_api_key_is_refused_and_never_written(config_home):
+    # The Gemini key is a secret: it lives in .env, never config.yaml, so no config.set may take it.
+    answer = server._methods["config.set"](1, {"key": "voice.gemini_live.api_key", "value": "AIzaSECRET0123456789"})
+
+    assert answer["error"]["code"] == 4002
+    assert "AIzaSECRET0123456789" not in str(answer)
     assert not config_home.exists()

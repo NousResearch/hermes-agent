@@ -32,6 +32,7 @@ import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
+import { jaVoiceLive, jaVoiceSettings } from './ja_voice_live'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -77,6 +78,7 @@ export const jaOverrides = {
     close: '閉じる'
   },
   sharedMetrics: jaSharedMetrics,
+  voiceLive: jaVoiceLive,
   inbox: jaInbox,
   firstRun: jaFirstRun,
   intro: introJa,
@@ -805,10 +807,7 @@ export const jaOverrides = {
         enabled: 'ファイルチェックポイント',
         maxSnapshots: 'チェックポイント上限'
       },
-      voice: {
-        maxRecordingSeconds: '最大録音時間',
-        autoTts: '応答を読み上げる'
-      },
+      voice: jaVoiceSettings.fieldLabels,
       stt: {
         enabled: '音声認識',
         provider: '音声認識プロバイダー',
@@ -966,9 +965,7 @@ export const jaOverrides = {
           timeout: '補助圧縮モデルの呼び出しごとに待機する秒数（既定 120）。遅いローカルモデルでは値を上げてください。'
         }
       },
-      voice: {
-        autoTts: 'アシスタントの応答を自動で読み上げます。'
-      },
+      voice: jaVoiceSettings.fieldDescriptions,
       stt: {
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',
         elevenlabs: {

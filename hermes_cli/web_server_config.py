@@ -136,6 +136,9 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+    "voice.voice_chat_mode": _select("How Desktop voice conversations are wired", "chained", "gpt-live", "gemini-live"),
+    "voice.gemini_live.thinking_level": _select(
+        "Gemini Live thinking level (auto/minimal = lowest latency)", "auto", "minimal", "low", "medium", "high"),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"
@@ -422,7 +425,7 @@ def _validated_main_model_selection(
 def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
     """Flatten a dict-form ``model`` to its string form (the schema is built from
     DEFAULT_CONFIG where ``model`` is a string) and surface ``model_context_length``
-    as a top-level field (0 = auto-detect)."""
+    as a top-level field (0 = auto-detect), and drop a hand-written ``voice.gemini_live.api_key``."""
     config = dict(config)
     model_val = config.get("model")
     if isinstance(model_val, dict):
@@ -431,6 +434,12 @@ def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
         config["model_context_length"] = ctx_len if isinstance(ctx_len, int) else 0
     else:
         config["model_context_length"] = 0
+    voice = config.get("voice")
+    gemini = voice.get("gemini_live") if isinstance(voice, dict) else None
+    if isinstance(voice, dict) and isinstance(gemini, dict) and "api_key" in gemini:
+        # The Gemini key belongs in .env; a copy hand-written into config.yaml never leaves the
+        # host through the settings API (writes that carry one are refused).
+        config["voice"] = {**voice, "gemini_live": {k: v for k, v in gemini.items() if k != "api_key"}}
     return config
 
 

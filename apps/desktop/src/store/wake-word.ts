@@ -37,14 +37,38 @@ export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
 /** Active client mic stream for remote wake (capture: client). */
 let clientCapture: ClientWakeCaptureHandle | null = null
 
+// Bumped by every stop: a capture still opening its microphone when voice
+// takes over must be torn down on arrival, not adopted as the live feed.
+let captureEpoch = 0
+
+// Bumped only when a voice engine reserves the microphone. A wake.start/status reply to a request
+// issued before that is stale however late it lands, so it must not open a browser capture
+// (the cached `listening` flag can still read false while that arm is in flight).
+let handoffGeneration = 0
+
+/** Reserve the microphone for a voice engine: drops the browser feed and fences every in-flight arm. */
+export function reserveVoiceHandoff(): void {
+  handoffGeneration += 1
+  stopClientCapture()
+}
+
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
+  captureEpoch += 1
   clientCapture?.stop()
   clientCapture = null
 }
 
-async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {
+async function maybeStartClientCapture(
+  result: WakeStartResponse | null | undefined,
+  generation: number
+): Promise<void> {
+  if (generation !== handoffGeneration) {
+    return
+  }
+
   stopClientCapture()
+  const epoch = captureEpoch
 
   if (!result?.started) {
     return
@@ -57,7 +81,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
   }
 
   try {
-    clientCapture = await startClientWakeCapture({
+    const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
       request: gatewayRequester,
       // The continuous PCM chain can die after arming (dead track, stalled
@@ -78,6 +102,12 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
         void gatewayRequester('wake.stop', {}).catch(() => undefined)
       }
     })
+
+    if (epoch === captureEpoch) {
+      clientCapture = capture
+    } else {
+      capture.stop()
+    }
   } catch (error) {
     const current = $wakeWord.get()
     $wakeWord.set({
@@ -210,8 +240,17 @@ export function applyWakeStatus(status: WakeStatusResponse | null | undefined): 
 
 /** Sync the atom from a `wake.start` response. A `{started:false, reason}`
  *  refusal keeps the toggle off and surfaces the reason as the tooltip. */
-export function applyWakeStartResult(result: WakeStartResponse | null | undefined): void {
+export function applyWakeStartResult(
+  result: WakeStartResponse | null | undefined,
+  generation: number = handoffGeneration
+): void {
   const current = $wakeWord.get()
+
+  if (generation !== handoffGeneration) {
+    $wakeWord.set({ ...current, pending: false })
+
+    return
+  }
 
   if (result?.started) {
     $wakeWord.set({
@@ -223,7 +262,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       pending: false,
       phrase: result.phrase?.trim() || current.phrase
     })
-    void maybeStartClientCapture(result)
+    void maybeStartClientCapture(result, generation)
 
     return
   }
@@ -241,6 +280,28 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     notice: noticeFrom(result),
     pending: false
   })
+}
+
+/**
+ * The one way to arm the listener: the handoff generation is captured BEFORE the RPC is
+ * dispatched (or taken from the caller when it started earlier), so a reply that lands after
+ * a voice engine reserved the microphone is dropped before it touches state or opens capture.
+ * Resolves `null` when the reply was fenced that way, so callers skip their own follow-ups.
+ */
+export async function startWakeWord(
+  dispatch: () => Promise<WakeStartResponse>,
+  generation: number = handoffGeneration
+): Promise<WakeStartResponse | null> {
+  // Voice already reserved the microphone: dispatching would arm a listener that contends with it.
+  if (generation !== handoffGeneration) {
+    return null
+  }
+
+  const result = await dispatch()
+
+  applyWakeStartResult(result, generation)
+
+  return generation === handoffGeneration ? result : null
 }
 
 /** Sync the atom from a `wake.stop` response. `{stopped:false, reason:'not_owner'}`
@@ -266,11 +327,17 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * hidden default.
  */
 export async function armWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
+  const generation = handoffGeneration
+
   try {
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
       surface: 'gui'
     })
+
+    if (generation !== handoffGeneration) {
+      return
+    }
 
     applyWakeStatus(status)
 
@@ -280,23 +347,20 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
         const mode = (status.capture || '').toLowerCase()
 
         if (mode === 'client' || mode === 'remote' || mode === 'external') {
-          void maybeStartClientCapture({
-            started: true,
-            capture: 'client',
-            frame_length: status.frame_length ?? 1280
-          })
+          void maybeStartClientCapture(
+            { started: true, capture: 'client', frame_length: status.frame_length ?? 1280 },
+            generation
+          )
         }
       }
 
       return
     }
 
-    const result = await request<WakeStartResponse>('wake.start', {
-      surface: 'gui',
-      client_capture: true
-    })
-
-    applyWakeStartResult(result)
+    await startWakeWord(
+      () => request<WakeStartResponse>('wake.start', { surface: 'gui', client_capture: true }),
+      generation
+    )
   } catch {
     // Older backends / transient failures — keep whatever we last knew.
   }
@@ -305,6 +369,7 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
 /** The composer button's click handler: stop when listening, start otherwise. */
 export async function toggleWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
   const state = $wakeWord.get()
+  const generation = handoffGeneration
 
   if (state.pending) {
     return
@@ -318,6 +383,14 @@ export async function toggleWakeWord(request: WakeRequester = gatewayRequester):
     pending: true
   })
 
+  // A synchronous store subscriber can reserve the handoff while the pending flag is applied;
+  // the fenced start below would then never settle it.
+  if (generation !== handoffGeneration) {
+    $wakeWord.set({ ...$wakeWord.get(), notice: state.notice, pending: false })
+
+    return
+  }
+
   try {
     if (state.listening) {
       applyWakeStopResult(await request<WakeStopResponse>('wake.stop', { persist: true }))
@@ -325,12 +398,9 @@ export async function toggleWakeWord(request: WakeRequester = gatewayRequester):
       // persist: true — a deliberate click is consent, so the backend flips
       // wake_word.enabled in config.yaml (on/off) and the choice sticks for
       // future sessions. Auto-arm (armWakeWord) never passes it.
-      applyWakeStartResult(
-        await request<WakeStartResponse>('wake.start', {
-          persist: true,
-          surface: 'gui',
-          client_capture: true
-        })
+      await startWakeWord(
+        () => request<WakeStartResponse>('wake.start', { persist: true, surface: 'gui', client_capture: true }),
+        generation
       )
     }
   } catch (error) {
@@ -357,6 +427,9 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  * this is a passive path and must not flip config.
  */
 export async function resumeWakeAfterVoice(request: WakeRequester = gatewayRequester): Promise<void> {
+  // Taken after voice released the microphone: only a newer handoff may invalidate these replies.
+  const generation = handoffGeneration
+
   try {
     await request('wake.resume', {})
   } catch {
@@ -365,11 +438,20 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
   }
 
   for (let attempt = 0; attempt < 3; attempt++) {
+    // Voice took the microphone again: re-arming now would contend with it.
+    if (generation !== handoffGeneration) {
+      return
+    }
+
     try {
       const status = await request<WakeStatusResponse>('wake.status', {
         client_capture: true,
         surface: 'gui'
       })
+
+      if (generation !== handoffGeneration) {
+        return
+      }
 
       applyWakeStatus(status)
 
@@ -385,29 +467,27 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
         const mode = (status.capture || '').toLowerCase()
 
         if (mode === 'client' || mode === 'remote' || mode === 'external') {
-          void maybeStartClientCapture({
-            started: true,
-            capture: 'client',
-            frame_length: status.frame_length ?? 1280
-          })
+          void maybeStartClientCapture(
+            { started: true, capture: 'client', frame_length: status.frame_length ?? 1280 },
+            generation
+          )
         }
 
         return
       }
 
-      const started = await request<WakeStartResponse>('wake.start', {
-        surface: 'gui',
-        client_capture: true
-      })
+      const started = await startWakeWord(
+        () => request<WakeStartResponse>('wake.start', { surface: 'gui', client_capture: true }),
+        generation
+      )
 
-      applyWakeStartResult(started)
-
-      if (started?.started) {
+      // Fenced: voice reserved the microphone while the re-arm was in flight.
+      if (started === null || started.started) {
         return
       }
 
       // Another surface holds the mic lease — theirs to keep.
-      if (started?.reason === 'owned') {
+      if (started.reason === 'owned') {
         return
       }
     } catch {

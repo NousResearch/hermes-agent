@@ -31,6 +31,7 @@ import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
+import { deVoiceLive, deVoiceSettings } from './de_voice_live'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -75,6 +76,7 @@ export const deOverrides = {
   },
   sharedMetrics: deSharedMetrics,
   inbox: deInbox,
+  voiceLive: deVoiceLive,
   firstRun: deFirstRun,
   intro: introDe,
   connectors: deConnectorCard,
@@ -1289,15 +1291,7 @@ export const deOverrides = {
         enabled: 'Datei-Checkpoints',
         maxSnapshots: 'Checkpoint-Limit'
       },
-      voice: {
-        maxRecordingSeconds: 'Maximale Aufnahmelänge',
-        autoTts: 'Antworten vorlesen',
-        voiceChatMode: 'Sprachchat-Modus',
-        gptLive: {
-          voice: 'GPT-Live-Stimme',
-          instructions: 'GPT-Live-Persona'
-        }
-      },
+      voice: deVoiceSettings.fieldLabels,
       stt: {
         enabled: 'Spracherkennung',
         echoTranscripts: 'Transkripte wiedergeben',
@@ -1468,16 +1462,7 @@ export const deOverrides = {
             'Sekunden, die pro Aufruf auf das Hilfsmodell für Komprimierung gewartet wird (Standard 120). Für langsame lokale Modelle erhöhen.'
         }
       },
-      voice: {
-        autoTts: 'Assistentenantworten automatisch vorlesen.',
-        voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Erfordert einen OpenAI-API-Schlüssel; die Sprachschicht kostet 0,05 $ pro Minute.',
-        gptLive: {
-          voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
-          instructions:
-            'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
-        }
-      },
+      voice: deVoiceSettings.fieldDescriptions,
       tts: {
         xai: {
           voiceId: 'xAI-Stimm-ID (z. B. eve) oder eine benutzerdefinierte Stimm-ID.',

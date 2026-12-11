@@ -7,6 +7,8 @@ export interface SegmentedControlOption<T extends string> {
   id: T
   label: ReactNode
   icon?: IconComponent
+  /** Blocks just this segment (an option the current setup cannot honour). */
+  disabled?: boolean
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -44,7 +46,7 @@ export function SegmentedControl<T extends string>({
       )}
       data-slot="segmented-control"
     >
-      {options.map(({ id, label, icon: Icon }) => {
+      {options.map(({ disabled: optionDisabled, id, label, icon: Icon }) => {
         const active = value === id
 
         return (
@@ -54,7 +56,7 @@ export function SegmentedControl<T extends string>({
               'flex items-center justify-center gap-1 rounded-[3px] px-2.5 py-0.5 text-[0.6875rem] font-medium transition-colors hover:transition-none disabled:cursor-default',
               active ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
             )}
-            disabled={disabled}
+            disabled={disabled || optionDisabled}
             key={id}
             onClick={() => onChange(id)}
             type="button"

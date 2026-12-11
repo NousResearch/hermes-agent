@@ -22,7 +22,7 @@ import {
 import { useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope } from './profile-scope'
+import { SettingsProfileScope, useSettingsOwner } from './profile-scope'
 import { SettingsCard } from './settings-card'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
@@ -145,10 +145,13 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   const scopeProfile = useStore($settingsRequestProfile)
   const { addKey, isListed, isStored, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
+  // A pinned owner (an `agentProfile` deep link) retargets the page without moving `scopeProfile`.
+  const owner = useSettingsOwner()
+  const ownerKey = owner ? `${owner.connectionId ?? ''}/${owner.profile}` : ''
 
   useEffect(() => {
     setOpenKey(null)
-  }, [scopeProfile, view])
+  }, [ownerKey, scopeProfile, view])
 
   const entries = useMemo(() => {
     if (!vars) {

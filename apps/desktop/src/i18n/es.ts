@@ -32,6 +32,7 @@ import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
+import { esVoiceLive, esVoiceSettings } from './es_voice_live'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -1291,15 +1292,7 @@ export const esOverrides = {
         enabled: 'Checkpoints de archivos',
         maxSnapshots: 'Límite de checkpoints'
       },
-      voice: {
-        maxRecordingSeconds: 'Duración máxima de grabación',
-        autoTts: 'Leer respuestas en voz alta',
-        voiceChatMode: 'Modo de chat de voz',
-        gptLive: {
-          voice: 'Voz de GPT-Live',
-          instructions: 'Personalidad de GPT-Live'
-        }
-      },
+      voice: esVoiceSettings.fieldLabels,
       stt: {
         enabled: 'Voz a texto',
         echoTranscripts: 'Eco de transcripciones',
@@ -1472,16 +1465,7 @@ export const esOverrides = {
             'Segundos de espera del modelo auxiliar de compresión por llamada (120 por defecto). Súbelo para modelos locales lentos.'
         }
       },
-      voice: {
-        autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
-        voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Requiere una clave API de OpenAI; la capa de voz cuesta 0,05 US$ por minuto.',
-        gptLive: {
-          voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
-          instructions:
-            'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
-        }
-      },
+      voice: esVoiceSettings.fieldDescriptions,
       tts: {
         xai: {
           voiceId: 'ID de voz de xAI (por ejemplo, eve) o un ID de voz personalizado.',
@@ -4582,6 +4566,7 @@ export const esOverrides = {
     openLogs: 'Abrir registros'
   },
   onboarding: esOnboarding,
+  voiceLive: esVoiceLive,
   pageDescriptions: {
     library: 'Imágenes, archivos y enlaces que tus agentes crearon o guardaron, todo en un solo lugar.',
     agent: 'Lo que este agente puede hacer, lo que sabe y cuándo trabaja por su cuenta.',

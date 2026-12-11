@@ -37,7 +37,13 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   }
 })
 
-vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
+// The hook reaches the notifications module through other stores too, so only
+// the two toasts it fires are replaced.
+vi.mock('@/store/notifications', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  notify: vi.fn(),
+  notifyError: vi.fn()
+}))
 
 afterEach(() => {
   cleanup()
@@ -51,6 +57,7 @@ function mountLive(wrapper?: ({ children }: { children: ReactNode }) => ReactNod
         busy: false,
         consumePendingResponse: vi.fn(),
         enabled: true,
+        engine: 'gpt-live',
         onSubmit: vi.fn(),
         pendingResponse: () => null,
         seedHistory: () => []

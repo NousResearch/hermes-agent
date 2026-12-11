@@ -5083,6 +5083,7 @@
     "shell.statusbar.modelNone",
     "shell.statusbar.modelPinned",
     "shell.statusbar.modelTitle",
+    "shell.statusbar.moreProjects",
     "shell.statusbar.noModel",
     "shell.statusbar.openAgents",
     "shell.statusbar.openCommandCenter",

@@ -22,7 +22,8 @@ import {
 } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
 
-const MAX_PICKABLE_PROJECTS = 8
+// Projects listed in the menu itself, in tree order; the rest sit under More projects.
+const MAX_LISTED_PROJECTS = 8
 
 interface WorkspaceStatusbarItemOptions {
   busy: boolean
@@ -89,8 +90,7 @@ export function useWorkspaceStatusbarItem({
       projectTree
         .filter(project => !project.isNoProject)
         .map(project => ({ cwd: projectRootCwd(project), project }))
-        .filter(entry => Boolean(entry.cwd))
-        .slice(0, MAX_PICKABLE_PROJECTS),
+        .filter(entry => Boolean(entry.cwd)),
     [projectTree]
   )
 
@@ -110,31 +110,53 @@ export function useWorkspaceStatusbarItem({
       onSelect: isHome ? undefined : () => requestStartHomeSession({ openTab: true })
     }
 
+    const projectItem = ({ cwd: projectCwd, project }: (typeof pickableProjects)[number]): StatusbarMenuItem => {
+      const isCurrent = !isHome && project.id === activeProjectId
+      // A worktree or subfolder chat belongs to the project without
+      // sitting at its root, so picking the project still moves it.
+      const atProjectRoot = !isHome && isSamePath(projectCwd, currentCwd)
+
+      return {
+        checked: isCurrent,
+        disabled: busy,
+        icon: <FolderOpen className="size-3.5" />,
+        id: `workspace-project:${project.id}`,
+        label: project.label,
+        onSelect: atProjectRoot
+          ? undefined
+          : () => {
+              if (!project.isAuto) {
+                void setActiveProject(project.id).catch(() => undefined)
+              }
+
+              void changeSessionCwd(projectCwd, targetId ?? undefined)
+            },
+        title: displayPath(projectCwd)
+      }
+    }
+
+    // The chat's own project is always listed, with its checkmark, even past the first eight.
+    const listed = pickableProjects.filter(
+      ({ project }, index) => index < MAX_LISTED_PROJECTS || (!isHome && project.id === activeProjectId)
+    )
+
+    const more = pickableProjects.filter(entry => !listed.includes(entry))
+
     const projectItems: StatusbarMenuItem[] = canChangeWorkspace
-      ? pickableProjects.map(({ cwd: projectCwd, project }) => {
-          const isCurrent = !isHome && project.id === activeProjectId
-          // A worktree or subfolder chat belongs to the project without
-          // sitting at its root, so picking the project still moves it.
-          const atProjectRoot = !isHome && isSamePath(projectCwd, currentCwd)
-
-          return {
-            checked: isCurrent,
-            disabled: busy,
-            icon: <FolderOpen className="size-3.5" />,
-            id: `workspace-project:${project.id}`,
-            label: project.label,
-            onSelect: atProjectRoot
-              ? undefined
-              : () => {
-                  if (!project.isAuto) {
-                    void setActiveProject(project.id).catch(() => undefined)
-                  }
-
-                  void changeSessionCwd(projectCwd, targetId ?? undefined)
-                },
-            title: displayPath(projectCwd)
-          }
-        })
+      ? [
+          ...listed.map(projectItem),
+          ...(more.length
+            ? [
+                {
+                  disabled: busy,
+                  icon: <FolderOpen className="size-3.5" />,
+                  id: 'workspace-more-projects',
+                  label: copy.moreProjects,
+                  submenu: more.map(projectItem)
+                }
+              ]
+            : [])
+        ]
       : []
 
     const pathActions: StatusbarMenuItem[] = isHome
@@ -185,6 +207,7 @@ export function useWorkspaceStatusbarItem({
     canChangeWorkspace,
     changeSessionCwd,
     changeWorkspaceItem,
+    copy.moreProjects,
     copy.toggleWorkspace,
     currentCwd,
     fileMenu.copyPath,

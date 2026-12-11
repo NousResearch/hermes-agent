@@ -3847,6 +3847,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleVersion: string
       toggleFreeTier: string
       toggleWorkspace: string
+      moreProjects: string
       cacheHitRateTitle: string
       tokensPerSecondTitle: string
       togglePlanUsage: string

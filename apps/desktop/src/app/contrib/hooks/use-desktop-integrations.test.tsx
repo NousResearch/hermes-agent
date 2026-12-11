@@ -857,6 +857,70 @@ describe('useDesktopIntegrations', () => {
       expect(getSessionOwnerHint('remote-chat')).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
     })
 
+    describe('user input ends every pending restore', () => {
+      it("keeps the user's fresh chat when they type while the remembered owner is awaited", () => {
+        vi.useFakeTimers()
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }))
+        })
+        act(() => {
+          vi.advanceTimersByTime(10_000)
+        })
+        vi.useRealTimers()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not restore once the user clicked before the session list answered', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('still restores after a bare modifier press', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta' }))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      })
+    })
+
     it('remembers which of two same-id chats was opened last', () => {
       const twins = [
         session({ connection_id: 'local', id: 'twin', profile: 'default' }),

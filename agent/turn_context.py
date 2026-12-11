@@ -20,7 +20,8 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.wire_projection import project_tool_calls
-from agent.memory_context import build_memory_context_block, sanitize_context
+from agent.memory_context import RecallKey, build_memory_context_block, recall_covered_by_window, sanitize_context
+from agent.turn_context_recall import replayed_recall, restamp_if_recall_left
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
@@ -123,17 +124,23 @@ def _agent_stale_thinking_on_wire(agent: Any) -> bool:
 
 def compose_multimodal_context_part(
     ext_prefetch_cache: str, plugin_user_context: str,
+    window_recall: Optional[set[RecallKey]] = None,
 ) -> Optional[str]:
     """The ephemeral context of one turn (memory prefetch + ``pre_llm_call``) as one text
     block; ``None`` when nothing is injected. The string sidecar appends it to ``content``;
-    a multimodal (list) turn carries it as a durable text part (#71998)."""
-    fenced = build_memory_context_block(ext_prefetch_cache) if ext_prefetch_cache else ""
+    a multimodal (list) turn carries it as a durable text part (#71998). ``window_recall``
+    (``window_recall_lines`` of the earlier rows) keeps recall the window already
+    replays out of the new block (#136229)."""
+    fenced = build_memory_context_block(
+        ext_prefetch_cache, already_in_window=window_recall,
+    ) if ext_prefetch_cache else ""
     injections = [part for part in (fenced, plugin_user_context) if part]
     return "\n\n".join(injections) if injections else None
 
 
 def compose_user_api_content(
-    content: Any, ext_prefetch_cache: str, plugin_user_context: str
+    content: Any, ext_prefetch_cache: str, plugin_user_context: str,
+    window_recall: Optional[set[RecallKey]] = None,
 ) -> Optional[str]:
     """Compose the API-bound content of the current turn's string user message.
 
@@ -142,7 +149,7 @@ def compose_user_api_content(
     content is not a string (list content takes the text-part path)."""
     if not isinstance(content, str):
         return None
-    injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
+    injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context, window_recall)
     return None if injection is None else content + "\n\n" + injection
 
 
@@ -801,6 +808,8 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
     ("_pre_verify_nudges", 0), ("_lsp_turn_end_notes", 0),
     ("_finite_completion_rounds", 0), ("_finite_completion_timed_out", False), ("_finite_completion_deadline", None),
+    # Recall the prologue stamp left to the window; build_api_messages re-stamps if it leaves it.
+    ("_turn_recall_omitted", frozenset()),
 )
 
 
@@ -1327,17 +1336,25 @@ def _stamp_turn_user_row(
         _withhold_blocked_prompt(agent, messages[idx], original_user_message)
         return
     if isinstance(messages[idx].get("content"), list):
+        # No window dedupe here: the block becomes a durable content part, which a compaction later in the
+        # turn could not re-compose if it removed the rows the dedupe relied on.
         _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
                                    preflight_compressed=preflight_compressed)
     elif getattr(agent, "api_mode", None) != "codex_app_server":
+        # Read after compaction, from the rows still before this turn: recall they already replay stays out
+        # of this turn's block instead of being paid again on every request. What was left out is kept so a
+        # later compaction this turn can bring it back.
+        window_recall = replayed_recall(agent, messages[:idx]) if ext_prefetch_cache else set()
+        agent._turn_recall_omitted = recall_covered_by_window(ext_prefetch_cache, window_recall)
         _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
-                                   preflight_compressed=preflight_compressed)
+                                   preflight_compressed=preflight_compressed, window_recall=window_recall)
     _record_voice_transcript(agent, messages[idx])
 
 
 def _stamp_api_content_sidecar(
     agent: Any, messages: list[Any], current_turn_user_idx: int, ext_prefetch_cache: str,
     plugin_user_context: str, *, preflight_compressed: bool,
+    window_recall: Optional[set[RecallKey]] = None,
 ) -> None:
     """api_content sidecar — persist what you send: injected context lives only in the
     API copy, so stamp the exact sent bytes on the live dict for replay."""
@@ -1347,7 +1364,7 @@ def _stamp_api_content_sidecar(
     # Match the row the flush wrote (persist override = clean transcript), not the live bytes.
     durable_content, _api_content = durable_user_row_content(
         agent, _turn_user_msg, live_content,
-        compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context),
+        compose_user_api_content(live_content or "", ext_prefetch_cache, plugin_user_context, window_recall),
     )
     if _api_content is None or _api_content == durable_content:
         return
@@ -1847,7 +1864,8 @@ def build_api_messages(
     canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
     api_messages = []
-    # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
+    # ``root`` is where this turn starts in the canonical list (replay can drop rows before it): the end of the
+    # window recall is read from, and the boundary the Responses converter needs. Mark its wire copy, not durable
     # history or unrelated transports: later user-role nudges must not renew a task deadline.
     root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
     for idx, msg in enumerate(canonical_messages):
@@ -1869,15 +1887,26 @@ def build_api_messages(
         # Inject ephemeral context (memory prefetch + pre_llm_call user hooks)
         # at API time only; `messages` is untouched beyond the api_content stamp.
         if msg is current_turn_message and msg.get("role") == "user":
+            # Recall the prologue left to the window may have left it since (a compaction later
+            # in the turn): re-stamp, also when the window covered the whole block and the
+            # prologue stamped nothing.
+            _api_content = restamp_if_recall_left(
+                agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
+                canonical_history=canonical_messages[:root],
+            ) or _api_content
             if isinstance(_api_content, str) and _api_content:
                 # Reuse the prologue's stamp so sidecar and wire cannot drift
                 # and every pass this turn sends identical bytes.
                 api_msg["content"] = _api_content
             else:
-                # Callers that bypass the prologue stamping: compose live.
-                _composed = compose_user_api_content(
-                    api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
-                )
+                # Callers that bypass the prologue stamping: compose live, leaving out the
+                # recall the replayed rows already carry (and remembering it), as the prologue stamp does.
+                _live, _window = api_msg.get("content", ""), None
+                if ext_prefetch_cache and isinstance(_live, str):
+                    _window = replayed_recall(
+                        agent, messages[:split], canonical=canonical_messages[:root], request=messages)
+                    agent._turn_recall_omitted = recall_covered_by_window(ext_prefetch_cache, _window)
+                _composed = compose_user_api_content(_live, ext_prefetch_cache, plugin_user_context, _window)
                 if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
         elif msg is overlay:

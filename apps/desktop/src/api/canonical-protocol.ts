@@ -7,6 +7,90 @@ import { randomUuid } from '@hermes/shared'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
+export interface ClientOrigin {
+  client_id: string
+  input_kind?: 'text' | 'voice'
+}
+
+export function desktopClientOrigin(opts?: { voiceTurn?: boolean; surface?: string }): ClientOrigin {
+  return {
+    client_id: 'desktop',
+    input_kind: opts?.voiceTurn || opts?.surface === 'voice-live' ? 'voice' : 'text'
+  }
+}
+
+export function isUnsupportedClientOriginError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const code = typeof error === 'object' && error !== null && 'code' in error ? (error as { code?: unknown }).code : undefined
+
+  const data =
+    typeof error === 'object' && error !== null && 'data' in error
+      ? (error as { data?: { reason?: unknown; fields?: unknown } }).data
+      : undefined
+
+  if (/invalid params for prompt\.(submit|replace_queued):.*\bclient_origin\b/i.test(message)) {
+    return true
+  }
+
+  if (code === 4000 && /\bclient_origin\b/i.test(message)) {
+    return true
+  }
+
+  return (
+    (message === 'invalid_params' || data?.reason === 'invalid_params') &&
+    Array.isArray(data?.fields) &&
+    data.fields.includes('client_origin')
+  )
+}
+
+export function stripUnsupportedClientOrigin(
+  params: Record<string, unknown>,
+  error: unknown
+): Record<string, unknown> | null {
+  if (!('client_origin' in params) || !isUnsupportedClientOriginError(error)) {
+    return null
+  }
+
+  const { client_origin: _unsupported, ...rest } = params
+
+  return rest
+}
+
+function isBotTurnAuthor(author: unknown): boolean {
+  return typeof author === 'object' && author !== null && Boolean((author as { is_bot?: unknown }).is_bot)
+}
+
+export function withDefaultDesktopOrigin(
+  method: string,
+  params: Record<string, unknown>
+): Record<string, unknown> {
+  if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
+    return params
+  }
+
+  if ('client_origin' in params) {
+    if (params.client_origin === null) {
+      const { client_origin: _suppressed, ...rest } = params
+
+      return rest
+    }
+
+    return params
+  }
+
+  if (isBotTurnAuthor(params._turn_author) || isBotTurnAuthor(params.turn_author)) {
+    return params
+  }
+
+  return {
+    ...params,
+    client_origin: desktopClientOrigin({
+      voiceTurn: params.voice_turn === true,
+      surface: typeof params.surface === 'string' ? params.surface : undefined
+    })
+  }
+}
+
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
  *  for the gateway subprotocol; a remote route keeps its own query credential. */
 export function openGatewaySocket(url: string): WebSocket {

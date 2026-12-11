@@ -814,7 +814,7 @@ export function useSessionActions({
         // Submit the exact runtime id returned by session.create so this
         // atomic path cannot fall back to a route token (#85590).
         try {
-          await requestGateway('prompt.submit', { session_id: created.session_id, text })
+          await requestGateway('prompt.submit', { session_id: created.session_id, text, client_origin: { client_id: 'desktop', input_kind: 'text' } })
         } catch (error) {
           // A refused prompt leaves no turn behind, so its bubble and spinner go too.
           updateSessionState(

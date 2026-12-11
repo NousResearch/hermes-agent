@@ -604,7 +604,9 @@ async function submitGroupTurnPrompt(
   const submitParams = (sessionId: string) => ({
     session_id: sessionId,
     text,
-    ...(attachments.length ? { attachments } : {})
+    ...(attachments.length ? { attachments } : {}),
+    // Bot-authored turns are not the Desktop user: never inherit the default origin.
+    client_origin: null
   })
 
   try {

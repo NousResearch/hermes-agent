@@ -9,6 +9,7 @@ import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
+import { ruDesktopHalf } from './ru_desktop_half'
 import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
@@ -1474,6 +1475,9 @@ export const ruOverrides = {
       nousAuthDoneTitle: 'Nous Portal подключён',
       nousAuthDoneMessage: 'Ваши бэкенды по подписке теперь активны.',
       nousAuthFailed: 'Вход в Nous Portal не завершён',
+      oauthAuthDoneTitle: provider => `${provider} подключён`,
+      oauthAuthDoneMessage: 'Вход выполнен. Этот бэкенд готов к работе.',
+      oauthAuthFailed: provider => `Вход в ${provider} не завершён`,
       noApiKeyRequired: 'API-ключ не требуется.',
       postSetupHint: step =>
         `Этому бэкенду нужна однократная установка (${step}). Выполняется на этой машине — может занять несколько минут.`,
@@ -1542,7 +1546,7 @@ export const ruOverrides = {
     remotePluginHint:
       'Откройте этот профиль на его шлюзе, чтобы управлять плагинами. Для установки плагинов используется подключённый шлюз.',
     showAllToolsets: (count: number) => `Показать все (${count})`,
-    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll },
+    plugins: { ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruDesktopHalf },
     tabSkills: 'Навыки',
     tabToolsets: 'Инструменты',
     configuringProfile: 'Настраивается:',
@@ -2367,6 +2371,7 @@ export const ruOverrides = {
     failedDelete: 'Не удалось удалить профиль',
     failedCopy: 'Не удалось скопировать команду установки',
     failedLoadSoul: 'Не удалось загрузить SOUL.md',
+    unfinishedDelete: 'Удаление не завершено',
     failedSaveSoul: 'Не удалось сохранить SOUL.md',
     failedCreate: 'Не удалось создать профиль',
     failedRename: 'Не удалось переименовать профиль'
@@ -3623,6 +3628,8 @@ export const ruOverrides = {
       'Шлюз, на котором работал этот терминал, удалён, поэтому его нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayNoShellBody:
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
     addToChat: 'Добавить в чат'
@@ -3805,6 +3812,14 @@ export const ruOverrides = {
       showEarlier: 'Показать ранние сообщения',
       showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
+      waitingForModel: model => `Ожидание ${model}`,
+      waitingForResponse: 'Ожидание ответа',
+      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
+      waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
+      waitingSlowResponse: 'Дольше обычного',
+      stillThinking: 'Всё ещё думает',
+      reviewingToolOutput: 'Обработка вывода инструмента',
+      continuingWithModel: model => `Продолжение с ${model}`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Продолжится, когда фоновая задача завершится'
@@ -3896,6 +3911,16 @@ export const ruOverrides = {
       toolCount: count => `${count} ${RU_NOUN(count, 'инструмент', 'инструмента', 'инструментов')}`,
       launchCommand: target => `Запускает: ${target}`,
       launchRemote: target => `Подключается к: ${target}`,
+      updateTitle: 'Обновить MCP-серверы',
+      updated: server => `Сервер ${server} обновлён`,
+      disableTitle: 'Отключить MCP-серверы',
+      removeTitle: 'Удалить MCP-серверы',
+      updateAction: 'Обновить',
+      disableAction: 'Отключить',
+      removeAction: 'Удалить',
+      disabled: server => `Сервер ${server} отключён`,
+      removed: server => `Сервер ${server} удалён`,
+      launchPrevious: target => `Ранее: ${target}`,
       launchEnv: keys => `Окружение: ${keys}`,
       launchCwd: dir => `Рабочая папка: ${dir}`,
       envRequired: 'Сначала заполните обязательные учётные данные',

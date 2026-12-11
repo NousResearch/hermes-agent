@@ -19,6 +19,7 @@ import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -73,6 +74,7 @@ import {
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
+import { primaryDialTarget } from '@/store/gateway-registry-state'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -209,12 +211,12 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
  * origin's saved default, is selected on top of the primary instead of becoming it.
  */
 async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
-  const hashTargetsSession = Boolean(routeSessionId(window.location.hash.replace(/^#/, '')))
-  const profile =
-    windowProfileOverride() ??
-    (startup && !isPeerInstanceWindow() && !hashTargetsSession
-      ? (await desktop.profile?.getDefault?.())?.profile?.trim()
-      : null)
+  const profile = browserDraftOwnerFromHash()
+    ? null
+    : (windowProfileOverride() ??
+      (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))
+        ? (await desktop.profile?.getDefault?.())?.profile?.trim()
+        : null))
 
   if (!profile || normalizeProfileKey(profile) === primary) {
     return
@@ -1187,7 +1189,7 @@ export function useGatewayBoot({
     // window-lifecycle probe reads, so a busy turn keeps #95327's deferral.
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: () => $connection.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ dialTarget: primaryDialTarget, workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store

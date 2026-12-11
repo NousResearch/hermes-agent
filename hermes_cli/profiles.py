@@ -21,7 +21,7 @@ from hermes_cli.archive_safe import (
     archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
@@ -29,7 +29,7 @@ from hermes_cli.profiles_export_scrub import (
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
-    named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live,
+    named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live, profile_layout_root,
 )
 from hermes_cli.config_backend import (
     config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
@@ -96,7 +96,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
 # duplicate deliveries) the moment its gateway starts. The empty dir is recreated below.
 _CLONE_ALL_HISTORY_EXCLUDE_ROOT: frozenset[str] = frozenset({
     "state.db", "state.db-wal", "state.db-shm", "sessions", "backups", "state-snapshots", "checkpoints",
-    "cron", "webapp", "backend_migration", "backend_migration.json",  # webapp/: its sign-in; backend_migration*: its migration
+    "cron", "webapp", "backend_migration", "backend_migration.json", "proxy_token",  # webapp/: its sign-in; backend_migration*: its migration; proxy_token: source proxy caller token
 })
 
 # Marker written by `hermes profile create --no-skills`. When present at a profile root,
@@ -151,7 +151,7 @@ def _clone_all_copytree_ignore(source_dir: Path):
         ignored = _non_exportable_entries(directory, names) | provider_plugin_snapshot_dir(directory, names, source_dir)
         if at_root:
             ignored.update(root_exclude & set(names))
-            ignored.update(n for n in names if _GATEWAY_CONNECTION_STORE_RE.fullmatch(n.casefold()))
+            ignored.update(n for n in names if _GATEWAY_CONNECTION_STORE_RE.fullmatch(n.casefold()) or is_proxy_token_path((n,)))
         return ignored
 
     return _ignore
@@ -184,7 +184,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "workspace/meetings/node_token.json",  # google-meet catalog plugin: node RPC secret
     "weixin/accounts",              # WeChat bot tokens + per-peer context tokens
     ".copilot_jwt.json",            # exchanged Copilot API token
-    "proxy",                        # iron-proxy CA key + proxy tokens
+    "proxy", "proxy_token",         # iron-proxy CA key + proxy tokens; `hermes proxy` caller token
     "chrome-debug",                 # /browser connect Chrome profile (cookies, logins)
     "home",                         # subprocess HOME: gh, git, ssh, npm and skill-CLI credentials
     "backups", "state-snapshots", "backend_migration", "backend_migration.json",  # update/migration store copies
@@ -194,11 +194,11 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
 _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_CREDENTIAL_PATHS)
 
 # Copies Hermes' writers leave beside a store at the profile root, matched case-folded. Any
-# ``auth.json.*`` / ``.env.bak*`` is a credential store whoever named it; for config.yaml only the
+# ``auth.json.*`` / ``.env.bak*`` is a credential store whoever named it, as is the proxy token's ``.proxy_token.*.tmp`` staging file; for config.yaml only the
 # writers' formats match (post_update ``.bak-<stamp>[.N]``, config_backups' legacy siblings), because a
 # hand-named ``config.yaml.bak-my-note`` is the user's and ships through the export scrub instead.
 _STORE_COPY_RE = re.compile(
-    r"auth\.json\..+|\.env\.bak.*|gateway-connections?(?:-tokens)?\.json\..+"
+    r"auth\.json\..+|\.env\.bak.*|gateway-connections?(?:-tokens)?\.json\..+|\.proxy_token\..+\.tmp"
     r"|config\.yaml\.(?:bak-\d{8}t\d{6}z(?:\.\d+)?|bak\.\d+|corrupt\..*|bak-pre-migrate-.*)"
 )
 
@@ -490,7 +490,7 @@ def _iter_named_profile_dirs(*, incomplete_only: bool = False) -> list[Path]:
     cron/logging side-effects and pre-tombstone ghost shells leave marker-less dirs that must
     not be listed, served, ticked, or ``.env``-seeded — that seeding is what turned a ghost
     shell into a "real" profile on the next ``hermes update`` (#95188, #94823, #99392).
-    Incomplete deletes are shown only in the CLI recovery list, never served.
+    Incomplete deletes are shown only as recovery notices (CLI list, unfinished_deletes), never served.
     A named profile's process denied the profiles folder (a backend a plugin runs elsewhere) sees
     only its own, and none in the recovery list; any other process gets the error."""
     eligible = named_profile_delete_incomplete if incomplete_only else named_profile_is_live
@@ -2315,8 +2315,7 @@ def profile_root_for_env_home(env_home: str, default_root: Path) -> Path:
     env_home = env_home.strip()
     if not env_home:
         return default_root
-    env_path = Path(env_home)
-    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+    return profile_layout_root(Path(env_home))
 
 
 def resolve_profile_env(profile_name: str) -> str:

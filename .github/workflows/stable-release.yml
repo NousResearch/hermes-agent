@@ -176,12 +176,40 @@ jobs:
       tag-count: '3'
       exclude-ref: ${{ inputs.tag }}
 
+  archive-inputs:
+    name: Archive pinned PM inputs
+    needs: admit
+    # Run once before candidate builds instead of repeating multi-GB R2 verification
+    # inside every per-target validate job. Checks out the trusted controller tree.
+    if: >-
+      !cancelled() && needs.admit.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['archive-inputs']
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify and archive every pinned input
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+        run: python3 -m scripts.ci.archive_inputs
+
   candidates-darwin-arm64:
     name: Build signed release candidates (darwin-arm64)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-darwin-arm64']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-darwin-arm64']
     permissions:
       contents: write
       actions: read
@@ -197,13 +225,17 @@ jobs:
       release-phase: candidate
       jobs: darwin-arm64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
+      skip-archive-inputs: true
 
   candidates-win32-arm64:
     name: Build signed release candidates (win32-arm64)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-arm64']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-win32-arm64']
     permissions:
       contents: write
       actions: read
@@ -219,16 +251,19 @@ jobs:
       release-phase: candidate
       jobs: win32-arm64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
       skip-signed: ${{ !fromJSON(needs.admit.outputs.lanes).windows }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
-      windows-smokes-with-bundle: true
+      skip-archive-inputs: true
 
   candidates-win32-x64:
     name: Build signed release candidates (win32-x64)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-x64']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-win32-x64']
     permissions:
       contents: write
       actions: read
@@ -244,9 +279,10 @@ jobs:
       release-phase: candidate
       jobs: win32-x64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
       skip-signed: ${{ !fromJSON(needs.admit.outputs.lanes).windows }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
-      windows-smokes-with-bundle: true
+      skip-archive-inputs: true
 
   candidates-win32-bundle:
     name: Build signed release candidates (win32-bundle)
@@ -261,7 +297,7 @@ jobs:
       actions: read
       packages: write
       id-token: write
-    uses: ./.github/workflows/desktop-bundled-release.yml
+    uses: ./.github/workflows/desktop-release-win32-bundle.yml
     secrets: inherit
     with:
       tag: ${{ needs.admit.outputs.tag }}
@@ -269,19 +305,18 @@ jobs:
       claim-object: ${{ needs.admit.outputs.claim-object }}
       bundle_env: ${{ needs.admit.outputs.bundle-env }}
       release-phase: candidate
-      jobs: win32-bundle
-      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
       skip-signed: ${{ !fromJSON(needs.admit.outputs.lanes).windows }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
-      windows-smokes-with-bundle: true
 
   candidates-termux:
     name: Build signed release candidates (termux)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Starts with the gates; the acceptance join is what requires CI.
     # Termux is off by default.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-termux']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-termux']
     permissions:
       contents: write
       actions: read
@@ -297,49 +332,140 @@ jobs:
       release-phase: candidate
       jobs: termux
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
+      skip-archive-inputs: true
+
+  smoke-darwin-arm64:
+    name: Smoke macOS arm64 dmg/zip
+    needs: [admit, candidates-darwin-arm64]
+    # Runs in parallel with transitions-darwin-arm64 / macos-packaged-arm64;
+    # candidate-manifest and acceptance still require it to pass.
+    if: >-
+      !cancelled() && needs.admit.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['smoke-darwin-arm64']
+      && needs.candidates-darwin-arm64.result == 'success'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [dmg, zip]
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: darwin
+      arch: arm64
+      format: ${{ matrix.format }}
+      sha: ${{ needs.admit.outputs.commit }}
+      tag: ${{ needs.admit.outputs.tag }}
+      archive-tag: ${{ needs.admit.outputs.claim-tag }}
+      commit-build: false
+      legacy-commit-build: ${{ needs.candidates-darwin-arm64.outputs.legacy-commit-build == 'true' }}
+      channel-build: ''
+      channel-request-sha256: ''
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.candidates-darwin-arm64.outputs.public-base }}
+      public-root: ${{ needs.candidates-darwin-arm64.outputs.public-root }}
+      disposable-run: ''
+
+  smoke-win32-x64:
+    name: Smoke Windows x64 MSIX
+    needs: [admit, candidates-win32-x64]
+    # Starts as soon as win32-x64 stages without waiting for win32-arm64 or bundle assembly.
+    if: >-
+      !cancelled() && needs.admit.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['smoke-win32-x64']
+      && needs.candidates-win32-x64.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: win32
+      arch: x64
+      format: msix
+      sha: ${{ needs.admit.outputs.commit }}
+      tag: ${{ needs.admit.outputs.tag }}
+      archive-tag: ${{ needs.admit.outputs.claim-tag }}
+      commit-build: false
+      legacy-commit-build: ${{ needs.candidates-win32-x64.outputs.legacy-commit-build == 'true' }}
+      channel-build: ''
+      channel-request-sha256: ''
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.candidates-win32-x64.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-x64.outputs.public-root }}
+      disposable-run: ''
+
+  smoke-win32-arm64:
+    name: Smoke Windows arm64 MSIX
+    needs: [admit, candidates-win32-arm64]
+    # Runs in parallel with candidates-win32-bundle and transitions-win32 / windows-packaged;
+    # candidate-manifest and acceptance still require it to pass.
+    if: >-
+      !cancelled() && needs.admit.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['smoke-win32-arm64']
+      && needs.candidates-win32-arm64.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: win32
+      arch: arm64
+      format: msix
+      sha: ${{ needs.admit.outputs.commit }}
+      tag: ${{ needs.admit.outputs.tag }}
+      archive-tag: ${{ needs.admit.outputs.claim-tag }}
+      commit-build: false
+      legacy-commit-build: ${{ needs.candidates-win32-arm64.outputs.legacy-commit-build == 'true' }}
+      channel-build: ''
+      channel-request-sha256: ''
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.candidates-win32-arm64.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-arm64.outputs.public-root }}
+      disposable-run: ''
 
   candidates-linux-x64:
     name: Build diagnostic Linux bundle (linux-x64)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
     permissions:
       contents: write
       actions: read
       packages: write
       id-token: write
-    uses: ./.github/workflows/desktop-bundled-release.yml
+    uses: ./.github/workflows/desktop-release-linux.yml
     secrets: inherit
     with:
       tag: ${{ needs.admit.outputs.tag }}
       claim-tag: ${{ needs.admit.outputs.claim-tag }}
       claim-object: ${{ needs.admit.outputs.claim-object }}
-      release-phase: candidate
-      jobs: linux-x64
+      arch: x64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
 
   candidates-linux-arm64:
     name: Build diagnostic Linux bundle (linux-arm64)
-    needs: admit
+    needs: [admit, archive-inputs]
     # Diagnostic only (scripts/releases/lanes.py DIAGNOSTIC_CALLS): off on default stable,
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
-      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
+      !cancelled() && needs.admit.result == 'success'
+      && needs.archive-inputs.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
     permissions:
       contents: write
       actions: read
       packages: write
       id-token: write
-    uses: ./.github/workflows/desktop-bundled-release.yml
+    uses: ./.github/workflows/desktop-release-linux.yml
     secrets: inherit
     with:
       tag: ${{ needs.admit.outputs.tag }}
       claim-tag: ${{ needs.admit.outputs.claim-tag }}
       claim-object: ${{ needs.admit.outputs.claim-object }}
-      release-phase: candidate
-      jobs: linux-arm64
+      arch: arm64
       skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
 
   transitions-darwin-arm64:
@@ -416,13 +542,12 @@ jobs:
 
   candidate-manifest:
     name: Stage verified stable candidate artifacts
-    # Runs after every candidate call, so after every smoke (decision 23).
-    # The recorded smoke results are the calls' own workflow results: a
-    # call's stable-phase-result fails when its smokes fail, so a failed
+    # Runs after every candidate build and native smoke (decision 23): a failed
     # smoke fails this job's RELEASE_NEEDS check and stages no manifest.
     if: always() && fromJSON(needs.admit.outputs.jobs)['candidate-manifest']
     needs: [admit, candidates-darwin-arm64, candidates-win32-arm64,
-            candidates-win32-x64, candidates-win32-bundle, candidates-termux]
+            candidates-win32-x64, candidates-win32-bundle, candidates-termux,
+            smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release-signing
     timeout-minutes: 90
@@ -462,7 +587,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-win32.outputs.windows) }}
-    uses: ./.github/workflows/install-e2e-windows-run.yml
+    uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
       install-method: packaged-app
@@ -481,7 +606,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-darwin-arm64.outputs.macos) }}
-    uses: ./.github/workflows/install-e2e-macos-run.yml
+    uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
       install-method: packaged-app
@@ -532,6 +657,7 @@ jobs:
     needs: [admit, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
             candidates-darwin-arm64, candidates-win32-arm64,
             candidates-win32-x64, candidates-win32-bundle, candidates-termux,
+            smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64,
             candidate-manifest, transitions-darwin-arm64,
             transitions-win32, windows-packaged, macos-packaged-arm64,
             bootstrap-version]
@@ -549,7 +675,7 @@ jobs:
           cache-python: false
       # A stable claim's gate also reads the waivers recorded on the claim for this run
       # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}
@@ -586,13 +712,12 @@ jobs:
       actions: read
       packages: write
       id-token: write
-    uses: ./.github/workflows/desktop-bundled-release.yml
+    uses: ./.github/workflows/desktop-release-publish.yml
     secrets: inherit
     with:
       tag: ${{ needs.admit.outputs.tag }}
       claim-tag: ${{ needs.admit.outputs.claim-tag }}
       claim-object: ${{ needs.admit.outputs.claim-object }}
-      release-phase: publish
       manifest-sha256: ${{ needs.candidate-manifest.outputs.manifest-sha256 }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
 
@@ -655,7 +780,7 @@ jobs:
         run: python -m scripts.bundles.release_artifacts publish --root verified
       - name: Publish the canary and advance its channels
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
-        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.channel_releases canary
+        run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.channel_releases canary --verified-root verified
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Render the published canary downloads
@@ -1045,7 +1170,10 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: tests/install/e2e-assets/red-tracker.mjs
+          sparse-checkout: |
+            tests/install/e2e-assets/red-tracker.mjs
+            scripts/build/transient-failures.mjs
+            scripts/build/transient-failures.json
           sparse-checkout-cone-mode: false
       - name: Open, update or close the tracker
         env:

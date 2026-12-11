@@ -20,12 +20,14 @@ import {
   type DeviceGrantScope,
   type DeviceReleaseRequestParams,
   type DeviceReleaseResult,
+  isUserDeviceMachineKey,
   type UserDeviceAgent,
   userDeviceAgentKey,
   type UserDeviceAnswer,
   type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
-  withAgentUserDeviceMode
+  withAgentUserDeviceMode,
+  withoutUserDeviceMachine
 } from '../../../shared/src/user-device'
 
 import type { DeviceExecSpec, RunningDeviceExec } from './executor'
@@ -103,8 +105,10 @@ export class UserDeviceAuthority {
       return
     }
 
+    const revoked = new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)])
+
     this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode)
-    this.revoke(new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)]), mode === 'off')
+    this.revoke(key => revoked.has(key), mode === 'off')
   }
 
   /**
@@ -113,20 +117,34 @@ export class UserDeviceAuthority {
    * starts on the default.
    */
   replaceAgents(agents: Record<string, UserDeviceMode>, gone: Iterable<string>) {
+    const revoked = new Set(gone)
+
     this.agentModes = { ...agents }
-    this.revoke(new Set(gone), true)
+    this.revoke(key => revoked.has(key), true)
   }
 
-  private revoke(keys: Set<string>, stop: boolean) {
+  /**
+   * The connection *connectionId* was removed or pointed at another machine: every agent there loses its
+   * setting, grants and running commands, whether or not it had a saved setting (an Ask agent has none).
+   * Returns the new saved table.
+   */
+  forgetMachine(connectionId: string): Record<string, UserDeviceMode> {
+    this.agentModes = withoutUserDeviceMachine(this.agentModes, connectionId)
+    this.revoke(key => isUserDeviceMachineKey(key, connectionId), true)
+
+    return this.agents
+  }
+
+  private revoke(revoked: (key: string) => boolean, stop: boolean) {
     for (const [grant, entry] of this.grants) {
-      if (keys.has(entry.agent)) {
+      if (revoked(entry.agent)) {
         this.grants.delete(grant)
       }
     }
 
     if (stop) {
       for (const entry of this.running.values()) {
-        if (keys.has(entry.agent)) {
+        if (revoked(entry.agent)) {
           entry.exec.cancel()
         }
       }

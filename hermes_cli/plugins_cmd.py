@@ -18,6 +18,7 @@ from typing import Any, NoReturn, Optional
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -428,10 +429,16 @@ def _looks_like_plugin_dir(target: Path) -> bool:
 
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
-    never overwriting an existing file so reinstall keeps user config."""
+    never overwriting an existing file so reinstall keeps user config. A symlinked example or
+    destination is skipped: copying through it would read or write outside the plugin directory."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
+        if example_file.is_symlink() or real_path.is_symlink():
+            from rich.markup import escape
+            console.print(f"[yellow]Warning:[/yellow] Skipped {escape(example_file.name)}: "
+                          f"{escape(real_name)} or its example is a symlink", emoji=False)
+            continue
         if real_path.exists():
             continue
         try:
@@ -888,7 +895,8 @@ def _read_manifest_info(d: Path, prefix: str):
             manifest = {}
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
-    return name, manifest.get("version", ""), manifest.get("description", ""), key
+    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
+    return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:

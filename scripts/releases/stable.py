@@ -1035,15 +1035,14 @@ def transitions(env: dict) -> None:
     emit({**matrices, "baseline": "published"}, env)
 
 
-# The candidate manifest is written after the smokes (decision 23): the smoke
-# results it records are the candidate calls' own workflow results — each
-# call's stable-phase-result only succeeds when its selected groups' smokes
-# did, so a failed smoke leaves no accepted manifest behind. The Windows MSIX
-# smokes run in the bundle call, beside assembly, not after each per-arch build.
+# The candidate manifest is written after the smokes (decision 23): each native
+# smoke runs as its own top-level desktop-bundle-smoke.yml call in parallel with
+# bundle assembly and upgrade acceptance, so a failed smoke leaves no accepted
+# manifest behind without blocking downstream transitions on smoke latency.
 SMOKE_CALLS = {
-    "smoke-darwin-arm64": "candidates-darwin-arm64",
-    "smoke-win32-arm64": "candidates-win32-bundle",
-    "smoke-win32-x64": "candidates-win32-bundle",
+    "smoke-darwin-arm64": "smoke-darwin-arm64",
+    "smoke-win32-arm64": "smoke-win32-arm64",
+    "smoke-win32-x64": "smoke-win32-x64",
 }
 CANDIDATE_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64",
                       "termux", "windows-universal")

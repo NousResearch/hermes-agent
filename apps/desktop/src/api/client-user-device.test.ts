@@ -72,7 +72,11 @@ async function dialWith(target: Pick<HermesConnection, 'connectionId' | 'launche
 
   const probe = socket.requests().find(r => r.params.server_requests)!
 
-  socket.frame({ id: probe.id, jsonrpc: '2.0', result: { device_bridge: true, device_bridge_profiles: true, server_requests: [] } })
+  socket.frame({
+    id: probe.id,
+    jsonrpc: '2.0',
+    result: { device_bridge: true, device_bridge_connections: true, device_bridge_profiles: true, server_requests: [] }
+  })
   void dial
 
   return socket
@@ -102,7 +106,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
     const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
-    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, mode: 'ask', off_profiles: [] })
+    expect(declared(socket)[0].params.device).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
   })
 
   it("names that connection's agents turned Off, and no other connection's", async () => {

@@ -21,8 +21,10 @@ it. Every ``device.*`` request goes to the declaring transport ALONE and only it
 
 Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
 per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
-declaration counts as Off (the Desktop still refuses every request for them on its own). Every request
-names the session's profile (``profile``), which is the agent the app judges.
+declaration counts as Off (the Desktop still refuses every request for them on its own). That Off is the
+declaring saved connection's alone (``connection_id``): two saved connections to this backend share the
+device id but each keeps its own per-agent settings. Every request names the session's profile
+(``profile``), which is the agent the app judges.
 """
 from __future__ import annotations
 
@@ -48,9 +50,10 @@ class SessionDeviceRoute:
         self.transport = transport
         self.grants = GrantBook()
         self.withdrawn = False
+        self.device_off = False  # withdrawn because the whole computer went Off, not just this agent
 
-    def withdraw(self) -> None:
-        self.withdrawn = True
+    def withdraw(self, *, device_off: bool = False) -> None:
+        self.withdrawn, self.device_off = True, device_off
         self.grants.drop()
 
     def redeclare(self, descriptor: Mapping[str, Any], transport) -> None:
@@ -99,14 +102,27 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     route is withdrawn)."""
     transport.user_device = dict(device) if device else None
     device_id = device.get("device_id") if device else None
+    connection_id = device.get("connection_id", "") if device else None
+    device_off = not device or device.get("mode") == "off"
     with _lock:
         for key, route in list(_routes.items()):
-            off = not device or _is_off(device, route.authority)
             mine = route.transport is transport
             same = device_id is not None and route.descriptor.get("device_id") == device_id
-            if off and (mine or same):
-                route.withdraw()  # Off on that computer, from whichever of its connections
-            elif off or not (mine or (same and route.withdrawn)):
+            # The whole computer Off reaches its routes from whichever of its connections, and so does On again.
+            # One agent's setting is per saved connection: it reaches the routes that connection declared, on any
+            # of its sockets, and never another saved connection's to this backend (same device id).
+            own = same and route.descriptor.get("connection_id", "") == connection_id
+            if device_off:
+                if mine or same:
+                    route.withdraw(device_off=True)
+                continue
+            if _is_off(device, route.authority):
+                if own:
+                    route.withdraw()
+                continue
+            # Only a withdrawn route is re-homed to the declaring socket: a live one stays on the socket serving
+            # it (two windows on one connection each keep their own chats).
+            if not (mine or (route.withdrawn and (own or (same and route.device_off)))):
                 continue
             elif same:
                 # A route naming its agent keeps its grants: the app revoked only the changed agent's, and a
@@ -137,8 +153,11 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
             if _is_off(device, authority):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+                # Its owner moves with it (the attaching connection's setting judges it now); the facts stay, an
+                # Off declaration carries none.
                 route.transport = transport
-                route.withdraw()
+                route.descriptor = {**route.descriptor, "connection_id": device.get("connection_id", "")}
+                route.withdraw(device_off=device.get("mode") == "off")
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return

@@ -61,16 +61,16 @@ export const enGatewayHost: GatewayHostTranslations = {
     multiAccountDocs: 'One owner per Hermes'
   },
   userDevice: {
-    section: 'Your computer',
-    title: 'Execution on this computer',
+    section: 'This computer',
+    title: 'Remote execution',
     description:
-      'Let this agent, which runs on another computer, run commands, read and edit files, and use apps on this computer. Each agent has its own setting. Hermes’s command approvals still apply.',
+      'Let remote and Cloud agents run commands, edit files, and use apps on this computer. Command approvals still apply.',
     modes: { off: 'Off', ask: 'Ask every time', always: 'Always allow' },
     status: (os, shell) => `${os} · ${shell}`,
     noGitBash:
       'Git for Windows is needed to run commands here. Install it from git-scm.com, then restart Hermes.',
-    computerUseOn: 'Computer use is available.',
-    computerUseOff: 'Computer use is not installed on this computer.',
+    computerUseOn: 'Computer use available',
+    computerUseOff: 'Computer use unavailable',
     failed: 'Could not change this setting'
   }
 }

@@ -10,7 +10,7 @@ import shutil
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 LANES = ("rg-native", "rg-shell", "grep", "grep-pruned")
 MODES = ("content", "count", "files_only")
@@ -31,10 +31,10 @@ def ops(tmp_path, local_env, monkeypatch, lane):
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1" if lane == "rg-native" else "0")
     instance = ShellFileOperations(local_env)
     if lane.startswith("grep"):
-        resolve = instance._resolve_command
+        resolve = instance.shell.resolve_command
         monkeypatch.setattr(
-            instance,
-            "_resolve_command",
+            instance.shell,
+            "resolve_command",
             lambda cmd: None if cmd == "rg" else resolve(cmd),
         )
     if lane == "grep-pruned":
@@ -42,10 +42,10 @@ def ops(tmp_path, local_env, monkeypatch, lane):
         excluded.mkdir()
         (excluded / "sentinel.txt").write_text("--example-option\nneedle one\n")
         monkeypatch.setattr(
-            instance, "_protected_prune_paths", lambda path: [str(excluded)]
+            instance.searcher, "_protected_prune_paths", lambda path: [str(excluded)]
         )
     native_calls, commands = [], []
-    native, execute = instance._run_rg_native, instance._exec
+    native, execute = instance.searcher._run_rg_native, instance.shell.run
 
     def record_native(*args, **kwargs):
         native_calls.append(args)
@@ -55,8 +55,8 @@ def ops(tmp_path, local_env, monkeypatch, lane):
         commands.append(command)
         return execute(command, *args, **kwargs)
 
-    monkeypatch.setattr(instance, "_run_rg_native", record_native)
-    monkeypatch.setattr(instance, "_exec", record_shell)
+    monkeypatch.setattr(instance.searcher, "_run_rg_native", record_native)
+    monkeypatch.setattr(instance.shell, "run", record_shell)
     yield instance
     if lane == "rg-native":
         assert native_calls, "The native transport must actually execute"

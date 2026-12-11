@@ -35,7 +35,7 @@ from hermes_cli.config import atomic_config_replace
 from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
-    _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
+    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
     idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
@@ -268,6 +268,11 @@ def _old_host(manifest: dict) -> str:
     return dial.get("old_host") or dial["host"]
 
 
+def _is_serve_manifest(manifest: dict) -> bool:
+    old = manifest.get("old_backend") or {}
+    return old.get("mode") == "serve" if "mode" in old else backend_mode(old.get("argv") or []) == "serve"
+
+
 def gateway_serving(host, manifest: dict) -> Optional[str]:
     """None once the gateway answers on every new address exactly as rule 5 requires; else why not."""
     port = manifest["dial"]["new_port"]
@@ -280,8 +285,8 @@ def gateway_serving(host, manifest: dict) -> Optional[str]:
             return f"{format_address(dial, port)}/api/status says gateway_state={status.get('gateway_state')!r}"
         statuses.append(status)
     status = statuses[0]
-    # /api/status answers even when the bundle is missing or broken; the page itself must be served.
-    if (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
+    # /api/status answers even when the bundle is missing or broken; dashboard moves verify the page too.
+    if not _is_serve_manifest(manifest) and (problem := host.webapp_page_problem(_verify_hosts(manifest)[0], port)) is not None:
         return problem
     pid = host.gateway_pid()
     if pid is None or not host.pid_listens_on(pid, port):
@@ -361,7 +366,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     host, m = run.host, run.data
     run.step("manifest", "done")
     run.step("webapp_bundle")
-    if plan.bundle_missing:
+    if not plan.is_serve and plan.bundle_missing:
         print("→ Building the Webapp bundle (hermes webapp --build-only)...")
         host.build_bundle()
         if (reason := host.bundle_missing()) is not None:
@@ -391,7 +396,10 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     if (changed := _changed_since_check(host, rec)) is not None:
         raise StepFailed(f"the old backend changed since the check ({changed}), so the stop would reach a process "
                          f"the checks never saw. The old backend has not been stopped; run this command again.")
-    if not force_interrupt and (late := _late_activity(host, rec, plan.stray_gateway)) is not None:
+    gs = host.gateway_state()
+    system = _system_gateway(host.stray_gateway(gs["running_pid"])) if gs["running_pid"] and not gs["active"] else None
+    late = system or (None if force_interrupt else _late_activity(host, rec, plan.stray_gateway))
+    if late is not None:
         raise StepFailed(f"{late} The old backend has not been stopped.")
     m["old_backend_stopped"] = None
     m["old_backend_disabled"] = False
@@ -492,6 +500,15 @@ def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str
             f"re-run with --force-interrupt to let the move stop it.")
 
 
+def _system_gateway(stray: dict) -> Optional[str]:
+    """Why this home's gateway *stray* is left alone, consent or not: a systemd system unit runs it (its
+    ``MainPID``), and this command changes no system unit. None otherwise."""
+    if unit := stray.get("system_unit"):
+        return (f"This home's gateway runs as the systemd system unit {unit} (pid {stray['pid']}), and this "
+                f"command changes no system unit, so it was not stopped.")
+    return None
+
+
 def _chats_started(stray: dict) -> str:
     return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
 
@@ -502,20 +519,21 @@ def _stop_stray_gateway(run: Run, *, consent: bool) -> None:
     while it is still idle. Its work is read again here, because the old backend's stop and the wait for its
     port take time: a turn that began meanwhile keeps its gateway and the move is rolled back. Nothing to put
     back: a relaying backend or a chat window starts one again when needed; one started by hand is named by
-    --restore."""
+    --restore. Only the process checked here is stopped: one that replaced it since is never touched."""
     host, m = run.host, run.data
     gs = host.gateway_state()
-    if not consent:
-        if not gs["running_pid"] or gs["active"]:
-            return
-        stray = host.stray_gateway(gs["running_pid"])
-        if not idle_gateway(stray):
-            what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
-                    if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
-            raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
+    if not gs["running_pid"] or gs["active"]:
+        return
+    stray = host.stray_gateway(gs["running_pid"])
+    if (system := _system_gateway(stray)) is not None:
+        raise StepFailed(system)
+    if not consent and not idle_gateway(stray):
+        what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
+                if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
+        raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
     m["stopped_gateway"] = {"pid": gs["running_pid"]}
     run.save()
-    if (pid := host.stop_stray_gateway()) is not None:
+    if (pid := host.stop_stray_gateway(gs["running_pid"])) is not None:
         print(f"  ✓ stopped the gateway running outside its service (pid {pid})")
 
 

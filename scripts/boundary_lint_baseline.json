@@ -259,7 +259,6 @@
     "plugins/platforms/bluebubbles/gateway_env.py gateway.platform_env.int_or": 1,
     "plugins/platforms/bluebubbles/gateway_env.py gateway.platform_env.mention_patterns": 1,
     "plugins/platforms/bluebubbles/gateway_env.py gateway.platform_env.strip_slash": 1,
-    "plugins/platforms/bluebubbles/gateway_env.py gateway.platform_env.truthy_token": 1,
     "plugins/platforms/bluebubbles/gateway_env.py utils.is_truthy_value": 1,
     "plugins/platforms/buzz/adapter.py gateway.authz_mixin._BECH32_CHARSET": 1,
     "plugins/platforms/buzz/adapter.py gateway.authz_mixin._bech32_hrp_expand": 1,

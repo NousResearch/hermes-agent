@@ -947,3 +947,34 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
     finally:
         goals._DB_CACHE.clear()
         db.close()
+
+
+def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_home, monkeypatch):
+    """A ``/goal <new>`` committed between the judge's identity read and its write keeps its row:
+    the judged save is one compare-and-set, so the stale verdict writes nothing and is superseded."""
+    from hermes_cli import goals
+    from persistence.sqlite.housekeeping.state_meta import SQLiteStateMetaRepository
+
+    sid = "judge-write-race"
+    mgr = goals.GoalManager(session_id=sid)
+    mgr.set("old objective")
+    armed = []
+    real_get = SQLiteStateMetaRepository.get
+
+    def get(self, key):
+        raw = real_get(self, key)
+        if armed:  # the guard just read the old row: the replacement commits before the verdict write
+            armed.clear()
+            goals.GoalManager(session_id=sid).set("new objective")
+        return raw
+
+    def judge(*_args, **_kwargs):
+        armed.append(True)
+        return "done", "old goal finished", False, None, False
+
+    monkeypatch.setattr(SQLiteStateMetaRepository, "get", get)
+    monkeypatch.setattr(goals, "judge_goal", judge)
+    with mgr.unless_replaced():
+        mgr.evaluate_after_turn("finished the old work")
+    stored = goals.load_goal(sid)
+    assert (stored.goal, stored.status, stored.turns_used, mgr.superseded) == ("new objective", "active", 0, True)

@@ -70,6 +70,13 @@ reconnect); a runtime `HERMES_HOME` change is a HARD re-home (reload); a live pr
 lists while background profiles keep streaming. After any swap the active socket, profile and
 connection atoms must agree.
 
+## Plugin scoping
+
+A plugin's desktop half is app-level (one loaded copy); its agent half is per agent. "The current
+agent" a plugin sees (`host.state.profile`, its `ctx.rest`/`ctx.socket` scope) is the focused chat's
+owner from `store/focused-agent.ts`, never the socket's home. A version mismatch between the two is
+shown, and only an explicit "Use vX in the app" switches copies. Long form: `ENGINEERING.md`.
+
 ## Cross everything as an observable ladder
 
 Every seam (versions, profiles, local/remote/cloud, older backends) resolves through ONE ordered

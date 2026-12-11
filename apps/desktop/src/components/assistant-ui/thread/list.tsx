@@ -1407,6 +1407,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       lastHeight = height
       applyTarget(node, { clientHeight, scrollHeight: height })
 
+      // A running bottom target never reaches a stable height: every streamed
+      // token grows scrollHeight. Waiting for stability kept the paint mask
+      // (data-session-switching) over a visibly streaming chat for the whole
+      // frame cap (~270–500 ms) — HADESK-620. The initial apply already glued
+      // the viewport to the bottom; release after that first frame and let
+      // bottom-follow handle the growth.
+      if (frame === 0 && target.kind === 'bottom' && isRunningRef.current) {
+        releaseSwitching()
+      }
+
       // One confirming frame is enough once backfill waits for settle. Two
       // extra equal-height frames were another full layout of the transcript.
       if (clamped || stableFrames >= 1 || ++frame > 15) {
@@ -1508,6 +1518,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         : () => {
             restoreActive = false
             resizeObserver.disconnect()
+            // Streaming / timeline reveal took the transcript over. The mask
+            // existed to hide this restore; it must not outlive it.
+            releaseSwitching()
           }
 
     const onWheel = (event: WheelEvent) => {

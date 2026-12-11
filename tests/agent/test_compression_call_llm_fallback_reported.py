@@ -6,7 +6,6 @@ with the main model. The compressor saw a plain success: no user warning, and te
 """
 
 import json
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -14,6 +13,7 @@ import pytest
 
 import agent.auxiliary_client as aux
 from agent.context_compressor import ContextCompressor
+from tests.loopback_ports import listen_port
 
 SUMMARY = "## Goal\nAnswer the numbered questions.\n## Progress\nQuestions answered.\n## Next Steps\nContinue.\n"
 
@@ -74,9 +74,7 @@ def main_model_endpoint():
 
 
 def _closed_port_url():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = listen_port()
     return f"http://127.0.0.1:{port}/v1"
 
 

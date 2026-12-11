@@ -579,7 +579,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const bindings = useValue($canonicalGroupBindings)
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const record: GroupChatRoom | undefined = useValue($groupChats)[props.group]
   const owner = canonicalGroupKeyRoute(props.group, props.origin ?? 'name') ?? gatewayGroupEngine(record).engine
   const binding = canonicalGroupBindingFor(bindings, owner ?? { connectionId: connectionId ?? '', profile }, props.group, props.origin ?? 'name')
@@ -707,7 +707,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const { t } = useI18n()
   const foreground = useValue(host.state.connectionId)
-  const foregroundProfile = useValue(host.state.profile)
+  const foregroundProfile = useValue(host.state.gatewayProfile)
   const foregroundGateway = useValue(host.state.gateway)
   const connectionId = props.owner?.connectionId ?? foreground
   const profile = props.owner?.profile ?? foregroundProfile
@@ -1827,7 +1827,7 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
 
   if (typeof host.openWorkspace === 'function') {
     try {
-      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.profile.get() }
+      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.gatewayProfile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
 
       const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {

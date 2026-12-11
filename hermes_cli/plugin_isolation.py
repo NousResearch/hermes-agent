@@ -5,6 +5,8 @@ third-party plugin code OUT of it: general plugins load in one plugin-host proce
 (:mod:`hermes_cli.plugin_host`) and talk to Hermes only through ``ctx``; every other path that would
 import a user-supplied module in-process (category providers, model-provider profiles, dashboard
 plugin APIs) refuses with a stated reason. Bundled plugins ship with Hermes and stay in-process.
+A model-provider plugin's profiles run in the host too; a profile that cannot (it builds its own SDK
+client) is refused like any other in-process import, while its sibling profiles stay hosted.
 
 That second half is the property a pooled deployment needs: one Hermes process serving many
 profiles must never share an interpreter with a profile's plugin code. The same boundary gives a
@@ -255,6 +257,20 @@ def in_process_import_refusal(what: str, *, source: str = "user",
         return None
     return (f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code "
             f"never runs inside the Hermes process); set plugins.isolation: in_process to load it")
+
+
+def in_process_provider_refusal(plugin: str, profiles: Mapping[str, str], *,
+                                config: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """Why the hosted model-provider plugin *plugin* (its install directory name) must not import
+    *profiles* (``{profile name: reason it cannot run in the plugin host}``) in-process, or ``None``
+    when in-process imports are allowed (:func:`in_process_import_refusal`).
+
+    The profile list comes from the plugin's own extraction, so what it reports can only ever get its
+    profiles refused, never loaded here.
+    """
+    listed = ", ".join(f"{name!r} ({reason})" for name, reason in profiles.items())
+    return in_process_import_refusal(f"provider profile {listed} of model-provider plugin {plugin!r}",
+                                     config=config)
 
 
 def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:

@@ -1,6 +1,16 @@
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
-import { savePendingInput } from '../lib/pendingInputs.js'
+import {
+  isPendingInputUnsaved,
+  directory as journalDirectory,
+  pendingInputMatches,
+  pendingInputPublished,
+  pendingInputRecord,
+  removePendingInput,
+  savedPendingInput,
+  savePendingInput,
+  withPendingInputLock
+} from '../lib/pendingInputs.js'
 
 const LIST_VERBS = new Set(['list', 'ls', 'show'])
 const REMOVE_VERBS = new Set(['rm', 'remove', 'delete', 'del', 'pop'])
@@ -244,13 +254,107 @@ const editItem = (plan: Extract<QueuePlan, { kind: 'edit' }>, surface: QueueSurf
   return t('slashCmd.core.queue.updated', String(plan.index), clip(plan.text))
 }
 
-const restamp = (items: QueueItem[]) => {
+// A record this move saved: exactly what it wrote, and the record disk held before (none for a
+// row that was not on disk), so a rollback restores the saved order, not this client's copy.
+type Rewrite = { item: QueueItem; previous?: QueueItem; unsaved: boolean; written: string }
+
+// `rewrites` gets each row whose record this restamp saved, including one whose save then threw.
+// moveItem holds the journal lock across the whole restamp, so no other client saves between a
+// row's read and its save, and `previous` is the record the save replaced. A row with no record
+// that was saved (not one kept in memory only) was removed by another client's
+// /queue rm or send, and is not saved back.
+const restamp = (items: QueueItem[], rewrites: Rewrite[]) => {
   const base = Date.now()
 
-  items.forEach((item, index) => {
+  for (const [index, item] of items.entries()) {
     item.createdAt = base + index
-    savePendingInput(item)
-  })
+    const written = pendingInputRecord(item)
+
+    if (written === undefined) {
+      continue // savePendingInput saves nothing for this row
+    }
+
+    withPendingInputLock(item.destination?.profileHome, () => {
+      const rewrite = {
+        item,
+        previous: savedPendingInput(item),
+        unsaved: isPendingInputUnsaved(item.submissionId),
+        written
+      }
+
+      if (!rewrite.previous && !rewrite.unsaved) {
+        return
+      }
+
+      try {
+        savePendingInput(item)
+      } catch (error) {
+        if (pendingInputPublished(error)) {
+          rewrites.push(rewrite)
+        }
+
+        throw error
+      }
+
+      rewrites.push(rewrite)
+    })
+  }
+}
+
+// Put back what disk held before the move, but only over a record still exactly as this move
+// wrote it: any other save since (another client's move, /queue edit, send or removal) is
+// theirs and stays. The check and the write share one journal lock, so no other client's write
+// lands between them. False if any rollback write failed or had nothing it could save.
+const rollBack = (rewrites: Rewrite[]) => {
+  let restored = true
+
+  for (const { item, previous, unsaved, written } of rewrites) {
+    try {
+      withPendingInputLock(item.destination?.profileHome, () => {
+        if (!pendingInputMatches(item, written)) {
+          return
+        }
+
+        if (!previous) {
+          removePendingInput(item, unsaved)
+        } else if (!savePendingInput(previous)) {
+          restored = false // a saved record without a live session: savePendingInput cannot write it back
+        }
+      })
+    } catch {
+      restored = false
+    }
+  }
+
+  return restored
+}
+
+// The profile homes whose journals `items` are saved in, one per journal directory (the path that
+// names the lock, after path.join normalises it), in that directory's order for every client, so
+// two clients taking their locks cannot each wait on the other. A symlinked or case-variant
+// spelling of one home would still take two locks, which can only fail a move, never lose a row;
+// a row's profileHome comes from captureDestination's canonicalHome(resolve(...)), so it is
+// always spelled one way.
+export const journalHomes = (items: QueueItem[]) => {
+  const homes = new Map<string, string | undefined>()
+
+  for (const item of items) {
+    if (item.submissionId && item.destination?.sid) {
+      const dir = journalDirectory(item.destination.profileHome)
+
+      if (!homes.has(dir)) {
+        homes.set(dir, item.destination.profileHome)
+      }
+    }
+  }
+
+  return [...homes.keys()].sort().map(dir => homes.get(dir))
+}
+
+const withJournalLocks = <T>(homes: (string | undefined)[], run: () => T): T => {
+  const [home, ...rest] = homes
+
+  return homes.length ? withPendingInputLock(home, () => withJournalLocks(rest, run)) : run()
 }
 
 const moveItem = (from: number, to: number, surface: QueueSurface) => {
@@ -272,10 +376,34 @@ const moveItem = (from: number, to: number, surface: QueueSurface) => {
   }
 
   if (from !== to) {
+    const previous = surface.items.map(item => ({ createdAt: item.createdAt, item }))
+    const rewrites: Rewrite[] = []
     const [moved] = surface.items.splice(from - 1, 1)
 
     surface.items.splice(to - 1, 0, moved!)
-    restamp(surface.items)
+
+    let restored: boolean | undefined
+
+    try {
+      // The restamp and its rollback under one hold: another client's move cannot save a row
+      // between them, and then roll that row back to the stamp of this move after it failed.
+      withJournalLocks(journalHomes(surface.items), () => {
+        try {
+          restamp(surface.items, rewrites)
+        } catch (error) {
+          restored = rollBack(rewrites)
+
+          throw error
+        }
+      })
+    } catch (error) {
+      surface.items.splice(0, surface.items.length, ...previous.map(({ item }) => item))
+      previous.forEach(({ createdAt, item }) => (item.createdAt = createdAt))
+      // Unset when a lock could not be taken: nothing was saved.
+      const key = restored !== false ? 'canonical.queue.notSavedQueueKept' : 'canonical.queue.notSavedOrderNotRestored'
+
+      return t(key, (error as Error).message)
+    }
   }
 
   surface.refresh()

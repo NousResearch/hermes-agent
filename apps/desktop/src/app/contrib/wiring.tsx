@@ -205,7 +205,7 @@ import { TerminalHostSurface } from './terminal-host'
 import type { WiringActions, WiringApi } from './types'
 import {
   useCreditsNoticeDemo,
-  useFreshSessionRequest,
+  useFreshSessionSync,
   useGatewayScopeRefresh,
   useOpenKeybindsListener,
   usePublishRestartPreviewServer
@@ -704,7 +704,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     updateSessionState
   })
 
-  useFreshSessionRequest(startFreshSessionDraft)
+  useFreshSessionSync(startFreshSessionDraft, navigate, location.pathname, selectedStoredSessionId, activeSessionId)
   useGatewayScopeRefresh(activeConnectionId, activeGatewayProfile, refreshCurrentModel, refreshHermesConfig)
 
   // New session anchored to a workspace. Seeds cwd + branch from the clicked

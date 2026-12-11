@@ -111,7 +111,16 @@ class _EngineCollector(_loader.NoopPluginContext):
     def register_context_engine(self, engine):
         self.engine = engine
 
-    def register_command(self, name: str, handler, description: str = "", args_hint: str = "") -> None:
+    def register_command(
+        self,
+        name: str,
+        handler,
+        description: str = "",
+        args_hint: str = "",
+        argument_mode: str | None = None,
+        busy_policy: str | None = None,
+        subcommands=None,
+    ) -> None:
         clean = (name or "").lower().strip().lstrip("/").replace(" ", "-")
         if not clean:
             logger.warning("Context engine '%s' tried to register a command with an empty name.",
@@ -119,21 +128,32 @@ class _EngineCollector(_loader.NoopPluginContext):
             return
         conflict = "Context engine '%s' tried to register command '/%s' which %s Skipping."
         try:
-            from hermes_cli.commands import resolve_command
-            if resolve_command(clean) is not None:
+            from hermes_cli.commands import resolve_command, retired_command
+            if resolve_command(clean) is not None or retired_command(clean) is not None:
                 logger.warning(conflict, self._engine_name, clean, "conflicts with a built-in command.")
                 return
         except Exception:
             pass
         try:
             from hermes_cli.plugins import get_plugin_manager
+            from hermes_cli.plugins_context import infer_plugin_argument_mode, normalize_plugin_subcommands
             manager = get_plugin_manager()
             if clean in manager._plugin_commands:
                 logger.warning(conflict, self._engine_name, clean, "is already registered by a plugin.")
                 return
+            hint = (args_hint or "").strip()
+            norm_subcommands = normalize_plugin_subcommands(subcommands)
             manager._plugin_commands[clean] = {
-                "handler": handler, "description": description or "Context engine command",
-                "plugin": f"context-engine:{self._engine_name}", "args_hint": (args_hint or "").strip()}
+                "handler": handler,
+                "description": description or "Context engine command",
+                "plugin": f"context-engine:{self._engine_name}",
+                "args_hint": hint,
+                "subcommands": norm_subcommands,
+                "argument_mode": infer_plugin_argument_mode(
+                    argument_mode, subcommands=norm_subcommands, args_hint=hint
+                ),
+                "busy_policy": "dispatch" if busy_policy == "dispatch" else None,
+            }
             logger.debug("Context engine '%s' registered command: /%s", self._engine_name, clean)
         except Exception as exc:
             logger.debug("Context engine '%s' could not register /%s: %s", self._engine_name, clean, exc)

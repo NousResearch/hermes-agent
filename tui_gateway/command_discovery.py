@@ -148,6 +148,7 @@ class _Catalog:
         self.cat_map: dict[str, list[list[str]]] = {}  # insertion order = category order
         self.plugin_commands: dict[str, str] = {}  # every plugin command, also those a display row hides
         self.plugin_busy_commands: list[str] = []
+        self.plugin_subcommands: dict[str, list[str]] = {}
 
     def add(self, key: str, desc: str, cat: str) -> None:
         self.canon[key.lower()] = key
@@ -189,6 +190,8 @@ def _catalog_quick_commands(cat: _Catalog, load_cfg) -> None:
 
 
 def _catalog_plugin_commands(cat: _Catalog, module_loader) -> None:
+    from hermes_cli.plugins_context import infer_plugin_argument_mode, normalize_plugin_subcommands
+
     plugin_cmds = module_loader("hermes_cli.plugins").get_plugin_commands() or {}
     if plugin_cmds:
         cat.cat_map.setdefault("Plugin commands", [])
@@ -202,9 +205,14 @@ def _catalog_plugin_commands(cat: _Catalog, module_loader) -> None:
         if key.lower() in cat.canon:
             continue
         cat.add(key, cat.plugin_commands[pname], "Plugin commands")
-        mode = info.get("argument_mode")
-        if mode not in {"options", "text", "mixed"}:
-            mode = "text" if str(info.get("args_hint") or "").strip() else None
+        norm_subs = normalize_plugin_subcommands(info.get("subcommands"))
+        if norm_subs:
+            cat.plugin_subcommands[key] = [sub_name for sub_name, _ in norm_subs]
+        mode = infer_plugin_argument_mode(
+            info.get("argument_mode"),
+            subcommands=norm_subs,
+            args_hint=str(info.get("args_hint") or ""),
+        )
         cat.commands[key] = {"argument_mode": mode, "desktop": None}
 
 
@@ -287,9 +295,17 @@ def _plugin_registration_tag(plugins_mod) -> tuple | None:
     if get_mgr is None:
         return None
     try:
+        from hermes_cli.plugins_context import normalize_plugin_subcommands
         mgr = get_mgr()
         cmd_sig = tuple(
-            (k, str(v.get("description") or ""), v.get("busy_policy"), v.get("argument_mode"), v.get("args_hint"))
+            (
+                k,
+                str(v.get("description") or ""),
+                v.get("busy_policy"),
+                v.get("argument_mode"),
+                v.get("args_hint"),
+                normalize_plugin_subcommands(v.get("subcommands")),
+            )
             for k, v in sorted((getattr(mgr, "_plugin_commands", None) or {}).items())
             if isinstance(v, dict)
         )
@@ -425,8 +441,11 @@ def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
         loader_failed = True
         logger.debug("skill discovery failed", exc_info=True)
         warning = f"skill discovery unavailable: {e}"
+    sub = {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()}
+    for key, names in cat.plugin_subcommands.items():
+        sub.setdefault(key, names[:])
     payload = {
-        "pairs": cat.pairs, "sub": {k: v[:] for k, v in module_loader("hermes_cli.commands").SUBCOMMANDS.items()},
+        "pairs": cat.pairs, "sub": sub,
         "canon": cat.canon,
         "commands": cat.commands,
         "categories": [{"name": c, "pairs": rows} for c, rows in cat.cat_map.items()],
@@ -571,11 +590,40 @@ def slash_completions(text: str = "", scope=None) -> dict:
     from agent.skill_bundles import get_skill_bundles
     with scope if scope is not None else contextlib.nullcontext():
         skill_commands, skill_bundles = dict(get_interactive_skill_commands()), dict(get_skill_bundles())
+        quick_names: set[str] = set()
+        try:
+            from hermes_cli.config import load_config_readonly
+            qcmds = load_config_readonly().get("quick_commands") or {}
+            if isinstance(qcmds, dict):
+                quick_names = {str(k).lstrip("/").lower() for k, v in qcmds.items() if isinstance(v, dict)}
+        except Exception:
+            logger.debug("quick_commands lookup unavailable during slash completion", exc_info=True)
+        plugin_cmds: dict[str, str] = {}
+        plugin_subs: dict[str, tuple[tuple[str, str], ...]] = {}
+        try:
+            from hermes_cli.plugins import get_plugin_commands
+            from hermes_cli.plugins_context import normalize_plugin_subcommands
+            for pname, info in (get_plugin_commands() or {}).items():
+                if not isinstance(info, dict) or pname.lower() in quick_names:
+                    continue
+                plugin_cmds[pname] = str(info.get("description") or "")
+                plugin_subs[pname] = normalize_plugin_subcommands(info.get("subcommands"))
+        except Exception:
+            logger.debug("plugin command lookup unavailable during slash completion", exc_info=True)
     completer = SlashCommandCompleter(
-        skill_commands_provider=lambda: skill_commands, skill_bundles_provider=lambda: skill_bundles)
+        skill_commands_provider=lambda: skill_commands,
+        command_filter=(
+            (lambda cmd: cmd.lstrip("/").lower() not in quick_names) if quick_names else None
+        ),
+        skill_bundles_provider=lambda: skill_bundles,
+        plugin_commands_provider=lambda: plugin_cmds,
+        plugin_subcommands_provider=lambda: plugin_subs,
+    )
     # `kind` reaches the TUI as data (from the providers, not sniffed from ⚡/▣ glyphs):
     # skills/bundles are the only completions for an inline `/skill` typed mid-message.
     skill_names = {key.lstrip("/").lower() for key in (*skill_commands, *skill_bundles)}
+
+    is_arg_stage = " " in text and not text.rsplit(" ", 1)[-1].startswith("/")
 
     def to_items(doc: Document) -> list[dict]:
         # display/display_meta are FormattedText; the TUI contract is a plain string
@@ -584,7 +632,11 @@ def slash_completions(text: str = "", scope=None) -> dict:
             {
                 "text": c.text, "display": to_plain_text(c.display) if c.display else c.text,
                 "meta": to_plain_text(c.display_meta) if c.display_meta else "",
-                "kind": "skill" if c.text.strip().lstrip("/").lower() in skill_names else "command"}
+                "kind": (
+                    "skill"
+                    if not is_arg_stage and c.text.strip().lstrip("/").lower() in skill_names
+                    else "command"
+                )}
             for c in completer.get_completions(doc, None)]
     items = to_items(Document(text, len(text)))
     # Rank + bound while a `/token` is under the cursor (the one stage skills are

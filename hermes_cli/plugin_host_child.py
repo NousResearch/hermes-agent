@@ -216,8 +216,29 @@ class HostRuntime:
                    "kwargs": encode(dict(payload.pop("kwargs", {})), refs)}
         return decode(self.channel.call(method, payload), self.resolve_from_parent)
 
+    @staticmethod
+    def _wire_register_command_subcommands(value: Any) -> Any:
+        if value is None:
+            return None
+        from hermes_cli.plugins_context import _SCALAR_SUBCOMMANDS_TYPES, normalize_plugin_subcommands
+        # Preserve invalid scalar types so the parent logs the warning; normalize valid iterables
+        # (generators, dict_keys, custom Mappings) into wire-safe pairs before encoding so they
+        # don't become Opaque or leak extra callable dict keys into HostRuntime.refs.
+        if isinstance(value, _SCALAR_SUBCOMMANDS_TYPES):
+            if isinstance(value, str):
+                return ""
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return b""
+            return {}
+        return [list(pair) for pair in normalize_plugin_subcommands(value)]
+
     def ctx_call(self, plugin_key: str, method: str, *args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
+        if method == "register_command":
+            if "subcommands" in kwargs:
+                kwargs = {**kwargs, "subcommands": self._wire_register_command_subcommands(kwargs["subcommands"])}
+            elif len(args) > 6:
+                args = (*args[:6], self._wire_register_command_subcommands(args[6]), *args[7:])
         return self._send_call("ctx", plugin_key, {"method": method, "args": args, "kwargs": kwargs},
                                allow_objects=method in HOST_OBJECT_BASES)
 

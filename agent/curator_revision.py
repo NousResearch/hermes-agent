@@ -191,14 +191,16 @@ def _eligible(row: dict, excluded: set[str]) -> bool:
             and not row.get("pinned") and row.get("state") != skill_usage.STATE_ARCHIVED)
 
 
-def select_candidate(rows: Iterable[dict], *, periodic: bool = False, seed: bool = False) -> Candidate | None:
+def select_candidate(
+    rows: Iterable[dict], *, periodic: bool = False, seed: bool = False, requested: str | None = None,
+) -> Candidate | None:
     """Pick one local skill, bounding model work to one rewrite per curator run."""
     rows = tuple(rows)
     pending = _inbox()
     excluded = set(get_disabled_skill_names()) | set(skill_usage.locked_skill_names(strict=True))
     periodic_candidate = None
     for row in rows:
-        if not _eligible(row, excluded):
+        if (requested is not None and row["name"] != requested) or not _eligible(row, excluded):
             continue
         name = row["name"]
         path = _local_skill(name)
@@ -226,12 +228,16 @@ def select_candidate(rows: Iterable[dict], *, periodic: bool = False, seed: bool
                 or len({o.session for o in observations}) >= _OBSERVATION_THRESHOLD
                 or _STATE_RULES.intersection(f.rule for f in lint_content(content))):
             return Candidate(name, path, content, body, patches, observations)
+        if requested is not None:
+            return Candidate(name, path, content, body, patches, observations)
         if periodic and observations and periodic_candidate is None:
             periodic_candidate = Candidate(name, path, content, body, patches, observations)
         if seed and not baseline:
             with skill_usage.skill_file_lock(mkdir_under_hermes_home(_root()) / "inbox.lock"):
                 if not cp_path.exists():
                     atomic_json_write(cp_path, {"body_chars": len(body), "patches": patches}, mode=0o600)
+    if requested is not None:
+        return None
     return periodic_candidate or (_select_demotion_candidate(rows, excluded, pending) if periodic else None)
 
 

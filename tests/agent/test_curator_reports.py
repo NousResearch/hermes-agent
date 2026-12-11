@@ -148,7 +148,7 @@ def test_curator_skips_pinned_consolidation_candidates(curator_env, monkeypatch)
     assert curator_env["skill_usage"].set_pinned("pinned-procedure", True)
     prompts = []
 
-    def review(prompt):
+    def review(prompt, **_kwargs):
         prompts.append(prompt)
         return _make_llm_meta()
 
@@ -164,7 +164,6 @@ def test_curator_refuses_writes_after_a_skill_is_pinned(curator_env, monkeypatch
     from model_tools import handle_function_call
     from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
 
-    curator = curator_env["curator"]
     usage = curator_env["skill_usage"]
     name = "report-procedure"
     directory = _write_managed_skill(curator_env, name)
@@ -182,7 +181,7 @@ def test_curator_refuses_writes_after_a_skill_is_pinned(curator_env, monkeypatch
     monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: approval_enabled)
     results = []
 
-    def review(_prompt):
+    def exercise_write():
         assert usage.set_pinned(name, True)
         token = set_current_write_origin(BACKGROUND_REVIEW)
         try:
@@ -192,10 +191,11 @@ def test_curator_refuses_writes_after_a_skill_is_pinned(curator_env, monkeypatch
             results.append(json.loads(handle_function_call("skill_manage", {"operations": [add_reference]})))
         finally:
             reset_current_write_origin(token)
-        return _make_llm_meta()
 
-    monkeypatch.setattr(curator, "_run_llm_review", review)
-    curator.run_curator_review(synchronous=True, consolidate=True)
+    from tools.skill_provenance import capture_curator_archives
+
+    with capture_curator_archives():
+        exercise_write()
 
     assert len(results) == 2
     for result in results:
@@ -217,7 +217,6 @@ def test_consolidation_refuses_unmanaged_and_external_writes(curator_env, monkey
     from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
 
     home = curator_env["home"]
-    curator = curator_env["curator"]
     managed = _write_managed_skill(curator_env, "shared-procedure")
     unmanaged = home / "skills" / "manual-notes"
     external = home.parent / "vault" / "vendor-copy"
@@ -235,7 +234,7 @@ def test_consolidation_refuses_unmanaged_and_external_writes(curator_env, monkey
     denied = []
     created = []
 
-    def review(_prompt):
+    def exercise_write():
         token = set_current_write_origin(BACKGROUND_REVIEW)
         try:
             denied.append(json.loads(handle_function_call("skill_manage", write_reference("manual-notes"))))
@@ -251,10 +250,11 @@ def test_consolidation_refuses_unmanaged_and_external_writes(curator_env, monkey
             ]})))
         finally:
             reset_current_write_origin(token)
-        return _make_llm_meta()
 
-    monkeypatch.setattr(curator, "_run_llm_review", review)
-    curator.run_curator_review(synchronous=True, consolidate=True)
+    from tools.skill_provenance import capture_curator_archives
+
+    with capture_curator_archives():
+        exercise_write()
 
     assert len(denied) == 3
     for result in denied:
@@ -274,20 +274,20 @@ def _stage_consolidation_write(env, monkeypatch, request):
     from model_tools import handle_function_call
     from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
 
-    curator = env["curator"]
     monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: subsystem == approval.SKILLS)
     staged = {}
 
-    def review(_prompt):
+    def exercise_write():
         token = set_current_write_origin(BACKGROUND_REVIEW)
         try:
             staged.update(json.loads(handle_function_call("skill_manage", request)))
         finally:
             reset_current_write_origin(token)
-        return _make_llm_meta()
 
-    monkeypatch.setattr(curator, "_run_llm_review", review)
-    curator.run_curator_review(synchronous=True, consolidate=True)
+    from tools.skill_provenance import capture_curator_archives
+
+    with capture_curator_archives():
+        exercise_write()
     assert staged.get("staged"), staged
     return staged["pending_id"]
 
@@ -473,11 +473,13 @@ def test_curator_rewrites_cron_after_successful_archives(curator_env_with_cron, 
         finally:
             reset_current_write_origin(token)
 
-    def review(_prompt):
-        with ThreadPoolExecutor(max_workers=1) as worker:
+    def review(_prompt, **_kwargs):
+        from tools.skill_provenance import capture_curator_archives
+
+        with capture_curator_archives() as archives, ThreadPoolExecutor(max_workers=1) as worker:
             worker.submit(propagate_context_to_thread(archive_skills)).result(timeout=10)
         return _make_llm_meta(
-            final="Consolidated foo into unrelated.",
+            final="Consolidated foo into unrelated.", archives=dict(archives),
             tool_calls=[{"name": "skill_manage", "arguments": {
                 "action": "delete", "name": "foo", "absorbed_into": "unrelated",
             }}],

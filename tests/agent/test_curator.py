@@ -581,7 +581,8 @@ def test_run_review_records_state(curator_env):
 
 
 
-def test_dry_run_inspects_skill_and_reference_without_activating_them(curator_env, monkeypatch):
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_library_review_inspects_skills_and_uses_structured_revision(curator_env, monkeypatch, dry_run):
     from model_tools import get_tool_definitions, handle_function_call
     from tools import skills_tool
     from tools.context import propagate_context_to_thread
@@ -629,19 +630,28 @@ def test_dry_run_inspects_skill_and_reference_without_activating_them(curator_en
             self.valid_tool_names = {tool["function"]["name"] for tool in self.tools}
 
         def run_conversation(self, *, user_message):
+            if user_message.startswith("Review the entire skill"):
+                observed["revision"] = json.loads(user_message.split("\n\n", 1)[1])
+                assert self.valid_tool_names == set()
+                return {"final_response": '{"no_change":true}'}
             observed["prompt"] = user_message
             observed["tools"] = {tool["function"]["name"] for tool in self.tools}
             with ThreadPoolExecutor(max_workers=1) as pool:
                 observed.update(pool.submit(propagate_context_to_thread(dispatch)).result())
-            return {"final_response": "Keep preview-skill."}
+            return {"final_response": '{"skill":"preview-skill","summary":"Review preview-skill."}'}
 
         def close(self):
             pass
 
     monkeypatch.setattr("run_agent.AIAgent", ReviewFork)
 
-    c.run_curator_review(synchronous=True, dry_run=True, consolidate=True)
-    assert c.CURATOR_DRY_RUN_BANNER in observed["prompt"]
+    c.run_curator_review(synchronous=True, dry_run=dry_run, consolidate=True)
+    assert (c.CURATOR_DRY_RUN_BANNER in observed["prompt"]) is dry_run
+    if dry_run:
+        assert "revision" not in observed
+    else:
+        assert observed["revision"]["skill"] == "preview-skill"
+        assert observed["revision"]["existing_references"] == {"references/detail.md": "Reference details\n"}
     assert "preview-skill" in {row["name"] for row in observed["catalog"]["skills"]}
     assert observed["reference"]["content"] == "Reference details\n"
     assert observed["body"]["content"] == content
@@ -665,7 +675,8 @@ def test_run_review_synchronous_invokes_llm_stub(curator_env, monkeypatch):
     u.mark_agent_created("a")
 
     calls = []
-    def _stub(prompt):
+    def _stub(prompt, *, preview):
+        assert preview
         calls.append(prompt)
         return {
             "final": "stubbed-summary",

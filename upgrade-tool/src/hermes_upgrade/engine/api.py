@@ -5,7 +5,7 @@ shapes only; the engine implements the protocols.
 """
 
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -23,6 +23,28 @@ class VerificationError(UpgradeError):
 
 class ReadOnlyViewError(UpgradeError):
     """A write was attempted through a read-only view (inside ``needed`` or a marker)."""
+
+
+@dataclass(frozen=True, slots=True)
+class EntryInfo:
+    """Metadata of one entry as the overlay shows it. A field the platform cannot supply is ``None``.
+
+    ``dev`` and ``ino`` identify an untouched or moved original; a staged replacement has a different
+    identity, never a predicted final one.
+    """
+
+    kind: Literal["file", "dir", "symlink", "other"]
+    mode: int | None
+    uid: int | None
+    gid: int | None
+    dev: int | None
+    ino: int | None
+    nlink: int | None
+    size: int | None
+    mtime_ns: int | None
+    ctime_ns: int | None
+    link_target: str | None
+    owned_by_effective_user: bool | None
 
 
 class HomeView(Protocol):
@@ -104,6 +126,32 @@ class HomeView(Protocol):
         """
         ...
 
+    def copy_text(
+        self, src: str, dst: str, *, encoding: Literal["utf-8", "utf-8-sig"], newline: Literal["\n", "\r\n"]
+    ) -> None:
+        """Create ``dst`` from the text of ``src``: decoded strictly with ``encoding``, written as UTF-8
+        without a byte-order mark and with ``newline`` line ends, keeping whether the last line is ended.
+
+        For releases that copy a file as text. Like ``copy`` it is exempt from the parse check; the
+        engine verifies instead that the staged bytes are exactly this transformation of the source.
+        """
+        ...
+
+    def mkdir(self, rel: str, *, mode: int = 0o700, exist_ok: bool = False) -> None:
+        """Create an empty directory at commit (missing parents included); never changes an existing one."""
+        ...
+
+    def info(self, rel: str = "", *, follow_symlinks: bool = True) -> EntryInfo | None:
+        """Metadata of an entry as the overlay shows it, ``None`` when it does not exist. Read-only."""
+        ...
+
+    def location(self, rel: str = "") -> str:
+        """The real absolute path this entry has (or would have) in the installation, symlinks resolved.
+
+        Never a staging path. For comparing with absolute paths recorded in the data; never for I/O.
+        """
+        ...
+
     def store(self, rel: str) -> sqlite3.Connection:
         """A read-write connection to the staged copy of a store (created when missing).
 
@@ -131,6 +179,10 @@ class Evidence(Protocol):
 
     def level(self, home: str, datum: str) -> str | None:
         """The highest release proven by a marker for one datum of one home, else ``None``."""
+        ...
+
+    def later_than(self, home: str, datum: str, target: str) -> bool:
+        """Whether a marker proves this datum is at a release later in the chain than ``target``."""
         ...
 
 
@@ -173,8 +225,12 @@ class Marker:
     id: str
     description: str
     scope: Scope
-    present: Callable[[HomeView], bool]
+    present: Callable[[HomeView], bool] | None = None
     datum: str | None = None  # home-relative path the marker speaks about; None = the whole home
+    # For a family whose members are found at run time (board stores, rooms inside a store): the
+    # data this marker proves, as home-relative paths or "<path>#<member key>". Exactly one of
+    # ``present`` and ``members`` is set; with ``members``, ``datum`` stays None.
+    members: Callable[[HomeView], Iterable[str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +258,12 @@ class Notice:
 
     id: str
     scope: Scope
-    kind: str
-    message: str
-    applies: Callable[[HomeView], bool]
+    kind: str = ""
+    message: str = ""
+    applies: Callable[[HomeView], bool] | None = None
+    # Alternative to kind/message/applies for notices that name rows: yields (kind, message) pairs
+    # for the context's home. Read-only; messages must not contain secrets or data bytes.
+    entries: Callable[[StepContext], Iterable[tuple[str, str]]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,7 +11,10 @@ ends at 1.0.2.
 
 1. **Independent.** Nothing under `upgrade-tool/` imports from the surrounding repository. Allowed
    imports: the standard library, dependencies declared in `upgrade-tool/pyproject.toml`, and
-   `hermes_upgrade` itself. Code needed from Hermes is copied in (rule 3).
+   `hermes_upgrade` itself. Code needed from Hermes is copied in (rule 3). This holds for every
+   file in the final tree, tests and developer tools included. A research-time tool that runs
+   historical releases to produce golden data (section 10) may import them while the research
+   lasts; it is removed before the implementation is final and only its output data stays.
 2. **Python 3.14+.** No compatibility code for older interpreters. No deprecated APIs: the tests run
    with `-W error::DeprecationWarning`.
 3. **Copying.** Copy the smallest unit that does the job (a function, a DDL string), never a file.
@@ -35,9 +38,16 @@ ends at 1.0.2.
      ones introduced earlier, also before 0.20.0, that the data has not finished, done the way TO
      does them. A conversion TO no longer carries is not part of that migration.
    - **Routines are written once.** Each conversion lives in `hermes_upgrade/routines/`, with one
-     variant per span of releases over which Hermes's implementation is unchanged. A migration's
-     step list names, in TO's execution order, the variant valid at TO. A migration package holds
-     only that list.
+     variant per span of releases over which Hermes's implementation is unchanged.
+   - **A step is one pass over one datum.** Hermes does not run its conversions as independent
+     units: one config load runs every pending rung on one working document and saves once; one
+     open of a store runs base DDL, repairs, ladder rungs, deferred DDL and index work in an order
+     that differs between releases. A step therefore reproduces one such pass (the config pass,
+     the open of `state.db`, the open of one board store, the load of `cron/jobs.json`, ...): it
+     runs the routine variants valid at TO, in TO's order, on one staged document or connection,
+     and keeps what the pass must remember between routines (the original stamp, which columns
+     were just added). A migration package holds only its ordered list of passes and, for each,
+     the ordered routine variants. `docs/catalogue/` specifies routines, order and passes.
    - **Eras are per datum.** In a real installation every store and file advances on its own (a
      store is converted when some surface first opens it), so one home can hold a `state.db` at the
      0.23.4 level beside a `kanban.db` last opened by 0.22.3. A step tests the shape of the datum
@@ -258,8 +268,11 @@ class Migration:
 
 A `Notice(id, scope, kind, message, applies)` reports owed work that no step is attached to (for
 example a plugin install the target release performs). The engine evaluates `applies` for every
-home in scope after the migration's steps and adds an owed entry when it is true. A notice never
-makes a migration needed and is not counted as a step.
+home in scope after the migration's steps and adds an owed entry when it is true. A notice that
+must name rows sets `entries` instead: a read-only function of the step context that yields
+`(kind, message)` pairs. A notice never makes a migration needed and is not counted as a step.
+Owed entries are written into the commit intent, so a run that crashes after the commit point
+still reports them when it is recovered; messages never contain secrets or data bytes.
 
 `StepContext` (one per step unit; `home` is the root home for `scope="root"`):
 
@@ -272,6 +285,10 @@ makes a migration needed and is not counted as a step.
 | `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
 | `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
 | `home.copy(src, dst)` | verbatim copy of a file to a new path; exempt from the parse check below |
+| `home.copy_text(src, dst, encoding=, newline=)` | copy as text the way a release does (decode, drop the byte-order mark, chosen line ends); exempt from the parse check, verified as exactly that transformation |
+| `home.mkdir(rel, mode=, exist_ok=)` | create an empty directory at commit; never changes an existing one |
+| `home.info(rel, follow_symlinks=)` | read-only metadata (`EntryInfo`: kind, mode, owner, identity, size, times, link target) as the overlay shows it |
+| `home.location(rel)` | the real absolute path of an entry, for comparing with paths recorded in the data; never for I/O |
 | `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
 | `home.store_reader(rel) -> sqlite3.Connection` | read-only connection, usable in `needed` and markers |
 | `home.store_exists(rel)` | without staging it |
@@ -303,6 +320,15 @@ Rules for steps:
    them with `ctx.owe`. The same holds for input the target release itself cannot finish (malformed
    data it retries on every start): the step leaves the progress state the release would leave and
    reports it. A step raises only when continuing would lose or corrupt data.
+8. **Content, not layout.** For text formats the target is the parsed content the release would
+   leave: the same keys, values and, where the release defines it, key order. The byte layout of
+   the user's file (comments, quoting, indentation, line ends, byte-order mark) is kept wherever
+   the format helpers can keep it, also where the release's own writer would have dropped it. A
+   step reads a file with the release's semantics (for YAML: version 1.1 scalars, and the
+   release's policy on duplicate keys).
+9. **Permissions travel with the staged file.** A step sets the mode of a file by `chmod` on the
+   staged path (`home.writable`, `home.create`); commit installs that inode. The retained
+   original keeps its own mode until `finalize`.
 
 `engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
 skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`
@@ -323,6 +349,11 @@ No file in a Hermes home names the release that wrote it, so detection reads the
   highest over all data is the installation's *proven floor*.
 - A step names the datum it changes. The engine skips a step unit, without calling `needed`, when
   that datum's proven level is later in the chain than the migration's target (rule 6).
+- A family whose members are only known at run time (board stores, rooms inside a store, a store
+  whose path comes from configuration) uses `Marker.members`: the marker yields the members it
+  proves, as home-relative paths or `<path>#<member key>`. The step for such a family leaves
+  `datum` unset, enumerates the members itself and asks `ctx.evidence.later_than(home, member,
+  target)` for each one, so a newer sibling never causes an older member to be skipped.
 - **Too new**: evidence of a release after 1.0.2 (for example a config stamp above 57 or a state
   schema above 35) makes the tool refuse.
 - **Start point**: the tool evaluates every step unit of every migration (skipped by level, or

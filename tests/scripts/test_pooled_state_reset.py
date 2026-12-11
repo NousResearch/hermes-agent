@@ -107,16 +107,26 @@ def test_cross_file_teardown_restores_uvicorn_logging(monkeypatch):
     here = types.SimpleNamespace(path=Path("tests/test_first.py"))
     there = types.SimpleNamespace(path=Path("tests/test_next.py"))
     first, second = io.StringIO(), io.StringIO()
-    monkeypatch.setattr(sys, "stdout", first)
-    _uvicorn_console_logging()
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)  # uvicorn.Config(log_level="warning")
-    reset_test_state_after_teardown(here, there)
+    loggers = [logging.getLogger(name) for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")]
+    before = [(list(lg.handlers), lg.level, lg.propagate, lg.disabled) for lg in loggers]
+    try:
+        monkeypatch.setattr(sys, "stdout", first)
+        _uvicorn_console_logging()
+        logging.getLogger("uvicorn.access").setLevel(logging.WARNING)  # uvicorn.Config(log_level="warning")
+        reset_test_state_after_teardown(here, there)
 
-    capture_initial_singletons_before_test()  # entering the second file
-    monkeypatch.setattr(sys, "stdout", second)
-    _uvicorn_console_logging()
-    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "peer", "GET", "/new-listener", "1.1", 200)
-    assert "/new-listener" in second.getvalue() and not first.getvalue()
+        capture_initial_singletons_before_test()  # entering the second file
+        monkeypatch.setattr(sys, "stdout", second)
+        _uvicorn_console_logging()
+        logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "peer", "GET", "/new-listener", "1.1", 200)
+        assert "/new-listener" in second.getvalue() and not first.getvalue()
+    finally:
+        # The second _uvicorn_console_logging() is this test's own leak: undo it for the rest of the file.
+        for lg, (handlers, level, propagate, disabled) in zip(loggers, before):
+            lg.handlers[:] = handlers
+            lg.setLevel(level)
+            lg.propagate = propagate
+            lg.disabled = disabled
 
 
 def test_teardown_ends_an_update_attempt_left_past_its_commit_point():

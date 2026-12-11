@@ -464,7 +464,7 @@ async function copyHolds(sourceDir: string, target: string, skip: ReadonlySet<st
   }
 
   for (const [rel, [kind]] of listing) {
-    if (!(await sameEntry(kind, path.join(sourceDir, rel), path.join(target, rel)))) {
+    if (!(await sameEntry(kind, sourceDir, target, rel))) {
       return false
     }
   }
@@ -473,19 +473,42 @@ async function copyHolds(sourceDir: string, target: string, skip: ReadonlySet<st
 }
 
 /** A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve to
- *  the same place, or to files with the same bytes: the copy may keep a link verbatim or resolved, and a
- *  checkout that repoints `plugin.js` at another build must still be re-copied (the gateway's `_same_entry`). */
-async function sameEntry(kind: TreeEntry[0], source: string, copy: string): Promise<boolean> {
+ *  the same place, when both keep the same relative text into the half (its target is then compared as part
+ *  of the tree), or when both resolve to files with the same bytes: the copy may keep a link verbatim or
+ *  resolved, and a checkout that repoints `plugin.js` at another build must still be re-copied (the
+ *  gateway's `_same_entry`). */
+async function sameEntry(kind: TreeEntry[0], sourceDir: string, target: string, rel: string): Promise<boolean> {
+  const source = path.join(sourceDir, rel)
+  const copy = path.join(target, rel)
+
   if (kind === 'file') {
     return sameBytes(source, copy)
   }
 
-  const [sourceReal, copyReal] = await Promise.all([
+  const [sourceReal, copyReal, half] = await Promise.all([
     fs.promises.realpath(source).catch(() => null),
-    fs.promises.realpath(copy).catch(() => null)
+    fs.promises.realpath(copy).catch(() => null),
+    fs.promises.realpath(sourceDir).catch(() => null)
   ])
 
   if (sourceReal !== null && sourceReal === copyReal) {
+    return true
+  }
+
+  const [sourceText, copyText] = await Promise.all([
+    fs.promises.readlink(source).catch(() => null),
+    fs.promises.readlink(copy).catch(() => null)
+  ])
+
+  if (
+    sourceText !== null &&
+    !path.isAbsolute(sourceText) &&
+    sourceText === copyText &&
+    half !== null &&
+    sourceReal !== null &&
+    !path.relative(half, sourceReal).startsWith('..') &&
+    !path.isAbsolute(path.relative(half, sourceReal))
+  ) {
     return true
   }
 

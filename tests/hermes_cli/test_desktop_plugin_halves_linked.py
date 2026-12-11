@@ -104,3 +104,20 @@ def test_a_linked_checkout_that_repoints_plugin_js_at_another_build_is_recopied(
 
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == 'export default "b"'
+
+
+def test_a_linked_checkout_with_a_relative_folder_link_is_not_recopied_when_nothing_changed(tmp_path):
+    # The copy keeps ``alias -> assets`` verbatim, so the two links resolve to corresponding folders.
+    root = tmp_path / "hermes"
+    checkout = tmp_path / "src" / "media"
+    (checkout / "desktop" / "assets").mkdir(parents=True)
+    (checkout / "plugin.yaml").write_text("name: media\n", encoding="utf-8")
+    (checkout / "desktop" / "plugin.js").write_text("export default {}", encoding="utf-8")
+    (checkout / "desktop" / "assets" / "app.css").write_text("body{}", encoding="utf-8")
+    (checkout / "desktop" / "alias").symlink_to("assets", target_is_directory=True)
+    (root / "plugins").mkdir(parents=True)
+    (root / "plugins" / "media").symlink_to(checkout, target_is_directory=True)
+    app_root = root / "desktop-plugins"
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+
+    assert reconcile_desktop_halves(root, app_root) == []

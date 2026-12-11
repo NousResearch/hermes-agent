@@ -182,6 +182,42 @@ class TestClassification:
         assert "xx_unknown_tool" in names
         assert deferrable == []
 
+    def test_unregistered_mcp_tool_defers(self):
+        """#164784: an MCP-shaped def defers on the naming contract, not on registry timing.
+
+        A schema-cache restore or late discovery can put ``mcp__<server>__<tool>`` in the
+        session's tool-defs before its registry entry lands. Eligibility must not depend on
+        that race: the same server would otherwise alternate between the compact bridge and
+        inlined full MCP schemas (a prompt-token jump that also invalidates the cached
+        prefix).
+        """
+        from tools.deferral import ToolSearchConfig, assemble_tool_defs
+
+        name = "mcp__probe_unregistered__noop"
+        result = assemble_tool_defs(
+            [_td(name, "x" * 200)],
+            context_length=128_000,
+            config=ToolSearchConfig.from_raw({"enabled": "auto"}),
+        )
+
+        assert result.activated
+        assert result.deferred_count == 1
+        assert name not in {td["function"]["name"] for td in result.tool_defs}
+
+    def test_mcp_deferral_decision_is_stable_across_registry_timing(self, monkeypatch):
+        """The same ``mcp__`` name answers True before and after its registry entry lands, so a
+        late registration cannot reshape the prompt mid-session. A non-MCP unknown name still
+        needs a registry entry."""
+        from tools import deferral
+
+        name = "mcp__probe_late__noop"
+        monkeypatch.setattr(deferral, "_registry_toolset", lambda _name: None)
+        assert deferral.is_deferrable_tool_name(name)
+        monkeypatch.setattr(deferral, "_registry_toolset", lambda _name: "mcp-probe-late")
+        assert deferral.is_deferrable_tool_name(name)
+        monkeypatch.setattr(deferral, "_registry_toolset", lambda _name: None)
+        assert not deferral.is_deferrable_tool_name("probe_plugin_unregistered")
+
 
 # ---------------------------------------------------------------------------
 # Token estimation + threshold gate

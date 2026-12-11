@@ -248,7 +248,7 @@ def observe_http_client(client):
 class _StreamState:
     def __init__(self, metadata, fire):
         self.context = contextvars.copy_context()
-        self.metadata = dict(metadata)
+        self.metadata = {**metadata, 'auxiliary_stream_id': uuid.uuid4().hex}
         self.fire = fire
         self.fields = response_fields(None)
         self.normalized = None

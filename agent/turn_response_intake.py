@@ -73,42 +73,44 @@ def _fire_post_api_request_hook(
     try:
         from agent.api_request_hooks import claim_api_request_terminal
         from hermes_cli.lifecycle import has_hook, invoke_hook as _invoke_hook
-        if not claim_api_request_terminal(agent, api_request_id, api_start_time):
+        if not has_hook("post_api_request"):
+            claim_api_request_terminal(agent, api_request_id, api_start_time)
             return
-        if has_hook("post_api_request"):
-            if assistant_message is None:
-                assistant_message = normalize_response_for_agent(agent, response)
-            _invoke_hook(
-                "post_api_request",
-                task_id=effective_task_id,
-                turn_id=turn_id,
-                api_request_id=api_request_id,
-                session_id=agent.session_id or "",
-                platform=agent.platform or "",
-                model=agent.model,
-                provider=agent.provider,
-                base_url=agent.base_url,
-                api_mode=agent.api_mode,
-                api_call_count=api_call_count,
-                api_duration=api_duration,
-                started_at=api_start_time,
-                ended_at=api_start_time + api_duration,
-                # First stream chunk time (epoch s); None if not streamed / no chunk.
-                # TTFB = first_chunk_at - started_at.
-                first_chunk_at=getattr(agent, "_last_api_first_chunk_at", None),
-                finish_reason=finish_reason,
-                message_count=len(api_messages),
-                response_model=getattr(response, "model", None),
-                response=agent._api_response_payload_for_hook(
-                    response, assistant_message, finish_reason=finish_reason
-                ),
-                usage=agent._usage_summary_for_api_request_hook(response),
-                context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
-                assistant_message=assistant_message,
-                assistant_content_chars=len(assistant_message.content or ""),
-                assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
-                moa_references=_moa_reference_metrics_for_hook(agent),
-            )
+        if assistant_message is None:
+            assistant_message = normalize_response_for_agent(agent, response)
+        payload = dict(
+            task_id=effective_task_id,
+            turn_id=turn_id,
+            api_request_id=api_request_id,
+            session_id=agent.session_id or "",
+            platform=agent.platform or "",
+            model=agent.model,
+            provider=agent.provider,
+            base_url=agent.base_url,
+            api_mode=agent.api_mode,
+            api_call_count=api_call_count,
+            api_duration=api_duration,
+            started_at=api_start_time,
+            ended_at=api_start_time + api_duration,
+            # First stream chunk time (epoch s); None if not streamed / no chunk.
+            # TTFB = first_chunk_at - started_at.
+            first_chunk_at=getattr(agent, "_last_api_first_chunk_at", None),
+            finish_reason=finish_reason,
+            message_count=len(api_messages),
+            response_model=getattr(response, "model", None),
+            response=agent._api_response_payload_for_hook(
+                response, assistant_message, finish_reason=finish_reason
+            ),
+            usage=agent._usage_summary_for_api_request_hook(response),
+            context_length=getattr(getattr(agent, "context_compressor", None), "context_length", None),
+            assistant_message=assistant_message,
+            assistant_content_chars=len(assistant_message.content or ""),
+            assistant_tool_call_count=len(getattr(assistant_message, "tool_calls", None) or []),
+            moa_references=_moa_reference_metrics_for_hook(agent),
+        )
+        # A failure while preparing the payload must leave recovery free to emit the terminal.
+        if claim_api_request_terminal(agent, api_request_id, api_start_time):
+            _invoke_hook("post_api_request", **payload)
     except Exception:
         pass
 

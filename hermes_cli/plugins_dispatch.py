@@ -55,6 +55,10 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
 # sequence, so a still-running callback skips that session's next command, not another session's.
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_command": ("session_key",), "post_compaction": ("session_id",),
+    "http_attempt_start": ("http_attempt_id",),
+    "http_attempt_headers": ("http_attempt_id",),
+    "http_attempt_end": ("http_attempt_id",),
+    "auxiliary_stream_end": ("auxiliary_stream_id",),
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).

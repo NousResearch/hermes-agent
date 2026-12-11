@@ -453,13 +453,13 @@ def failure_state(version: str, *, repository: str, inspect, repo: Path, remote:
         if jobs.get(waiver.PUBLISHABLE) != "success":
             return empty
         auto, pending = waiver.failed_tests(jobs), waiver.pending_in_run(jobs)
-        failures = failure_report.collect(rows, failure_report.pending_verdicts(jobs), read_log=read_log)
+        failures = failure_report.collect(rows, waiver.pending_verdicts(jobs), read_log=read_log)
         report = failure_report.markdown(failures, title=title, auto=auto, pending=pending,
                                          publish_hint="Publishing ships before they finish.")
         return {**empty, "auto": auto, "pending": pending, "report": report}
     recorded = waiver.read(repository, ref, commit, inspect)
     auto = waiver.auto_waived(jobs, recorded, run_id)
-    verdict = failure_report.verdicts(jobs, recorded, run_id)
+    verdict = waiver.verdicts(jobs, recorded, run_id)
     if not verdict:
         return {**empty, "auto": auto}
     failures = failure_report.collect(rows, verdict, read_log=read_log)

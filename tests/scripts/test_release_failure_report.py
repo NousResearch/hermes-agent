@@ -16,6 +16,8 @@ SHARD = "Full CI pipeline / Desktop core E2E / Desktop core E2E (Linux, 4/6)"
 BUILD = "Build signed release candidates (win32-x64) / bundled win32-x64 (win32-x64, windows)"
 PLANNER = "Full CI pipeline / Python tests / e2e-upgrade-plan"
 RUN_ID = 777
+AUTO = waiver.Ruling(waiver.Verdict.AUTO_LEG)
+BLOCK = waiver.Ruling(waiver.Verdict.BLOCKING)
 COMMIT = "c" * 40
 PYTEST_LOG = """2026-12-08T09:40:00.0000000Z ============ test session starts ============
 2026-12-08T09:41:00.0000000Z tests/e2e/test_chat.py::test_reply FAILED
@@ -74,9 +76,25 @@ def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
     assert not infra_red([_row("All release acceptance checks pass", "Run python -m scripts.releases.stable gate", 9)], read)
 
 
+def test_relabelling_a_verdict_changes_only_the_report_text(monkeypatch):
+    """The rerun decision and the blocked banner read the policy verdict, never its label."""
+    rows = [_row(BUILD, "Stage packages", 3), _row(LEG, job_id=1)]
+    read = {3: "Failed to connect to releases.astral.sh"}.get
+    monkeypatch.setattr(failure_report, "LABELS", {**failure_report.LABELS, waiver.Verdict.BLOCKING: "Hard stop",
+                                                   waiver.Verdict.AUTO_LEG: "BLOCKING-looking leg"})
+    assert infra_red(rows, lambda job_id: read(job_id, ""))
+    failures = [failure_report.Failure(LEG, "failure", "u1", "Run e2e tests", "", False, AUTO)]
+    assert "Blocked by" not in failure_report.markdown(failures, title="t", auto=[LEG])
+    failures.append(failure_report.Failure(BUILD, "failure", "u2", "Stage packages", "", True, BLOCK))
+    assert "Blocked by 1 job" in failure_report.markdown(failures, title="t", auto=[LEG])
+    assert [item["verdict"] for item in failure_report.document(
+        failures, run_id=1, run_attempt=1, claim_tag="c", auto=[LEG], blocking={})["failures"]] == [
+        "BLOCKING-looking leg", "Hard stop"]
+
+
 def test_a_blocked_run_never_reads_green_and_lost_coverage_is_reported():
-    failures = [failure_report.Failure(LEG, "failure", "u1", "Run e2e tests", "", False, "auto-waived test leg"),
-                failure_report.Failure(BUILD, "failure", "u2", "Build and package", "", False, "BLOCKING")]
+    failures = [failure_report.Failure(LEG, "failure", "u1", "Run e2e tests", "", False, AUTO),
+                failure_report.Failure(BUILD, "failure", "u2", "Build and package", "", False, BLOCK)]
     text = failure_report.markdown(failures, title="t", auto=[LEG], lost={"install-e2e": ["windows"]})
     assert "Blocked by 1 job" in text and "Green with" not in text and "--accept-waived" not in text
     assert "COVERAGE LOST** in install-e2e: no leg passed for windows" in text
@@ -90,7 +108,7 @@ def test_a_slow_log_service_leaves_an_empty_excerpt_instead_of_holding_the_gate(
     release = threading.Event()
     monkeypatch.setattr(failure_report, "REPORT_DEADLINE", 0.05)
     rows = [_row(BUILD, "Build and package", 2), _row(LEG, job_id=1)]
-    verdict = {BUILD: "BLOCKING", LEG: "auto-waived test leg"}
+    verdict = {BUILD: BLOCK, LEG: AUTO}
     try:
         failures = failure_report.collect(rows, verdict, read_log=lambda job_id: release.wait() and "")
     finally:
@@ -101,14 +119,14 @@ def test_a_slow_log_service_leaves_an_empty_excerpt_instead_of_holding_the_gate(
 def test_verdicts_separate_auto_waived_legs_from_blocking_jobs():
     jobs = {LEG: "failure", SHARD: "failure", BUILD: "failure", "Full CI pipeline / All required checks pass (v2)":
             "failure", "All release acceptance checks pass": "failure"}
-    verdict = failure_report.verdicts(jobs, [], RUN_ID)
-    assert verdict[LEG] == verdict[SHARD] == "auto-waived test leg"
-    assert verdict["Full CI pipeline / All required checks pass (v2)"] == "aggregator of auto-waived legs"
-    assert verdict[BUILD].startswith("BLOCKING")
+    verdict = waiver.verdicts(jobs, [], RUN_ID)
+    assert verdict[LEG] == verdict[SHARD] == AUTO
+    assert verdict["Full CI pipeline / All required checks pass (v2)"].verdict is waiver.Verdict.AGGREGATOR
+    assert verdict[BUILD].verdict is waiver.Verdict.BLOCKING
     assert "All release acceptance checks pass" not in verdict  # summary gates only repeat upstream
     # A red planner means the tests never ran: its caller blocks, nothing under it is auto-waived.
-    planned = failure_report.verdicts({PLANNER: "failure", LEG: "failure"}, [], RUN_ID)
-    assert planned[PLANNER].startswith("BLOCKING") and planned[LEG].startswith("BLOCKING")
+    planned = waiver.verdicts({PLANNER: "failure", LEG: "failure"}, [], RUN_ID)
+    assert {ruling.verdict for ruling in planned.values()} == {waiver.Verdict.BLOCKING}
     assert waiver.auto_waived({PLANNER: "failure", LEG: "failure"}, [], RUN_ID) == []
 
 

@@ -1313,7 +1313,7 @@ def gate(required: list[str], env: dict, run=output, *, read_log=None) -> None:
 def _failure_report(env: dict, rows: list[dict], jobs: dict, recorded: list[dict], *, read_log=None) -> None:
     repository, run_id = env["GITHUB_REPOSITORY"], int(env["GITHUB_RUN_ID"])
     read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
-    verdict = failure_report.verdicts(jobs, recorded, run_id)
+    verdict = waiver.verdicts(jobs, recorded, run_id)
     failures = failure_report.collect(rows, verdict, read_log=read_log)
     auto = waiver.auto_waived(jobs, recorded, run_id)
     _excused, blocking = waiver.auto_waive(jobs)

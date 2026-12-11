@@ -299,8 +299,9 @@ def infra_red(rows: list[dict], read_log) -> bool:
     reads a job's log by id. No blocking red at all is never infra: nothing explains the red.
     """
     jobs = {row["name"]: row.get("conclusion") for row in rows}
-    verdict = failure_report.verdicts(jobs, [], 0)
-    blocking = [row for row in rows if verdict.get(row["name"], "").startswith("BLOCKING")]
+    verdict = waiver.verdicts(jobs, [], 0)
+    blocking = [row for row in rows if row["name"] in verdict
+                and verdict[row["name"]].verdict is waiver.Verdict.BLOCKING]
     # A summary gate that died in its own setup (checkout, setup-pm) with nothing else red is
     # its own cause; one that failed its gate step only reports upstream reds.
     gates = [row for row in rows if row["name"] in waiver.GATES and row.get("conclusion") in failure_report.BAD]

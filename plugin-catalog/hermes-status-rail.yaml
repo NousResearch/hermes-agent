@@ -1,6 +1,6 @@
 name: hermes-status-rail
 repo: https://github.com/lee1985-cn/hermes-status-rail
-sha: 7df004476427c2274d4607cf0b958b0ef6c79b63
+sha: 6da8e94bd8a7cdc86f10621d8c21b1eb340bc4b0
 title: Status Rail
 description: >-
   A right-hand status rail for Hermes Desktop and the browser Webapp: an avatar
@@ -18,12 +18,12 @@ maintainer: lee1985-cn
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-version: "0.4.5"
+version: "0.4.7"
 docs_url: https://github.com/lee1985-cn/hermes-status-rail#readme
-image: https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/banner.webp
+image: https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/6da8e94bd8a7cdc86f10621d8c21b1eb340bc4b0/docs/banner.webp
 screenshots:
-  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/states.webp
-  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/7df004476427c2274d4607cf0b958b0ef6c79b63/docs/screenshot.webp
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/6da8e94bd8a7cdc86f10621d8c21b1eb340bc4b0/docs/states.webp
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/6da8e94bd8a7cdc86f10621d8c21b1eb340bc4b0/docs/screenshot.webp
 readme: true
 platforms: []
 known_issues:

@@ -580,9 +580,6 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "apps/desktop/src/app/chat/sidebar/fleet-",
         # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
         "apps/desktop/src/app/chat/composer/queue-",
-        # webapp-scaled-terminal.spec.ts mounts the real terminal rail and emulator;
-        # 0b4d13b3b0 moved the rail's host marker without running it and main sat red.
-        "apps/desktop/src/app/right-sidebar/terminal/",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,

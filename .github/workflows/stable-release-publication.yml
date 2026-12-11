@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      accept-pending:
+        description: 'Publish that version while its run is publishable and its tests still run (release.py publish --accept-pending)'
+        required: false
+        type: boolean
+        default: false
   # The success path publishes from Stable Release's own final job; only a
   # failed run needs this pass: it records a run green with auto-waived test legs (held for
   # `release.py publish --accept-waived`) and reruns an infrastructure red once.
@@ -27,15 +32,18 @@ on:
 # Canary or Commit release completion, a successful stable run, or a non-dispatch/fork
 # workflow_run — gets a group of its own so it cannot displace a pending stable
 # run or queued rerun in the shared stable-release group.
+# An --accept-pending pass runs WHILE that version's Stable Release run still tests, so it
+# cannot wait for the run's group: it takes a group of its own, and its reconcile job
+# serializes with the run's complete job (and every other pass) on `stable-heads`.
 concurrency:
   group: >-
-    ${{ (github.event_name != 'workflow_run' ||
+    ${{ inputs.accept-pending && github.run_id || ((github.event_name != 'workflow_run' ||
     (github.event.workflow_run.conclusion != 'success' &&
      github.event.workflow_run.event == 'workflow_dispatch' &&
      github.event.workflow_run.head_repository.full_name == github.repository &&
      !startsWith(github.event.workflow_run.display_title, 'Canary release ') &&
      !startsWith(github.event.workflow_run.display_title, 'Commit release ')))
-    && 'stable-release' || github.run_id }}
+    && 'stable-release' || github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -61,6 +69,18 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     environment: release-signing
+    # Every pass that can move stable heads holds this group, as does Stable Release's complete
+    # job; a pass that skips takes its own, so it never displaces a pending one.
+    concurrency:
+      group: >-
+        ${{ (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion != 'success' &&
+         github.event.workflow_run.event == 'workflow_dispatch' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         !startsWith(github.event.workflow_run.display_title, 'Canary release ') &&
+         !startsWith(github.event.workflow_run.display_title, 'Commit release ')))
+        && 'stable-heads' || format('heads-{0}', github.run_id) }}
+      cancel-in-progress: false
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -89,6 +109,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ inputs.version || '' }}
           ACCEPT_WAIVED: ${{ inputs.accept-waived && 'true' || '' }}
+          ACCEPT_PENDING: ${{ inputs.accept-pending && 'true' || '' }}
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}

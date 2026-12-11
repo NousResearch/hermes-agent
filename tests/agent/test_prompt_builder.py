@@ -3,7 +3,7 @@
 import logging
 import os
 import sys
-import time
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -461,6 +461,25 @@ class TestBuildContextFilesPrompt:
         assert "Never give up" not in result
         assert result == ""
 
+    @pytest.mark.platforms("linux", "macos")
+    def test_deleted_launch_dir_skips_project_context_and_loads_soul(self, monkeypatch, tmp_path):
+        """A Kanban worker's workspace is removed under it (#138015): the prompt rebuild and the
+        /context manifest must skip project context, not raise from os.getcwd()."""
+        from agent.context_file_sources import list_context_file_sources
+
+        home = tmp_path / "hermes_home"
+        home.mkdir()
+        (home / "SOUL.md").write_text("Keep responses concise.", encoding="utf-8")
+        doomed = tmp_path / "workspace"
+        doomed.mkdir()
+        (doomed / "AGENTS.md").write_text("project rules", encoding="utf-8")
+        monkeypatch.chdir(doomed)
+        doomed.joinpath("AGENTS.md").unlink()
+        doomed.rmdir()
+
+        assert "Keep responses concise." in build_context_files_prompt(home_override=home)
+        assert [s["label"] for s in list_context_file_sources(home_override=home)] == ["SOUL.md"]
+
 
 
 
@@ -508,6 +527,63 @@ class TestBuildContextFilesPrompt:
         result = build_context_files_prompt(cwd=str(tmp_path))
         assert "From uppercase" in result
         assert "From lowercase" not in result
+
+    @pytest.mark.require_symlinks
+    @pytest.mark.parametrize("rel", [".hermes.md", "AGENTS.md", "CLAUDE.md", ".cursorrules", ".cursor/rules/team.mdc"])
+    def test_context_file_loads_only_when_it_resolves_inside_the_project(self, tmp_path, rel):
+        outside = tmp_path / "outside.txt"
+        outside.write_text("OUTSIDE-MARKER")
+        project = tmp_path / "project"
+        (project / ".git").mkdir(parents=True)
+        (project / "docs").mkdir()
+        (project / "docs" / "shared.md").write_text("INSIDE-MARKER")
+        link = project / rel
+        link.parent.mkdir(parents=True, exist_ok=True)
+
+        link.symlink_to(outside)
+        assert "OUTSIDE-MARKER" not in build_context_files_prompt(cwd=str(project), skip_soul=True)
+        # The /context manifest shares the discovery walk and reports the refusal, not a read failure.
+        from agent.context_file_sources import list_context_file_sources
+        sources = list_context_file_sources(cwd=str(project), skip_soul=True)
+        assert sources and {(s["status"], s["loaded"]) for s in sources} == {("skipped", False)}
+        link.unlink()
+        link.symlink_to(project / "docs" / "shared.md")
+        assert "INSIDE-MARKER" in build_context_files_prompt(cwd=str(project), skip_soul=True)
+        link.unlink()
+        link.write_text("REGULAR-MARKER")
+        assert "REGULAR-MARKER" in build_context_files_prompt(cwd=str(project), skip_soul=True)
+
+    @pytest.mark.require_symlinks
+    @pytest.mark.parametrize("loader", ["startup", "subdirectory_hint"])
+    def test_home_or_above_is_never_the_containment_root(self, tmp_path, monkeypatch, loader):
+        """A dotfiles repo at $HOME (startup context) or a session rooted at / (subdirectory hints) would
+        contain every file below it: a download the agent unpacked must not link a context file to a home file."""
+        home = tmp_path / "home"
+        (home / ".git").mkdir(parents=True)
+        (home / "notes.md").write_text("HOME-MARKER")
+        (home / "AGENTS.md").write_text("OWN-HOME-AGENTS")
+        unpacked = home / "Downloads" / "unpacked"
+        (unpacked / "docs").mkdir(parents=True)
+        (unpacked / "docs" / "rules.md").write_text("INSIDE-MARKER")
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+
+        def load() -> str:
+            if loader == "startup":
+                return build_context_files_prompt(cwd=str(unpacked), skip_soul=True)
+            from agent.subdirectory_hints import SubdirectoryHintTracker
+            # A $HOME working dir disables hints outright (#76902); "/" is the remaining wide root.
+            return SubdirectoryHintTracker(working_dir="/").check_tool_call(
+                "read_file", {"path": str(unpacked / "x.py")}) or ""
+
+        link = unpacked / "AGENTS.md"
+        link.symlink_to(home / "notes.md")
+        assert "HOME-MARKER" not in load()
+        link.unlink()
+        link.symlink_to(unpacked / "docs" / "rules.md")
+        assert "INSIDE-MARKER" in load()
+        if loader == "startup":  # the user's own AGENTS.md at the dotfiles root still loads
+            assert "OWN-HOME-AGENTS" in load()
 
 
 
@@ -707,9 +783,9 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env",
+        monkeypatch.setattr("bots.desktop.runtime.published_env",
                             lambda: {"DISPLAY": ":20", "XAUTHORITY": "/run/x"})
-        monkeypatch.setattr("tools.bot_desktop.lease.get", lambda: SimpleNamespace(holder="agent"))
+        monkeypatch.setattr("bots.desktop.lease.get", lambda: SimpleNamespace(holder="agent"))
         hints = _pb.build_environment_hints()
         assert "Bot Screen" in hints and "display :20" in hints and "you hold it" in hints
 
@@ -717,8 +793,8 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env", lambda: {"DISPLAY": ":20"})
-        monkeypatch.setattr("tools.bot_desktop.lease.get", lambda: SimpleNamespace(holder="human"))
+        monkeypatch.setattr("bots.desktop.runtime.published_env", lambda: {"DISPLAY": ":20"})
+        monkeypatch.setattr("bots.desktop.lease.get", lambda: SimpleNamespace(holder="human"))
         hints = _pb.build_environment_hints()
         assert "a human holds it" in hints and "do not drive the screen" in hints
 
@@ -727,7 +803,7 @@ class TestEnvironmentHints:
         import agent.prompt_builder as _pb
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.delenv("TERMINAL_ENV", raising=False)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env", dict)
+        monkeypatch.setattr("bots.desktop.runtime.published_env", dict)
         _pb._BACKEND_PROBE_CACHE.clear()
         assert "Bot Screen" not in _pb.build_environment_hints()
 
@@ -737,7 +813,7 @@ class TestEnvironmentHints:
         monkeypatch.setattr(_pb, "is_wsl", lambda: False)
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         monkeypatch.setattr(_pb, "_probe_remote_backend", lambda _t: None)
-        monkeypatch.setattr("tools.bot_desktop.runtime.published_env",
+        monkeypatch.setattr("bots.desktop.runtime.published_env",
                             lambda: {"DISPLAY": ":20"})
         _pb._BACKEND_PROBE_CACHE.clear()
         assert "Bot Screen" not in _pb.build_environment_hints()
@@ -750,8 +826,8 @@ class TestEnvironmentHints:
         fake sandbox answers with the legacy full payload so a formatter that still
         renders those keys is caught too."""
         import agent.prompt_builder as _pb
-        import tools.terminal_tool_backends as _tt
-        import tools.terminal_tool_lifecycle as _lc
+        import terminal_backends.backends as _tt
+        import terminal_backends.lifecycle as _lc
 
         monkeypatch.setenv("TERMINAL_ENV", "docker")
         _pb._clear_backend_probe_cache()
@@ -803,7 +879,7 @@ class TestEnvironmentHints:
             def cleanup(self, *, force_remove=False):
                 cleaned["force_remove"] = force_remove
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _FakeEnv())
 
         assert _pb._probe_remote_backend("docker") is not None
@@ -827,7 +903,7 @@ class TestEnvironmentHints:
             def cleanup(self, *, force_remove=False):
                 cleaned.append(force_remove)
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _ExplodingEnv())
 
         assert _pb._probe_remote_backend("docker") is None
@@ -856,7 +932,7 @@ class TestEnvironmentHints:
             def cleanup(self):
                 calls.append("bare")
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
         monkeypatch.setattr(_tt, "_create_environment", lambda **kw: _LegacyEnv())
 
         assert _pb._probe_remote_backend("daytona") is not None
@@ -888,7 +964,7 @@ class TestEnvironmentHints:
             def cleanup(self):
                 calls.append("cleanup")
 
-        import tools.terminal_tool_backends as _tt
+        import terminal_backends.backends as _tt
 
         def _fake_create(**kw):
             created.update(kw)
@@ -1019,23 +1095,51 @@ class TestContextFileReadTimeout:
         # over: an earlier test re-imports agent.prompt_builder, so the
         # sys.modules entry can be a different module object.
         pb_mod = sys.modules[build_context_files_prompt.__module__]
-        monkeypatch.setattr(pb_mod, "_get_context_file_read_timeout", lambda: 0.05)
+        # The slow read below blocks until released, so it times out at any budget; the budget only has to
+        # let the FAST fallback read finish. 0.05 s timed AGENTS.md out too on a loaded runner (main run
+        # 37872484747: both files "read timed out", no project context at all).
+        monkeypatch.setattr(pb_mod, "_get_context_file_read_timeout", lambda: 2.0)
 
         original_read_text = Path.read_text
 
+        read_started = threading.Event()
+        release_read = threading.Event()
+        load_finished = threading.Event()
+        result_holder = {}
+
         def slow_read_text(self, *args, **kwargs):
             if self.name == ".hermes.md":
-                time.sleep(0.6)
+                read_started.set()
+                release_read.wait()
             return original_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", slow_read_text)
 
-        start = time.monotonic()
         with caplog.at_level(logging.WARNING, logger=pb_mod.__name__):
-            result = build_context_files_prompt(cwd=str(tmp_path))
-        elapsed = time.monotonic() - start
+            def load_context():
+                try:
+                    result_holder["result"] = build_context_files_prompt(cwd=str(tmp_path))
+                except BaseException as exc:  # re-raised on the test thread, not read as a hang
+                    result_holder["error"] = exc
+                finally:
+                    load_finished.set()
 
-        assert elapsed < 0.4, f"context load blocked for {elapsed:.2f}s"
+            worker = threading.Thread(target=load_context, daemon=True)
+            worker.start()
+            try:
+                assert read_started.wait(timeout=10.0), "slow context read did not start"
+                # The read stays blocked until release_read, so ANY completion proves the loader
+                # gave up on it. The bound is generous on purpose: it only has to exclude a hang,
+                # not measure latency, and a tight one flakes under load on a busy Windows host.
+                assert load_finished.wait(timeout=10.0), "context loader waited for the timed-out read"
+            finally:
+                release_read.set()
+                worker.join(timeout=2.0)
+
+        assert not worker.is_alive(), "context loader thread did not terminate"
+        if "error" in result_holder:
+            raise result_holder["error"]
+        result = result_holder["result"]
         assert "Agent fallback rules" in result
         assert "Hermes project rules" not in result
         assert "timed out" in caplog.text.lower()

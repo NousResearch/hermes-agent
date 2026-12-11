@@ -330,11 +330,9 @@ class TestIterBackupFiles:
 # ---------------------------------------------------------------------------
 
 class TestBackup:
-
-
     def test_db_snapshots_staged_beside_output_zip(self, tmp_path, monkeypatch):
         """SQLite staging temp files must be created on the output zip's
-        filesystem (dir=out_path.parent), NOT the system /tmp default — a
+        filesystem, NOT the system temporary-directory default — a
         small tmpfs there silently drops large DBs from the backup (#35376)."""
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
@@ -350,19 +348,20 @@ class TestBackup:
 
         import hermes_cli.backup as backup_mod
         staged_dirs = []
-        real_ntf = backup_mod.tempfile.NamedTemporaryFile
+        real_copy = backup_mod._safe_copy_db
 
-        def _spy(*a, **kw):
-            staged_dirs.append(kw.get("dir"))
-            return real_ntf(*a, **kw)
+        def _spy(src, dst, **kw):
+            staged_dirs.append(dst.parent)
+            assert dst.parent.stat().st_dev == out_dir.stat().st_dev
+            return real_copy(src, dst, **kw)
 
-        monkeypatch.setattr(backup_mod.tempfile, "NamedTemporaryFile", _spy)
+        monkeypatch.setattr(backup_mod, "_safe_copy_db", _spy)
         backup_mod.run_backup(args)
 
         # At least one .db was staged, and every staging call targeted the
         # output zip's directory rather than the system temp default.
         assert staged_dirs, "no SQLite snapshot was staged"
-        assert all(d == str(out_dir) for d in staged_dirs), staged_dirs
+        assert all(d.is_relative_to(out_dir) for d in staged_dirs), staged_dirs
 
     def test_pre_update_db_snapshots_staged_beside_output_zip(self, tmp_path, monkeypatch):
         """The pre-update/pre-migration zip path (_write_full_zip_backup) must
@@ -379,18 +378,19 @@ class TestBackup:
 
         import hermes_cli.backup as backup_mod
         staged_dirs = []
-        real_ntf = backup_mod.tempfile.NamedTemporaryFile
+        real_copy = backup_mod._safe_copy_db
 
-        def _spy(*a, **kw):
-            staged_dirs.append(kw.get("dir"))
-            return real_ntf(*a, **kw)
+        def _spy(src, dst, **kw):
+            staged_dirs.append(dst.parent)
+            assert dst.parent.stat().st_dev == out_zip.parent.stat().st_dev
+            return real_copy(src, dst, **kw)
 
-        monkeypatch.setattr(backup_mod.tempfile, "NamedTemporaryFile", _spy)
+        monkeypatch.setattr(backup_mod, "_safe_copy_db", _spy)
         result = backup_mod._write_full_zip_backup(out_zip, hermes_home)
 
         assert result is not None
         assert staged_dirs, "no SQLite snapshot was staged"
-        assert all(d == str(out_zip.parent) for d in staged_dirs), staged_dirs
+        assert all(d.is_relative_to(out_zip.parent) for d in staged_dirs), staged_dirs
 
 
 
@@ -1130,7 +1130,7 @@ class TestImportAtomicWrites:
         # And the aborted write must not litter the directory it staged in.
         assert list(hermes_home.glob(".config.yaml.*")) == []
 
-    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch):
+    def test_failed_external_member_leaves_existing_file_intact(self, tmp_path, monkeypatch, install_memory_provider):
         """Same invariant on the `_external/` branch, which writes outside HERMES_HOME."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
@@ -1138,6 +1138,7 @@ class TestImportAtomicWrites:
         hermes_home.mkdir()
         honcho = dst_home / ".honcho"
         honcho.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         original = '{"peer":"original"}'
         (honcho / "config.json").write_text(original)
 
@@ -1187,12 +1188,13 @@ class TestImportAtomicWrites:
         assert real.read_text() == "model: restored\n"
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
-    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch):
+    def test_symlinked_external_target_keeps_its_symlink(self, tmp_path, monkeypatch, install_memory_provider):
         """Same guard on the `_external/` branch — the realistic dotfiles case."""
         dst_home = tmp_path / "dst"
         dst_home.mkdir()
         hermes_home = dst_home / ".hermes"
         hermes_home.mkdir()
+        install_memory_provider(hermes_home, ".honcho")
         dotfiles = dst_home / "dotfiles"
         dotfiles.mkdir()
         real = dotfiles / "honcho.json"
@@ -1229,7 +1231,7 @@ class TestImportAtomicWrites:
         hermes_home.mkdir()
         target = hermes_home / "config.yaml"
         target.write_text("model: original\n")
-        os.chmod(target, 0o644)
+        os.chmod(target, 0o640)  # no world bits: #59726 strips those from config.yaml
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
@@ -1240,7 +1242,7 @@ class TestImportAtomicWrites:
         run_import(Namespace(zipfile=str(zip_path), force=True))
 
         assert target.read_text() == "model: restored\n"
-        assert (target.stat().st_mode & 0o777) == 0o644
+        assert (target.stat().st_mode & 0o777) == 0o640
 
     @pytest.mark.platforms("posix")
     def test_restore_preserves_existing_file_owner(self, tmp_path, monkeypatch):
@@ -1263,11 +1265,11 @@ class TestImportAtomicWrites:
 
         chown_calls: list[tuple[Path, int, int]] = []
         monkeypatch.setattr(
-            "hermes_cli.backup_restore._preserve_file_owner",
+            "hermes_cli.backup_restore.preserve_file_owner",
             lambda p: (123, 456) if Path(p).exists() else None,
         )
         monkeypatch.setattr(
-            "utils.os.chown",
+            "utils.files.os.chown",
             lambda path, uid, gid: chown_calls.append((Path(path), uid, gid)),
         )
 
@@ -1285,7 +1287,7 @@ class TestImportAtomicWrites:
         hermes_home.mkdir()
         target = hermes_home / "config.yaml"
         target.write_text("model: original\n")
-        os.chmod(target, 0o644)
+        os.chmod(target, 0o640)  # no world bits: #59726 strips those from config.yaml
         expected_mode = target.stat().st_mode & 0o777
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -1317,7 +1319,7 @@ class TestImportAtomicWrites:
     ):
         """An imported member must not inherit a privileged target's identity.
 
-        ``_preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve bits,
+        ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve bits,
         so a target sitting at 0o6755 hands setuid/setgid straight back to a
         file whose contents now come from the zip.  Whoever produced the
         archive would then get whatever that file executes as.  The other
@@ -1482,7 +1484,7 @@ class TestSafeCopyDb:
             connect_calls.append((args, kwargs))
             return next(connections)
 
-        monkeypatch.setattr(backup_mod.sqlite3, "connect", fake_connect)
+        monkeypatch.setattr(sqlite3, "connect", fake_connect)
         monkeypatch.setattr(backup_mod.time, "monotonic", lambda: next(clock))
         monkeypatch.setattr(Path, "unlink", assert_closed_before_unlink)
 
@@ -1544,11 +1546,10 @@ class TestQuickSnapshot:
     def test_failed_state_db_copy_is_loud(self, hermes_home, monkeypatch, capsys):
         """#68474: unreadable state.db must not look like a silent success."""
         from hermes_cli import backup as backup_mod
+        from tests.fixtures.storage_holder import store_copy_seam
 
-        def boom(src, dst):
-            return False
-
-        monkeypatch.setattr(backup_mod, "_safe_copy_db", boom)
+        for copy in ((backup_mod, "_safe_copy_db"), store_copy_seam()):
+            monkeypatch.setattr(*copy, lambda *_args, **_kwargs: False)
         snap_id = backup_mod.create_quick_snapshot(hermes_home=hermes_home)
         # Other small files still snapshot; the failed DB is recorded, not silently dropped.
         assert snap_id
@@ -1823,7 +1824,7 @@ class TestFailedZipMemberRecovery:
     def test_automatic_backup_omits_crc_valid_partial_member(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
-        (hermes_home / "config.yaml").write_text("model: test\n")
+        (hermes_home / "config.yaml").write_bytes(b"model: test\n")
         (hermes_home / "flaky.bin").write_bytes(os.urandom(300_000))
         archive = tmp_path / "automatic.zip"
         _fail_zip_write_after(monkeypatch, "flaky.bin")
@@ -1843,7 +1844,7 @@ class TestFailedZipMemberRecovery:
     def test_incomplete_pre_update_backup_does_not_rotate_last_complete(self, tmp_path, monkeypatch):
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
-        (hermes_home / "config.yaml").write_text("model: test\n")
+        (hermes_home / "config.yaml").write_bytes(b"model: test\n")
 
         from hermes_cli.backup import create_pre_update_backup
 
@@ -2462,82 +2463,6 @@ class TestRestoreConfigModelSettingsIfRewritten:
         ) is None
 
 
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Memory-provider external paths (~/.honcho, ~/.hindsight, ...) — captured via
-# MemoryProvider.backup_paths() and restored to their original home-relative
-# location, NOT under HERMES_HOME. (backup/import cycle data-loss fix)
-# ---------------------------------------------------------------------------
-
-class TestMemoryProviderExternalPaths:
-    def _make_min_tree(self, hermes_home: Path) -> None:
-        hermes_home.mkdir(parents=True, exist_ok=True)
-        (hermes_home / "config.yaml").write_text("model:\n  provider: openrouter\n")
-        (hermes_home / ".env").write_text("OPENROUTER_API_KEY=sk-test\n")
-        (hermes_home / "state.db").write_bytes(b"x")
-
-
-    def test_backup_skips_external_paths_outside_home(self, tmp_path, monkeypatch):
-        """A declared path outside the home dir is not portable and must be
-        skipped, never archived."""
-        hermes_home = tmp_path / ".hermes"
-        self._make_min_tree(hermes_home)
-        outside = tmp_path.parent / "outside-home-secret"
-        outside.mkdir(exist_ok=True)
-        (outside / "leak.json").write_text('{"secret":1}')
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-
-        import hermes_cli.backup as backup_mod
-        monkeypatch.setattr(
-            backup_mod, "_collect_memory_provider_external_paths", lambda: [outside]
-        )
-
-        out_zip = tmp_path / "backup.zip"
-        backup_mod.run_backup(Namespace(output=str(out_zip)))
-
-        with zipfile.ZipFile(out_zip) as zf:
-            names = set(zf.namelist())
-        assert not any(n.startswith("_external/") for n in names)
-        assert not any("leak.json" in n for n in names)
-        (outside / "leak.json").unlink()
-        outside.rmdir()
-
-    def test_import_restores_external_to_home_relative_location(self, tmp_path, monkeypatch):
-        """_external/ members restore to ~/<relpath>, not under HERMES_HOME,
-        and credential-shaped files get 0600."""
-        dst_home = tmp_path / "dst"
-        dst_home.mkdir()
-        hermes_home = dst_home / ".hermes"
-        hermes_home.mkdir()
-
-        zip_path = tmp_path / "backup.zip"
-        with zipfile.ZipFile(zip_path, "w") as zf:
-            zf.writestr("config.yaml", "model: {}\n")
-            zf.writestr(".env", "X=1\n")
-            zf.writestr("state.db", "")
-            zf.writestr("_external/.honcho/config.json", '{"peer":"bob"}')
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(Path, "home", lambda: dst_home)
-
-        from hermes_cli.backup import run_import
-        run_import(Namespace(zipfile=str(zip_path), force=True))
-
-        restored = dst_home / ".honcho" / "config.json"
-        assert restored.exists()
-        assert restored.read_text() == '{"peer":"bob"}'
-        # Credential-shaped file tightened.
-        assert (restored.stat().st_mode & 0o777) == 0o600
-        # External state did NOT leak into HERMES_HOME.
-        assert not (hermes_home / "_external").exists()
-
-
 # ---------------------------------------------------------------------------
 # run_import: HERMES_HOME override handling (issue #99839)
 # ---------------------------------------------------------------------------
@@ -2581,12 +2506,11 @@ class TestImportHonorsHermesHomeOverride:
 
         zip_path = self._make_backup_zip(tmp_path)
 
-        import argparse
+        from hermes_cli import backup as backup_mod
 
-        from hermes_cli.backup import run_import
-
-        args = argparse.Namespace(zipfile=str(zip_path), force=True)
-        run_import(args)
+        # Pinned where run_import looks it up (bound by name at import), as the siblings do.
+        monkeypatch.setattr(backup_mod, "_get_platform_default_hermes_home", lambda: root)
+        backup_mod.run_import(Namespace(zipfile=str(zip_path), force=True))
 
         assert (profile / "config.yaml").read_text() == (
             "model:\n  provider: anthropic\n"

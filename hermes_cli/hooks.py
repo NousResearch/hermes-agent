@@ -36,7 +36,7 @@ def _cmd_list(_args) -> None:
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
         print("See `hermes hooks --help` or")
-        print("    website/docs/user-guide/features/hooks.md")
+        print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
@@ -104,6 +104,10 @@ _DEFAULT_PAYLOADS = {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
+    "on_tool_start": {
+        "tool_name": "terminal", "args": {"command": "echo hello"},
+        "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
+    },
     "post_tool_call": {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
@@ -120,6 +124,7 @@ _DEFAULT_PAYLOADS = {
         "changed_paths": ["src/app.tsx"],
     },
     "on_session_start": {"session_id": "test-session"},
+    "on_session_open": {"session_id": "test-session", "platform": "cli", "reason": "create"},
     "on_session_end": {
         "session_id": "test-session", "task_id": "test-task", "turn_id": "test-turn",
         "completed": True, "failed": False, "interrupted": False,
@@ -166,6 +171,12 @@ _DEFAULT_PAYLOADS = {
         "response_model": "claude-haiku-4-5", "usage": {"input_tokens": 256, "output_tokens": 12},
         "assistant_content_chars": 40, "assistant_tool_call_count": 0, "error": None, "error_type": None,
     },
+    "post_curator_run": {
+        "run_dir": "/home/user/.hermes/logs/curator/20260101-000000",
+        "run_json_path": "/home/user/.hermes/logs/curator/20260101-000000/run.json",
+        "report_md_path": "/home/user/.hermes/logs/curator/20260101-000000/REPORT.md",
+        "dry_run": False,
+    },
     "subagent_stop": {
         "parent_session_id": "parent-sess", "child_role": None,
         "child_summary": "Synthetic summary for hooks test", "child_status": "completed",
@@ -208,7 +219,10 @@ def _cmd_test(args) -> None:
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
     if for_tool:
-        specs = [s for s in specs if s.event not in {"pre_tool_call", "post_tool_call"} or s.matches_tool(for_tool)]
+        specs = [
+            s for s in specs
+            if s.event not in {"pre_tool_call", "on_tool_start", "post_tool_call"} or s.matches_tool(for_tool)
+        ]
     if not specs:
         print(f"No shell hooks configured for event: {event}")
         if for_tool:

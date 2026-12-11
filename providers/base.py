@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -23,6 +23,40 @@ logger = logging.getLogger(__name__)
 
 # Sentinel for "omit temperature entirely" (Kimi: server manages it)
 OMIT_TEMPERATURE = object()
+
+
+class PKCESession(Protocol):
+    """In-flight browser PKCE sign-in returned by ``ProviderProfile.start_pkce_login``.
+
+    The session only exchanges the authorization code; it never saves credentials.
+    """
+
+    auth_url: str  # authorize URL the UI opens
+    expires_in: int  # seconds before the session lapses (optional attribute; core defaults to 600)
+    poll_interval: int  # UI poll cadence in seconds (optional attribute; core defaults to 2)
+
+    def wait_for_callback(self, *, cancelled: Callable[[], bool] | None = None) -> Mapping[str, Any] | None:
+        """Block until the loopback redirect arrives and return the token fields; ``None`` once
+        *cancelled* returns True or the session was closed/completed elsewhere; raise on timeout."""
+
+    def submit_code(self, raw_code_or_url: str) -> Mapping[str, Any]:
+        """Exchange a pasted callback URL (``?code=...&state=...``) or bare code for token fields."""
+
+    def close(self) -> None:
+        """Release the loopback listener; idempotent."""
+
+
+class PKCEStartResult(TypedDict, total=False):
+    """Preferred ``start_pkce_login()`` return value.
+
+    ``on_complete(tokens) -> Mapping | None`` is the ONLY place credentials are saved: core calls it
+    once with the token fields inside the session's profile scope (and skips it when the session was
+    cancelled first); its optional ``account_email``/``email`` is shown in the UI. A bare
+    :class:`PKCESession` is still accepted, but then core saves nothing and only marks the provider active.
+    """
+
+    session: Required[PKCESession]
+    on_complete: Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 
 
 def _profile_user_agent() -> str:
@@ -206,6 +240,19 @@ class ProviderProfile:
     # top-level fields rather than ignoring them.
     supports_prompt_cache_key: bool = False
 
+    # Longest prompt-cache tier this route actually keeps ("5m" | "1h"). Hermes clamps the requested
+    # tier to it, and the prompt-cache clock declares the sent tier up to it; None leaves a 1h ask on
+    # an Anthropic-wire gateway unproven (no keep-alive, compaction or cold-return pruning).
+    # Config ``prompt_caching.route_ttl_ceilings`` overrides it per provider. Keyword-only so
+    # plugin subclasses' positional fields keep their slots.
+    prompt_cache_max_ttl: str | None = field(default=None, kw_only=True)
+
+    # The route's ``/models`` catalog says which models take explicit ``cache_control`` markers: a
+    # model priced with a cache-write rate (``input_cache_write``) gets markers (Anthropic spec, the
+    # tier asked for, up to ``prompt_cache_max_ttl``); one without caches automatically (OpenAI spec).
+    # Read from the catalog Hermes already fetches; when it is unreachable the built-in policy applies.
+    prompt_cache_markers_from_catalog: bool = field(default=False, kw_only=True)
+
     # Private replay carriers use a namespaced '<provider>.native_assistant' type
     # in reasoning_details. Only this profile may receive its matching carrier;
     # other providers (including an unregistered fallback) get ordinary details only.
@@ -221,6 +268,11 @@ class ProviderProfile:
     process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
     process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
     process_args_env_var: str = ""       # env override for argv (shlex-split)
+    # The CLI's own sign-in, as an argv tail after the resolved binary, e.g. ("auth", "login"). Sign-in
+    # hints (error copy, cron notices, the Desktop card) show it; empty keeps ``hermes model``. Declared,
+    # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
+    # Keyword-only so a plugin subclass's own positional option keeps its slot.
+    login_args: tuple = field(default=(), kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.
@@ -241,6 +293,8 @@ class ProviderProfile:
     # Temperature: None = use caller's default, OMIT_TEMPERATURE = don't send
     fixed_temperature: Any = None
     default_max_tokens: int | None = None
+    # Opt-in: auxiliary calls forward an explicit max_tokens only on routes known to honor it (#139778).
+    forwards_max_tokens: bool = field(default=False, kw_only=True)
     # ``response_format`` types the API rejects outright (e.g. ("json_schema",)); aux requests omit them up front.
     unsupported_response_formats: tuple = ()
     default_aux_model: str = (
@@ -259,7 +313,7 @@ class ProviderProfile:
     # ── L6: provider-owned setup + sign-in surfaces (all optional; None/empty = core's generic path) ──
     # ``account_card``: Accounts-tab card overrides ``{name, flow, cli_command, docs_url}`` for the
     # Desktop/dashboard (``/api/providers/oauth``); non-empty also lists a Keys-tab profile there.
-    account_card: dict[str, str] = field(default_factory=dict)
+    account_card: dict[str, Any] = field(default_factory=dict)
     # ``account_status() -> Mapping``: that card's live status (``logged_in``, ``source``, ``source_label``…);
     # subprocess- and network-free, it runs on every Accounts list. None = ``auth.get_auth_status(name)``.
     account_status: Callable[[], Any] | None = None
@@ -271,6 +325,22 @@ class ProviderProfile:
     start_device_login: Callable[[], Any] | None = None
     poll_device_login: Callable[[Any], Any] | None = None
     save_device_login: Callable[[Any], None] | None = None
+    # In-app PKCE browser sign-in (the card's flow becomes ``pkce``): ``start_pkce_login()`` binds the
+    # loopback listener, builds the authorize URL and returns a :class:`PKCEStartResult` (or, for
+    # compatibility, a bare :class:`PKCESession`). Core calls ``wait_for_callback(cancelled=...)`` /
+    # ``submit_code(...)`` / ``close()``; ``on_complete`` saves the credentials.
+    start_pkce_login: Callable[[], PKCEStartResult | PKCESession] | None = None
+    # ``disconnect_account(mode="disconnect", sub=None) -> Mapping``: split local sign-out
+    # (``mode="sign_out"``) vs remote revocation + local wipe (``mode="disconnect"``) for Desktop/API.
+    disconnect_account: Callable[..., Any] | None = None
+    # Proactive OAuth refresh skew in seconds before ``expires_at_ms``; None = pool default (120 s).
+    proactive_refresh_margin_seconds: int | None = None
+    # Env names holding this provider's own secrets (tokens, client secrets): stripped from every
+    # spawned subprocess while the profile is registered. Empty = nothing extra is stripped.
+    secret_env_vars: tuple[str, ...] = ()
+    # The provider rotates refresh tokens on every use: its pool rows get the same single-grant,
+    # no-profile-fork handling as the built-in single-use-refresh providers.
+    single_use_refresh_token: bool = False
     # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step
     # (credential prompt, catalog, persist); None = the generic flow for its auth_type.
     model_setup_flow: Callable[[Any, str, Any], Any] | None = None
@@ -507,7 +577,7 @@ class ProviderProfile:
         This is the hook that lets a provider ship *outside* this tree: with it,
         a profile registered from ``~/.hermes/plugins/model-providers/`` or a
         pip entry point can supply its own transport without any core edit. See
-        ``website/docs/developer-guide/model-provider-plugin.md``.
+        ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
         return None
 
@@ -628,7 +698,7 @@ class ProviderProfile:
         return None
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str | None:
-        """Runtime base URL derived from the credential (e.g. an account endpoint); None = env or default."""
+        """Credential-derived endpoint; None defers to bundled, then generic."""
         return None
 
     def prepare_pool_entry(self, entry: Any, api_key: str) -> str:
@@ -714,6 +784,11 @@ class ProviderProfile:
     static_models: tuple = field(default=(), kw_only=True)
     # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+    # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
+    # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns
+    # the relay rule: list what that endpoint serves, and for a host the provider does not run, return its
+    # curated list or None without sending the credential to the vendor's own host.
+    relay_aware_catalog: bool = field(default=False, kw_only=True)
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,
@@ -745,3 +820,16 @@ class ProviderProfile:
     # Registry id this provider's row sits right after, keeping its place in priority-ordered scans
     # (aux api-key chain, env auto-detect); "" or an unknown id = appended.
     registry_after: str = ""
+    # True when ``create_client`` owns this provider's native transport: a client-creation error
+    # propagates instead of falling back to the standard OpenAI client, and the auxiliary api-key
+    # auto-discovery chain consults ``create_client(..., auxiliary_chain=True)``.
+    strict_client: bool = False
+
+    def implicit_max_output_tokens(self, *, model: str | None = None, base_url: str = "") -> int | None:
+        """Default output-token budget reserved by context compaction when ``max_tokens`` is unset;
+        None = no implicit reservation."""
+        return None
+
+    def validate_setup_api_key(self, api_key: str, *, base_url: str = "") -> bool:
+        """Optional setup-time API key check (e.g. paid-tier probe); False aborts saving the provider."""
+        return True

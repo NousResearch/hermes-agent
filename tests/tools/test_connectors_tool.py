@@ -84,24 +84,22 @@ def test_gateway_failure_is_a_model_actionable_error():
         raise RuntimeError("gateway on fire")
 
     out = json.loads(
-        manage_connections({"action": "status"}, client_factory=exploding)
+        manage_connections({"action": "status", "kind": "hosted"}, client_factory=exploding)
     )
     assert "connector gateway request failed" in out["error"]
 
 
 def test_mcp_actions_belong_to_mcp_targets_only():
-    # The MCP verbs are in the enum for mcp:true targets only. The callback that an earlier
-    # fold could not reach through registry.dispatch now arrives via the inline executor.
     enum = MANAGE_CONNECTIONS_SCHEMA["parameters"]["properties"]["action"]["enum"]
-    assert {"install", "enable", "authorize"} <= set(enum)
+    assert {"install", "enable", "disable", "remove", "authorize"} <= set(enum)
 
-    out = json.loads(manage_connections({"action": "install", "connectors": ["linear"]}))
-    assert "mcp" in out["error"] and "install" in out["error"]
+    out = json.loads(manage_connections({"action": "enable", "connectors": ["linear"]}))
+    assert "mcp" in out["error"] and "enable" in out["error"]
 
     out = json.loads(
         manage_connections({"action": "connect", "connectors": [{"name": "linear", "mcp": True}]})
     )
-    assert "managed-connector action" in out["error"]
+    assert "hosted-connector action" in out["error"]
 
     out = json.loads(manage_connections({"action": "uninstall", "connectors": ["gmail"]}))
     assert "action must be one of" in out["error"]
@@ -126,7 +124,7 @@ def _session_tool_names(enabled_toolsets, *, connectors, disabled_toolsets=None)
     check_fn, not about how many MCP servers the developer running the suite
     happens to have configured.
     """
-    from model_tools import _compute_tool_definitions
+    from tools.schemas import _compute_tool_definitions
     from tools.registry import invalidate_check_fn_cache
 
     with patch("tools.connectors.gateway.config.connectors_available",
@@ -147,7 +145,7 @@ def _session_tool_names(enabled_toolsets, *, connectors, disabled_toolsets=None)
 
 def test_cli_session_gets_the_tool_outside_a_code_workspace(tmp_path, monkeypatch):
     """The path a plain `hermes` run takes: _get_platform_tools, no git cwd."""
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
 
     monkeypatch.chdir(tmp_path)
     enabled = sorted(_get_platform_tools({}, "cli", include_default_mcp_servers=True))
@@ -184,12 +182,8 @@ def test_focus_mode_coding_posture_gets_the_tool(monkeypatch):
     assert "manage_connections" in _session_tool_names(selection, connectors=True)
 
 
-def test_session_the_portal_has_not_enabled_never_receives_the_tool(tmp_path, monkeypatch):
-    """The portal gate is the tool's check_fn: a session whose account the portal has not enabled
-    for connectors does not get ``manage_connections`` in its schema on any surface, so the
-    model cannot call it and read the gateway's 404 back to the user. The handler keeps the same
-    gate for the direct RPC path."""
-    from hermes_cli.tools_config import _get_platform_tools
+def test_oss_session_without_portal_still_receives_manage_connections_for_mcp(tmp_path, monkeypatch):
+    from tools.toolsets import _get_platform_tools
     from tools.registry import registry
     from tui_gateway.server import _load_enabled_toolsets
 
@@ -202,11 +196,14 @@ def test_session_the_portal_has_not_enabled_never_receives_the_tool(tmp_path, mo
         ["coding"],
     ]
     for selection in selections:
-        assert "manage_connections" not in _session_tool_names(selection, connectors=False), selection
+        assert "manage_connections" in _session_tool_names(selection, connectors=False), selection
 
     with patch("tools.connectors.gateway.config.connectors_available", return_value=False):
-        out = json.loads(registry.dispatch("manage_connections", {"action": "status"}))
-    assert "not available in this session" in out["error"]
+        status = json.loads(registry.dispatch("manage_connections", {"action": "status"}))
+        assert status["hosted_available"] is False
+        assert isinstance(status["mcp_servers"], list)
+        hosted_only = json.loads(registry.dispatch("manage_connections", {"action": "connect", "connectors": ["gmail"]}))
+        assert "not available in this session" in hosted_only["error"]
 
 
 def test_operator_can_still_turn_it_off(tmp_path, monkeypatch):
@@ -216,7 +213,7 @@ def test_operator_can_still_turn_it_off(tmp_path, monkeypatch):
     like any other. Naming a platform composite instead must NOT strip it —
     that branch preserves core tools on purpose (#33924).
     """
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
 
     monkeypatch.chdir(tmp_path)
     enabled = sorted(_get_platform_tools({}, "cli", include_default_mcp_servers=True))
@@ -230,7 +227,7 @@ def test_operator_can_still_turn_it_off(tmp_path, monkeypatch):
 
 
 def test_tool_is_never_deferrable():
-    from tools.tool_search import is_deferrable_tool_name
+    from tools.deferral import is_deferrable_tool_name
 
     # Core names short-circuit before the toolset check, so listing
     # "connections" in _DIRECT_SURFACE_TOOLSETS would be redundant.

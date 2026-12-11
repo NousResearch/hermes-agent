@@ -50,16 +50,16 @@ def _make_source() -> SessionSource:
 def store_factory(tmp_path, monkeypatch):
     """Build SessionStores over a shared sessions dir, without SQLite."""
 
-    def _raise():
+    def _raise(*args, **kwargs):
         raise RuntimeError("SQLite disabled in test")
 
-    import hermes_state
+    import persistence_assembly
 
-    monkeypatch.setattr(hermes_state, "SessionDB", _raise)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", _raise)
 
     def _make() -> SessionStore:
         store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
-        assert store._db is None
+        assert store.persistence is None
         return store
 
     return _make
@@ -212,7 +212,8 @@ def test_codex_override_never_runs_on_the_default_providers_endpoint(store_facto
 
     expected_model, expected = ("gpt-6-luna-900k", codex) if codex_on_turn == "recovers" else ("openai/gpt-6-luna", nous)
     assert (model, {k: runtime[k] for k in expected}) == (expected_model, expected)
-    assert bool(runner._pre_agent_fallback_notice) is (codex_on_turn == "still_unavailable")
+    from agent.primary_auth_fallback import take_pending_fallback
+    assert bool(take_pending_fallback()[0]) is (codex_on_turn == "still_unavailable")
 
 
 def test_sanitize_model_override():

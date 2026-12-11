@@ -129,7 +129,8 @@ class TestGitHubPRWebhook:
             assert data["status"] == "accepted"
             assert data["route"] == "github-pr"
             assert data["event"] == "pull_request"
-            assert data["delivery_id"] == "gh-delivery-001"
+            # The id header is not signed; the delivery is identified by the signed body.
+            assert data["delivery_id"] == "sha256:" + hashlib.sha256(body).hexdigest()
 
         # Let the asyncio.create_task fire
         await asyncio.sleep(0.05)
@@ -142,7 +143,7 @@ class TestGitHubPRWebhook:
         assert event.source.platform == Platform.WEBHOOK
         assert event.source.user_id == "webhook:github-pr"
         assert event.source.chat_id in adapter._delivery_info
-        assert event.message_id == "gh-delivery-001"
+        assert event.message_id == "sha256:" + hashlib.sha256(body).hexdigest()
 
 
 # ===================================================================

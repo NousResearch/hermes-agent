@@ -74,6 +74,15 @@ async function measureClearanceExtraPx(page: Page): Promise<number> {
   })
 }
 
+async function expectClearanceExtraInRange(page: Page, minPx: number, maxPx: number) {
+  await expect(async () => {
+    const extraPx = await measureClearanceExtraPx(page)
+
+    expect(extraPx).toBeGreaterThanOrEqual(minPx)
+    expect(extraPx).toBeLessThanOrEqual(maxPx)
+  }).toPass()
+}
+
 async function measureBottomGapPx(page: Page): Promise<number> {
   return page.evaluate(() => {
     const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
@@ -191,26 +200,25 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
 
       // One line (plus the clamp's 0.15rem) and no second: the fade runs along the line, not down it.
-      const compactClampLineHeight = await turn2Clamp.evaluate(el =>
-        Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight)
-      )
-      await expect
-        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
-        .toBeGreaterThanOrEqual(compactClampLineHeight)
-      await expect
-        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
-        .toBeLessThan(compactClampLineHeight * 1.5)
+      await expect(async () => {
+        const { lineHeight, maxHeight } = await turn2Clamp.evaluate(el => ({
+          lineHeight: Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight),
+          maxHeight: Number.parseFloat(getComputedStyle(el).maxHeight)
+        }))
+
+        expect(maxHeight).toBeGreaterThanOrEqual(lineHeight)
+        expect(maxHeight).toBeLessThan(lineHeight * 1.5)
+      }).toPass()
       await expect
         .poll(() => turn2Clamp.evaluate(el => getComputedStyle(el).maskImage))
         .toMatch(/^linear-gradient\((90deg|to right),/)
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
-      await expect
-        .poll(() => turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom)))
-        .toBeGreaterThan(0)
-      await expect
-        .poll(() => turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom)))
-        .toBeLessThanOrEqual(10)
+      await expectClearanceExtraInRange(page, 4, 12)
+      await expect(async () => {
+        const paddingBottom = await turn2Group.evaluate(el => Number.parseFloat(getComputedStyle(el).paddingBottom))
+
+        expect(paddingBottom).toBeGreaterThan(0)
+        expect(paddingBottom).toBeLessThanOrEqual(10)
+      }).toPass()
 
       // Desktop (>= 640px) keeps the original 1.125rem (18px) bottom padding on a tool-only live turn.
       await page.setViewportSize({ height: 800, width: 640 })
@@ -293,16 +301,18 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       await expect(turn2Clamp).toHaveAttribute('data-clamped', 'true')
       await scrollLastTurnBy(page, 180)
 
-      const clampLineHeight639 = await turn2Clamp.evaluate(el =>
-        Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight)
-      )
-      await expect
-        .poll(() => turn2Clamp.evaluate(el => Number.parseFloat(getComputedStyle(el).maxHeight)))
-        .toBeLessThan(clampLineHeight639 * 1.5)
+      await expect(async () => {
+        const { lineHeight, maxHeight } = await turn2Clamp.evaluate(el => ({
+          lineHeight: Number.parseFloat(getComputedStyle(el.firstElementChild!).lineHeight),
+          maxHeight: Number.parseFloat(getComputedStyle(el).maxHeight)
+        }))
+
+        expect(maxHeight).toBeGreaterThanOrEqual(lineHeight)
+        expect(maxHeight).toBeLessThan(lineHeight * 1.5)
+      }).toPass()
       await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
       await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(20)
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
+      await expectClearanceExtraInRange(page, 4, 12)
       await expect
         .poll(() => measureBottomGapPx(page), { message: 'last message clears the composer surface at 639px' })
         .toBeGreaterThanOrEqual(8)
@@ -321,8 +331,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
       await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(40)
       await expect.poll(() => stickyEdge.evaluate(el => getComputedStyle(el).maskImage)).toContain('50%')
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeGreaterThanOrEqual(4)
-      await expect.poll(() => measureClearanceExtraPx(page)).toBeLessThanOrEqual(12)
+      await expectClearanceExtraInRange(page, 4, 12)
       await expect
         .poll(() => measureBottomGapPx(page), { message: 'last message clears the composer surface at 640px' })
         .toBeGreaterThanOrEqual(16)

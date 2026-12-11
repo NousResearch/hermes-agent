@@ -898,6 +898,8 @@ gateway:
     db_fts_corrupt: "⚠️ Die Sitzungsdatenbank hat einen Beschädigungsfehler gemeldet, der auf den Suchindex (FTS5) beschränkt ist; die Nachrichtentabellen sind nicht beschädigt. Nachrichten werden bis zur Reparatur möglicherweise nicht gespeichert: Führen Sie `hermes {profile_arg}doctor --fix` aus und starten Sie dann das Gateway neu. Verwenden Sie keine Wiederherstellungstools und stellen Sie kein Backup wieder her, sofern `hermes {profile_arg}doctor` keinen Schaden bestätigt."
     db_then_restart: "{action} Danach `hermes {profile_arg}gateway restart`."
     db_unavailable: "⚠️ Sitzungsdatenbank nicht verfügbar — Nachrichten werden möglicherweise nicht gespeichert und /resume bleibt leer. Ursache: {cause}. {action}"
+  anthropic_login:
+    aging: "⚠️ Die Anthropic-Anmeldung dieses Gateways ist {days} alt (angemeldet am {when}). Anthropic beendet diese OAuth-Refresh-Grants nach etwa vier Wochen und veröffentlicht die genaue Lebensdauer nicht, daher kann sie ohne weitere Warnung mit `Refresh token expired` ausfallen. Zum Erneuern führe auf dem Host `hermes auth add anthropic --type oauth` aus."
   nous_grant:
     expiring: "⚠️ Die Nous-Portal-Anmeldung dieses Gateways läuft am {when} ab (in etwa {days} Tag(en)). Danach funktionieren Nous-Modelle und Tool-Gateway-Werkzeuge hier nicht mehr. Zum Erneuern schick mir /login als Direktnachricht oder führe auf dem Host `hermes auth add nous --type oauth` aus."
   cron_store:

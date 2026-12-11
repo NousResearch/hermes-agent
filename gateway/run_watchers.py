@@ -102,6 +102,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 logger.debug("SessionStore prune failed: %s", e)
             self._last_session_store_prune_ts = time.time()
         await self._warn_expiring_nous_grants()
+        await self._warn_aging_anthropic_logins()
 
     async def _warn_expiring_nous_grants(self) -> None:
         """Hourly: warn home channels before a served profile's Nous Portal sign-in expires (#135518)."""
@@ -113,6 +114,17 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             await send_nous_grant_notices(self)
         except Exception:  # health: allow BLE001 -- a failed notice pass must never stop housekeeping
             logger.warning("Nous grant expiry notice pass failed", exc_info=True)
+
+    async def _warn_aging_anthropic_logins(self) -> None:
+        """Hourly: warn home channels once a served profile's Anthropic OAuth login is old (#146091)."""
+        from gateway.anthropic_login_notice import CHECK_INTERVAL_S, send_anthropic_login_notices
+        if time.time() - getattr(self, "_last_anthropic_login_check_ts", 0.0) < CHECK_INTERVAL_S:
+            return
+        self._last_anthropic_login_check_ts = time.time()
+        try:
+            await send_anthropic_login_notices(self)
+        except Exception:  # health: allow BLE001 -- a failed notice pass must never stop housekeeping
+            logger.warning("Anthropic login-age notice pass failed", exc_info=True)
 
     def _cache_expiry_due_keys(self, skip=()) -> list[tuple[str, object, str]]:
         """Cached, idle, human-paced sessions at the cache edge as ``(key, agent, action)``: ``compact``

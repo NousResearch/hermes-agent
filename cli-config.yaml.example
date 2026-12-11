@@ -2290,6 +2290,12 @@ auth:
   #             device-code grant; falls back to device code when that port is busy.
   # `hermes auth add openai-codex --browser` opts in for a single login without changing this.
   codex_login_flow: device_code
+  # Warn a profile's home channels once a day once this profile's oldest Anthropic OAuth login is
+  # this many days old. Anthropic ends those refresh grants after roughly four weeks and does not
+  # publish the lifetime, so the warning reports age, not a deadline. `hermes auth status anthropic`
+  # and `hermes doctor` always show the recorded age (or "unknown" for a login from before it was
+  # recorded). Renew with `hermes auth add anthropic --type oauth`.
+  oauth_warn_after_days: 21
 
 
 # =============================================================================

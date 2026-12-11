@@ -194,6 +194,32 @@ hermes chat --provider anthropic  # reads Claude Code credential files automatic
 
 When you choose Anthropic OAuth through `hermes model`, Hermes prefers Claude Code's own credential store over copying the token into `~/.hermes/.env`. That keeps refreshable Claude credentials refreshable.
 
+### Login age and renewal
+
+Anthropic ends the OAuth refresh grant behind a Claude subscription login a few weeks after sign-in
+(about four weeks in the reports on
+[#146091](https://github.com/NousResearch/hermes-agent/issues/146091)) and does not publish the
+lifetime, so Hermes reports how old the login is instead of predicting a deadline. A login added with
+`hermes auth add anthropic --type oauth` records its sign-in time on the credential; token refreshes
+rotate the pair but keep that time. `hermes auth status anthropic` and `hermes doctor` show it:
+
+```bash
+hermes auth add anthropic --type oauth   # records the sign-in time (and renews an aging login)
+hermes auth status anthropic             # oauth login: 22 days old (signed in 2026-11-19T08:00:00+00:00)
+```
+
+A running gateway posts one notice per day to each served profile's home channel once that profile's
+oldest recorded Anthropic login reaches `auth.oauth_warn_after_days` days (default 21), so a headless
+gateway is not silent until the first refused refresh. The notice reports the documented age, not a
+deadline. A login added before Hermes recorded sign-in times reports `unknown age` and gets no warning
+until it signs in again; Hermes never infers the age from the access token's expiry. To tune the
+threshold:
+
+```yaml
+auth:
+  oauth_warn_after_days: 21
+```
+
 Or set it permanently:
 ```yaml
 model:

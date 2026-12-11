@@ -35,6 +35,14 @@ function Write-WaiterLog([string]$Message) {
   } catch {}
 }
 
+# Hermes has quit and its gateway was drained or stopped, but the update did not install: start the
+# installed app again so its normal startup brings the gateway back (gateway ensure). Best effort.
+function Start-HermesAgain {
+  Write-WaiterLog 'the update did not install; starting Hermes again so its gateway returns'
+  try { Start-Process "shell:AppsFolder\$($script:familyName)!$($script:appId)" }
+  catch { Write-WaiterLog ('could not start Hermes again: ' + ($_ | Out-String).Trim()) }
+}
+
 function Register-StagedPackage([string]$FullName) {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $asTaskProg = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -167,6 +175,7 @@ function Wait-PackageRelease([string]$InstallLocation, [int[]]$Paused) {
   }
 }
 
+$appQuit = $false
 try {
   $ErrorActionPreference = 'Stop'
   $StartedUtc = (Get-Date).ToUniversalTime()
@@ -199,6 +208,7 @@ try {
     if ((Get-Date) -gt $deadline) { Write-WaiterLog 'timed out waiting for the parent to exit'; exit 3 }
     Start-Sleep -Milliseconds $PollMillis
   }
+  $appQuit = $true
 
   # Best effort: a failed process query must not cost the swap its own attempt.
   try { Wait-PackageRelease $installLocation (Read-PausedGateways) }
@@ -214,6 +224,7 @@ try {
         Start-Process -FilePath $FallbackInstallerFile
       } else {
         Write-WaiterLog 'staged registration failed and no fallback descriptor is available'
+        Start-HermesAgain
         exit 5
       }
     }
@@ -229,10 +240,14 @@ try {
     }
     Start-Sleep -Milliseconds $PollMillis
   }
+  # Only at the deadline: a running app would block an App Installer window the user may still be using.
   Write-WaiterLog "timed out waiting for the package version to change from $fromVersion"
+  Start-HermesAgain
   exit 4
 } catch {
   Write-WaiterLog ('failed: ' + ($_ | Out-String).Trim())
+  # Before the app quit it is still running, so there is nothing to start again.
+  if ($appQuit) { Start-HermesAgain }
   exit 1
 } finally {
   Set-Location $env:TEMP

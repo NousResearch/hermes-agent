@@ -437,6 +437,16 @@ interface PackageReleaseOptions {
   drainSeconds: number
   recordOwner?: number
   reusedPid?: number
+  /** No App Installer descriptor to fall back to (default: one is downloaded). */
+  noFallback?: boolean
+  /** The fallback window opens but the version never changes. */
+  neverInstalls?: boolean
+  /** The parent check throws while Hermes still runs. */
+  failBeforeQuit?: boolean
+  /** The package query throws once the fallback window is open (after Hermes quit). */
+  failAfterQuit?: boolean
+  pollMillis?: number
+  expectStatus?: number
 }
 
 function packageReleaseWrapper(root: string, opts: PackageReleaseOptions): string {
@@ -444,14 +454,25 @@ function packageReleaseWrapper(root: string, opts: PackageReleaseOptions): strin
   const calls = path.join(root, 'calls.txt')
   const record = path.join(root, 'gateway-pause.json')
   const fallback = path.join(root, 'update.appinstaller')
-  fs.writeFileSync(fallback, '<AppInstaller />')
+
+  if (!opts.noFallback) {
+    fs.writeFileSync(fallback, '<AppInstaller />')
+  }
 
   return `\uFEFF
 $global:opened = $false
 $global:polls = 0
 $install = 'C:\\Program Files\\WindowsApps\\audit-only_1.0.0.0_x64__e60prshbsznhj'
 $born = [datetime]'2026-12-11T13:06:00'
-function Start-Sleep { param($Milliseconds, $Seconds) }
+# A fake clock: sleeping advances it, so deadlines pass without real waiting.
+$global:clockMs = 0
+function Get-Date {
+  param([string]$Format)
+  $now = (Microsoft.PowerShell.Utility\\Get-Date).AddMilliseconds($global:clockMs)
+  if ($Format) { return $now.ToString($Format) }
+  return $now
+}
+function Start-Sleep { param($Milliseconds, $Seconds) $global:clockMs += [double]$Milliseconds + 1000 * [double]$Seconds }
 function Get-Process {
   param($Id, $ErrorAction)
   if ($Id -ne $PID) {
@@ -459,13 +480,15 @@ function Get-Process {
     $start = if ($Id -eq ${opts.reusedPid ?? -1}) { $born.AddHours(1) } elseif ($Id -eq 4343) { $born.AddMinutes(1) } else { $born }
     return [pscustomobject]@{ Id = $Id; StartTime = $start }
   }
+  if (${opts.failBeforeQuit ? '$true' : '$false'}) { throw 'process query failed while Hermes still runs' }
   # The quitting app records the gateway it paused while the waiter waits for it to exit.
   Set-Content -LiteralPath ${quote(record)} -Value ('{"owner_pid": ' + ${opts.recordOwner ?? '$PID'} + ', "gateways": [{"pid": 4242, "paused": true}]}')
   return $null
 }
 function Get-AppxPackage {
   param($Name)
-  $version = if ($global:opened) { '2.0.0.0' } else { '1.0.0.0' }
+  if ($global:opened -and ${opts.failAfterQuit ? '$true' : '$false'}) { throw 'package query failed after Hermes quit' }
+  $version = if ($global:opened -and ${opts.neverInstalls ? '$false' : '$true'}) { '2.0.0.0' } else { '1.0.0.0' }
   return [pscustomobject]@{ Version = $version; PackageFamilyName = 'audit-only_e60prshbsznhj'; PackageFullName = "audit-only_$($version)_x64__e60prshbsznhj"; InstallLocation = $install }
 }
 function Get-AppxPackageManifest {
@@ -497,13 +520,19 @@ function Start-Process {
   param($FilePath)
   Add-Content -LiteralPath ${quote(calls)} -Value $FilePath -Encoding UTF8
   if ($FilePath -like '*.appinstaller') { $global:opened = $true }
+  if ($FilePath -like 'shell:*') { Set-Content -LiteralPath ${quote(path.join(root, 'launched-at-ms.txt'))} -Value $global:clockMs }
 }
-& ${quote(scriptPath)} -ProcessId $PID -ProcessStartTimeMs 1 -IdentityName audit-only -ReadyFile ${quote(path.join(root, 'ready.txt'))} -TimeoutSeconds 300 -PollMillis 1 -PackageExitGraceSeconds 0 -GatewayDrainSeconds ${opts.drainSeconds} -GatewayPauseRecord ${quote(record)} -StagedPackageFullName 'audit-only_2.0.0.0_x64__e60prshbsznhj' -FallbackInstallerFile ${quote(fallback)}
+& ${quote(scriptPath)} -ProcessId $PID -ProcessStartTimeMs 1 -IdentityName audit-only -ReadyFile ${quote(path.join(root, 'ready.txt'))} -TimeoutSeconds 300 -PollMillis ${opts.pollMillis ?? 1} -PackageExitGraceSeconds 0 -GatewayDrainSeconds ${opts.drainSeconds} -GatewayPauseRecord ${quote(record)} -StagedPackageFullName 'audit-only_2.0.0.0_x64__e60prshbsznhj' -FallbackInstallerFile ${quote(fallback)}
 exit $LASTEXITCODE
 `
 }
 
-function runPackageRelease(opts: PackageReleaseOptions): { lines: string[]; log: string; recordLeft: boolean } {
+function runPackageRelease(opts: PackageReleaseOptions): {
+  lines: string[]
+  log: string
+  recordLeft: boolean
+  launchedAtMs?: number
+} {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relaunch-package-release-'))
   const wrapper = path.join(root, 'run.ps1')
   fs.writeFileSync(wrapper, packageReleaseWrapper(root, opts), 'utf8')
@@ -515,12 +544,16 @@ function runPackageRelease(opts: PackageReleaseOptions): { lines: string[]; log:
       timeout: 30_000
     })
 
-    assert.equal(result.status, 0, result.stdout + result.stderr)
     const log = path.join(root, 'hermes-relaunch-waiter.log')
+    const logText = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : ''
+    const calls = path.join(root, 'calls.txt')
+    const launched = path.join(root, 'launched-at-ms.txt')
+    assert.equal(result.status, opts.expectStatus ?? 0, `${result.stdout}${result.stderr}\n${logText}`)
 
     return {
-      lines: fs.readFileSync(path.join(root, 'calls.txt'), 'utf8').trim().split(/\r?\n/),
-      log: fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '',
+      lines: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split(/\r?\n/) : [],
+      launchedAtMs: fs.existsSync(launched) ? Number(fs.readFileSync(launched, 'utf8').trim()) : undefined,
+      log: logText,
       recordLeft: fs.existsSync(path.join(root, 'gateway-pause.json'))
     }
   } finally {
@@ -581,3 +614,54 @@ test.skipIf(!powershell)(
   },
   40_000
 )
+
+const LAUNCH_HERMES = 'shell:AppsFolder\\audit-only_e60prshbsznhj!Hermes'
+
+test.skipIf(!powershell)(
+  'a staged registration that fails with no fallback descriptor starts Hermes again at once and exits 5',
+  (): void => {
+    const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, noFallback: true, expectStatus: 5 })
+
+    assert.deepEqual(lines, ['register', LAUNCH_HERMES])
+    assert.match(log, /the update did not install; starting Hermes again so its gateway returns/)
+  },
+  40_000
+)
+
+test.skipIf(!powershell)(
+  'a fallback window that never installs the update starts Hermes again at the deadline, not earlier, and exits 4',
+  (): void => {
+    const { lines, log, launchedAtMs } = runPackageRelease({
+      gatewayPolls: 0,
+      drainSeconds: 0,
+      neverInstalls: true,
+      pollMillis: 5_000,
+      expectStatus: 4
+    })
+
+    assert.equal(lines[0], 'register')
+    assert.match(lines[1] ?? '', /update\.appinstaller$/)
+    assert.deepEqual(lines.slice(2), [LAUNCH_HERMES])
+    // The waiter's deadline is 300s on its (fake) clock; the fallback window opened at about 0s.
+    assert.ok((launchedAtMs ?? 0) >= 295_000, `launched at ${launchedAtMs}ms`)
+    assert.match(log, /timed out waiting for the package version to change from 1\.0\.0\.0/)
+    assert.match(log, /the update did not install; starting Hermes again so its gateway returns/)
+  },
+  40_000
+)
+
+test.skipIf(!powershell)('an error after Hermes quit starts it again and exits 1', (): void => {
+  const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, failAfterQuit: true, expectStatus: 1 })
+
+  assert.equal(lines.at(-1), LAUNCH_HERMES)
+  assert.match(log, /failed:[\s\S]*package query failed after Hermes quit/)
+  assert.match(log, /starting Hermes again so its gateway returns/)
+}, 40_000)
+
+test.skipIf(!powershell)('an error before Hermes quits launches nothing: the app is still running', (): void => {
+  const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, failBeforeQuit: true, expectStatus: 1 })
+
+  assert.equal(lines.filter(line => line.startsWith('shell:')).length, 0)
+  assert.match(log, /failed:[\s\S]*process query failed while Hermes still runs/)
+  assert.doesNotMatch(log, /starting Hermes again/)
+}, 40_000)

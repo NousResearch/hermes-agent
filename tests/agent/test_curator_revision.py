@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from agent import curator
+from agent.curator_revision import record_observation
 from agent.curator_rules import index_rules, package_hash, parse_dispositions, revise_rules
 from tools import skill_usage
 
@@ -27,6 +28,11 @@ def _reply(data):
     return {"final": json.dumps(data)}
 
 
+def _capture(lesson, session, role, quote):
+    response = _reply({"observation": {"skill": "reporting", "lesson": lesson, "quote": quote}})
+    return record_observation(response["final"], session, [(role, quote)])
+
+
 def test_split_and_move_preserve_rule_lineage():
     sample = "Run the example.\n\n```text\nline one\n\nline two\n```"
     old_body = f"{_TRIGGER}\n\n{_OLD_RULE}\n\n{sample}"
@@ -41,11 +47,11 @@ def test_split_and_move_preserve_rule_lineage():
     assert plan is not None
     new_body = f"{_TRIGGER}\n\n{_NEW_RULE}\n\nDraft only after verification."
     references = {_REFERENCE: sample}
-    result = revise_rules(old, new_body, {}, references, plan, {_NEW_RULE: "source-session"})
+    result = revise_rules(old, new_body, {}, references, plan)
     assert result is not None
     book, dispositions = result
     assert [rule.id for rule in book.rules] == ["R1", "R5", "R6", "R3", "R4"]
-    assert book.rules[1].source_session == "source-session" and book.rules[1].date_added
+    assert book.rules[1].date_added
     assert dispositions[1]["status"] == "retired"
     assert dispositions[1]["replacement_ids"] == ["R5", "R6"]
     assert dispositions[3]["replacement_ids"] == ["R4"]
@@ -70,6 +76,8 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     suite = skill_dir / "evals.json"
     suite.write_text(json.dumps({"cases": _CASES}), encoding="utf-8")
     skill_usage.mark_agent_created("reporting")
+    for session in ("first", "second"):
+        assert _capture(_NEW_RULE, session, "user", _NEW_RULE)
 
     revised = _TRIGGER + "\n\n" + _NEW_RULE
     gates = []
@@ -78,6 +86,11 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
         assert read_only
         instruction, raw = prompt.split("\n\n", 1)
         data = json.loads(raw)
+        if instruction.startswith("Validate evidence for proposed skill rules"):
+            return _reply({"rules": [
+                {"id": rule_id, "prior_rules": [], "observations": [o["id"] for o in data["observations"]]}
+                for rule_id in data["proposed_rules"]
+            ]})
         if instruction.startswith("Check the proposed skill"):
             gates.append("conflict")
             assert _REFERENCE in data["proposed"]
@@ -128,3 +141,79 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     assert record["status"] == "applied"
     disposition = next(row for row in record["dispositions"] if row["id"] == "R2")
     assert disposition["status"] == "retired" and disposition["replacement_ids"] == ["R5"]
+
+
+def test_curator_preserves_provisional_evidence_and_protects_user_rules(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    skill = tmp_path / "skills" / "reporting" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    original = _PREFIX + _TRIGGER + "\n\n" + _OLD_RULE + "\n"
+    skill.write_text(original, encoding="utf-8")
+    (skill.parent / "evals.json").write_text(json.dumps({"cases": _CASES}), encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+    inbox = tmp_path / ".curator_revisions" / "inbox.json"
+    proposal = ""
+    checks = []
+
+    def model(prompt, *, read_only):
+        assert read_only
+        instruction, raw = prompt.split("\n\n", 1)
+        data = json.loads(raw)
+        if instruction.startswith("Validate evidence"):
+            checks.append("evidence")
+            observations = data["observations"]
+            direct = [row for row in observations if row["user_stated"] and row["lesson"] == proposal]
+            select = direct if len(direct) >= 2 else observations
+            return _reply({"rules": [
+                {"id": key, "prior_rules": [], "observations": [row["id"] for row in select]}
+                for key in data["proposed_rules"]
+            ]})
+        if instruction.startswith("Check the proposed skill"):
+            return _reply({"checked_files": ["SKILL.md"], "conflicts": []})
+        if instruction.startswith("Run simulated skill regression"):
+            return _reply({"answers": {"local": True, "near-miss": False, "counts": "A"}})
+        if not proposal:
+            return _reply({"no_change": True})
+        existing = next(key for key, text in data["body_rules"].items() if text != _TRIGGER)
+        return _reply({
+            "body": _TRIGGER + "\n\n" + proposal, "references": {},
+            "dispositions": [
+                {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve scope."},
+                {"id": existing, "action": "superseded", "target": 2, "reason": "Update how counts are verified."},
+            ],
+        })
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    assert _capture(_NEW_RULE, "session-one", "user", _NEW_RULE)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert len(json.loads(inbox.read_text(encoding="utf-8"))["observations"]) == 1
+
+    proposal = _NEW_RULE
+    assert _capture("Compare report totals with the original source.", "session-one", "tool",
+                    "Count verification matched the original source.")
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert skill.read_text(encoding="utf-8") == original
+    assert "needs a second supporting session" in curator.load_state()["last_run_summary"]
+    assert len(json.loads(inbox.read_text(encoding="utf-8"))["observations"]) == 2
+
+    assert _capture(_NEW_RULE, "session-two", "user", _NEW_RULE)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    accepted = _PREFIX + _TRIGGER + "\n\n" + _NEW_RULE + "\n"
+    assert skill.read_text(encoding="utf-8") == accepted
+    (unused,) = json.loads(inbox.read_text(encoding="utf-8"))["observations"]
+    assert unused["evidence_role"] == "tool"
+    (index_path,) = (inbox.parent / "rules").glob("*.json")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    (rule,) = [row for row in index["previous"]["active"] if row["provenance"] == "user-stated"]
+    assert rule["confidence"] == "confirmed"
+    assert rule["source_session"] == "session-one"
+    assert rule["supporting_sessions"] == ["session-one", "session-two"]
+
+    proposal = "Use the preliminary counts without checking."
+    for session in ("session-three", "session-four"):
+        assert _capture(proposal, session, "tool", "Preliminary counts were available for reporting.")
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert skill.read_text(encoding="utf-8") == accepted
+    assert "user-stated rule requires explicit revision" in curator.load_state()["last_run_summary"]
+    assert checks == ["evidence", "evidence"]

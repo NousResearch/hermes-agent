@@ -23,6 +23,9 @@ class Rule:
     source_session: str | None = None
     date_added: str | None = None
     last_confirmed: str | None = None
+    provenance: str = "legacy"
+    confidence: str = "unverified"
+    supporting_sessions: tuple[str, ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -96,6 +99,21 @@ def _saved_index(snapshot: dict, fingerprint: str) -> dict:
     return previous if isinstance(previous, dict) else {}
 
 
+def _restore_rule(rule: Rule, row: dict) -> Rule:
+    dates = {key: value for key in ("source_session", "date_added", "last_confirmed")
+             if isinstance(value := row.get(key), str)}
+    source = row.get("provenance")
+    confidence = row.get("confidence")
+    if source not in ("legacy", "derived", "user-stated", "inferred"):
+        # Older indexes only attributed a session on a verified verbatim user statement.
+        source = "user-stated" if dates.get("source_session") and dates.get("last_confirmed") else "legacy"
+    sessions = row.get("supporting_sessions")
+    sessions = tuple(s for s in sessions if isinstance(s, str)) if isinstance(sessions, (tuple, list)) else ()
+    if confidence not in ("confirmed", "inherited", "provisional", "unverified"):
+        confidence = "provisional" if source == "user-stated" else "unverified"
+    return replace(rule, id=row["id"], provenance=source, confidence=confidence, supporting_sessions=sessions, **dates)
+
+
 def index_rules(body: str, references: dict[str, str], snapshot: dict, fingerprint: str) -> RuleBook:
     """Reuse IDs for unchanged blocks, even when their surrounding text moves."""
     prior = _saved_index(snapshot, fingerprint)
@@ -122,10 +140,7 @@ def index_rules(body: str, references: dict[str, str], snapshot: dict, fingerpri
         rule = Rule(f"R{next_id}", path, number, text)
         prior_rules = reusable[(path, rule.fingerprint)]
         if prior_rules:
-            previous_rule = prior_rules.popleft()
-            metadata = {key: value for key in ("source_session", "date_added", "last_confirmed")
-                        if isinstance(value := previous_rule.get(key), str)}
-            rule = replace(rule, id=previous_rule["id"], **metadata)
+            rule = _restore_rule(rule, prior_rules.popleft())
         else:
             next_id += 1
         rules.append(rule)
@@ -205,7 +220,7 @@ def _destinations(
 
 def revise_rules(
     old: RuleBook, body: str, references: dict[str, str], new_references: dict[str, str],
-    plan: tuple[Disposition, ...], evidence: dict[str, str],
+    plan: tuple[Disposition, ...],
 ) -> tuple[RuleBook, list[dict]] | None:
     """Preserve kept or moved IDs and record a tombstone for each replaced unit."""
     prior = {rule.id: rule for rule in old.rules}
@@ -231,8 +246,6 @@ def revise_rules(
                 return None
             rule = Rule(f"R{next_id}", path, number, text, date_added=now)
             next_id += 1
-        if session := evidence.get(text):
-            rule = replace(rule, source_session=rule.source_session or session, last_confirmed=now)
         current[key] = rule
     decisions = [
         asdict(item) | {

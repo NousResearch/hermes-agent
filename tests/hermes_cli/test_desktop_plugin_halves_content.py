@@ -11,14 +11,13 @@ missing installed entry point is repaired. ``sourceMtimeMs`` stays in the marker
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
 
 from hermes_cli.desktop_plugin_halves import (
     PACKAGE_MARKER,
-    TreeEntry,
-    tree_digest,
     materialize_desktop_half,
     mtime_ms,
     reconcile_desktop_halves,
@@ -59,13 +58,12 @@ def test_unchanged_content_with_a_newer_mtime_is_not_recopied(tmp_path):
     root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
     entry = _package(root / "plugins" / "media")
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
-    copy_inode = (app_root / "media" / "plugin.js").stat().st_ino
+    marker_before = (app_root / "media" / PACKAGE_MARKER).read_bytes()
 
     _retime(entry, entry.stat().st_mtime_ns + 3_600_000_000_000)
 
-    # Verified by content, so only the marker's stamp moves; the copy itself stays.
     assert reconcile_desktop_halves(root, app_root) == []
-    assert (app_root / "media" / "plugin.js").stat().st_ino == copy_inode
+    assert (app_root / "media" / PACKAGE_MARKER).read_bytes() == marker_before
 
 
 def test_a_legacy_marker_is_judged_by_content_not_by_its_timestamp(tmp_path):
@@ -182,30 +180,20 @@ def test_a_same_size_rewrite_in_the_same_tick_is_installed(tmp_path):
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "v2"
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads unreadable files")
-def test_a_settled_verified_half_is_current_without_reading_its_bytes(tmp_path):
-    """The steady state costs a listing, not a read of every file: a source whose listing matches the stamp
-    and did not change since well before the verification is current as it stands."""
+def test_a_same_size_rewrite_that_keeps_its_mtime_is_installed_whatever_the_marker_claims(tmp_path):
+    """No clock decides: a marker stamped as verified after the source's last change (a network share's clock
+    behind the client, a host clock stepped back) must not hide a same-size, mtime-preserving rewrite."""
     root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
-    _half_with_assets(root / "plugins" / "media", "1.0.0")
+    entry = _package(root / "plugins" / "media", "export default 'AAAA'")
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
-    # A later pass verified it (files written this instant are inside the racy window).
     marker_path = app_root / "media" / PACKAGE_MARKER
-    marker = _read_marker(app_root)
-    marker_path.write_text(json.dumps({**marker, "sourceTreeVerifiedAtMs": marker["sourceTreeVerifiedAtMs"] + 60_000}),
+    ahead_ms = time.time() * 1000 + 60_000
+    marker_path.write_text(json.dumps({**_read_marker(app_root), "sourceTreeVerifiedAtMs": ahead_ms}),
                            encoding="utf-8")
-    unreadable = app_root / "media" / "chunk.js"
-    os.chmod(unreadable, 0)
-    try:
-        assert reconcile_desktop_halves(root, app_root) == []
-    finally:
-        os.chmod(unreadable, 0o600)
+    kept_ns = entry.stat().st_mtime_ns
 
+    entry.write_text("export default 'CCCC'", encoding="utf-8")
+    _retime(entry, kept_ns)
 
-def test_both_writers_stamp_the_same_tree_digest():
-    # Electron's ``treeDigest`` pins the same vector (desktop-plugins-root.test.ts).
-    listing = {"plugin.js": TreeEntry("file", 2, 1_700_000_000_123_456_789, 9),
-               "assets/app.css": TreeEntry("file", 15, 7, 9), "assets/\u00e9.svg": TreeEntry("file", 0, 0, 9),
-               "img": TreeEntry("link", 0, 0, 0)}
-    assert tree_digest(listing) == "d089cead2ab42e773fef0c64ed3c60499d774e0fcf79a7d9eda3c9ffbd1a4cd8"
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "export default 'CCCC'"

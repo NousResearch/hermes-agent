@@ -28,7 +28,9 @@ A test fix can also reach the same release: ``--test-ref REF`` makes an overlay 
 release commit with ``tests/`` (or ``--test-path`` files) taken from REF, pushed as
 ``retest-<claim>-<k>``. Admission accepts it only when its one parent is the release commit and
 it changes nothing outside ``tests/``; the source test callers (OVERLAY_CALLERS) check it out
-instead of the release commit, so product code and every built artifact are unchanged.
+instead of the release commit, and install-e2e and the signed-package arms
+(TESTED_COMMIT_CALLERS) check out its test code while their package identity stays the
+release commit, so product code and every built artifact are unchanged.
 """
 from __future__ import annotations
 
@@ -87,9 +89,12 @@ ARTIFACTS: dict[str, tuple[tuple[str, ...], str | None, str | None]] = {
     "candidates-termux": (("termux",), None, None),
 }
 # Source test callers that take the overlay commit: they check out `commit` for tests and
-# product alike and bind no package identity to it. The signed-package arms and install-e2e
-# compare HERMES_TESTED_COMMIT with the packages' commit, so they keep the release commit.
+# product alike and bind no package identity to it.
 OVERLAY_CALLERS = ("ci", "nix", "pm-bundle", "termux-checks", "windows-live")
+# Callers that bind package identity to `commit` (HERMES_TESTED_COMMIT is compared with the
+# packages' commit), so it stays the release commit; they check out the overlay's test code
+# through their separate `tested-commit` input.
+TESTED_COMMIT_CALLERS = ("install-e2e", "windows-packaged", "macos-packaged-arm64")
 OVERLAY_ROOT = "tests/"
 BAD_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure",
                              "action_required", "stale", None})

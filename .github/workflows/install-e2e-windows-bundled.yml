@@ -7,6 +7,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
+        type: string
+        default: ''
       install-method:
         description: Expected to be packaged-app.
         required: true
@@ -53,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
-          ref: ${{ inputs.commit || github.sha }}
+          ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
       - name: Set up driver tools only
         uses: ./.github/actions/setup-pm
         with:

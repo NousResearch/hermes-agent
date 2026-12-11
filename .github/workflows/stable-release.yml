@@ -205,6 +205,8 @@ jobs:
     uses: ./.github/workflows/install-e2e.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       release: true
       route: all
       tag-count: '3'
@@ -628,6 +630,8 @@ jobs:
     uses: ./.github/workflows/install-e2e-windows-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.old }}
@@ -647,6 +651,8 @@ jobs:
     uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.old }}

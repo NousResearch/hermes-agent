@@ -473,9 +473,12 @@ commit: the release commit's tree with `tests/` (or each `--test-path` under
 it) taken from REF. Its only parent is the release commit, and it is pushed as
 `retest-<claim>-<k>`. Admission accepts it only when it has that one parent and
 changes nothing outside `tests/`. The source test callers (`ci`, `nix`,
-`pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay. Builds,
-smokes, the signed-package arms and install-e2e keep the release commit: they
-bind package identity to it (`HERMES_TESTED_COMMIT`). The workflow YAML of
+`pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay.
+install-e2e and the signed-package arms get it as their separate `tested-commit`
+input: every checkout in `install-e2e*.yml` takes the overlay's test code (so a
+fixed `tests/install/e2e-assets` file reaches them), while their `commit`, and
+`HERMES_TESTED_COMMIT` that the packaged legs compare with the packages' commit,
+stay the release commit. Builds and smokes keep the release commit. The workflow YAML of
 every caller always comes from `main`. The controller must be `main`
 (`stable.check_controller`), because the release-signing secrets trust only the
 default-branch workflow, so a CI fix has to merge before it can retry a

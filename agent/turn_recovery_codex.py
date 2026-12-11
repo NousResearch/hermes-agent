@@ -41,6 +41,7 @@ def reset_codex_reasoning_replay(agent: Any) -> None:
 
 def _recover_stale_codex_reasoning(
     agent: Any, _retry: TurnRetryState, messages: list[dict[str, Any]], api_messages: Any,
+    *, allow_second_rejection: bool = False,
 ) -> bool:
     """Stale ``codex_reasoning_items`` blob rejected by the provider: strip cached items (mutates
     persisted ``messages``) and retry once. The first rung drops only the replayed blobs not stamped by
@@ -48,17 +49,20 @@ def _recover_stale_codex_reasoning(
     to strip every item. The first full strip keeps replay on, since blobs the
     route mints from now on are sealed with its current key; a repeat rejection means the route
     cannot round-trip its own blobs, so replay is disabled until the route changes."""
+    same_route_retry = _retry.invalid_encrypted_content_retry_visit == route_visit(agent)
+    second_rejection = allow_second_rejection and bool(getattr(agent, "_codex_reasoning_replay_rejected", False))
+    has_replay_items = any(
+        isinstance(_m, dict)
+        and _m.get("role") == "assistant"
+        and isinstance(_m.get("codex_reasoning_items"), list)
+        and _m.get("codex_reasoning_items")
+        for _m in messages
+    )
     if (
-        _retry.invalid_encrypted_content_retry_visit == route_visit(agent)
+        (same_route_retry and not second_rejection)
         or agent.api_mode != "codex_responses"
         or not bool(getattr(agent, "_codex_reasoning_replay_enabled", True))
-        or not any(
-            isinstance(_m, dict)
-            and _m.get("role") == "assistant"
-            and isinstance(_m.get("codex_reasoning_items"), list)
-            and _m.get("codex_reasoning_items")
-            for _m in messages
-        )
+        or (not has_replay_items and not second_rejection)
     ):
         return False
     from agent.turn_recovery import _vlines  # facade owns the verbose printer; late import breaks the cycle

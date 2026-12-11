@@ -380,6 +380,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   run: 'play',
   'run-all': 'play',
   save: 'save',
+  'screen-full': 'scale',
   'screen-normal': 'collapse',
   search: 'search',
   selection: 'section',

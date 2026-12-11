@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { $globalNavCollapsed, setGlobalNavCollapsed } from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { setPaneWidthOverride } from '@/store/panes'
-import { $portalShell } from '@/store/shell-variant'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { $developerToolPanelWidth, installDeveloperToolPanelWidth } from './developer-tool-panel'
 import {
@@ -46,7 +46,7 @@ describe('side-panel-focus', () => {
     setSidebarOpen(true)
     setGlobalNavCollapsed(false)
     $developerToolPanelWidth.set(null)
-    $portalShell.set(true)
+    $shellChoice.set(true)
   })
 
   afterEach(() => {

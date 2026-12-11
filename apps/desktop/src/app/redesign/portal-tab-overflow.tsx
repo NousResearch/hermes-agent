@@ -3,7 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
+import {
+  $paneVisible,
+  activateTreePane,
+  closeTabPane,
+  mirrorLayoutTree,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -410,10 +416,16 @@ export function PortalPanelMoreMenu({ shownPanes }: { shownPanes: readonly strin
       </Tip>
       <DropdownMenuContent align="end" className="portal-panel-add-menu" sideOffset={6}>
         {!compact && (
-          <DropdownMenuItem onSelect={() => toggleSidePanelFocus()}>
-            <Codicon name={focused ? 'screen-normal' : 'screen-full'} size="0.875rem" />
-            <span>{focused ? 'Restore panel layout' : 'Focus software pane'}</span>
-          </DropdownMenuItem>
+          <>
+            <DropdownMenuItem onSelect={() => toggleSidePanelFocus()}>
+              <Codicon name={focused ? 'screen-normal' : 'screen-full'} size="0.875rem" />
+              <span>{focused ? 'Restore panel layout' : 'Focus software pane'}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => mirrorLayoutTree()}>
+              <Codicon name="arrow-swap" size="0.875rem" />
+              <span>Swap Chat &amp; panel sides</span>
+            </DropdownMenuItem>
+          </>
         )}
         <DropdownMenuItem onSelect={() => toggleDeveloperToolPanel()}>
           <Codicon name="layout-sidebar-right-off" size="0.875rem" />

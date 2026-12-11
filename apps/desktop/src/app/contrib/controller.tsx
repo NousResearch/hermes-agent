@@ -19,6 +19,7 @@ import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/ch
 import { developerToolSizing, installDeveloperToolPanelWidth } from '@/app/redesign/developer-tool-panel'
 import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
+import { $sidePanelFocused, toggleSidePanelFocus } from '@/app/redesign/side-panel-focus'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
 import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
@@ -390,6 +391,31 @@ registry.registerMany([
     keywords: ['layout', 'zones', 'panes', 'edit', 'rearrange'],
     get: () => $layoutEditMode.get(),
     set: enabled => $layoutEditMode.set(enabled)
+  }),
+  {
+    id: 'layout.focusSidePanel',
+    area: KEYBINDS_AREA,
+    data: {
+      id: 'layout.focusSidePanel',
+      label: 'Focus software pane',
+      defaults: ['mod+shift+.'],
+      run: () => {
+        toggleSidePanelFocus()
+      }
+    } satisfies KeybindContribution
+  },
+  paletteToggle({
+    id: 'layout.focusSidePanel',
+    label: 'Focus software pane',
+    action: 'layout.focusSidePanel',
+    icon: LayoutDashboard,
+    keywords: ['focus', 'expand', 'software', 'canvas', 'side panel', 'pane', 'maximize'],
+    get: () => $sidePanelFocused.get(),
+    set: enabled => {
+      if (enabled !== $sidePanelFocused.get()) {
+        toggleSidePanelFocus()
+      }
+    }
   }),
   // The agent's write -> see loop: rescan <hermes home>/desktop-plugins
   // without relaunching (same-id reloads dispose the previous incarnation).

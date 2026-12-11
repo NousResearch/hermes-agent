@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
 PACKAGE = SRC / 'hermes_upgrade'
 FORBIDDEN = {'hermes_cli', 'hermes_constants', 'hermes_state', 'run_agent', 'tui_gateway'}
+# What a migration package may import from hermes_upgrade besides itself.
+MIGRATION_API = ('hermes_upgrade.engine.api', 'hermes_upgrade.lib', 'hermes_upgrade.routines')
 DISTRIBUTIONS = {'ruamel.yaml': 'ruamel', 'pytest': 'pytest', 'ruff': 'ruff'}
 MUTATORS = {'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'sort', 'reverse',
             '__setitem__', '__delitem__', '__iadd__', '__imul__'}
@@ -57,7 +59,7 @@ def check(source: str, path: Path, allowed: set[str]) -> list[str]:
             report(line, name, 'not an allowed module')
         elif migration and top == 'hermes_upgrade' and not any(
             name == prefix or name.startswith(prefix + '.')
-            for prefix in (migration, 'hermes_upgrade.engine.api', 'hermes_upgrade.lib')
+            for prefix in (migration, *MIGRATION_API)
         ):
             report(line, name, 'outside migration API')
 

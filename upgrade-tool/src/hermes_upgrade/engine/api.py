@@ -122,6 +122,10 @@ class Evidence(Protocol):
         """Whether the data is proven to be written by ``release`` or a later one."""
         ...
 
+    def level(self, home: str, datum: str) -> str | None:
+        """The highest release proven by a marker for one datum of one home, else ``None``."""
+        ...
+
 
 class StepContext(Protocol):
     """What a step unit receives. ``home`` is the root home for ``scope="root"`` steps."""
@@ -163,6 +167,7 @@ class Marker:
     description: str
     scope: Scope
     present: Callable[[HomeView], bool]
+    datum: str | None = None  # home-relative path the marker speaks about; None = the whole home
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +180,9 @@ class Step:
     needed: Callable[[StepContext], bool]
     apply: Callable[[StepContext], None]
     verify: Callable[[StepContext], None] | None = None
+    # Home-relative path this step changes. When a marker proves that datum is at a level later
+    # than the migration's target, the engine skips the step for it (DESIGN.md rule 6).
+    datum: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

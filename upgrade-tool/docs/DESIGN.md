@@ -22,36 +22,39 @@ ends at 1.0.2.
 5. **One migration per consecutive pair of the release chain**, 32 in total, each one atomic. A
    migration that changes nothing still exists. The chain is ordered by data version, not by
    version number (section 2).
-6. **A migration holds the conversions its target release introduced.** A *conversion* is a
-   one-time change of the format, layout or location of existing data. Hermes performs conversions
-   in the update tail, at the first open of a store or the first start of a surface, or
-   progressively in the background. The tool performs each one completely, with the behaviour of
-   the real target release, in the migration whose target release introduced it. A conversion is
-   implemented once, never repeated in later migrations. This holds for every pair of the chain,
-   including 0.22.2 → 0.22.1, an update nobody performed in that direction: the migration holds
-   what 0.22.1 introduced relative to 0.22.2.
+6. **A migration is a complete run of its target release over the data.** Migration FROM → TO
+   leaves every home as if Hermes TO had run over it until no conversion had work left: the update
+   tail finished, every store opened, every surface started (gateway, cron ticker, CLI/TUI session,
+   dashboard and desktop backend), every background backfill run to completion. Nothing of that is
+   left for Hermes to finish later. This holds for every pair of the chain, including
+   0.22.2 → 0.22.1, an update nobody performed in that direction.
+   - A **conversion** is any routine that rewrites persisted data from an older representation
+     into the current one, whatever triggers it (update tail, first open, first start, a timer)
+     and however often Hermes re-checks whether it has work.
+   - A migration performs the conversions TO **introduced** and the conversions TO **carries**:
+     ones introduced earlier, also before 0.20.0, that the data has not finished, done the way TO
+     does them. A conversion TO no longer carries is not part of that migration.
+   - **Routines are written once.** Each conversion lives in `hermes_upgrade/routines/`, with one
+     variant per span of releases over which Hermes's implementation is unchanged. A migration's
+     step list names, in TO's execution order, the variant valid at TO. A migration package holds
+     only that list.
    - **Eras are per datum.** In a real installation every store and file advances on its own (a
-     store is converted when some surface first opens it), so one home can hold a `state.db` at
-     the 0.23.4 level beside a `kanban.db` last opened by 0.22.3. A step therefore tests the shape
-     of the datum it changes, never an installation-wide release.
-   - **Progressive conversions** (backfills and repairs Hermes may leave unfinished for many
-     releases) can be pending in a store that is otherwise at a later level. Their step finishes
-     them correctly on every later shape of that store up to 1.0.2, choosing its variant by the
-     store's own schema level.
-   - **Not conversions, left to Hermes:** crash and corruption recovery; reconciliation of
-     in-flight work (deliveries, leases, receipts, interrupted runs); normalisation Hermes repeats
-     on every load whatever the release; retention and pruning; opt-in maintenance; anything that
-     needs the network, plugins or the new release's files (reported as owed); and conversions
-     introduced before 0.20.0, including ones a 0.20-era installation has not finished (`plan`
-     lists the ones it detects).
+     store is converted when some surface first opens it), so one home can hold a `state.db` at the
+     0.23.4 level beside a `kanban.db` last opened by 0.22.3. A step tests the shape of the datum
+     it changes, never an installation-wide release, and a store's version ladder in every
+     migration starts at the floor level, so a dormant store is brought up exactly as TO would.
+   - **A step never acts on a datum that is past its migration.** When a marker proves a datum was
+     written by a release later than TO, the engine skips TO's steps for it, so pending work on
+     later-era data is done by the variant of the right release (section 6).
+   - **Left to Hermes, because they are not conversions:** crash and corruption recovery;
+     reconciliation of in-flight work (deliveries, leases, receipts, interrupted runs); retention
+     and pruning; opt-in maintenance; anything that needs the network, plugins or the new
+     release's files (reported as owed).
    - **Nothing left to Hermes may be lost.** Every routine left to Hermes must still exist, and
      still accept the oldest shape the tool can leave behind, in the release the run ends at (and
-     in 1.0.2). A routine that a later release dropped or narrowed, or whose unconverted data would
-     block a step of a later migration, is pulled into the migrations instead: into the one whose
-     target release introduced it when that is in the chain, otherwise into the first migration.
+     in 1.0.2). A routine that a later release dropped or narrowed, or whose untouched data would
+     block a step of a later migration, becomes a conversion routine of the tool instead.
      `docs/research/left-to-hermes.md` records the check for each routine.
-   - **Settled state.** After a run to release T, every conversion introduced after 0.20.0 and up
-     to T is complete in every home. That is the state the oracle comparison (section 10) checks.
 7. **Platforms:** Linux, macOS, Windows, Termux (Android). See section 9.
 
 ## 2. Terms
@@ -86,6 +89,7 @@ upgrade-tool/
     __main__.py  cli.py
     engine/      # journal, txn, recovery, staging, lock, preflight, progress, home, versions, detect
     lib/         # generic helpers: yamlio, sqlitex, jsonio, envfile, fsx
+    routines/    # every conversion, written once, one variant per span of releases (rule 6)
     migrations/
       __init__.py                         # the ordered table of 32 migrations
       m_0_20_0__0_20_1/ ... m_0_22_0__0_22_2/  m_0_22_2__0_22_1/  m_0_22_1__0_22_3/ ... m_1_0_1__1_0_2/
@@ -94,8 +98,12 @@ upgrade-tool/
   tools/                                  # dev-only scripts (golden-home builder)
 ```
 
-- A migration package owns its steps and its copied code. Migrations never import each other and
-  never import from `engine/` beyond the public API in section 5.
+- A migration package holds its ordered step list and nothing else. Migrations never import each
+  other and never import from `engine/` beyond the public API in section 5.
+- `routines/` holds the conversions and the code copied from Hermes for them: one package per
+  conversion, one module per variant, named after the first release it is valid for
+  (`routines/state_message_uid_backfill/since_0_22_3.py`). A variant imports only `engine/api.py`,
+  `lib/` and its own package, never a migration.
 - `lib/` holds only generic helpers with no release-specific knowledge. A migration that needs
   release-specific behaviour keeps it in its own package, even when that duplicates code.
 - A new third-party dependency is requested from the coordinator, who edits `pyproject.toml`.
@@ -237,6 +245,7 @@ class Step:
     needed: Callable[[StepContext], bool]    # read-only
     apply: Callable[[StepContext], None]
     verify: Callable[[StepContext], None] | None = None   # raises VerificationError
+    datum: str | None = None                 # home-relative path this step changes, for the level rule
 
 @dataclass(frozen=True, slots=True)
 class Migration:
@@ -267,9 +276,7 @@ Rules for steps:
 
 1. **Convergent.** `needed` is true only for data in the shape the step changes. On data already in
    the target shape, or in the shape of any later release up to 1.0.2, `needed` is false and `apply`
-   changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51". The one
-   exception is a progressive conversion (rule 6): its `needed` stays true on later shapes while
-   work is pending, and its `apply` handles each of them.
+   changes nothing. Example: "raise `_config_version` to at least 51", never "set it to 51".
 2. **Tolerant of unsettled input.** The source may be any state real release `source` can leave
    behind, including one where its own lazy migrations have not run. A file or store that does not
    exist is normal. The floor is the 0.20.0 level (config stamp 33, `state.db` schema 25): data in
@@ -291,12 +298,17 @@ store, parse check on every staged YAML/JSON file), then commits.
 No file in a Hermes home names the release that wrote it, so detection reads the data.
 
 - Each migration lists **markers**: read-only predicates that are true only for data written by its
-  target release or a later one. The highest release with a present marker is the *proven floor*.
+  target release or a later one. A marker names the datum it speaks about (a home-relative path).
+  The highest release with a present marker for a datum is that datum's *proven level*; the
+  highest over all data is the installation's *proven floor*.
+- A step names the datum it changes. The engine skips a step unit, without calling `needed`, when
+  that datum's proven level is later in the chain than the migration's target (rule 6).
 - **Too new**: evidence of a release after 1.0.2 (for example a config stamp above 57 or a state
   schema above 35) makes the tool refuse.
-- **Start point**: the tool evaluates `needed` for every step of every migration. The run starts at
-  the source of the earliest migration with a needed step and ends at `--to` (default 1.0.2). With
-  convergent steps this is safe even when the true release is later than that source.
+- **Start point**: the tool evaluates every step unit of every migration (skipped by level, or
+  `needed`). The run starts at the source of the earliest migration with a needed unit and ends at
+  `--to` (default 1.0.2). With convergent steps and the level rule this is safe even when parts of
+  the installation are at a later release than that source.
 - `--from V` overrides the start point. The tool reports when the evidence contradicts it.
 - Installation hints (a code checkout's tag, install stamps, the tool's own `state.json`) are
   reported as context and never decide anything.

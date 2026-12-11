@@ -808,8 +808,9 @@ export function useStatusbarItems({
       {
         icon: <Hash className="size-3" />,
         id: 'session-tokens',
-        // Never self-hide when opted in: a fresh session reads 0 tokens until its first call.
-        label: sessionTokens || '—',
+        // '0', not STATUSBAR_WAITING: statusBarItems drops any item whose label equals '—',
+        // which would make a brand-new session self-hide even when the user opted in.
+        label: sessionTokens || '0',
         menuAlign: 'end',
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: <SessionUsagePanel usage={currentUsage} />,

@@ -117,14 +117,16 @@ def test_one_call_runs_in_one_window_and_a_decline_passes_it_on(monkeypatch):
     assert out["result"] == {"ok": True, "value": 7}
     assert [len(v.frames) for v in (bystander, owner, second)] == [1, 1, 0]
 
-    terminal, gone = _Viewer(), _Viewer()
-    worker, out = ask([terminal, gone])
+    # A viewer that drops AFTER receiving it may still be acting: the call ends, never passed on.
+    terminal, gone, next_window = _Viewer(), _Viewer(), _Viewer()
+    worker, out = ask([terminal, gone, next_window])
     started = time.monotonic()
     answer(terminal, {"error": {"code": -32601, "message": "a terminal"}})
     wait_until(lambda: gone.frames, timeout=5)
     gone.closed = True
     worker.join(5)
     assert out["result"] is None and time.monotonic() - started < 5
+    assert next_window.frames == []
 
 
 def test_a_broadcast_settles_once_every_recipient_declined_or_left():
@@ -151,3 +153,27 @@ def test_a_broadcast_settles_once_every_recipient_declined_or_left():
     leaves.closed = True
     worker.join(5)
     assert out["result"] is None and time.monotonic() - started < 5
+
+
+def test_a_replayed_prompt_survives_a_reload_of_its_only_window():
+    """A sudo/secret/clarify prompt is replayed to a reconnecting viewer: its only window closing
+    (a reload) must leave it open for the replay to answer, not cancel it."""
+    import threading
+
+    from gateway.session_server_requests import ask_viewer_result, open_requests, resolve
+
+    reloading = _Viewer()
+    events = _events(reloading)
+    out = {}
+    worker = threading.Thread(target=lambda: out.setdefault("result", ask_viewer_result(
+        events, "s1", "sudo", {}, timeout=30, replay=True)))
+    worker.start()
+    wait_until(lambda: reloading.frames, timeout=5)
+    reloading.closed = True
+    worker.join(1.5)
+    assert worker.is_alive()
+    replayed = open_requests(events, "s1")
+    assert [r["id"] for r in replayed] == [reloading.frames[0]["id"]]
+    assert resolve({"id": replayed[0]["id"], "result": {"value": "pw"}}, transport=_Viewer())
+    worker.join(5)
+    assert out["result"] is not None

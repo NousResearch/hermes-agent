@@ -2481,15 +2481,19 @@ register(ctx) {
 - One call runs your handler in at most one window: a window that returns
   `request.decline()` (or has no handler for the name: the desktop half is off
   there) passes it to the next. A terminal running `hermes chat` always
-  declines. Once every window declined or disconnected, the Python side gets
-  `reason="unanswered"` at once instead of waiting out its deadline.
+  declines. Once every window declined, the Python side gets
+  `reason="unanswered"` at once instead of waiting out its deadline. A window
+  that disconnects AFTER receiving the request may still be running it, so the
+  call is not passed on: it ends `reason="unanswered"`.
 - `windowServesProfile` is true when the chat belongs to the (connection,
   profile) your `ctx.rest` calls go to; `windowShowsSession` is true only when
   it does AND this window shows the chat. Decline a request whose
   `windowServesProfile` is false, so a background profile's chat never acts on
   the foreground profile's data.
 - `signal` aborts when the Python side stops waiting (the turn was stopped or
-  the deadline passed); its answer is no longer read, so stop the work.
+  the deadline passed), or when this window switches to another profile or
+  gateway (`ctx.rest` would then reach the new one); its answer is no longer
+  read, so stop the work and check `signal.aborted` before each `ctx.rest` write.
 - No answer at all (no window attached, every one declined, the turn stopped,
   the deadline passed) is `reason="unanswered"` on the Python side. The request
   is never replayed to a window that reconnects.

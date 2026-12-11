@@ -416,8 +416,9 @@ its own input is stored the transcript's unanswered tail is the private turn's i
 not recovered after an unclean restart. From the in-band hand-off on, the shutdown resume mark
 takes the same verdict as the marker. These are the paths covered: the active-turn marker, the
 shutdown resume mark and the delivery ledger. Native session-queue admissions replayed at boot
-do not consult this check, and a row the session drain runs is judged public: its owner is in
-`_admission_raw`, which Slack's `reply_is_private` does not read.
+do not consult this check. A row the session drain runs is judged by its invocation's owner in
+`_admission_raw` (its event is rebuilt with no `raw_message`); a row recovered after a restart has
+none and is judged public.
 
 ### Auto-Resume on Next Access
 

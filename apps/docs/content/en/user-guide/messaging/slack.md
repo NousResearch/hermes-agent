@@ -351,19 +351,20 @@ channel instead. A `/steer` that
 runs as its own queued turn answers privately to its sender; text steered into
 a turn that is already running is answered in that turn's lane, or in the
 channel when it runs after that turn as a turn of its own. When a gateway
-restart interrupts a channel slash command, the gateway's restart recovery does
-not resume it or redeliver its reply; run it again. A message that runs right
+restart interrupts a channel slash command, also one the session queue is
+running, the gateway's restart recovery does not resume it or redeliver its
+reply; run it again. A message that runs right
 after such a command, before the session goes idle, is not recovered after an
 unclean restart either; resend it. If the gateway cannot update its session
 store, a channel slash command is not started and you are asked to resend it.
-Not covered, and they may post in the channel: a command the session queue was
-running or still held when the gateway restarted, a reply the session queue
-replays after a restart, a command Hermes runs again after the conversation ran
-out of room and could not be compressed, and files, streamed replies and
-interactive prompts the command sends. In a DM, which is already private, only
-a first reply within two minutes replaces the placeholder. (Commands typed as
-regular messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible
-messages instead.)
+Not covered, and they may post in the channel: a command still waiting in the
+session queue when the gateway restarted, a reply the session queue replays
+after a restart, a command Hermes runs again after the conversation ran out of
+room and could not be compressed, and files, streamed replies and interactive
+prompts the command sends. In a DM, which is already private, only a first
+reply within two minutes replaces the placeholder. (Commands typed as regular
+messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible messages
+instead.)
 
 ### Clarify prompts (one-tap buttons)
 

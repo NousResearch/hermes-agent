@@ -16,6 +16,7 @@
  * authoring/activating a skin from a prompt, or `/skin` elsewhere) repaints.
  */
 
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import { atom } from 'nanostores'
 
@@ -109,10 +110,14 @@ const ownerKey = (connection: string, profile: string) => `${connection}${OWNER_
  *  Reports and activations both resolve through here, so one gateway never sits under two keys. */
 const ownerConnection = (connectionId?: null | string) => connectionId?.trim() || activeConnectionKey
 
-// Electron's boot-time local skin (`localSkin`). It is this computer's `display.skin`, not a report
-// from any gateway, so no connection owns it: it is the boot profile's fallback until the
-// connection on screen reports that profile, whichever connection that is.
+// Electron's boot-time local skin (`localSkin`): this computer's `display.skin`, i.e. the local
+// gateway's, read before that gateway reports. It is the boot profile's fallback until the local
+// gateway reports that profile, and it applies only while the local gateway is on screen.
 let bootSkin: null | { name: string; profile: string; skin: HermesSkin } = null
+
+/** The boot skin when the connection on screen is this computer's (`local`, or not yet named). */
+const bootSkinOnScreen = () =>
+  bootSkin && (!activeConnectionKey || activeConnectionKey === LOCAL_CONNECTION_ID) ? bootSkin : null
 
 function ownedProfiles(connection: string): string[] {
   const prefix = ownerKey(connection, '')
@@ -192,9 +197,10 @@ export function retainBackendProfileSkins(reported: ReadonlySet<string>, connect
   // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin), except
   // the boot seed's, which no connection owns: the snapshot speaks for that profile too.
   const profiles = new Set(ownedProfiles(ownerConnection(connectionId)))
+  const boot = bootSkinOnScreen()
 
-  if (bootSkin) {
-    profiles.add(bootSkin.profile)
+  if (boot) {
+    profiles.add(boot.profile)
   }
 
   for (const profile of profiles) {
@@ -252,10 +258,11 @@ function rememberOwnerSkin(owner: string, name: string, skin: HermesSkin): void 
 function publishOwnerSkins(profile: null | string = $activeGatewayProfile.get()): void {
   const css: Record<string, string> = {}
   const profileKey = normalizeProfileKey(profile)
-  const bootSheet = bootSkin?.profile === profileKey && !cacheable(bootSkin.name) ? bootSkin.skin.customCSS?.trim() : ''
+  const boot = bootSkinOnScreen()
+  const bootSheet = boot?.profile === profileKey && !cacheable(boot.name) ? boot.skin.customCSS?.trim() : ''
 
-  if (bootSkin && bootSheet) {
-    css[cssKeyOf(bootSkin.name)] = bootSheet
+  if (boot && bootSheet) {
+    css[cssKeyOf(boot.name)] = bootSheet
   }
 
   for (const [name, skin] of skinsByOwner.get(ownerKey(activeConnectionKey, profileKey)) ?? []) {
@@ -289,8 +296,10 @@ export function activateConnectionSkins(connectionId: null | string): void {
 
   const fallbacks: Record<string, string> = {}
 
-  if (bootSkin && bootSkin.name !== 'default' && !RETIRED_SKINS.has(bootSkin.name)) {
-    fallbacks[bootSkin.profile] = bootSkin.name
+  const boot = bootSkinOnScreen()
+
+  if (boot && boot.name !== 'default' && !RETIRED_SKINS.has(boot.name)) {
+    fallbacks[boot.profile] = boot.name
   }
 
   for (const profile of ownedProfiles(activeConnectionKey)) {
@@ -321,8 +330,8 @@ function rememberReport(
     rememberOwnerSkin(owner, name, skin)
     recordBackendProfileSkin(profileKey, name)
 
-    if (bootSkin?.profile === profileKey) {
-      // The gateway on screen has spoken for the boot profile: its own skins take the CSS back.
+    if (bootSkinOnScreen()?.profile === profileKey) {
+      // The local gateway has spoken for the boot profile: its own skins take the CSS back.
       bootSkin = null
       publishOwnerSkins()
     }

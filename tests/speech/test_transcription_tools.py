@@ -1457,7 +1457,7 @@ class TestLocalModelLock:
         load_count = 0
         load_started = threading.Event()
 
-        def slow_load(model_name, device="auto", compute_type="auto"):
+        def slow_load(model_name, **kwargs):
             nonlocal load_count
             load_count += 1
             load_started.set()
@@ -1830,3 +1830,145 @@ class TestTranscribeOpenaiFiveXxRetry:
         assert result["success"] is False
         assert "503" in result["error"] and "ffmpeg" not in result["error"]
         assert mock_client.audio.transcriptions.create.call_count == 1
+
+
+# ============================================================================
+# stt.local.cuda_lib_dir — preload the CUDA runtime before WhisperModel
+# ============================================================================
+class TestLocalCudaPreload:
+    """ctranslate2 dlopens libcublas.so.12 / libcudnn.so.9 by soname, so the libs must be
+    loaded with RTLD_GLOBAL before the model is created when they are not on the loader path."""
+
+    @staticmethod
+    def _lib_dir(tmp_path, names=("libcublas.so.12.3.4.1", "libcudnn.so.9.1.1")):
+        lib_dir = tmp_path / "cuda-libs"
+        lib_dir.mkdir(exist_ok=True)
+        for name in names:
+            (lib_dir / name).write_text("", encoding="utf-8")
+        return str(lib_dir)
+
+    def test_preloads_configured_dir_before_model(self, tmp_path):
+        """Order matters: every lib is loaded first, then WhisperModel is constructed."""
+        import ctypes
+        lib_dir = self._lib_dir(tmp_path)
+        events = []
+
+        def fake_cdll(path, mode=None):
+            events.append(("cdll", os.path.basename(path), mode))
+            return MagicMock()
+
+        def fake_whisper(model_name, **kwargs):
+            events.append(("model", kwargs.get("device"), kwargs.get("compute_type")))
+            return MagicMock()
+
+        with patch("speech.transcription.local.ctypes.CDLL", side_effect=fake_cdll), \
+             patch("faster_whisper.WhisperModel", side_effect=fake_whisper), \
+             patch("speech.transcription.local._should_force_faster_whisper_cpu", return_value=False):
+            from speech.transcription.local import _load_local_whisper_model
+            _load_local_whisper_model("base", device="cuda", compute_type="float16",
+                                      cuda_lib_dir=lib_dir)
+
+        assert [event[0] for event in events] == ["cdll", "cdll", "model"]
+        assert [event[1] for event in events[:2]] == ["libcublas.so.12.3.4.1", "libcudnn.so.9.1.1"]
+        assert all(event[2] == ctypes.RTLD_GLOBAL for event in events[:2])
+        assert events[2] == ("model", "cuda", "float16")
+
+    def test_broken_lib_does_not_block_the_rest(self, tmp_path):
+        """One unloadable file is best-effort: keep loading, then load the model."""
+        lib_dir = self._lib_dir(tmp_path)
+        loaded = []
+
+        def fake_cdll(path, mode=None):
+            if path.endswith("libcublas.so.12.3.4.1"):
+                raise OSError("invalid ELF header")
+            loaded.append(os.path.basename(path))
+            return MagicMock()
+
+        whisper = MagicMock(return_value=MagicMock())
+        with patch("speech.transcription.local.ctypes.CDLL", side_effect=fake_cdll), \
+             patch("faster_whisper.WhisperModel", whisper), \
+             patch("speech.transcription.local._should_force_faster_whisper_cpu", return_value=False):
+            from speech.transcription.local import _load_local_whisper_model
+            _load_local_whisper_model("base", device="cuda", cuda_lib_dir=lib_dir)
+
+        assert loaded == ["libcudnn.so.9.1.1"]
+        whisper.assert_called_once()
+
+    def test_cpu_device_skips_the_preload(self, tmp_path):
+        """device=cpu never touches the CUDA runtime."""
+        lib_dir = self._lib_dir(tmp_path)
+        with patch("speech.transcription.local.ctypes.CDLL") as cdll, \
+             patch("faster_whisper.WhisperModel", return_value=MagicMock()), \
+             patch("speech.transcription.local._should_force_faster_whisper_cpu", return_value=False):
+            from speech.transcription.local import _load_local_whisper_model
+            _load_local_whisper_model("base", device="cpu", compute_type="int8", cuda_lib_dir=lib_dir)
+
+        cdll.assert_not_called()
+
+    def test_empty_dir_probes_the_nvidia_wheels(self, tmp_path, monkeypatch):
+        """No cuda_lib_dir: the pip nvidia-*-cu12 wheels are probed, in both layouts."""
+        wheel = tmp_path / "python" / "site-packages" / "nvidia" / "cublas" / "lib"
+        wheel.mkdir(parents=True)
+        (wheel / "libcublas.so.12.4").write_text("", encoding="utf-8")
+        prefix = tmp_path / "prefix" / "lib" / "python3.12" / "site-packages" / "nvidia" / "cudnn" / "lib"
+        prefix.mkdir(parents=True)
+        (prefix / "libcudnn.so.9.2").write_text("", encoding="utf-8")
+
+        monkeypatch.setattr(os, "__file__", str(tmp_path / "python" / "os.py"))
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "prefix"))
+
+        from speech.transcription.local import _cuda_lib_candidates
+        found = [os.path.basename(path) for path in _cuda_lib_candidates("")]
+
+        assert found == ["libcublas.so.12.4", "libcudnn.so.9.2"]
+
+    def test_fallback_warning_names_the_config_key(self, tmp_path, caplog):
+        """A missing lib must tell the user where to point stt.local.cuda_lib_dir."""
+        import logging
+        whisper = MagicMock(side_effect=[
+            RuntimeError("Library libcublas.so.12 is not found or cannot be loaded"),
+            MagicMock(),
+        ])
+        with patch("faster_whisper.WhisperModel", whisper), \
+             patch("speech.transcription.local._should_force_faster_whisper_cpu", return_value=False), \
+             caplog.at_level(logging.WARNING, logger="speech.transcription.transcriber"):
+            from speech.transcription.local import _load_local_whisper_model
+            _load_local_whisper_model("base", device="cuda")
+
+        assert "falling back to CPU" in caplog.text
+        assert "stt.local.cuda_lib_dir" in caplog.text
+        assert whisper.call_count == 2
+
+
+class TestLocalCudaLibDirFromConfig:
+    """Invariant: a key written to config.yaml reaches the model load through the reader chain."""
+
+    def test_cuda_lib_dir_in_config_reaches_model_load(self, tmp_path, monkeypatch):
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text(
+            "stt:\n"
+            "  provider: local\n"
+            "  local:\n"
+            "    cuda_lib_dir: /opt/cuda/lib64\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        captured = {}
+
+        def fake_load(model_name, **kwargs):
+            captured.update(kwargs)
+            return MagicMock()
+
+        from speech.transcription import transcriber
+        stt_config = transcriber._load_stt_config()
+        assert (stt_config.get("local") or {}).get("cuda_lib_dir") == "/opt/cuda/lib64"
+
+        with patch("speech.transcription.transcriber._load_local_whisper_model",
+                   side_effect=fake_load), \
+             patch("speech.transcription.transcriber._local_model", None), \
+             patch("speech.transcription.transcriber._local_model_name", None):
+            transcriber._get_or_load_local_model("base", stt_config["local"])
+
+        assert captured["cuda_lib_dir"] == "/opt/cuda/lib64"

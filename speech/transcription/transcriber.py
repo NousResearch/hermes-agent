@@ -348,9 +348,14 @@ def _get_or_load_local_model(model_name: str, local_cfg: dict[str, Any]):
         with _local_model_lock:
             if _local_model is None or _local_model_name != model_name:
                 logger.info("Loading faster-whisper model '%s' (first load downloads the model)...", model_name)
-                # stt.local.device / compute_type pin a configuration where ``auto`` mis-detects.
-                _local_model = _load_local_whisper_model(model_name, device=local_cfg.get("device", "auto"),
-                                                         compute_type=local_cfg.get("compute_type", "auto"))
+                # stt.local.device / compute_type pin a configuration where ``auto`` mis-detects;
+                # cuda_lib_dir lets the CUDA runtime be preloaded from a wheel dir.
+                _local_model = _load_local_whisper_model(
+                    model_name,
+                    device=local_cfg.get("device", "auto"),
+                    compute_type=local_cfg.get("compute_type", "auto"),
+                    cuda_lib_dir=local_cfg.get("cuda_lib_dir", ""),
+                )
                 _local_model_name = model_name
             model = _local_model
     return model

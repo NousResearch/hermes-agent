@@ -8,11 +8,14 @@ stay in ``transcription_tools`` (module state) and are read from it lazily.
 
 from __future__ import annotations
 
+import ctypes
+import glob
 import logging
 import os
 import platform
 import shlex
 import subprocess
+import sys
 import tempfile
 import importlib.util as _ilu
 from pathlib import Path
@@ -130,6 +133,34 @@ def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
 
 
+_CUDA_LIB_PATTERNS = ("libcublas*.so.12*", "libcudnn*.so.9*", "libcudart*.so.12*")
+
+
+def _cuda_lib_candidates(lib_dir: str) -> list[str]:
+    """Files to dlopen before ctranslate2 does. An explicit dir wins; otherwise the nvidia
+    wheels in this interpreter's site-packages, which is where pip puts them. Windows resolves
+    DLLs through PATH instead of soname, so there is nothing to preload there."""
+    if os.name != "posix":
+        return []
+    dirs = [lib_dir] if lib_dir else [
+        *glob.glob(os.path.join(os.path.dirname(os.__file__), "site-packages", "nvidia", "*", "lib")),
+        *glob.glob(os.path.join(sys.prefix, "lib", "python*", "site-packages", "nvidia", "*", "lib")),
+    ]
+    return [path for directory in dirs if os.path.isdir(directory)
+            for pattern in _CUDA_LIB_PATTERNS
+            for path in sorted(glob.glob(os.path.join(directory, pattern)))]
+
+
+def _preload_cuda_libs(lib_dir: str = "") -> None:
+    """Load the CUDA runtime with RTLD_GLOBAL so ctranslate2's dlopen-by-soname resolves it
+    without LD_LIBRARY_PATH. Best effort: a missing or broken lib only costs the fallback."""
+    for path in _cuda_lib_candidates(lib_dir):
+        try:
+            ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+        except OSError as exc:
+            logger.debug("could not preload %s: %s", path, exc)
+
+
 def _sysctl_value(name: str) -> str:
     """Return a sysctl value, or an empty string when unavailable."""
     try:
@@ -197,7 +228,8 @@ def _create_whisper_model(model_name: str, *, device: str, compute_type: str):
         ) from exc
 
 
-def _load_local_whisper_model(model_name: str, device: str = "auto", compute_type: str = "auto"):
+def _load_local_whisper_model(model_name: str, device: str = "auto", compute_type: str = "auto",
+                              cuda_lib_dir: str = ""):
     """Load faster-whisper with graceful CUDA → CPU fallback. ``device="auto"`` picks CUDA
     whenever the ctranslate2 wheel ships CUDA libs, even on hosts without the NVIDIA runtime (WSL2,
     headless servers): try the requested config first; on a CUDA library load failure fall back to
@@ -205,6 +237,11 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
 
     ``device`` / ``compute_type`` default to ``"auto"`` so the historical behaviour is unchanged; pass
     explicit values from ``stt.local.device`` / ``stt.local.compute_type`` to pin a configuration (#9088).
+
+    ``cuda_lib_dir`` (``stt.local.cuda_lib_dir``) is preloaded with RTLD_GLOBAL before the model is
+    created: ctranslate2 dlopens ``libcublas.so.12`` / ``libcudnn.so.9`` by soname, which fails when
+    the libs only sit in an nvidia wheel's ``site-packages/nvidia/<pkg>/lib`` and no
+    ``LD_LIBRARY_PATH`` names it.
     """
     force_cpu = _should_force_faster_whisper_cpu()
     if force_cpu:
@@ -215,13 +252,16 @@ def _load_local_whisper_model(model_name: str, device: str = "auto", compute_typ
         logger.info("Apple Silicon/Rosetta detected — loading faster-whisper on CPU "
                     "(int8) to avoid native device autodetection crashes")
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
+    if device != "cpu":
+        _preload_cuda_libs(cuda_lib_dir)
     try:
         return _create_whisper_model(model_name, device=device, compute_type=compute_type)
     except Exception as exc:
         if not _looks_like_cuda_lib_error(exc):
             raise
         logger.warning("faster-whisper CUDA load failed (%s) — falling back to CPU (int8). "
-                       "Install the NVIDIA CUDA runtime (libcublas/libcudnn) to use GPU.", exc)
+                       "Set stt.local.cuda_lib_dir to the directory holding libcublas/libcudnn "
+                       "(or install the nvidia-cublas-cu12 and nvidia-cudnn-cu12 wheels).", exc)
         return _create_whisper_model(model_name, device="cpu", compute_type="int8")
 
 

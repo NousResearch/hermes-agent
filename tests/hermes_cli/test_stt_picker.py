@@ -132,3 +132,32 @@ class TestPluginSttRows:
         finally:
             transcription_registry._reset_for_tests()
 
+    def test_keyed_plugin_with_its_key_but_no_engine_is_not_ready(self, monkeypatch):
+        from agent import transcription_registry
+        from agent.transcription_provider import TranscriptionProvider
+        from hermes_cli.tools_config import _visible_providers, provider_readiness_status
+
+        class _KeyedProvider(TranscriptionProvider):
+            @property
+            def name(self):
+                return "keyed-asr"
+
+            def get_setup_schema(self):
+                return {"name": "Keyed ASR", "env_vars": [{"key": "KEYED_ASR_API_KEY", "prompt": "Keyed ASR key"}]}
+
+            def is_available(self):
+                return False  # key set, SDK missing
+
+            def transcribe(self, file_path, **kwargs):
+                return {"success": False, "transcript": "", "error": "sdk missing"}
+
+        monkeypatch.setenv("KEYED_ASR_API_KEY", "set")
+        transcription_registry._reset_for_tests()
+        transcription_registry.register_provider(_KeyedProvider())
+        try:
+            row = next(r for r in _visible_providers(_stt_cat(), config={}) if r.get("stt_plugin_name") == "keyed-asr")
+            assert row["env_vars"], "the plugin's declared key is on its row"
+            assert provider_readiness_status(row, {}) == "needs_setup"
+        finally:
+            transcription_registry._reset_for_tests()
+

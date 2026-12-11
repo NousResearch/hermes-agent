@@ -181,6 +181,12 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
     from hermes_cli.tools_config import _POST_SETUP_READY, _provider_env_ready, get_nous_subscription_features
     from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
 
+    # A plugin TTS/STT row answers through its provider's own probe, keyed or not: its keys can be
+    # set while its SDK or engine is missing, and transcription would still refuse it.
+    voice_plugin = _voice_plugin_readiness(provider)
+    if voice_plugin == "needs_setup" and _provider_env_ready(provider):
+        return "needs_setup"
+
     if provider.get("env_vars", []):
         return "ready" if _provider_env_ready(provider) else "needs_keys"
 
@@ -216,7 +222,6 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
             is_active = _is_provider_active(provider, config)
         return "ready" if is_active else "needs_setup"
 
-    voice_plugin = _voice_plugin_readiness(provider)
     return voice_plugin if voice_plugin is not None else _web_registry_readiness(provider)
 
 
@@ -225,7 +230,7 @@ _VOICE_PLUGIN_REGISTRIES = (("tts_plugin_name", "agent.tts_registry"), ("stt_plu
 
 
 def _voice_plugin_readiness(provider: dict) -> Optional[str]:
-    """A keyless plugin TTS/STT row is ready only when its provider says so (``is_available()``: an engine
+    """A plugin TTS/STT row is ready only when its provider says so (``is_available()``: an engine
     or credential the plugin checks itself); None for every other row."""
     for marker, module in _VOICE_PLUGIN_REGISTRIES:
         name = provider.get(marker)

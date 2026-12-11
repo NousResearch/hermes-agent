@@ -89,24 +89,25 @@ export const $statusbarHiddenIds = persistentAtom<string[]>(
 // One-shot migration: the per-turn readouts (context meter, cache hit rate,
 // tokens/sec, system resources) used to start hidden, so existing installs
 // carry them in their stored hidden list and never see the new default. Drop
-// them once for those stores — flagged, so hiding one again later sticks.
+// them once a store actually holds one of them — the atom's seed is readable
+// before the persisted value arrives, so a one-shot at module load fires
+// against the seed and no-ops. The flag is set only when a real change lands,
+// so a later deliberate hide still sticks.
 const ALWAYS_VISIBLE_READOUTS = ['context-usage', 'cache-hit-rate', 'tokens-per-second', 'system-resources']
 const REVEAL_MIGRATION_KEY = 'hermes.desktop.statusbarRevealMigrated.v1'
 
-function revealReadoutsOnce(ids: string[]): string[] {
-  if (typeof localStorage === 'undefined' || localStorage.getItem(REVEAL_MIGRATION_KEY)) {
-    return ids
-  }
+if (typeof localStorage !== 'undefined' && !localStorage.getItem(REVEAL_MIGRATION_KEY)) {
+  const unsubscribeReveal = $statusbarHiddenIds.subscribe(ids => {
+    const next = ids.filter(id => !ALWAYS_VISIBLE_READOUTS.includes(id))
 
-  localStorage.setItem(REVEAL_MIGRATION_KEY, '1')
+    if (next.length === ids.length) {
+      return
+    }
 
-  return ids.filter(id => !ALWAYS_VISIBLE_READOUTS.includes(id))
-}
-
-const migratedHiddenIds = revealReadoutsOnce($statusbarHiddenIds.get())
-
-if (migratedHiddenIds.length !== $statusbarHiddenIds.get().length) {
-  $statusbarHiddenIds.set(migratedHiddenIds)
+    localStorage.setItem(REVEAL_MIGRATION_KEY, '1')
+    unsubscribeReveal()
+    $statusbarHiddenIds.set(next)
+  })
 }
 
 export function setStatusbarItemVisible(id: string, visible: boolean) {

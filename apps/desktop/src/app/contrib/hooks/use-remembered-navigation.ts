@@ -27,7 +27,13 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { isBrowserWindow, isHudWindow, isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import {
+  isBrowserWindow,
+  isHudWindow,
+  isPeerInstanceWindow,
+  windowConnectionOverride,
+  windowProfileOverride
+} from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
@@ -55,7 +61,7 @@ interface ColdStartRestoreContext {
   activeProfile: string
   /** True once the remembered chat's owner has had FOCUSED_OWNER_WAIT_MS to list its chats. */
   focusedOwnerWaitOver: boolean
-  /** Flips on the first key or pointer press once the shell is up: it ends every pending restore. */
+  /** Flips on the first key or pointer press since the window was shown: it ends every pending restore. */
   userInput: UserInputLatch
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
@@ -321,7 +327,8 @@ function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestore
 
 /**
  * The remembered last chat this window may reopen. A window launched for one agent
- * (`?profile=`, e.g. a webapp tab) skips another agent's entry: every window on the
+ * (`?profile=`, plus `?connectionId=` when it names one, e.g. a webapp tab) skips another
+ * agent's entry: every window on the
  * connection shares the key, so it names some other window's last chat. Skipping it
  * here also keeps that entry from holding this window's restore in the owner wait,
  * and leaves it for the windows it belongs to.
@@ -329,8 +336,17 @@ function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestore
 function focusedChatForWindow(): FocusedChat | null {
   const chat = getLastFocusedChat()
   const pinnedProfile = windowProfileOverride()
+  const pinnedConnection = windowConnectionOverride()
 
-  return chat && pinnedProfile && pinnedProfile !== chat.owner.profile ? null : chat
+  if (!chat || !pinnedProfile) {
+    return chat
+  }
+
+  // The same profile name on another connection is another agent (#77318).
+  const otherOwner =
+    pinnedProfile !== chat.owner.profile || (pinnedConnection !== null && pinnedConnection !== chat.owner.connectionId)
+
+  return otherOwner ? null : chat
 }
 
 /**
@@ -407,20 +423,18 @@ interface UserInputLatch {
 }
 
 /**
- * Whether the user has pressed a key or a pointer since the shell came up. One window-level
- * listener instead of a flag per action: typing, picking an agent, starting a draft in
- * another project or any future control all count, so no caller can forget to cancel a
- * pending restore. A bare modifier press is not input.
+ * Whether the user has pressed a key or a pointer since this window was shown. One
+ * window-level listener instead of a flag per action: typing, picking an agent, starting a
+ * draft in another project or any future control all count, so no caller can forget to
+ * cancel a pending restore. It is armed from mount, not from profileReady: no restore can
+ * have run before then, and a click into the composer while the backend connects is input
+ * too. A bare modifier press is not input.
  */
-function useUserInputSinceReady(profileReady: boolean): { userActed: boolean; userInput: UserInputLatch } {
+function useUserInputSinceShown(): { userActed: boolean; userInput: UserInputLatch } {
   const [userInput] = useState<UserInputLatch>(() => ({ acted: false }))
   const [userActed, setUserActed] = useState(false)
 
   useEffect(() => {
-    if (!profileReady) {
-      return
-    }
-
     const onInput = (event: Event) => {
       if (userInput.acted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return
@@ -437,7 +451,7 @@ function useUserInputSinceReady(profileReady: boolean): { userActed: boolean; us
       window.removeEventListener('keydown', onInput, true)
       window.removeEventListener('pointerdown', onInput, true)
     }
-  }, [profileReady, userInput])
+  }, [userInput])
 
   return { userActed, userInput }
 }
@@ -470,7 +484,7 @@ export function useRememberedNavigation({
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
   const [focusedOwnerWaitOver, setFocusedOwnerWaitOver] = useState(false)
-  const { userActed, userInput } = useUserInputSinceReady(profileReady)
+  const { userActed, userInput } = useUserInputSinceShown()
 
   useEffect(() => {
     if (!profileReady) {

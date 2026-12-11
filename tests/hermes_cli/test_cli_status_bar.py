@@ -523,3 +523,36 @@ class TestCacheHitBaselineReset:
         with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "duration"]}}}):
             text = cli_obj._build_status_bar_text(width=80)
         assert "weekly-digest" not in text
+
+
+class TestSkinStatusPrefix:
+    def test_normal_and_styled_status_bar_use_the_skin_prefix(self, monkeypatch):
+        from hermes_cli import skin_engine
+
+        cli_obj = _make_cli("test-model")
+        cli_obj._status_bar_visible = True
+        skin = skin_engine.SkinConfig(name="custom", branding={"status_prefix": "★"})
+        monkeypatch.setattr(skin_engine, "get_active_skin", lambda: skin)
+        monkeypatch.setattr(cli_obj, "_get_tui_terminal_width", lambda: 120)
+
+        assert cli_obj._build_status_bar_text(width=120).startswith("★ test-model")
+        parts = cli_obj._get_status_bar_fragments()
+        assert parts[:2] == [("class:status-bar", " ★ "), ("class:status-bar-strong", "test-model")]
+
+    def test_status_bar_falls_back_if_skin_cannot_load(self, monkeypatch):
+        from hermes_cli import skin_engine
+
+        cli_obj = _make_cli("test-model")
+
+        def unavailable():
+            raise RuntimeError("cannot load skin")
+
+        monkeypatch.setattr(skin_engine, "get_active_skin", unavailable)
+        assert cli_obj._build_status_bar_text(width=120).startswith("☤ test-model")
+
+    def test_whitespace_only_skin_prefix_uses_default(self, monkeypatch):
+        from hermes_cli import skin_engine
+
+        skin = skin_engine.SkinConfig(name="custom", branding={"status_prefix": "  "})
+        monkeypatch.setattr(skin_engine, "get_active_skin", lambda: skin)
+        assert skin_engine.get_active_status_prefix() == "☤ "

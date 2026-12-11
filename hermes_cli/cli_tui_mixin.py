@@ -309,7 +309,9 @@ class CLITuiMixin:
         if self._command_running:
             return _state_fragment("class:prompt-working", self._command_spinner_frame())
         if self._agent_running:
-            return _state_fragment("class:prompt-working", "☤")
+            from hermes_cli.skin_engine import get_active_status_prefix
+
+            return _state_fragment("class:prompt-working", get_active_status_prefix().rstrip())
         if self._voice_mode:
             return _state_fragment("class:voice-prompt", "🎤")
         return [("class:prompt", symbol)]

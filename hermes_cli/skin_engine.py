@@ -47,6 +47,7 @@ def _branding(who: str, symbol: str, goodbye: str, prompt: str = "", help_header
         "agent_name": f"{who} Agent",
         "welcome": f"Welcome to {who} Agent! Type your message or /help for commands.",
         "goodbye": goodbye, "response_label": f" {symbol} {who} ", "prompt_symbol": prompt or symbol,
+        "status_prefix": symbol,
         "help_header": help_header or f"({symbol}) Available Commands"}
 
 
@@ -498,6 +499,14 @@ def get_active_help_header(fallback: str = "(^_^)? Available Commands") -> str:
 
 def get_active_goodbye(fallback: str = "Goodbye! ☤") -> str:
     return _active_branding("goodbye", fallback)
+
+
+def get_active_status_prefix() -> str:
+    """Classic status-bar and working-prompt mark, with one trailing space."""
+    fallback = "☤"
+    raw = _active_branding("status_prefix", fallback)
+    cleaned = raw.strip() if isinstance(raw, str) else ""
+    return f"{cleaned or fallback} "
 
 
 # Palette resolution order for prompt_toolkit styles: (name, skin color key, fallback). A

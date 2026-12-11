@@ -96,6 +96,7 @@ CLI 界面中使用的文字字符串。
 | `welcome` | CLI 启动时显示的欢迎消息 | `Welcome to Hermes Agent! Type your message or /help for commands.` |
 | `goodbye` | 退出时显示的消息 | `Goodbye! ☤` |
 | `response_label` | 响应框标题上的标签 | ` ☤ Hermes ` |
+| `status_prefix` | 经典 CLI 状态栏中模型名前的标记，也用于助手工作时的提示符。渲染器会补一个空格。 | `☤` |
 | `prompt_symbol` | 用户输入 prompt 前的符号（裸 token，渲染器会在后面添加空格） | `❯` |
 | `help_header` | `/help` 命令输出的标题文字 | `(^_^)? Available Commands` |
 
@@ -169,6 +170,7 @@ branding:
   welcome: "Welcome to My Agent! Type your message or /help for commands."
   goodbye: "See you later! ⚡"
   response_label: " ⚡ My Agent "
+  status_prefix: "⚡"
   prompt_symbol: "⚡"
   help_header: "(⚡) Available Commands"
 

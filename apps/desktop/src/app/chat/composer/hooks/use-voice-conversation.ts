@@ -31,7 +31,7 @@ import { useComposerScope } from '../scope'
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
 import { useVoiceAcknowledgement } from './use-voice-acknowledgement'
 import { type ConversationListener, createConversationListener, type ListenTake } from './voice-conversation-listener'
-import { feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
+import { boundVoiceResponse, feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
@@ -214,7 +214,8 @@ export function useVoiceConversation({
   // transcribe, submit, or move status.
   const conversationRef = useRef<Conversation | null>(null)
   const responseIdRef = useRef<string | null>(null)
-  const spokenSourceLengthRef = useRef(0)
+  // The reply text already fed to the live speech session.
+  const spokenSourceRef = useRef('')
   const speechSessionRef = useRef<null | SpeechStreamSession>(null)
   const stopBargeMonitorRef = useRef<(() => void) | null>(null)
   const bargeCapturePendingRef = useRef(false)
@@ -402,7 +403,7 @@ export function useVoiceConversation({
     replySpeechStartedAtRef.current = null
     speechSessionRef.current = null
     responseIdRef.current = null
-    spokenSourceLengthRef.current = 0
+    spokenSourceRef.current = ''
   }
 
   /** A bare stop phrase with nothing after it: end the conversation. */
@@ -793,7 +794,7 @@ export function useVoiceConversation({
         // utterance callback transcribes and submits when they go quiet.
         speechSessionRef.current = null
         responseIdRef.current = null
-        spokenSourceLengthRef.current = 0
+        spokenSourceRef.current = ''
         setStatus('listening')
 
         return
@@ -1118,7 +1119,7 @@ export function useVoiceConversation({
         responseIdRef,
         responseId,
         pendingResponse,
-        spokenSourceLengthRef,
+        spokenSourceRef,
         busyRef
       ),
     [pendingResponse]
@@ -1129,7 +1130,7 @@ export function useVoiceConversation({
     (responseId: string) => {
       const sentenceBuffer = new IncrementalSpeechSentenceBuffer()
       const speechQueue: string[] = []
-      let sourceLength = 0
+      let source = ''
       let responseFinished = false
       let playing = false
       let settled = false
@@ -1234,17 +1235,17 @@ export function useVoiceConversation({
           return
         }
 
-        const response = pendingResponse()
+        const response = boundVoiceResponse(pendingResponse, responseId, source)
 
-        if (!response || response.id !== responseId) {
+        if (!response) {
           finishFallback(false)
 
           return
         }
 
-        if (response.text.length > sourceLength) {
-          speechQueue.push(...sentenceBuffer.append(response.text.slice(sourceLength)))
-          sourceLength = response.text.length
+        if (response.text.length > source.length) {
+          speechQueue.push(...sentenceBuffer.append(response.text.slice(source.length)))
+          source = response.text
         }
 
         if (!response.pending && !responseFinished) {
@@ -1280,7 +1281,7 @@ export function useVoiceConversation({
 
       responseIdRef.current = responseId
       replySpeechStartedAtRef.current = Date.now()
-      spokenSourceLengthRef.current = 0
+      spokenSourceRef.current = ''
       setStatus('speaking')
       timing.mark('first_text_delta')
       ackGate.stopWatching()

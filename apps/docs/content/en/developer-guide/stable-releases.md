@@ -513,8 +513,9 @@ Publication still waits for the selected suites to finish. The candidate must
 build and pass its smoke tests, but unrelated suite failures do not block it.
 A manual dispatch starts one at any time and requires every selected suite to
 pass unless its `require_green` input is off. Runs queue with
-`cancel-in-progress: false`. If `main` has no new commits, the nightly resumes an
-unpublished canary or does nothing.
+`cancel-in-progress: false`. If `main` still points at the last Canary commit,
+the nightly rebuilds it when Stable has a newer version. Otherwise it resumes
+an unpublished claim or skips an already published build.
 
 After the sequencer verifies a stable advance, either publication workflow
 requests one Canary catch-up with the nightly build and smoke policy. It waits

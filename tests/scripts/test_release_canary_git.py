@@ -193,6 +193,40 @@ def test_unchanged_head_does_not_cut_another_timestamp(canary_repo):
                    for call in calls)
 
 
+def test_nightly_replaces_an_unpublished_claim_when_only_stable_advanced(canary_repo, monkeypatch):
+    from scripts.releases import versioning
+
+    git, remote, calls = canary_repo
+    git("commit", "--allow-empty", "-qm", "feat: next")
+    head = git("rev-parse", "HEAD")
+    monkeypatch.setattr(versioning, "published_channel_identity", lambda *_args: None)
+    release.cmd_canary(canary_args(require_green=False))
+    calls.clear()
+
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.4", head))
+    release.cmd_canary(canary_args("20260819T064100Z", require_green=False))
+
+    tag = "canary.20260819T064100Z-v1.2.4"
+    assert [call[3] for call in calls if call[1:3] == ["release", "create"]] == [tag]
+    assert git("--git-dir", str(remote), "rev-parse", f"{tag}^{{commit}}") == head
+    assert sum(f"tag={tag}" in call for call in calls if call[1:3] == ["workflow", "run"]) == 1
+
+
+def test_nightly_does_not_rebuild_a_stale_checkout_for_a_newer_version(canary_repo, monkeypatch):
+    from scripts.releases import versioning
+
+    git, _remote, calls = canary_repo
+    stable_commit = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "feat: already in Canary")
+    git("tag", "canary.20260818T064100Z-v1.2.3")
+    git("checkout", "-q", "--detach", stable_commit)
+    monkeypatch.setattr(versioning, "published_stable_identity", lambda repo: ("1.2.4", stable_commit))
+
+    release.cmd_canary(canary_args(require_green=False))
+
+    assert not git("tag", "--list", "canary.*-v1.2.4") and not calls
+
+
 def test_incomplete_canary_redispatches_the_existing_receipt(canary_repo, monkeypatch):
     git, _remote, calls = canary_repo
     git("commit", "--allow-empty", "-qm", "stable")

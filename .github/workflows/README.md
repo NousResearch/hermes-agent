@@ -594,8 +594,8 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 - **Skipped:** the `tag` job skips when dispatched from any branch other than
   the default branch (it would tag unmerged code). `prune` skips when `tag`
   was skipped or cancelled.
-- **No new commits:** a nightly resumes an unpublished canary or does nothing.
-  A catch-up can rebuild the same commit with a newer stable version.
+- **No new commits:** a nightly rebuilds the last claim's commit if Stable's version
+  has increased. Otherwise it resumes an unpublished claim or does nothing.
 - **Flow:** `tag` runs `release.py --canary --publish`, which pushes the
   `canary.<UTC>-v<stable>` claim tag, drafts the prerelease, and **dispatches
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).

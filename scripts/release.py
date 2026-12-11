@@ -551,9 +551,7 @@ def _catch_up_commits(repository: str, remote: str, stable_version: str,
     return canary_commit, target
 
 
-def _existing_canary(previous: str | None, tag: str, commit: str) -> str | None:
-    if previous and tag_core(previous) == tag_core(tag) and git("rev-parse", f"{previous}^{{commit}}") == commit:
-        return previous
+def _existing_canary(tag: str, commit: str) -> str | None:
     if git_result("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}").returncode != 0:
         return None
     if git("rev-parse", f"{tag}^{{commit}}") != commit:
@@ -605,7 +603,12 @@ def cmd_canary(args) -> None:
     else:
         since, commit = prev_canary or stable_commit, git("rev-parse", "HEAD")
 
-    existing = _existing_canary(prev_canary, tag_name, commit)
+    # An empty log can also mean the checkout is behind the last claim. Only
+    # rebuild for a version change when the claim is on this exact commit.
+    previous_core = None
+    if prev_canary and git("rev-parse", f"{prev_canary}^{{commit}}") == commit:
+        previous_core = tag_core(prev_canary)
+    existing = prev_canary if previous_core == stable_version else _existing_canary(tag_name, commit)
     if existing:
         if args.publish:
             _resume_canary(
@@ -617,7 +620,8 @@ def cmd_canary(args) -> None:
         return
 
     commits = get_commits(since_tag=since, until=commit)
-    if not commits and not args.catch_up:
+    version_bump = previous_core is not None and compare(stable_version, previous_core) > 0
+    if not commits and not args.catch_up and not version_bump:
         print(f"✓ No new commits since {since} — nothing to do.")
         return
 
@@ -750,8 +754,8 @@ def main():
     parser = argparse.ArgumentParser(description="Hermes Agent Release Tool")
     parser.add_argument("--canary", action="store_true",
                         help="Tag + publish a stable-core canary "
-                             "(canary.<YYYYMMDDTHHMMSSZ>-v<stable>); no-op when "
-                             "HEAD has no new commits since the last canary. Takes "
+                             "(canary.<YYYYMMDDTHHMMSSZ>-v<stable>); retry an unpublished "
+                             "claim or rebuild the same commit for a newer stable. Takes "
                              "--only/--with/--without (starting from every lane but upgrade) "
                              "and --require-green/--no-require-green")
     parser.add_argument("--catch-up", action="store_true",

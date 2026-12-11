@@ -1,8 +1,8 @@
 """A completed delegate_task summary is delivered when the cron parent reply is empty.
 
 Regression for #167733. Delivery is composed from the parent's final text alone, so an
-empty reply drops a child that already finished with a summary and the run is booked as a
-clean silent success. An empty parent is never intentional, so a completed child summary
+empty reply drops a child that already finished with a summary and the run is booked as an
+empty-response failure. An empty parent is never intentional, so a completed child summary
 becomes the delivered text. A real parent reply still wins, and ``[SILENT]`` (plus the
 bracketless variants) keeps suppressing delivery: ``_CRON_HINT`` and the cron docs define
 the marker as the job owner's deliberate silence. Nothing else is a substitute — a failed,

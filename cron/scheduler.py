@@ -2059,7 +2059,8 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
             final_response = ""
     # Empty is never intentional: the parent produced no reply at all, and a child that already
     # finished with text is the report the parent failed to forward (#167733). Without this the
-    # silence gate books a clean silent success and nothing is sent. ``[SILENT]`` (and the other
+    # run is booked as an empty-response failure and the child's report is never sent; with it the
+    # report is delivered and the run is booked as ok. ``[SILENT]`` (and the other
     # markers) are deliberately NOT covered: ``_CRON_HINT`` and the cron docs define the marker as
     # an intentional suppression, so a parent that emitted it keeps suppressing delivery.
     if not final_response.strip():

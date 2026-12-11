@@ -19,6 +19,11 @@ const calls: { connectionId: null | string; method: string; params?: Record<stri
 
 function answer(connectionId: null | string, profile: string, method: string, params?: Record<string, unknown>) {
   calls.push({ connectionId, method, params })
+
+  if (connectionId === 'box' && boxSocket.connectionState !== 'open') {
+    return Promise.reject(new Error('Hermes gateway unavailable'))
+  }
+
   const key = `${connectionId || 'local'}::${profile}`
 
   if (method === 'config.set') {
@@ -30,6 +35,7 @@ function answer(connectionId: null | string, profile: string, method: string, pa
 
 // Box's own socket, so a test can drop and reopen it.
 const boxSocket = {
+  connectionState: 'open',
   listeners: new Set<(state: string) => void>(),
   onState(listener: (state: string) => void) {
     this.listeners.add(listener)
@@ -37,6 +43,8 @@ const boxSocket = {
     return () => this.listeners.delete(listener)
   },
   emit(state: string) {
+    this.connectionState = state
+
     for (const listener of [...this.listeners]) {
       listener(state)
     }
@@ -97,6 +105,7 @@ beforeEach(() => {
   configured['local::default'] = 'off'
   calls.length = 0
   boxSocket.listeners.clear()
+  boxSocket.connectionState = 'open'
   $approvalModes.set({})
   $activeGatewayProfile.set('default')
   $connection.set({ connectionId: 'local', mode: 'local' } as never)
@@ -162,5 +171,17 @@ describe("approval chip follows the selected chat's own gateway (#166589)", () =
     act(() => boxSocket.emit('open'))
 
     await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
+  })
+
+  it("reads once the selected chat's gateway comes up after a read that found it down", async () => {
+    boxSocket.connectionState = 'closed'
+    act(() => $selectedStoredSessionId.set('box-chat'))
+    render(<ApprovalChip />, { wrapper })
+    await waitFor(() => expect(boxSocket.listeners.size).toBe(1))
+
+    configured['box::default'] = 'manual'
+    act(() => boxSocket.emit('open'))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy())
   })
 })

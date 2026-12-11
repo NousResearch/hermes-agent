@@ -133,3 +133,22 @@ def test_compute_host_reload_mcp_uses_unique_request_ids_and_persists_always(mon
     assert seen_request_ids[0][1] != seen_request_ids[1][1]
     assert saved == [("approvals.mcp_reload_confirm", False)]
     assert reload_env.worker.commands == []
+
+
+def test_compute_host_reload_mcp_error_ack_does_not_persist_always(monkeypatch, reload_env):
+    import cli
+
+    saved = []
+
+    class _FailingSupervisor:
+        def reload_mcp(self, sid, *, request_id):
+            return {"type": "control.error", "message": "host disconnected"}
+
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_k: True)
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: _FailingSupervisor())
+    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+    monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or True)
+
+    response = _slash(reload_env.sid, "/reload mcp always")
+    assert "host disconnected" in response["result"]["output"]
+    assert saved == []

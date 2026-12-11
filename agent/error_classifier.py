@@ -1694,9 +1694,9 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
-    # 413 names a size, not which one: throttle wording backs off, token wording compacts, else bytes.
-    413: lambda c: (_V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
-                    else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg) else _V_PAYLOAD_TOO_LARGE),
+    # 413 names a size, not which one: token wording compacts (incl. Groq 413 TPM), throttle backs off, else bytes.
+    413: lambda c: (_V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)
+                    else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
     503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,

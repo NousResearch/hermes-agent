@@ -182,3 +182,69 @@ def test_fewer_messages_with_no_fewer_bytes_is_not_413_progress():
     compress.assert_called_once()
     assert len(calls) == 1
     assert result["failed"] is True
+
+
+def test_fitted_renditions_survive_compaction_session_id_rotation(shots):
+    """Compaction rotates agent.session_id to a child ID; content-addressed renditions must stay latched."""
+    from agent.conversation_compression_image_shrink import (
+        apply_fitted_renditions, fit_turn_uploads, fitted_renditions,
+    )
+
+    agent = _make_agent()
+    agent.session_id = "sess-parent"
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]}]
+    fit = fit_turn_uploads(agent, [dict(m, content=list(m["content"])) for m in msgs], f"limit is {_LIMIT} bytes")
+    assert fit is not None and fitted_renditions(agent)
+
+    # Compaction rotates session_id before the retried request is assembled.
+    agent.session_id = "sess-child-after-compact"
+    rebuilt = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]}]
+    swapped = apply_fitted_renditions(agent, rebuilt)
+    assert swapped == len(shots)
+    assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(rebuilt, "user"))
+
+
+def test_turn_too_large_does_not_latch_and_strips_replay_sidecars(shots):
+    """TURN_TOO_LARGE leaves fitted_renditions empty and drops replay sidecars on the stripped message."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.conversation_compression_image_shrink import (
+        fit_turn_uploads, fitted_renditions, strip_turn_uploads,
+    )
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = _make_agent()
+    msg = {
+        "role": "user",
+        "content": [{"type": "text", "text": "compare"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots],
+        "api_content": "stale sidecar",
+        "codex_message_items": [{"type": "input_image", "image_url": shots[0]}],
+        _DB_PERSISTED_MARKER: True,
+    }
+    raw_b64 = shots[0].split(",", 1)[1]
+    barely_shorter = raw_b64[:-40]
+    with patch("tools.vision_tools._resize_image_for_vision", side_effect=lambda *a, **k: barely_shorter):
+        fit = fit_turn_uploads(agent, [dict(msg, content=list(msg["content"]))], f"limit is {_LIMIT} bytes")
+    assert fit is not None and fit.verdict is Fit.TURN_TOO_LARGE
+    assert fitted_renditions(agent) == {}
+
+    removed = strip_turn_uploads([msg], model="test/vision-model")
+    assert removed == len(shots)
+    assert "api_content" not in msg and "codex_message_items" not in msg and _DB_PERSISTED_MARKER not in msg
+
+
+def test_fit_turn_uploads_returns_none_when_vision_tools_unavailable(shots, monkeypatch):
+    """Missing tools.vision_tools falls back to normal 413 handling instead of stripping user images."""
+    import builtins
+    from agent.conversation_compression_image_shrink import fit_turn_uploads
+
+    real_import = builtins.__import__
+
+    def _block_vision(name, *args, **kwargs):
+        if name == "tools.vision_tools":
+            raise ImportError("no pillow")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_vision)
+    agent = _make_agent()
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shots[0]}}]}]
+    assert fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes") is None

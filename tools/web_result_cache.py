@@ -17,6 +17,8 @@ import hermes_time
 from contextlib import suppress
 from pathlib import Path
 from typing import Dict, Optional, Tuple
+
+from hermes_constants import hermes_home_key
 from urllib.parse import urlparse
 from utils import atomic_json_write
 
@@ -89,13 +91,16 @@ class SearchMemo:
         self._key_locks: dict[tuple, threading.Lock] = {}
 
     @staticmethod
-    def _key(provider: str, query: str, limit: int) -> tuple:
-        return (provider, normalize_query(query), bucket_limit(limit))
+    def _key(provider: str, query: str, limit: int, options: tuple[tuple[str, str], ...]) -> tuple:
+        scope = hermes_home_key() if options else ""
+        return (provider, normalize_query(query), bucket_limit(limit), scope, options)
 
-    def lookup(self, provider: str, query: str, limit: int) -> Optional[dict]:
+    def lookup(
+        self, provider: str, query: str, limit: int, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> Optional[dict]:
         if not cache_enabled():
             return None
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         with self._store_lock:
             hit = self._store.get(key)
             if hit is None or hermes_time.deadline_clock() >= hit[0]:
@@ -104,20 +109,24 @@ class SearchMemo:
         logger.info("web_search cache hit: %r via %s", query, provider)
         return _deep_copy(hit[1])
 
-    def store(self, provider: str, query: str, limit: int, response: dict) -> None:
+    def store(
+        self, provider: str, query: str, limit: int, response: dict, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         """Cache a SUCCESSFUL response for the bucketed key."""
         if not cache_enabled() or not isinstance(response, dict) or not response.get("success"):
             return
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         with self._store_lock:
             now = hermes_time.deadline_clock()  # opportunistic expiry sweep bounds memory
             for k in [k for k, (exp, _) in self._store.items() if now >= exp]:
                 del self._store[k]
             self._store[key] = (now + ttl_seconds(), _deep_copy(response))
 
-    def flight_lock(self, provider: str, query: str, limit: int) -> threading.Lock:
+    def flight_lock(
+        self, provider: str, query: str, limit: int, *, options: tuple[tuple[str, str], ...] = (),
+    ) -> threading.Lock:
         """Per-key lock held around lookup-miss → paid request → store."""
-        key = self._key(provider, query, limit)
+        key = self._key(provider, query, limit, options)
         with self._store_lock:
             lock = self._key_locks.get(key)
             if lock is None:

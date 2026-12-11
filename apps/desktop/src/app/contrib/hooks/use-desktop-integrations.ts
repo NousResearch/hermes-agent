@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
@@ -24,7 +24,13 @@ import {
   onSecondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { type FocusedChat, focusedChatRow, getLastFocusedChat, setLastFocusedChat } from '@/store/last-focused-chat'
+import {
+  type FocusedChat,
+  focusedChatRow,
+  getLastFocusedChat,
+  ownerHasListed,
+  setLastFocusedChat
+} from '@/store/last-focused-chat'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { startMcpHealthChecker, stopMcpHealthChecker } from '@/store/mcp-health'
 import {
@@ -40,6 +46,7 @@ import {
   $activeSessionId,
   $connection,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
@@ -218,8 +225,15 @@ function useSecondaryGatewaySessionRefresh(refreshSessions: () => Promise<unknow
   }, [refreshSessions])
 }
 
+// How long a cold start holds out for the remembered chat's owner to list its
+// chats. Another connection (an SSH or remote gateway) can answer well after the
+// startup agent does; past this, the owner is treated as gone.
+const FOCUSED_OWNER_WAIT_MS = 10_000
+
 interface ColdStartRestoreContext {
   activeProfile: string
+  /** True once the remembered chat's owner has had FOCUSED_OWNER_WAIT_MS to list its chats. */
+  focusedOwnerWaitOver: boolean
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
   leftNewChatRef: { current: boolean }
@@ -372,19 +386,23 @@ function restoreRememberedSession(
     .catch(() => undefined)
 }
 
-/** The listed row on screen for a routed id; the owner hint picks between same-id twins (#92454). */
+/**
+ * The listed row on screen for a routed id. Same-id twins (#92454) are told apart by the
+ * owner the chat was last opened through: the explicit resume request, else its only hint.
+ */
 function routedOwnerRow(sessions: readonly RememberedSession[], id: string): RememberedSession | undefined {
   const rows = sessions.filter(row => sessionMatchesStoredId(row, id))
-  const hint = getSessionOwnerHint(id)
+  const request = $sessionResumeRequest.get()
+  const owner = (request?.sessionId === id ? request.ownerRoute : undefined) ?? getSessionOwnerHint(id)
 
-  if (!hint) {
+  if (!owner) {
     return rows.length === 1 ? rows[0] : undefined
   }
 
   return rows.find(row => {
     const route = sessionOwnerRouteFromRow(row)
 
-    return route?.connectionId === hint.connectionId && route.profile === (hint.targetProfile ?? hint.profile)
+    return route?.connectionId === owner.connectionId && route.profile === (owner.targetProfile ?? owner.profile)
   })
 }
 
@@ -392,8 +410,15 @@ function routedOwnerRow(sessions: readonly RememberedSession[], id: string): Rem
 function rememberFocusedChat(sessions: readonly RememberedSession[], routedSessionId: string): void {
   const routed = routedOwnerRow(sessions, routedSessionId)
   const id = routed?.source === 'subagent' ? routed.parent_session_id || null : routedSessionId
+  const row = id === routedSessionId ? routed : id ? routedOwnerRow(sessions, id) : undefined
 
-  setLastFocusedChat(id, id === routedSessionId ? routed : id ? routedOwnerRow(sessions, id) : undefined)
+  // An owner this refresh cannot pin (a row not listed yet, twins with no open request)
+  // keeps what was remembered for the same chat rather than forgetting it.
+  if (!row && id && getLastFocusedChat()?.id === id) {
+    return
+  }
+
+  setLastFocusedChat(id, row)
 }
 
 interface RememberNavigationInput {
@@ -450,6 +475,23 @@ function rememberNavigation({
 }
 
 /**
+ * Whether the remembered chat's owner may still list it. The startup agent's chats
+ * can list before the owner's do (a slower remote gateway), so an unlisted row only
+ * reads as gone once that owner has listed something or the bounded wait ran out.
+ */
+function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestoreContext, chat: FocusedChat | null) {
+  if (!chat) {
+    return false
+  }
+
+  if (sessions.length === 0) {
+    return true
+  }
+
+  return !focusedOwnerWaitOver && !focusedChatRow(sessions, chat) && !ownerHasListed(sessions, chat)
+}
+
+/**
  * Attempt the one-time cold-start navigation restore when landing on `/`.
  * Returns `true` when the restore latch should close (restored, skipped, or
  * declined), or `false` to keep waiting for async config / session / plugin data.
@@ -485,8 +527,9 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   // Boot adoption can publish renderer.ready before sessions or disk plugins finish loading.
   if (
-    (sessions.length === 0 && (focused || (!restorableNonSessionRoute && (routeSession || last)))) ||
-    (routeSession && diskPluginsScanPending)
+    (sessions.length === 0 && !restorableNonSessionRoute && (routeSession || last)) ||
+    (routeSession && diskPluginsScanPending) ||
+    focusedChatPending(ctx, focused)
   ) {
     return false
   }
@@ -685,6 +728,17 @@ export function useDesktopIntegrations({
 
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
+  const [focusedOwnerWaitOver, setFocusedOwnerWaitOver] = useState(false)
+
+  useEffect(() => {
+    if (!profileReady) {
+      return
+    }
+
+    const timer = setTimeout(() => setFocusedOwnerWaitOver(true), FOCUSED_OWNER_WAIT_MS)
+
+    return () => clearTimeout(timer)
+  }, [profileReady])
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
@@ -710,6 +764,7 @@ export function useDesktopIntegrations({
       const settled = runColdStartRestore({
         activeProfile,
         creatingSessionRef,
+        focusedOwnerWaitOver,
         diskPluginsScanPending,
         leftNewChatRef,
         locationPathname,
@@ -734,6 +789,7 @@ export function useDesktopIntegrations({
     activeProfile,
     creatingSessionRef,
     diskPluginsScanPending,
+    focusedOwnerWaitOver,
     locationPathname,
     navigate,
     profileReady,

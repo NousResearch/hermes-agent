@@ -27,7 +27,6 @@ def dead_host():
         except BlockingIOError:
             pass
         queued.append(client)
-    time.sleep(0.2)
     yield f"http://127.0.0.1:{port}"
     for client in queued:
         client.close()
@@ -43,7 +42,7 @@ def _run(download: Download, seconds: float) -> list:
 
 
 @pytest.mark.platforms("linux")
-def test_dead_primary_falls_back_to_mirror_within_the_connect_bound(tmp_path, dl_server, dead_host, monkeypatch):
+def test_dead_primary_falls_back_to_mirror_within_the_connect_bound(tmp_path, dl_server, dead_host, monkeypatch):  # health: allow F811 -- pytest injects the imported dl_server fixture by parameter name
     monkeypatch.setattr(downloader, "_CONNECT_TIMEOUT", 0.5)
     payload = b"pinned tool archive" * 64
     RangeHandler.payloads = {"/mirror": payload}
@@ -55,14 +54,14 @@ def test_dead_primary_falls_back_to_mirror_within_the_connect_bound(tmp_path, dl
     assert destination.read_bytes() == payload
 
 
-def test_a_slow_answer_still_gets_the_read_timeout(tmp_path, dl_server, monkeypatch):
+def test_a_slow_answer_still_gets_the_read_timeout(tmp_path, dl_server, monkeypatch):  # health: allow F811 -- pytest injects the imported dl_server fixture by parameter name
     monkeypatch.setattr(downloader, "_CONNECT_TIMEOUT", 0.2)
     payload = b"slow but alive" * 64
     RangeHandler.payloads = {"/slow": payload}
     original = RangeHandler.do_GET
 
     def respond_late(handler):
-        time.sleep(0.6)
+        time.sleep(0.6)  # health: allow HX013 -- a server slower than the connect bound IS the behaviour under test
         original(handler)
 
     monkeypatch.setattr(RangeHandler, "do_GET", respond_late)

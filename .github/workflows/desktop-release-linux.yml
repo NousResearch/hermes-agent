@@ -115,7 +115,9 @@ jobs:
     cache-mode: write
     # A failed Linux build stays visible on its job without failing the run.
     continue-on-error: true
-    timeout-minutes: 240
+    # Healthy runs take 7-8 min; a cold userland image plus cold inputs ~35. A hang fails
+    # here and the run resumes instead of holding the release for four hours.
+    timeout-minutes: 60
     outputs:
       staged: ${{ steps.stage.outcome }}
     strategy:
@@ -198,6 +200,7 @@ jobs:
       - name: Prepare the complete desktop build
         id: prepare
         shell: bash scripts/ci/linux_bundle_shell.sh build {0}
+        timeout-minutes: 40
         run: |
           args=(--tag "$HERMES_PAYLOAD_TAG")
           if [ -n "$HERMES_RELEASE_COMMIT" ]; then args+=(--release-commit "$HERMES_RELEASE_COMMIT"); fi
@@ -218,7 +221,7 @@ jobs:
 
       - name: Build and package
         shell: bash scripts/ci/linux_bundle_shell.sh build {0}
-        timeout-minutes: 200
+        timeout-minutes: 30
         env:
           PYTHONUTF8: '1'
         run: |
@@ -253,11 +256,13 @@ jobs:
       - name: Test the same x64 AppImage offline on Ubuntu 22.04 and 24.04
         if: matrix.target.label == 'linux-x64'
         shell: bash
+        timeout-minutes: 15
         run: bash scripts/ci/linux_x64_userland.sh accept
 
       - name: Stage the AppImage to the tag archive
         id: stage
         shell: bash
+        timeout-minutes: 15
         env:
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -308,7 +313,7 @@ jobs:
     environment: release-signing
     cache-mode: write
     continue-on-error: true
-    timeout-minutes: 240
+    timeout-minutes: 60
     outputs:
       staged: ${{ steps.stage.outcome }}
     strategy:

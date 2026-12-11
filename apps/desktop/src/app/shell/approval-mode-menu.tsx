@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -27,12 +27,11 @@ import {
   type ApprovalMode,
   approvalModeIn,
   type ApprovalOwner,
-  setApprovalModeForOwner,
-  syncApprovalModeForOwner
+  setApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
 
-import { useApprovalOwnerRequester } from './approval-owner'
+import { useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
 const declaresPerProfileApprovals = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as Partial<PluginWorkspaceOptions> | undefined)
@@ -88,8 +87,6 @@ export function useApprovalModeStatusbarItem(
   const modes = useStore($approvalModes)
   const mode = approvalModeIn(modes, owner)
   const requestGateway = useApprovalOwnerRequester(owner)
-  const connectionId = owner.connectionId ?? null
-  const profile = owner.profile
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
   const labels = useMemo<Record<ApprovalMode, string>>(
@@ -106,19 +103,11 @@ export function useApprovalModeStatusbarItem(
     [copy.manualDescription, copy.offDescription, copy.smartDescription]
   )
 
-  useEffect(() => {
-    // The shell (and this chip) mount before the gateway socket opens at
-    // boot, and a sync issued that early rejects with "Hermes gateway
-    // unavailable" — the swallow below then leaves the chip on its
-    // optimistic 'smart' default until some later session event reconciles
-    // it. Gate on the open socket and re-run when it opens (or a reconnect
-    // lands), the same way useStatusSnapshot does.
-    if (gatewayState !== 'open') {
-      return
-    }
-
-    void syncApprovalModeForOwner(requestGateway, { connectionId, profile }).catch(() => undefined)
-  }, [connectionId, gatewayState, profile, requestGateway, routeIdentity])
+  // The shell (and this chip) mount before the gateway socket opens at boot, and a sync issued
+  // that early rejects with "Hermes gateway unavailable", leaving the chip on its optimistic
+  // 'smart' default until some later session event reconciles it. Gate on the open socket and
+  // re-run when it opens (or a reconnect lands), the same way useStatusSnapshot does.
+  useApprovalOwnerSync(owner, gatewayState === 'open', routeIdentity)
 
   if (!hasProfileTarget) {
     return {
@@ -147,9 +136,7 @@ export function useApprovalModeStatusbarItem(
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForOwner(requestGateway, { connectionId, profile }, value as ApprovalMode).catch(
-              () => undefined
-            )
+            void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
           }}
           value={mode}
         >

@@ -35,6 +35,15 @@ describe('applyRuntimeInfo approval mode owner scoping', () => {
     applyRuntimeInfo({ approval_mode: 'off' }, { owner: { connectionId: 'local', profile: 'work' } })
     expect(modeOf('local', 'work')).toBe('off')
 
+    // A remote override serves Desktop-side `research` as the backend's `default`: the mode is
+    // that backend profile's, the name a tile's composer scope reads.
+    applyRuntimeInfo(
+      { approval_mode: 'manual' },
+      { owner: { connectionId: 'box', profile: 'research', targetProfile: 'default' } }
+    )
+    expect(modeOf('box', 'default')).toBe('manual')
+    expect(modeOf('box', 'research')).toBe('smart')
+
     // The active socket is (ssh-box, work); a bare 'work' owner dialled the local profile door.
     const primary = vi.spyOn(gateway, 'isActivePrimary').mockReturnValue(false)
     const connection = vi.spyOn(gateway, 'activeGatewayConnectionId').mockReturnValue('ssh-box')

@@ -922,12 +922,12 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.handleToolCalls(frame.toolCall.functionCalls)
     }
 
-    const content = frame.serverContent
-
-    if (!content) {
-      return
+    if (frame.serverContent) {
+      this.handleServerContent(frame.serverContent)
     }
+  }
 
+  private handleServerContent(content: NonNullable<GeminiServerFrame['serverContent']>): void {
     if (content.interrupted) {
       this.flushPlayback()
       this.turnOpen = false
@@ -953,28 +953,30 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
-    if (content.outputTranscription?.text) {
-      const cleaned = content.outputTranscription.text.replace(/<no speech>(\{[^}]*\})?/gi, '')
+    const spoken = content.outputTranscription?.text?.replace(/<no speech>(\{[^}]*\})?/gi, '')
 
-      if (cleaned) {
-        this.pushTranscript('assistant', cleaned)
-      }
+    if (spoken) {
+      this.pushTranscript('assistant', spoken)
     }
 
     if (content.turnComplete) {
-      this.turnOpen = false
-      this.setUserSpeaking(false)
+      this.completeModelTurn()
+    }
+  }
 
-      if (this.playing.size === 0 && this.modelSpeaking) {
-        this.modelSpeaking = false
-        this.handlers.onSpeakingChange?.(false)
-      }
+  private completeModelTurn(): void {
+    this.turnOpen = false
+    this.setUserSpeaking(false)
 
-      if (this.goAwayPending && this.playing.size === 0) {
-        void this.runDeferredGoAway()
-      } else {
-        this.scheduleNotices(this.playing.size > 0 ? 0 : 350)
-      }
+    if (this.playing.size === 0 && this.modelSpeaking) {
+      this.modelSpeaking = false
+      this.handlers.onSpeakingChange?.(false)
+    }
+
+    if (this.goAwayPending && this.playing.size === 0) {
+      void this.runDeferredGoAway()
+    } else {
+      this.scheduleNotices(this.playing.size > 0 ? 0 : 350)
     }
   }
 

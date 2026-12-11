@@ -9,7 +9,6 @@ import urllib.error
 import pytest
 from starlette.testclient import TestClient
 
-from agent import secret_scope
 from hermes_cli import web_server
 from speech.voice import gemini_live
 from speech.voice.live_policy import LIVE_PERSONA
@@ -45,45 +44,35 @@ def _http_error(code: int, body: dict | str) -> urllib.error.HTTPError:
     )
 
 
+@pytest.fixture
+def _no_gemini_env(monkeypatch):
+    for name in gemini_live.KEY_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
 class TestKeyResolutionAndScrubbing:
-    def test_inline_api_key_wins_over_env(self, monkeypatch):
-        monkeypatch.setattr(secret_scope, "get_secret", lambda name: _FAKE_GOOGLE_KEY_2)
+    def test_inline_api_key_wins_over_env(self, _no_gemini_env):
+        _no_gemini_env.setenv("GEMINI_API_KEY", _FAKE_GOOGLE_KEY_2)
         key, source = gemini_live.resolve_gemini_live_api_key({"api_key": f" {_FAKE_GOOGLE_KEY} "})
         assert key == _FAKE_GOOGLE_KEY
         assert source == "voice.gemini_live.api_key"
 
-    def test_env_precedence_uses_secret_scope(self, monkeypatch):
-        secrets = {
-            "GOOGLE_API_KEY": "google-key",
-            "GEMINI_API_KEY": "gemini-key",
-            "GEMINI_LIVE_API_KEY": "live-key",
-        }
-        monkeypatch.setattr(secret_scope, "get_secret", lambda name: secrets.get(name))
-
-        assert gemini_live.resolve_gemini_live_api_key({}) == ("live-key", "GEMINI_LIVE_API_KEY")
-        secrets.pop("GEMINI_LIVE_API_KEY")
-        assert gemini_live.resolve_gemini_live_api_key({}) == ("gemini-key", "GEMINI_API_KEY")
-        secrets.pop("GEMINI_API_KEY")
+    def test_env_precedence(self, _no_gemini_env):
+        _no_gemini_env.setenv("GOOGLE_API_KEY", "google-key")
         assert gemini_live.resolve_gemini_live_api_key({}) == ("google-key", "GOOGLE_API_KEY")
+        _no_gemini_env.setenv("GEMINI_API_KEY", "gemini-key")
+        assert gemini_live.resolve_gemini_live_api_key({}) == ("gemini-key", "GEMINI_API_KEY")
+        _no_gemini_env.setenv("GEMINI_LIVE_API_KEY", "live-key")
+        assert gemini_live.resolve_gemini_live_api_key({}) == ("live-key", "GEMINI_LIVE_API_KEY")
 
-    def test_unscoped_secret_error_falls_back_to_os_environ_only(self, monkeypatch):
-        def raise_unscoped(name):
-            raise secret_scope.UnscopedSecretError(name, "unscoped")
+    def test_key_in_the_profile_dotenv_resolves(self, _no_gemini_env):
+        from hermes_constants import get_hermes_home
 
-        monkeypatch.setattr(secret_scope, "get_secret", raise_unscoped)
-        monkeypatch.delenv("GEMINI_LIVE_API_KEY", raising=False)
-        monkeypatch.setenv("GEMINI_API_KEY", _FAKE_GOOGLE_KEY)
-        monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-
+        (get_hermes_home() / ".env").write_text(f"GEMINI_API_KEY={_FAKE_GOOGLE_KEY}\n", encoding="utf-8")
         assert gemini_live.resolve_gemini_live_api_key({}) == (_FAKE_GOOGLE_KEY, "GEMINI_API_KEY")
 
-    def test_non_unscoped_secret_error_does_not_fall_back_to_os_environ(self, monkeypatch):
-        def raise_other(_name):
-            raise RuntimeError("vault locked")
-
-        monkeypatch.setattr(secret_scope, "get_secret", raise_other)
-        monkeypatch.setenv("GEMINI_API_KEY", _FAKE_GOOGLE_KEY)
-
+    def test_no_key_anywhere(self, _no_gemini_env):
         assert gemini_live.resolve_gemini_live_api_key({}) == ("", "")
 
     def test_scrub_redacts_google_keys_from_http_and_url_errors(self, monkeypatch):

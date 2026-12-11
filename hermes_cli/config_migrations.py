@@ -934,7 +934,8 @@ def _migrate_to_58(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     # 57 → 58: voice.voice_chat_mode now defaults to "auto" (a live speech-to-speech engine when
     # an OpenAI / xAI / Gemini key resolves). An existing home that never picked an engine had
     # chained voice; pin that so an upgrade never starts billing a live voice model unasked.
-    voice = config.get("voice") if isinstance(config.get("voice"), dict) else {}
+    existing = config.get("voice")
+    voice: dict[str, Any] = existing if isinstance(existing, dict) else {}
     if str(voice.get("voice_chat_mode") or "").strip():
         return
     voice["voice_chat_mode"] = "chained"

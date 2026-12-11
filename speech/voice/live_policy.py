@@ -13,10 +13,14 @@ WHEN to hand off, so the policy lives here once and each engine module only adap
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 from utils.env import is_truthy_value
+
+logger = logging.getLogger(__name__)
+
 
 class MissingLiveCredential(ValueError):
     """The talked-to profile has no credential for the requested live engine."""
@@ -183,7 +187,8 @@ def voice_section() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config  # lazy: config pulls the whole settings stack
         voice = load_config().get("voice")
-    except Exception:
+    except Exception:  # a broken config.yaml must not take the voice endpoints down with it
+        logger.debug("voice config unreadable", exc_info=True)
         return {}
     return voice if isinstance(voice, dict) else {}
 

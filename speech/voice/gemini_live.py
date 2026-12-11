@@ -21,7 +21,6 @@ import datetime as _dt
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -112,35 +111,19 @@ def _gemini_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 def resolve_gemini_live_api_key(section: Optional[dict[str, Any]] = None) -> tuple[str, str]:
     """Resolve ``(api_key, source)`` for the active profile, or ``("", "")`` when unset.
 
-    Checks ``voice.gemini_live.api_key`` first, then ``KEY_ENV_NAMES`` via
-    ``agent.secret_scope.get_secret`` (falling back to ``os.environ`` only on
-    ``UnscopedSecretError``). Never logs the key.
+    Checks ``voice.gemini_live.api_key`` first, then ``KEY_ENV_NAMES`` through the profile's
+    secret scope / ``.env`` / ``gemini`` credential pool (``resolve_provider_secret``, the
+    owner every voice provider uses). Never logs the key.
     """
     cfg = section if section is not None else _gemini_section()
     inline = str(cfg.get("api_key") or "").strip() if isinstance(cfg, dict) else ""
     if inline:
         return inline, "voice.gemini_live.api_key"
 
-    try:
-        from agent.secret_scope import UnscopedSecretError, get_secret
-    except Exception:
-        UnscopedSecretError = None  # type: ignore[assignment]
-        get_secret = None  # type: ignore[assignment]
+    from tools.tool_backend_helpers import resolve_provider_secret  # lazy: pulls the auth stack
 
     for name in KEY_ENV_NAMES:
-        value = ""
-        if get_secret is not None:
-            try:
-                value = (get_secret(name) or "").strip()
-            except Exception as exc:
-                if UnscopedSecretError is not None and isinstance(exc, UnscopedSecretError):
-                    value = (os.environ.get(name) or "").strip()
-                else:
-                    logger.debug("gemini-live: secret %s unreadable (%s)", name, type(exc).__name__)
-                    value = ""
-        else:
-            value = (os.environ.get(name) or "").strip()
-        if value:
+        if value := resolve_provider_secret(name, "gemini"):
             return value, name
     return "", ""
 
@@ -176,20 +159,16 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        raw = ""
         try:
             raw = exc.read().decode("utf-8", "replace")
-        except Exception:
+        except OSError:
             raw = ""
-        detail = ""
         try:
             parsed = json.loads(raw or "{}")
-            if isinstance(parsed, dict):
-                err_obj = parsed.get("error")
-                if isinstance(err_obj, dict):
-                    detail = str(err_obj.get("message") or "")
-        except Exception:
-            detail = raw
+        except ValueError:
+            parsed = None
+        err_obj = parsed.get("error") if isinstance(parsed, dict) else None
+        detail = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else raw
         scrubbed = _scrub(detail or raw) or f"Gemini API returned HTTP {exc.code}"
         logger.warning("Gemini Live API request failed (%s): %s", exc.code, scrubbed)
         raise RuntimeError(f"Gemini Live API request failed ({exc.code}): {scrubbed}") from None

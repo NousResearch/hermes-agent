@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -261,6 +262,32 @@ describe('sidebar snapshot safety', () => {
 
     expect(raw).not.toContain('TOP SECRET')
     expect(JSON.parse(raw).rows[0].preview).toBeNull()
+  })
+
+  it('preserves branch naming and fork boundary metadata across reload while still dropping preview', () => {
+    saveSidebarSnapshot(localScope, [
+      row('branch-1', {
+        _branched_from: 'parent-1',
+        first_branch_message: 'Try passkeys instead',
+        fork_after_row_id: 42,
+        parent_session_id: 'parent-1',
+        preview: 'Parent opening secret',
+        title: 'Auth refactor #2',
+        title_source: 'derived'
+      })
+    ])
+
+    const raw = readKey(localScope)!
+
+    expect(raw).not.toContain('Parent opening secret')
+    expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    expect($sessions.get()[0]).toMatchObject({
+      _branched_from: 'parent-1',
+      first_branch_message: 'Try passkeys instead',
+      fork_after_row_id: 42,
+      preview: null,
+      title_source: 'derived'
+    })
   })
 
   it('caps rows per scope and scopes kept overall', () => {

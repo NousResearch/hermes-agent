@@ -20,7 +20,7 @@ import json
 from typing import Any, Iterable, Literal, Mapping, Optional
 
 from persistence.sqlite._state.common import _id_chunks, _placeholders as _session_ids_placeholders
-from persistence import SessionLedgered
+from persistence import SessionId, SessionLedgered
 from persistence.conversation.sessions import MAX_TITLE_LENGTH
 from persistence.core.keys import session_key_profile
 from session_retention import emit_session_deleted
@@ -351,7 +351,7 @@ class SQLiteProfileRepairAdmin(AdminFile):
         if ledgered:
             # Re-checked at apply time: the scan may predate a turn, and copying first would leave
             # the session in both stores once the ledger's RESTRICT FK refuses the source delete.
-            raise SessionLedgered(session_id)
+            raise SessionLedgered(SessionId(session_id))
         return payload
 
     def import_moved_session(
@@ -367,7 +367,7 @@ class SQLiteProfileRepairAdmin(AdminFile):
         session = dict(payload["session"])
         session_id = session["id"]
 
-        def _do(conn) -> str:
+        def _do(conn) -> Literal["present", "imported"]:
             if conn.execute("SELECT 1 FROM sessions WHERE id = ?", (session_id,)).fetchone():
                 return "present"
             session["profile_name"] = profile_name

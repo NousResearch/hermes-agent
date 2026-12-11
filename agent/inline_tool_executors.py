@@ -10,6 +10,7 @@ lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -18,6 +19,8 @@ from agent.prompt_cache_scope import conversation_id
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
 from tools.registry import registry
+
+logger = logging.getLogger(__name__)
 
 
 def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, str]:
@@ -30,6 +33,31 @@ def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) ->
         "api_request_id": getattr(agent, "_current_api_request_id", "") or "",
         "conversation_id": conversation_id(agent),
     }
+
+
+def emit_on_tool_start(
+    agent,
+    *,
+    function_name: str,
+    function_args: dict,
+    effective_task_id: str,
+    tool_call_id: Optional[str],
+    middleware_trace: Optional[list] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start",
+            tool_name=function_name,
+            args=function_args if isinstance(function_args, dict) else {},
+            **tool_hook_ids(agent, effective_task_id, tool_call_id),
+            middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as exc:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", exc)
 
 
 def emit_terminal_post_tool_call(
@@ -257,11 +285,21 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
         targets = json.loads(result).get("targets") or []
     except (AttributeError, TypeError, ValueError):
         return
-    connected = [str(t.get("name")) for t in targets if isinstance(t, dict)
-                 and t.get("kind") == "mcp" and t.get("state") == "connected" and t.get("tools")]
-    added = [name for name in connected if name not in enabled]
-    if added:
-        agent.enabled_toolsets = [*enabled, *added]
+    connected = [
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (int(t.get("tool_count") or 0) > 0 or bool(t.get("tools")))
+        and not t.get("disabled") and not t.get("removed")
+    ]
+    dropped = {
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (t.get("disabled") or t.get("removed"))
+    }
+    updated = [name for name in enabled if name not in dropped]
+    added = [name for name in connected if name not in updated]
+    if added or len(updated) != len(enabled):
+        agent.enabled_toolsets = [*updated, *added]
 
 
 def _manage_catalog(agent, args: dict, ctx: InlineToolContext) -> Any:

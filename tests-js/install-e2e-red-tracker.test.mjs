@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { expect, test } from 'vitest'
-import { planTracker } from '../tests/install/e2e-assets/red-tracker.mjs'
+import { listJobs, planTracker } from '../tests/install/e2e-assets/red-tracker.mjs'
 
 const TESTED = '0123456789abcdef0123456789abcdef01234567'
 const MAIN_TIP = 'fedcba9876543210fedcba9876543210fedcba98'
@@ -78,4 +79,29 @@ test('a replay never counts the run\'s own tracker job as a release failure', ()
   const opened = planTracker(run('failure'), [tracker, realFail], null)
   expect(opened.title).toContain('(1 job)')
   expect(opened.body).not.toContain('Update the install-e2e-red tracker')
+})
+
+// A real execFileSync failure, as gh's own would read: stderr carried in the message.
+const ghFails = (stderr) => () => execFileSync(process.execPath, ['-e', `process.stderr.write(${JSON.stringify(stderr)}); process.exit(1)`], { encoding: 'utf8', stdio: 'pipe' })
+
+test('the job listing reads 50 per page and retries only a transient gh failure', async () => {
+  const job = { name: 'linux / e2e', conclusion: 'failure', html_url: 'https://example.test/job/1', steps: [] }
+  for (const [stderr, retried] of [['gh: Server Error (HTTP 502)\n', true], ['gh: Not Found (HTTP 404)\n', false]]) {
+    const calls = []
+    const waits = []
+    const run = (args) => {
+      calls.push(args)
+      if (calls.length === 1) ghFails(stderr)()
+      return `${JSON.stringify(job)}\n`
+    }
+    const listing = listJobs('o/r', '502', { run, wait: async (ms) => { waits.push(ms) } })
+    if (retried) {
+      expect(await listing).toEqual([job])
+    } else {
+      await expect(listing).rejects.toThrow('HTTP 404')
+    }
+    expect(calls.length).toBe(retried ? 2 : 1)
+    expect(waits.length).toBe(retried ? 1 : 0)
+    expect(calls[0]).toContain('repos/o/r/actions/runs/502/jobs?per_page=50')
+  }
 })

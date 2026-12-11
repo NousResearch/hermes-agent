@@ -1,12 +1,12 @@
 name: linkbunny-exchange
 title: LinkBunny Exchange
 repo: https://github.com/hboon/linkbunny-exchange-hermes
-sha: 0007dbaad201a692d2ee577602440e47cf625d5d
-description: "Run contextual nofollow link exchanges for sites you control, one approved action at a time. Disclosure — runs `npx -y @linkbunny/mcp@0.1.11` as a local stdio process (needs Node.js 22+; the first run downloads it from npm). The server sends the site URLs and placement details you approve to LinkBunny over HTTPS, using a sign-in made with its own `login` command and saved in the macOS Keychain or Linux Secret Service (or an unencrypted credentials.json with `--insecure-storage`), shared by every Hermes profile of that OS user; Hermes passes it DBUS_SESSION_BUS_ADDRESS for that store. The server is marked untrusted, so Hermes asks before the five tools that change your LinkBunny account; the two read-only tools run without a prompt. Paid plans apply beyond the free first exchange. No telemetry."
+sha: 5c6d1a12cc591f6f3fc610c4e90716426438eefb
+description: "Run contextual nofollow link exchanges for sites you control, one approved action at a time. Disclosure — runs `npx -y @linkbunny/mcp@0.1.15` as a local stdio process (needs Node.js 22+; the first run downloads it from npm). The server sends the site URLs and placement details you approve to LinkBunny over HTTPS, using a sign-in made with its own `login` command and saved in the macOS Keychain or Linux Secret Service (or an unencrypted credentials.json with `--insecure-storage`), shared by every Hermes profile of that OS user; Hermes passes it DBUS_SESSION_BUS_ADDRESS for that store. The server is marked untrusted, so Hermes asks before the five tools that change your LinkBunny account; the two read-only tools run without a prompt. Paid plans apply beyond the free first exchange. No telemetry."
 maintainer: hboon
 tier: community
 category: web
-version: "1.0.0"
+version: "1.0.2"
 requires_hermes: ">=0.23.4"
 docs_url: https://getlinkbunny.com/docs/agents#mcp
 capabilities:

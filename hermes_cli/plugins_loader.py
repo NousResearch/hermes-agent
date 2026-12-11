@@ -365,6 +365,8 @@ def adopt_published_dependencies() -> bool:
 
 
 class PluginLoaderMixin:
+    _plugins_reloaded_listeners: list[Callable]
+
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
         """Subscribe to "a discovery sweep loaded plugins this process did not have": fires from INSIDE
         :meth:`discover_and_load` (never emitted by an install RPC) with one
@@ -406,6 +408,35 @@ class PluginLoaderMixin:
             except Exception:
                 logger.warning("plugin-loaded listener %r raised", callback, exc_info=True)
 
+    def on_plugins_reloaded(self, callback: Callable[[list[str]], Any]) -> Callable[[], None]:
+        """Subscribe to "a forced discovery sweep replaced or unloaded previously-loaded plugins":
+        fires from INSIDE :meth:`discover_and_load` with the affected plugin keys even when no
+        newcomer plugin appeared (keeping :meth:`on_plugin_loaded` strictly newcomer-only).
+        Listeners belong to the process, so ``unload()`` never clears them. Returns an unsubscribe
+        callable. Fires on the discovering thread with the discovery lock released."""
+        if not callable(callback):
+            raise ValueError("on_plugins_reloaded requires a callable")
+        listeners = self._plugins_reloaded_listeners
+        listeners.append(callback)
+
+        def _unsubscribe() -> None:
+            try:
+                listeners.remove(callback)
+            except ValueError:
+                pass
+        return _unsubscribe
+
+    def _notify_plugins_reloaded(self, reloaded_keys: list[str]) -> None:
+        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins whose
+        module was replaced or removed; one raising listener never starves the rest."""
+        if not self._plugins_reloaded_listeners or not reloaded_keys:
+            return
+        for callback in list(self._plugins_reloaded_listeners):
+            try:
+                callback(list(reloaded_keys))
+            except Exception:
+                logger.warning("plugins-reloaded listener %r raised", callback, exc_info=True)
+
     @staticmethod
     def _platform_name_from_manifest(manifest: PluginManifest) -> str:
         """Derive the platform name without importing the adapter: strip a trailing ``-platform`` from the
@@ -444,7 +475,8 @@ class PluginLoaderMixin:
             # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
             # carries the same error-set shape as a failed load but must never be imported.
             if failed is None or hermes_fit_error(failed) or gate_manifest(
-                    failed, _get_disabled_plugins(), _get_enabled_plugins()).action not in ("defer", "load"):
+                    failed, _get_disabled_plugins(), _get_enabled_plugins(),
+                    frozenset(self._plugins)).action not in ("defer", "load"):  # ty: ignore[missing-attribute] -- the PluginManager host owns _plugins
                 return False
             with _ABANDONED_LOADERS_LOCK:  # its hung import is still running: another retry only leaks a thread
                 if any(t.is_alive() and t.name == f"{_LOADER_THREAD_PREFIX}{manifest_key(failed)}" for t in _ABANDONED_LOADERS):
@@ -541,7 +573,7 @@ class PluginLoaderMixin:
 
         def _credit() -> list[str]:
             """Attribute every tool registered since ``before`` to this plugin."""
-            registered = [t for t in self._plugin_tool_names if t not in before]
+            registered = [t for t in list(self._plugin_tool_names) if t not in before]
             if registered:
                 loaded.tools_registered = registered
                 self._predeclared_tools[lookup_key] = registered
@@ -819,7 +851,7 @@ class PluginLoaderMixin:
             "  registered: %d tool(s), %d hook(s), %d middleware, %d slash command(s), %d CLI command(s)",
             len(loaded.tools_registered), len(loaded.hooks_registered),
             len(loaded.middleware_registered), len(loaded.commands_registered),
-            sum(1 for c in self._cli_commands if c in _keys("cli_command")),
+            sum(1 for c in list(self._cli_commands) if c in _keys("cli_command")),
         )
 
     def _load_portable_plugin(self, manifest: PluginManifest, loaded: LoadedPlugin) -> None:

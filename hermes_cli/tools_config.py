@@ -4,7 +4,7 @@ import json as _json
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, NoReturn, Optional, Set
+from typing import Any, Dict, List, NoReturn, Optional, Set
 
 from hermes_cli.cli_output import print_info as _print_info
 from hermes_cli.colors import Colors, color
@@ -157,7 +157,7 @@ _OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://pl
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
 
-TOOL_CATEGORIES = {
+TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "tts": {
         "name": "Text-to-Speech", "icon": "🔊",
         "providers": [
@@ -242,14 +242,16 @@ TOOL_CATEGORIES = {
             "Hermes routes X searches through xAI's built-in x_search Responses tool for read-only public X "
             "discovery. Use the xurl skill for authenticated X API reads and account actions. Both credential "
             "sources hit the same https://api.x.ai/v1/responses endpoint — pick whichever you already have. "
-            "SuperGrok OAuth is preferred when both are set (uses your subscription quota instead of API spend)."
+            "When unset, XAI_API_KEY is preferred if both are configured (better citation fidelity); "
+            "selecting a source here pins which credential x_search prefers."
         ),
         "icon": "🐦",
         "providers": [
             _row("xAI Grok OAuth (SuperGrok / Premium+)", "subscription", "Browser login at accounts.x.ai — no API key required",
-                 post_setup="xai_grok"),
+                 x_search_provider="xai-oauth", post_setup="xai_oauth"),
             _row("xAI API key", "paid", "Direct xAI API billing via XAI_API_KEY",
-                 [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]),
+                 [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")],
+                 x_search_provider="xai"),
         ],
     },
     "browser": {
@@ -355,7 +357,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     from tools.toolsets import resolve_toolset, validate_toolset
 
     disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
-    report: dict[str, tuple[list[str], list[str]]] = {}
+    report: dict[str, tuple[list[str], list[str], str]] = {}
     for name in sorted(enabled_toolsets):
         tools = set(resolve_toolset(name)) if validate_toolset(name) else set()
         by: dict[str, set[str]] = {}

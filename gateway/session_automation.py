@@ -685,7 +685,7 @@ def check_local_automation(authority, ref, row, *, route=None):
     from gateway.session_detached import own_detached_key, route_entry
     # Admitted while its chat was elsewhere: the conversation's own key, whichever route it is on now.
     admitted = descriptor.get('route') if own_detached_key(descriptor.get('route'), ref.session_id) else route
-    if (not route or set(payload) != {'text', 'local_automation_v1'}
+    if (not route or not admitted or set(payload) != {'text', 'local_automation_v1'}
             or row['principal_id'] != 'automation:' + admitted
             or descriptor['owner'] != ref.session_id or descriptor['route'] != admitted
             or descriptor['identity'] != row['request_id']):
@@ -703,6 +703,7 @@ def restore_local_automation(authority, ref, row):
     from gateway.session_detached import route_entry
     entry = route_entry(authority, live.route)
     event = MessageEvent(text=row['payload']['text'], source=live.source, internal=True,
+        allow_gateway_control=False,  # a producer's text, as restore_native's automation branch
         message_id=descriptor['identity'], metadata={'gateway_session_key': live.route,
             'gateway_session_id': entry.session_id})
     event.metadata.update(automation_notification_metadata(descriptor))
@@ -762,7 +763,8 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
             replay.created = created
         return admission_row(row)
     return await tracked_write(authority, admit, then=admitted, ordered=True,
-                               after=partial(authority._schedule_admitted, ref))
+                               after=partial(authority._schedule_admitted, ref),
+                               refused=partial(authority._wake_full_fifo, ref))
 
 
 _ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})

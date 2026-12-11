@@ -480,7 +480,7 @@ def _tool_calls_after(messages: list, snapshot: list, allowed: frozenset) -> tup
     return tuple(
         name for m in messages if isinstance(m, dict) and m.get("role") == "assistant"
         for tc in (m.get("tool_calls") or ()) if isinstance(tc, dict) and tc.get("id") not in seen
-        for name in [_called_tool(tc)] if name in allowed
+        for name in [_called_tool(tc)] if name is not None and name in allowed
     )
 
 

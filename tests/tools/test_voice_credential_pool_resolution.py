@@ -37,12 +37,15 @@ def _clean_env(monkeypatch):
     yield
 
 
+import hermes_cli.config as _config_mod
+
+_REAL_LOAD_ENV = _config_mod.load_env
+
+
 @pytest.fixture(autouse=True)
 def _no_dotenv(monkeypatch):
     """Keep the developer's real ~/.hermes/.env out of these tests."""
-    import hermes_cli.config as config_mod
-
-    monkeypatch.setattr(config_mod, "load_env", dict)
+    monkeypatch.setattr(_config_mod, "load_env", dict)
     yield
 
 
@@ -236,3 +239,71 @@ class TestToolWiring:
 
         with patch("agent.credential_pool.load_pool", side_effect=fake_load_pool):
             assert resolve_openai_audio_api_key() == "oai-pool-key"
+
+
+class TestNamedProviderKeyEnv:
+    """A key the Add-provider screen stored under ``providers.<name>.key_env`` resolves (#166980)."""
+
+    KEY_ENV = "HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY"
+
+    def _resolve(self, field="key_env", env_var="GROQ_API_KEY", provider_id="groq", extra=None):
+        entry = ("groq", {"name": "groq", field: self.KEY_ENV, **(extra or {})})
+        with patch("agent.credential_pool.load_pool", return_value=_fake_pool("")), \
+                patch("agent.credential_pool._load_auth_store", return_value={}), \
+                patch("agent.credential_pool._iter_custom_providers", side_effect=lambda *_: iter([entry])):
+            return resolve_provider_secret(env_var, provider_id)
+
+    @pytest.mark.parametrize("field", ["key_env", "api_key_env"])
+    def test_entry_key_env_resolves_only_for_its_provider(self, monkeypatch, field):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-named")
+        assert self._resolve(field) == "gsk-named"
+        assert self._resolve(field, "MISTRAL_API_KEY", "mistral") == ""
+
+    def test_removed_key_env_source_stays_suppressed(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-removed")
+        with patch("tools.tool_backend_helpers._env_source_suppressed", side_effect=lambda pid, var: (pid, var) == ("groq", self.KEY_ENV)):
+            assert self._resolve() == ""
+
+    def test_proxy_base_url_key_is_never_sent_to_builtin_host(self, monkeypatch):
+        monkeypatch.setenv(self.KEY_ENV, "gsk-proxy-only")
+        assert self._resolve(extra={"base_url": "https://proxy.internal/v1"}) == ""
+        assert self._resolve(extra={"base_url": "https://api.groq.com/openai/v1"}) == "gsk-proxy-only"
+
+    def test_real_hermes_home_resolves_suppresses_and_checks_origin(self, tmp_path, monkeypatch):
+        """End-to-end against real config.yaml, .env, and auth.json (no mocked readers)."""
+        from hermes_cli.auth import suppress_credential_source, unsuppress_credential_source
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(_config_mod, "load_env", _REAL_LOAD_ENV)
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        monkeypatch.delenv(self.KEY_ENV, raising=False)
+        (tmp_path / ".env").write_text(f"{self.KEY_ENV}=gsk-real-file\n", encoding="utf-8")
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text(
+            f"providers:\n  groq:\n    base_url: https://api.groq.com/openai/v1\n    key_env: {self.KEY_ENV}\n",
+            encoding="utf-8",
+        )
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == "gsk-real-file"
+
+        suppress_credential_source("groq", f"env:{self.KEY_ENV}")
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""
+
+        unsuppress_credential_source("groq", f"env:{self.KEY_ENV}")
+        cfg.write_text(
+            f"providers:\n  groq:\n    base_url: https://proxy.internal/v1\n    key_env: {self.KEY_ENV}\n",
+            encoding="utf-8",
+        )
+        assert resolve_provider_secret("GROQ_API_KEY", "groq") == ""
+
+    @pytest.mark.parametrize("scope,expected", [({"HERMES_PROVIDER_GROQ_0B79CF2D_API_KEY": "mine"}, "mine"), ({}, "")])
+    def test_multiplexed_reads_only_the_active_profile_scope(self, monkeypatch, tmp_path, scope, expected):
+        from agent import secret_scope as ss
+
+        monkeypatch.setenv(self.KEY_ENV, "launch-profile-key")
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope(scope, profile_home=str(tmp_path))
+        try:
+            assert self._resolve() == expected
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(False)

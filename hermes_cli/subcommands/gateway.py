@@ -58,15 +58,8 @@ def _add_system_flag(parser: argparse.ArgumentParser) -> None:
     _flag(parser, "--system", help="Target the Linux system-level gateway service")
 
 
-def build_gateway_parser(
-    subparsers, *, cmd_gateway: Callable, cmd_proxy: Callable, cmd_gateway_enroll: Callable
-) -> None:
-    """Attach the ``gateway`` and ``proxy`` subcommands to ``subparsers``."""
-    gateway_parser = subparsers.add_parser("gateway", help="Messaging gateway management",
-        description="Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)")
-    gateway_subparsers = gateway_parser.add_subparsers(
-        dest="gateway_command", parser_class=_GatewayCommandParser)
-
+def _add_gateway_run_parser(gateway_subparsers) -> None:
+    """Attach the ``gateway run`` foreground subcommand parser."""
     gateway_run = gateway_subparsers.add_parser(
         "run", help="Run gateway in foreground (recommended for WSL and Docker)"
     )
@@ -79,6 +72,16 @@ def build_gateway_parser(
     )
     gateway_run.add_argument(
         "-q", "--quiet", action="store_true", help="Suppress all stderr log output"
+    )
+    gateway_run.add_argument(
+        "--listen",
+        default=None,
+        metavar="HOST:PORT",
+        help=(
+            "Bind the gateway HTTP/WS listener to HOST:PORT for this run "
+            "(e.g. 127.0.0.1:9119, 0.0.0.0:9119, [::1]:9119) without modifying "
+            "config.yaml. Overrides webapp.host/webapp.port."
+        ),
     )
     gateway_run.add_argument(
         "--replace",
@@ -115,7 +118,22 @@ def build_gateway_parser(
     # Internal: set only by a client that auto-starts its own gateway (chat, TUI, cron/kanban
     # clients). Never in service units, Desktop's `gateway ensure` start or a hand-run gateway.
     _flag(gateway_run, "--idle-exit", help=argparse.SUPPRESS)
+    # Internal: the dashboard's session relay starts its on-demand gateway with this, so a user who
+    # never started a gateway does not wake messaging bots or the cron ticker (gateway.run_sessions_only).
+    _flag(gateway_run, "--sessions-only", help=argparse.SUPPRESS)
     add_accept_hooks_flag(gateway_run)
+
+
+def build_gateway_parser(
+    subparsers, *, cmd_gateway: Callable, cmd_proxy: Callable, cmd_gateway_enroll: Callable
+) -> None:
+    """Attach the ``gateway`` and ``proxy`` subcommands to ``subparsers``."""
+    gateway_parser = subparsers.add_parser("gateway", help="Messaging gateway management",
+        description="Manage the messaging gateway (Telegram, Discord, WhatsApp, Weixin, and more)")
+    gateway_subparsers = gateway_parser.add_subparsers(
+        dest="gateway_command", parser_class=_GatewayCommandParser)
+
+    _add_gateway_run_parser(gateway_subparsers)
     add_accept_hooks_flag(gateway_parser)
 
     from hermes_cli.gateway_runtime_cli import cmd_gateway_attach, cmd_gateway_ensure
@@ -147,6 +165,14 @@ def build_gateway_parser(
     gateway_attach.add_argument("--timeout", default="60",
                                 help="Start deadline in seconds for --start/--recover (default: 60)")
     gateway_attach.set_defaults(func=cmd_gateway_attach)
+
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+    gateway_service_status = gateway_subparsers.add_parser(
+        "service-status", help="Report the login gateway service as one JSON line (read-only)",
+        description="Print whether this host can run the gateway as a login service, whether it is "
+                    "installed, and the saved install choice. Never starts or installs anything.")
+    _flag(gateway_service_status, "--json", help="Emit one JSON result (default)")
+    gateway_service_status.set_defaults(func=cmd_gateway_service_status)
 
     from hermes_cli.gateway_runtime_tickets import cmd_gateway_tickets
     gateway_tickets = gateway_subparsers.add_parser(
@@ -223,9 +249,18 @@ def build_gateway_parser(
     _flag(gateway_install, "--force-unit-path", dest="force_unit_path",
         help="Repoint a service definition that pins another HERMES_HOME at this one")
     _flag(gateway_install, "--elevated-handoff", dest="elevated_handoff", help=argparse.SUPPRESS)
+    _flag(gateway_install, "--decline",
+        help="Record that you do not want the gateway service; installs nothing")
 
     gateway_uninstall = gateway_subparsers.add_parser("uninstall", help="Uninstall gateway service")
     _add_system_flag(gateway_uninstall)
+    _flag(gateway_uninstall, "--decline",
+        help="After uninstalling, record that you do not want the gateway service")
+    _flag(gateway_uninstall, "--keep-running", dest="keep_running",
+        help="Only turn off start at login; leave a running gateway running")
+    from hermes_cli.gateway_setup_service import with_service_choice
+    for service_parser in (gateway_install, gateway_uninstall):
+        service_parser.set_defaults(func=with_service_choice(cmd_gateway))
 
     gateway_subparsers.add_parser("list", help="List all profiles and their gateway status")
 
@@ -282,7 +317,7 @@ def build_gateway_parser(
     gateway_migrate.add_argument("--detached-ack", dest="detached_ack", help=argparse.SUPPRESS)
 
     # enroll: redeem a single-use connector token for the per-gateway secret + per-tenant
-    # delivery key, written to .env. See website/docs/developer-guide/relay-connector-contract.md. EXPERIMENTAL.
+    # delivery key, written to .env. See apps/docs/content/en/developer-guide/relay-connector-contract.md. EXPERIMENTAL.
     gateway_enroll = gateway_subparsers.add_parser("enroll",
         help="Enroll this gateway with a relay connector (writes relay auth creds to .env)",
         description="Redeem a single-use enrollment token with a relay connector. "
@@ -316,8 +351,8 @@ def build_gateway_parser(
         "proxy", help="Local OpenAI-compatible proxy to OAuth providers",
         description="Run a local HTTP server that forwards OpenAI-compatible requests "
             "to an OAuth-authenticated provider (e.g. Nous Portal). External "
-            "apps can point at the proxy with any bearer token; the proxy "
-            "attaches your real credentials.")
+            "apps send the API key in <HERMES_HOME>/proxy_token (`hermes proxy start` "
+            "also shows it on a terminal); the proxy attaches your real credentials.")
     proxy_subparsers = proxy_parser.add_subparsers(dest="proxy_command")
 
     proxy_start = proxy_subparsers.add_parser("start", help="Run the proxy in the foreground")

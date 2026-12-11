@@ -16,6 +16,9 @@ export interface PluginFolderAccessTranslations {
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override,
  *  plus the plugin's folder access. */
 export interface PluginUpdateTranslations {
+  capabilitiesTitle: string
+  pinInspectionFailed: (pin: string, reason: string) => string
+  pinInspectionMismatch: (pin: string) => string
   folderAccess: PluginFolderAccessTranslations
   updateToPin: (sha: string) => string
   updateFailed: (name: string) => string
@@ -48,4 +51,16 @@ export interface PluginUpdateAllTranslations {
   autoUpdate: string
   autoUpdateTip: (hours: number) => string
   autoUpdateFailed: string
+}
+
+/** Copy for an agent whose installed package differs from the app's one copy of its desktop half. */
+export interface DesktopHalfMismatchTranslations {
+  /** "work has v2.0.0 · the app is running v1.0.0" */
+  desktopHalfMismatch: (agent: string, agentVersion: string, appVersion: string) => string
+  /** The explicit action that makes the app run the agent's copy. */
+  useDesktopHalfInApp: (version: string) => string
+  desktopHalfInApp: (name: string, version: string) => string
+  desktopHalfAdoptFailed: (name: string) => string
+  /** The app kept its copy because the package's new desktop half was refused. */
+  desktopHalfRefused: (name: string, reason: string) => string
 }

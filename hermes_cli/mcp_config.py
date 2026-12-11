@@ -582,7 +582,7 @@ def apply_portable_server_overrides(
         entry["tools"] = tools_override
     if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
         entry["enabled"] = enabled_override
-    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name):
         entry["auth"] = "oauth"
     return entry
 
@@ -828,6 +828,22 @@ def _oauth_tokens_present(name: str) -> bool:
         return True
 
 
+def _oauth_tokens_saved(name: str) -> bool:
+    """True only on positive evidence of a saved OAuth token for ``name``.
+
+    Used to infer ``auth: oauth`` on a portable server that configures no auth of its own: a token
+    directory that cannot be inspected (``OSError``) is not evidence of a sign-in, so the server stays
+    unauthenticated and still gets its public connection. Explicitly configured OAuth servers never
+    reach this check; their transport surfaces the ``OSError`` as a transient failure instead.
+    """
+    try:
+        from tools.mcp.auth import HermesTokenStorage
+        return HermesTokenStorage(name).has_cached_tokens()
+    except (ImportError, OSError) as exc:
+        logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
+        return False
+
+
 def _unwrap_exception_group(exc: BaseException) -> Exception:
     """Extract the root cause from anyio ``ExceptionGroup`` wrappers so e.g. "401 Unauthorized" surfaces."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
@@ -1054,6 +1070,9 @@ def cmd_mcp_remove(args):
         _success("Cleaned up OAuth tokens")
     except Exception:
         pass
+    # Only a removal that also wiped the sign-in may drop its server tie: a re-added entry starts unbound.
+    from tools.mcp.auth import HermesTokenStorage
+    HermesTokenStorage(name).forget_configured_client()
 
 
 def cmd_mcp_list(args=None):

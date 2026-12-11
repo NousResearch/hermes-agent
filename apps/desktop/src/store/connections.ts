@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -13,6 +14,11 @@ import {
 } from '@/lib/with-timeout'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute, refreshDefaultProfile } from '@/store/default-profile'
+import {
+  type ConnectionSwitchStage,
+  noteConnectionSwitch,
+  noteConnectionSwitchFailure
+} from '@/store/desktop-connection-metrics'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
 import {
@@ -351,6 +357,14 @@ function waitForInitialConnection(): Promise<void> {
   })
 }
 
+function noteRestoreUnreachable(connectionId: string): void {
+  const kind = $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
+
+  if (kind) {
+    noteConnectionSwitch(kind, true, 'failed_dial')
+  }
+}
+
 /** The silent launch restore lands only while its target can still be reached.
  *  The window shows the source main opened first while the restore dials, and a
  *  down target's dial waits out its readiness budget: once the roster reports
@@ -373,6 +387,8 @@ async function restoreConnection(connectionId: string, options: SelectConnection
 
   const off = $fleetRoster.subscribe(roster => {
     if (ownsPick() && launchTargetUnreachable(roster, connectionId)) {
+      // The restore's own catch never runs for this pick (abandoning supersedes it): count it here.
+      noteRestoreUnreachable(connectionId)
       abandonPick()
     }
   })
@@ -486,6 +502,10 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * side-effect free, so editing Settings in another window never changes the
  * active workspace.
  */
+function hasExplicitStartupTarget(): boolean {
+  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
   const freshSessionRequest = $freshSessionRequest.get()
   // Counted from window start, not from here: a chat can be opened before boot
@@ -503,7 +523,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  if (!registry || !defaultLoaded || restoreAttempted || hasExplicitStartupTarget()) {
     return registry
   }
 
@@ -661,6 +681,19 @@ async function settleLivePair(
   await rememberConnection(connectionId)
 }
 
+// A kept socket can outlive cookie/native OAuth REST auth. Prove the cheapest
+// protected read before the draft is replaced; the exact failure reaches the
+// caller (network failures are not sign-in errors).
+async function proveRestSignIn(
+  target: { authMode?: string; id: string; kind: string },
+  profile: string,
+  timeoutMessage: string
+): Promise<void> {
+  if (target.authMode === 'oauth' && (target.kind === 'remote' || target.kind === 'cloud')) {
+    await withTimeout(getProfiles({ connectionId: target.id, profile }), SOURCE_SWITCH_DIAL_TIMEOUT_MS, timeoutMessage)
+  }
+}
+
 export async function selectConnection(connectionId: string, options: SelectConnectionOptions = {}): Promise<void> {
   const registry = $connectionsRegistry.get()
   const targetConnection = registry?.connections.find(connection => connection.id === connectionId)
@@ -797,6 +830,9 @@ export async function selectConnection(connectionId: string, options: SelectConn
     return true
   }
 
+  // Which stage a failure belongs to, for the connect-outcome count (no label or error text leaves).
+  let failedStage: ConnectionSwitchStage = 'failed_dial'
+
   try {
     const timeoutMessage = `Timed out connecting to "${targetConnection.label}".`
     // Open the target WITHOUT activating it, so a dead gateway fails here and
@@ -808,23 +844,14 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
-    // A kept socket can outlive cookie/native OAuth REST auth. Prove the
-    // cheapest protected read before the draft is replaced; the exact failure
-    // reaches the caller (network failures are not sign-in errors).
-    if (
-      targetConnection.authMode === 'oauth' &&
-      (targetConnection.kind === 'remote' || targetConnection.kind === 'cloud')
-    ) {
-      await withTimeout(
-        getProfiles({ connectionId, profile: targetProfile }),
-        SOURCE_SWITCH_DIAL_TIMEOUT_MS,
-        timeoutMessage
-      )
+    failedStage = 'failed_sign_in'
+    await proveRestSignIn(targetConnection, targetProfile, timeoutMessage)
 
-      if (revision !== switchRevision) {
-        return
-      }
+    if (revision !== switchRevision) {
+      return
     }
+
+    failedStage = 'failed_activate'
 
     try {
       await withTimeout(
@@ -848,6 +875,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
+    noteConnectionSwitch(targetConnection.kind, restoreOnBoot, 'ok')
     await rememberConnection(connectionId)
 
     if (revision === switchRevision) {
@@ -865,6 +893,7 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
+    noteConnectionSwitchFailure(targetConnection.kind, restoreOnBoot, failedStage, error, activation.signal.aborted)
     throw error
   } finally {
     releaseTentativeRehome(revision)

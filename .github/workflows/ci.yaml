@@ -396,7 +396,8 @@ jobs:
           printf '%s' "$NEEDS" | python3 scripts/ci/required_results.py "${args[@]}"
 
       # ───────────────────────────────────────────────────────────────────
-      # CI timing report: collect per-job/step durations from the GitHub API,
+      # CI timing report: collect per-job/step durations from the GitHub API
+      # (each job's runner-queue time recorded apart from its execution time),
       # cache them on main (as a baseline), and on PRs generate an HTML diff
       # report with a gantt chart + per-step breakdown. The report is uploaded
       # as an artifact and a markdown summary is written to $GITHUB_STEP_SUMMARY.
@@ -485,6 +486,30 @@ jobs:
             echo "[View the full interactive report]($REPORT_URL)"
           } >> "$GITHUB_STEP_SUMMARY"
           cat ci-timings-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check CI execution budgets
+        if: always() && hashFiles('ci-timings.json') != '' && hashFiles('scripts/ci/check_ci_budgets.py') != '' && hashFiles('scripts/ci/ci_budgets.json') != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          REPORT_URL: ${{ steps.ci-timings-html.outputs.artifact-url }}
+        run: |
+          python3 scripts/ci/check_ci_budgets.py \
+            --timings ci-timings.json \
+            --budgets scripts/ci/ci_budgets.json \
+            --summary-out "$GITHUB_STEP_SUMMARY" \
+            --review-status-out ci-budgets-status/review-status.json \
+            --report-url "$REPORT_URL"
+
+      - name: Upload CI budget review status
+        if: always() && hashFiles('ci-budgets-status/review-status.json') != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: review-status-ci-budgets
+          path: ci-budgets-status/review-status.json
+          retention-days: 14
 
       - name: Save timing baseline (main only)
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'

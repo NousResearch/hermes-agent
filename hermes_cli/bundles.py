@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from typing import NoReturn
 from typing import List
 
 from rich.console import Console
@@ -19,7 +20,7 @@ def _console() -> Console:
     return Console()
 
 
-def _fail(c: Console, message: str) -> None:
+def _fail(c: Console, message: str) -> NoReturn:
     c.print(message)
     sys.exit(1)
 

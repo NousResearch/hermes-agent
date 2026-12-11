@@ -194,7 +194,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
     return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
       <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5" data-room-message-meta="">
         {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
-        {author && <span className="truncate text-xs font-medium text-(--ui-text-tertiary)">{author}</span>}
+        {author && <span className="truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] font-medium text-(--ui-text-tertiary)">{author}</span>}
         {badge}
         {timeNode}
       </div>
@@ -227,7 +227,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, handle, 
 export function RoomNoticeRow({ avatar, children, kind }: { avatar?: ReactNode; children: ReactNode; kind: string }) {
   return <div className="flex min-w-0 items-center gap-3 py-1" data-room-notice={kind}>
     <div className={cn(AVATAR_COLUMN, 'flex justify-end')}>{avatar}</div>
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">{children}</div>
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))]">{children}</div>
   </div>
 }
 
@@ -253,7 +253,7 @@ export function RoomTypingRow({ avatar, labels, name, status: given }: {
       <span aria-hidden="true" className="inline-flex shrink-0 gap-1">
         {[0, 160, 320].map(delay => <span className="size-1.5 animate-pulse rounded-full bg-(--ui-text-secondary)" key={delay} style={{ animationDelay: `${delay}ms` }} />)}
       </span>
-      <span className={cn('min-w-0 truncate text-xs tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
+      <span className={cn('min-w-0 truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
         {`${name} · ${memberStatusText(status, labels)}`}
       </span>
     </div></Tip>

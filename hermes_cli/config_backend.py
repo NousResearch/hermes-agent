@@ -441,8 +441,9 @@ def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
     Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
-    selections to the local file and compare-and-swaps those bytes, and uninstall's ownership
-    check asks whether this directory holds a Hermes config. Neither carries the remote
+    selections to the local file and compare-and-swaps those bytes, uninstall's ownership
+    check asks whether this directory holds a Hermes config, and a root service command reads
+    another account's home without that account's credentials. None of them carries the remote
     backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent
@@ -538,6 +539,27 @@ def _write(config_path: PathLike, changes: Changes) -> None:
 def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
     """Replace a config file's document (comment-preserving merge for the file backend)."""
     _write(config_path, Changes(document=document, extra_content_on_create=extra_content_on_create))
+
+
+def create_config_if_absent(config_path: PathLike, document: dict) -> bool:
+    """Create a local *config_path* with *document* only if absent; return whether created."""
+    global _WRITE_GENERATION
+    refuse_ignored_write()
+    backend, _home = _route(config_path)
+    if not backend.supports_file_tooling():
+        raise ConfigWriteError(
+            f"exclusive config creation is not supported by the {backend.name!r} backend",
+            code="config_exclusive_create_unsupported",
+        )
+    from utils.files import atomic_roundtrip_yaml_create_exclusive
+
+    target = Path(config_path)
+    created = atomic_roundtrip_yaml_create_exclusive(target, document)
+    if created:
+        drop_other_access(target)
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+    return created
 
 
 def config_destination(config_path: PathLike) -> str:

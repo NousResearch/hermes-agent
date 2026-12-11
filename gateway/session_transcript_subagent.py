@@ -35,14 +35,20 @@ def _child(authority, live, ref, subagent_id):
     """``(child session id or None, running)``. In a worker thread, like ``subagent.list``: the roster is read
     under the session's event lock, which every streamed token takes too."""
     from gateway.session_ancillary import (
-        _compression_lineage, _owner_objects, _require_current_route, locked_projection, physical_target)
+        _compression_lineage, _owner_objects, _require_current_route, _while_live, locked_projection, physical_target)
     from agent.subagents.sessions import stored_child_session
 
-    def roster():
-        _require_current_route(authority, ref)
-        return _owner_objects(authority, ref, include_fallback_evicted=True)[1], physical_target(authority, ref)
+    def read_roster():
+        target = physical_target(authority, ref)
+        stored = _compression_lineage(getattr(authority, 'persistence', None), target)
 
-    records, target = locked_projection(authority, live, ref, roster)
+        def roster():
+            _require_current_route(authority, ref, target=target)
+            return _owner_objects(authority, ref, include_fallback_evicted=True, stored=stored)[1]
+
+        return locked_projection(authority, live, ref, roster), target
+
+    records, target = _while_live(authority, live, ref, read_roster)
     record = next((r for r in records if r.get('subagent_id') == subagent_id), None)
     child = getattr(record.get('agent'), 'session_id', None) if record else None
     if isinstance(child, str) and child:

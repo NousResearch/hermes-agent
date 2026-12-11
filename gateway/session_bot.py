@@ -17,7 +17,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
-from bots.failure_reasons import HELD_NOT_SENT, UNKNOWN
+from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
 from bots.live_delivery import _TERMINAL, _delivery_id, _read
 logger = logging.getLogger(__name__)
 from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_receipt,
@@ -28,15 +28,6 @@ _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
 _BOT_DM_MAX_CHARS = 16200
-# Admission refusals about the owner's state, not the delivery: with nothing committed the pin is
-# withdrawn and a same-id resend admits once it clears (a full FIFO, a drain for restart/update or
-# retirement, a fenced epoch or generation, storage, a live CLI holding the session, or a target
-# that moved before the write: the resend resolves it again). Every other refusal (permission_denied,
-# invalid_params, admission_conflict, profile_mismatch, ...) is final for that delivery: ``refuse_pin``.
-_OWNER_STATE_REFUSALS = frozenset({
-    'queue_full', 'runtime_draining', 'runtime_retired', 'stale_epoch', 'stale_generation',
-    'storage_unavailable', 'runtime_coordination_required', 'session_busy', 'not_found',
-})
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
 
@@ -242,6 +233,18 @@ def displaceable_bot_chat(authority, row, subject=None):
     return None if _kept_local_history(store.sessions.store_owner(), tip, owner_rule(), subject) else row['id']
 
 
+def unadoptable_bot_chat(authority, actor, title):
+    """The id of a canonical Bot Chat no open can adopt (``displaceable_bot_chat``) when *actor* is the host
+    owner (native Desktop, or a Webapp login), else None. The owner's Bot Chat lookup reads it as absent and
+    its titled create moves it aside, as a delivery does, so a fail-closed client is not stuck on
+    ``not_found`` until a delivery comes (#147377). Any other principal's lookup still refuses."""
+    if (title != 'Bot Chat' or 'session:create' not in actor.capabilities
+            or actor.subject != owner_rule().host_subject):
+        return None
+    row = authority_persistence(authority).sessions.get_by_title(title)
+    return None if row is None else displaceable_bot_chat(authority, row, actor.subject)
+
+
 def _row_fields(row):
     """The ``sessions`` row fields the Bot Chat checks read, as a mapping (a row mapping passes through)."""
     from gateway.session_local_migration import legacy_row
@@ -294,7 +297,7 @@ def _kept_local_history(own_profile, row, rule, subject=None):
         return False
     user_id = row.get('user_id')
     owner = rule.host_subject
-    if (user_id and not legacy_account_label(row) and not same_owner(user_id, owner, rule)
+    if (user_id and not legacy_account_label(row, rule) and not same_owner(user_id, owner, rule)
             and not (subject and same_owner(user_id, subject, rule))
             and parse_authenticated_subject(user_id) is None):
         # A label neither adopter owns: Desktop keeps it (#140183); elsewhere no open adopts it.
@@ -347,7 +350,8 @@ async def _create_bot_chat(authority, actor, *, displace=None):
     principal (owner recovery) still gets ``not_found``."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('not_found')
-    from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+    from gateway.session_local import (
+        commit_local_session, stage_local_session, staged_creation_follows, staged_creation_source)
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_local_title import title_new_session
     from gateway.session_runtime_workers import tracked_write
@@ -370,9 +374,12 @@ async def _create_bot_chat(authority, actor, *, displace=None):
                 return None
         # The Bot Chat follows its profile whoever mints it (a Bot or cron delivery, a peer DM),
         # the same contract Desktop's create asks for. A later profile change reaches it.
+        # It is the chat the Desktop shows, so it is minted on the Desktop's surface: a terminal
+        # label froze the terminal's formatting guidance and display settings into it. A creation
+        # an older build staged resumes on the label it was staged with; its first open moves it.
         request_id = _bot_chat_creation_id(authority, actor)
-        params = {'request_id': request_id, 'source': 'cli', 'cwd': str(Path.home()),
-                  'follow_profile_config': True}
+        params = {'request_id': request_id, 'source': staged_creation_source(authority, actor, request_id, 'gui'),
+                  'cwd': str(Path.home()), 'follow_profile_config': True}
         # A creation staged by an older build, before this flag, resumes as it was staged.
         if not staged_creation_follows(authority, actor, request_id):
             params.pop('follow_profile_config')
@@ -714,10 +721,15 @@ async def _migrate(authority, actor, home, root):
             continue
         if authority_persistence(authority).lineage.tip(owner['session_id']) != entry.session_id:
             continue
-        from hermes_cli.active_sessions import active_session_liveness_guard
-        with active_session_liveness_guard(owner['session_id'], registry_home=home) as active:
-            if active:
-                raise AuthorityRefusal('runtime_coordination_required')
+        from gateway.session_local_migration import registry_unprovable, writer_held
+        from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_holders_guard, is_authority_lease
+        try:
+            with active_session_holders_guard(owner['session_id'], registry_home=home) as holders:
+                blocking = next((holder for holder in holders if not is_authority_lease(holder)), None)
+                if blocking is not None:
+                    raise writer_held(blocking)
+        except ActiveSessionRegistryError as exc:
+            raise registry_unprovable() from exc
         if record['status'] == 'claimed':
             record.update(status='ambiguous', reason='unknown_execution')
             await write_receipt(home, record, expect='claimed')
@@ -942,11 +954,19 @@ async def _held_by_another_writer(home, key, exc):
     Chat, a live CLI). Nothing was admitted under this id when it still has no receipt: ``_admit``
     pins one before it admits and withdraws it only when nothing committed. That holds only while
     this request has the lock, so ``admitted=False`` is a hint, not the verdict: the sender asks
-    ``settle`` before it reports a no-send. Any other refusal keeps its unknown outcome."""
+    ``settle`` before it reports a no-send. Any other refusal keeps its unknown outcome.
+
+    A registry that cannot prove the holder is refused as such (``field='session_registry'``), not as
+    a held chat: there is no session to close. A named holder rides along so the sender can say which."""
     if exc.reason != HELD_NOT_SENT or (await read_receipt(home, key))[1] is not None:
         return None
-    held = AuthorityRefusal(exc.reason, field='session_writer',
-                            detail='another session writer holds the Bot Chat; nothing was admitted yet')
+    if getattr(exc, 'field', None) == 'session_registry':
+        held = AuthorityRefusal(exc.reason, field='session_registry',
+                                detail='the active-session registry is unreadable; nothing was admitted yet')
+    else:
+        from gateway.session_local_migration import WriterHeldRefusal
+        held = WriterHeldRefusal(getattr(exc, 'holder', None) or {},
+                                 detail='another session writer holds the Bot Chat; nothing was admitted yet')
     held.admitted = False
     return held
 
@@ -981,7 +1001,7 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
     except AuthorityRefusal as exc:
         if _admission_at(authority, ref.session_id, 'bot:' + key) is not None:
             raise  # committed after all: the pin stays the explicit unknown record
-        if exc.reason in _OWNER_STATE_REFUSALS:
+        if exc.reason in OWNER_STATE_REFUSALS:
             if legacy is None:
                 # Refused before any INSERT, not for the delivery itself: the same-id resend admits.
                 await withdraw_pin(home, key)

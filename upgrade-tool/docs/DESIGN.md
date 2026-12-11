@@ -6,7 +6,7 @@ needs the coordinator's approval; migrations must not work around it.
 ## 1. Purpose and rules
 
 `hermes-upgrade` upgrades the data of a Hermes installation (config, env, auth, every store) from
-any supported release to any later one in the release chain (section 2), which starts at 0.22.0 and
+any supported release to any later one in the release chain (section 2), which starts at 0.20.0 and
 ends at 1.0.2.
 
 1. **Independent.** Nothing under `upgrade-tool/` imports from the surrounding repository. Allowed
@@ -19,7 +19,7 @@ ends at 1.0.2.
    Every copied unit carries a comment:
    `# Copied from hermes-agent <tag> <path>:<first>-<last>; changes: <what was cut or rewritten>`.
 4. **Data only.** No services, launchers, virtualenvs, network, model calls or plugin code.
-5. **One migration per consecutive pair of the release chain**, 17 in total, each one atomic. A
+5. **One migration per consecutive pair of the release chain**, 32 in total, each one atomic. A
    migration that changes nothing still exists. The chain is ordered by data version, not by
    version number (section 2).
 6. **A migration holds the conversions its target release introduced.** A *conversion* is a
@@ -42,9 +42,15 @@ ends at 1.0.2.
      in-flight work (deliveries, leases, receipts, interrupted runs); normalisation Hermes repeats
      on every load whatever the release; retention and pruning; opt-in maintenance; anything that
      needs the network, plugins or the new release's files (reported as owed); and conversions
-     introduced before 0.22.0, including ones a 0.22-era installation has not finished (`plan`
+     introduced before 0.20.0, including ones a 0.20-era installation has not finished (`plan`
      lists the ones it detects).
-   - **Settled state.** After a run to release T, every conversion introduced after 0.22.0 and up
+   - **Nothing left to Hermes may be lost.** Every routine left to Hermes must still exist, and
+     still accept the oldest shape the tool can leave behind, in the release the run ends at (and
+     in 1.0.2). A routine that a later release dropped or narrowed, or whose unconverted data would
+     block a step of a later migration, is pulled into the migrations instead: into the one whose
+     target release introduced it when that is in the chain, otherwise into the first migration.
+     `docs/research/left-to-hermes.md` records the check for each routine.
+   - **Settled state.** After a run to release T, every conversion introduced after 0.20.0 and up
      to T is complete in every home. That is the state the oracle comparison (section 10) checks.
 7. **Platforms:** Linux, macOS, Windows, Termux (Android). See section 9.
 
@@ -55,8 +61,14 @@ ends at 1.0.2.
 - **Home**: the root home or a profile home. Home ids: `root`, `profile:<name>`.
 - **Path**: a `(home id, POSIX relative path)` pair. Steps never build absolute paths themselves.
 - **Store**: one SQLite database file, addressed by its main file's path.
-- **Release chain**: 0.22.0, 0.22.2, 0.22.1, 0.22.3, 0.22.4, 0.22.5, 0.22.6, 0.22.7, 0.23.0, 0.23.1,
-  0.23.2, 0.23.3, 0.23.4, 0.23.5, 0.23.6, 1.0.0, 1.0.1, 1.0.2. The order is **data order**:
+- **Release chain** (33 releases): 0.20.0, 0.20.1, 0.20.2, 0.20.3, 0.20.4, 0.20.5, 0.20.6, 0.21.0,
+  0.21.1, 0.21.2, 0.21.3, 0.21.4, 0.21.5, 0.21.6, 0.21.7, 0.22.0, 0.22.2, 0.22.1, 0.22.3, 0.22.4,
+  0.22.5, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.2, 0.23.3, 0.23.4, 0.23.5, 0.23.6, 1.0.0, 1.0.1,
+  1.0.2. Releases up to 0.21.5 carry dated git tags: 0.20.0 `v2026.8.3`, 0.20.1 `v2026.8.13`,
+  0.20.2 `v2026.8.16`, 0.20.3 `v2026.8.16.2`, 0.20.4 `v2026.8.18`, 0.20.5 `v2026.8.19`, 0.20.6
+  `v2026.8.27`, 0.21.0 `v2026.8.31`, 0.21.1 `v2026.9.7`, 0.21.2 `v2026.9.11`, 0.21.3 `v2026.9.14`,
+  0.21.4 `v2026.9.21`, 0.21.5 `v2026.9.24`; later ones are `v<release>`
+  (`hermes_upgrade.git_tag`). The order is **data order**:
   0.22.1 was cut from main, then 0.22.2 from the older release branch (0.22.0 plus hotfixes), so
   0.22.2's data format precedes 0.22.1's and the chain runs 0.22.0 → 0.22.2 → 0.22.1 → 0.22.3.
   "Earlier", "later", "next" and "up to" always refer to this order. `hermes_upgrade.RELEASES` is
@@ -75,8 +87,8 @@ upgrade-tool/
     engine/      # journal, txn, recovery, staging, lock, preflight, progress, home, versions, detect
     lib/         # generic helpers: yamlio, sqlitex, jsonio, envfile, fsx
     migrations/
-      __init__.py                         # the ordered table of 17 migrations
-      m_0_22_0__0_22_2/  m_0_22_2__0_22_1/  m_0_22_1__0_22_3/ ... m_1_0_1__1_0_2/
+      __init__.py                         # the ordered table of 32 migrations
+      m_0_20_0__0_20_1/ ... m_0_22_0__0_22_2/  m_0_22_2__0_22_1/  m_0_22_1__0_22_3/ ... m_1_0_1__1_0_2/
   tests/
     engine/  lib/  migrations/<pair>/  chain/  fixtures/
   tools/                                  # dev-only scripts (golden-home builder)
@@ -260,9 +272,10 @@ Rules for steps:
    work is pending, and its `apply` handles each of them.
 2. **Tolerant of unsettled input.** The source may be any state real release `source` can leave
    behind, including one where its own lazy migrations have not run. A file or store that does not
-   exist is normal. The floor is the 0.22.0 level: data in an older shape never reaches a step
-   (preflight refuses it, section 7), so a step copies only the part of Hermes's migration ladders
-   that starts at that level.
+   exist is normal. The floor is the 0.20.0 level (config stamp 33, `state.db` schema 25): data in
+   an older shape reaches a step only when the user forced the run (section 7), so a step copies
+   only the part of Hermes's migration ladders that starts at that level and leaves any shape it
+   does not recognise untouched.
 3. **Deterministic.** No clock, random ids, hostname or environment in the output unless the real
    release writes one; such a field is listed in the migration's research spec.
 4. **Scoped.** Touch only paths named in the migration's research spec.
@@ -299,16 +312,18 @@ Refuse to run (exit 3) when:
 - free space is below the estimated stage size plus a margin;
 - this Python's SQLite lacks FTS5 or the trigram tokenizer and a migration in the run needs them;
 - the data is newer than 1.0.2, or shows no evidence of any supported release;
-- any home holds data older than the 0.22.0 level (for example a dormant profile whose `state.db`
-  no 0.22 release ever opened, or a config stamp below 50). The refusal names every such path.
-  The tool never modifies data in a pre-0.22.0 shape, and no migration carries code for one;
+- any home holds data older than the 0.20.0 level (for example a dormant profile whose `state.db`
+  is below schema 25, or a config stamp below 33). The refusal names every such path. No migration
+  carries code for a pre-0.20.0 shape. `--force-older-data` overrides this refusal at the user's
+  risk: the run proceeds, steps act only on shapes they recognise, and every path below the floor
+  is listed again in the final report as not upgraded;
 - the installation is not writable, or `.upgrade/lock` is held.
 
 ## 8. Command line and progress
 
 ```
 hermes-upgrade plan     [--home PATH] [--from V] [--to V] [--json]
-hermes-upgrade run      [--home PATH] [--from V] [--to V] [--json] [--assume-stopped]
+hermes-upgrade run      [--home PATH] [--from V] [--to V] [--json] [--assume-stopped] [--force-older-data]
 hermes-upgrade status   [--home PATH] [--json]
 hermes-upgrade recover  [--home PATH] [--rollback]
 hermes-upgrade rollback [--home PATH] [--force]
@@ -321,10 +336,10 @@ hermes-upgrade finalize [--home PATH]
 Progress goes through one `Reporter` interface with three renderers (TTY, plain lines, JSON lines):
 
 ```
-[migration 3/17] 0.22.1 → 0.22.3  (2 done, 14 left after this one)
+[migration 18/32] 0.22.1 → 0.22.3  (17 done, 14 left after this one)
   [step 2/5] state.db schema 31 → 32 (profile: work)  63%
   committing 4 paths
-[migration 3/17] done
+[migration 18/32] done
 ```
 
 Events: `run_started(total)`, `migration_started(index, total, source, target, step_units)`,

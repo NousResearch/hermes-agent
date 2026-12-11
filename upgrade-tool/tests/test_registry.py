@@ -23,7 +23,7 @@ def test_chain() -> None:
             assert migrations.between(release, RELEASES[j]) == migrations.MIGRATIONS[i:j]
     with pytest.raises(UpgradeError):
         migrations.between(RELEASES[-1], RELEASES[0])
-    with pytest.raises(UpgradeError, match=r'0\.22\.0.*1\.0\.2'):
+    with pytest.raises(UpgradeError, match=r'0\.20\.0.*1\.0\.2'):
         versions.index_of('9.9.9')
     assert not versions.is_supported('9.9.9')
     for invalid in ('v', ' 1.0.0', '1.0', '01.2.3', '1.2.3\n', '\u0661.2.3', '1.2.3-rc1'):
@@ -39,7 +39,8 @@ def test_registry_matches_disk() -> None:
         versions.package_name(m.source, m.target) for m in migrations.MIGRATIONS
     }
     assert versions.pair_id('v0.22.0', '0.22.2') == '0.22.0__0.22.2'
-    assert len(migrations.MIGRATIONS) == 17
+    assert RELEASES[0] == '0.20.0' and RELEASES[-1] == '1.0.2'
+    assert len(migrations.MIGRATIONS) == len(RELEASES) - 1 == 32
 
 
 def test_invalid_registry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,12 +59,26 @@ def test_invalid_registry(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_chain_follows_data_order_around_the_0_22_1_anomaly() -> None:
     """0.22.2 was cut from the older release branch, so its data precedes 0.22.1's. Do not sort."""
-    assert RELEASES[:4] == ('0.22.0', '0.22.2', '0.22.1', '0.22.3')
-    assert versions.pairs()[:3] == (('0.22.0', '0.22.2'), ('0.22.2', '0.22.1'), ('0.22.1', '0.22.3'))
-    assert [versions.package_name(m.source, m.target) for m in migrations.MIGRATIONS[:3]] == [
+    start = RELEASES.index('0.22.0')
+    assert RELEASES[start:start + 4] == ('0.22.0', '0.22.2', '0.22.1', '0.22.3')
+    assert versions.pairs()[start:start + 3] == (
+        ('0.22.0', '0.22.2'), ('0.22.2', '0.22.1'), ('0.22.1', '0.22.3'),
+    )
+    anomaly = migrations.MIGRATIONS[start:start + 3]
+    assert [versions.package_name(m.source, m.target) for m in anomaly] == [
         'm_0_22_0__0_22_2', 'm_0_22_2__0_22_1', 'm_0_22_1__0_22_3',
     ]
     assert versions.successor('0.22.2') == '0.22.1'
     assert versions.chain_between('0.22.2', '0.22.3') == (('0.22.2', '0.22.1'), ('0.22.1', '0.22.3'))
     with pytest.raises(UpgradeError, match=r'0\.22\.2 comes before 0\.22\.1'):
         versions.chain_between('0.22.1', '0.22.2')
+
+
+def test_git_tags() -> None:
+    from hermes_upgrade import git_tag
+
+    assert git_tag('0.20.0') == 'v2026.8.3' and git_tag('0.20.3') == 'v2026.8.16.2'
+    assert git_tag('0.21.5') == 'v2026.9.24' and git_tag('0.21.6') == 'v0.21.6'
+    assert git_tag('1.0.2') == 'v1.0.2'
+    with pytest.raises(ValueError):
+        git_tag('0.19.1')

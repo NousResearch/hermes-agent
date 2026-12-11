@@ -31,8 +31,8 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "replay", "result",
-                 "session_id", "target", "value")
+    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "recipients", "replay",
+                 "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -54,7 +54,10 @@ class _Pending:
         # that transport receives it and only that transport may settle it.
         self.target = target
         self.error = None
-        # Viewers that declined (``_DECLINE_CODES``): it settles only once every attached one has.
+        # The viewers the frame was written to, and those of them that declined (``_DECLINE_CODES``): it
+        # settles unanswered once every recipient declined or disconnected. A viewer attaching later never
+        # received it, so it is no recipient.
+        self.recipients = frozenset()
         self.declined = set()
 
 
@@ -90,6 +93,11 @@ def _is_decline(frame) -> bool:
     return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
 
 
+def _all_declined(pending) -> bool:
+    """Every viewer the request was written to has declined it or disconnected (call under ``_lock``)."""
+    return all(t in pending.declined or getattr(t, "closed", False) for t in pending.recipients)
+
+
 def is_response_frame(frame) -> bool:
     """A viewer's answer to one of the owner's requests: a string ``srq-`` id, a result/error, no method."""
     return (isinstance(frame, dict) and "method" not in frame and isinstance(frame.get("id"), str)
@@ -104,26 +112,25 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     runs, before the waiter wakes, when the frame is a result (not an error, so no decline; a skip or
     cancel result counts) to a    request a reconnecting viewer is handed again (not an automatic window
     request: reads, a preview click, the tour, a theme apply). A failure in it is logged and changes
-    nothing about the settlement. A targeted request settles only from its own *transport*.
+    nothing about the settlement. A targeted request settles only from its own *transport*, which must
+    be entitled the same way.
 
-    A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer
-    attached to the stream has declined: a bystander window or a terminal must not beat the window
-    that acts (#113348), and with none to act the agent hears so at once (#119333)."""
+    A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer the
+    request was written to has declined or disconnected: a bystander window or a terminal must not beat
+    the window that acts (#113348), and with none to act the agent hears so at once (#119333)."""
     with _lock:
         pending = _open.get(frame["id"])
         if pending is None:
             return False
-        if pending.target is not None:
-            if transport is not pending.target:
-                return False
-        elif not session_ok(pending.session_id, pending.events):
+        if pending.target is not None and transport is not pending.target:
+            return False
+        if not session_ok(pending.session_id, pending.events):
             return False
         if pending.target is None and _is_decline(frame):
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
-            attached = pending.events.fanout.transports() if pending.events is not None else ()
-            if not set(attached) <= pending.declined:
+            if not _all_declined(pending):
                 return True
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
@@ -245,6 +252,8 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
                 _open.pop(request_id, None)
             return None
     else:
+        with _lock:
+            pending.recipients = frozenset(events.fanout.transports())
         events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
@@ -260,6 +269,12 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         if target is not None and getattr(target, "closed", False):
             reason = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
+        if target is None and pending.recipients:
+            with _lock:
+                gone = _all_declined(pending)
+            if gone:
+                reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
+                break
     with _lock:
         still_open = _open.pop(request_id, None) is pending
         if still_open and pending.qids is not None:

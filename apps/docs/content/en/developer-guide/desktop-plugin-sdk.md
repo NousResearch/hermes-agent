@@ -1154,7 +1154,10 @@ escape when the frame is same-origin with its parent; a cross-origin site still
 reaches nothing of the app's (the isolation every ordinary cross-origin iframe
 has), while popups, top navigation and modals stay shut. The site gets its own
 cookies and storage, partitioned under the app by the browser. `siteOrigin` is
-ignored for `data:`, `http:` and an `src` on the app's own origin. Older hosts
+ignored for `data:`, `http:` and an `src` on the app's own origin. The check is
+made on `src`: a site that later navigates its frame onto the app's origin is
+blanked when that page loads, but scripts on it can run before then, so give
+`siteOrigin` only to a site you trust as much as your plugin. Older hosts
 ignore the prop; check `typeof sdk.frameSandboxFor === 'function'` when your
 embed cannot run without it.
 
@@ -2454,17 +2457,17 @@ never auto-import Python. This is a security boundary, not an oversight
 A plugin TOOL sometimes needs its desktop half to act and report back (drive an
 embedded editor, read a pane the plugin draws). The Python half calls
 `ctx.request_client(session_id, name, payload, timeout=60)` (see "Asking your
-desktop half" in [Build a Hermes Plugin](./plugins/index.md)); every
-window viewing that chat receives a `plugin.request` for **your** plugin, and
-the window routes it to the handler you registered:
+desktop half" in [Build a Hermes Plugin](./plugins/index.md)); the backend
+asks the windows viewing that chat **one at a time** with a `plugin.request`
+for **your** plugin, and each routes it to the handler you registered:
 
 ```javascript
 register(ctx) {
   if (typeof ctx.onRequest !== 'function') return // older host
   ctx.onRequest('canvas.run', async request => {
-    // request: { payload, sessionId, windowShowsSession, decline }
+    // request: { payload, sessionId, windowShowsSession, windowServesProfile, signal, decline }
     if (!request.windowShowsSession) return request.decline()
-    return await runOnMyCanvas(request.payload) // JSON → the Python call's return value
+    return await runOnMyCanvas(request.payload, request.signal) // JSON → the Python call's return value
   })
 }
 ```
@@ -2475,16 +2478,21 @@ register(ctx) {
 - The returned (or resolved) value must be JSON-encodable; it is what
   `request_client` returns. A throw answers the call with
   `PluginClientRequestError(reason="failed")` carrying the message.
-- Every attached window receives the request. Return `request.decline()` from a
-  window that is not the place to act, so another can answer; a window with no
-  handler registered for the name (the desktop half is off there) declines too.
-  Once every attached viewer declined (a terminal running `hermes chat` always
-  does), the Python side gets `reason="unanswered"` at once instead of waiting
-  out its deadline.
+- One call runs your handler in at most one window: a window that returns
+  `request.decline()` (or has no handler for the name: the desktop half is off
+  there) passes it to the next. A terminal running `hermes chat` always
+  declines. Once every window declined or disconnected, the Python side gets
+  `reason="unanswered"` at once instead of waiting out its deadline.
+- `windowServesProfile` is true when the chat belongs to the (connection,
+  profile) your `ctx.rest` calls go to; `windowShowsSession` is true only when
+  it does AND this window shows the chat. Decline a request whose
+  `windowServesProfile` is false, so a background profile's chat never acts on
+  the foreground profile's data.
+- `signal` aborts when the Python side stops waiting (the turn was stopped or
+  the deadline passed); its answer is no longer read, so stop the work.
 - No answer at all (no window attached, every one declined, the turn stopped,
   the deadline passed) is `reason="unanswered"` on the Python side. The request
-  is never replayed to a window that reconnects, so a handler never runs twice
-  for one call.
+  is never replayed to a window that reconnects.
 
 #### Pushing events to your desktop half
 

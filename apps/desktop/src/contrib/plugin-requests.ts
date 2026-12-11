@@ -1,8 +1,8 @@
 /**
  * `ctx.onRequest(name, handler)`: a plugin's desktop half answering its own
  * Python half. The backend's `ctx.request_client(session_id, name, payload)`
- * sends a `plugin.request` server request to every window viewing that chat;
- * the window routes it here by (plugin id, name) — a plugin can only receive
+ * sends a `plugin.request` server request to the windows viewing that chat,
+ * one at a time; the window routes it here by (plugin id, name) — a plugin can only receive
  * requests its own Python half sent, because the backend stamps the sender's
  * id and this table is keyed by the id the loader gave the handler's plugin.
  */
@@ -14,12 +14,20 @@ export interface PluginRequest {
   /** The chat the request belongs to (the backend's runtime session id). */
   sessionId: string
   /** True when THIS window shows that chat (its main view or a session
-   *  tile). Every attached window receives the request; one that is not the
-   *  right place to act should `decline()` so another window can answer. */
+   *  tile) for the profile this window's `ctx.rest` talks to. The backend asks
+   *  one window at a time, so the handler runs in exactly one; a window that is
+   *  not the right place to act should `decline()` and the next one is asked. */
   windowShowsSession: boolean
+  /** True when the chat belongs to the (connection, profile) this window's
+   *  `ctx.rest` calls go to. False for a background profile's chat: acting on
+   *  it here would read and write the foreground profile's data, so decline. */
+  windowServesProfile: boolean
+  /** Aborted when the Python half stops waiting (the turn was stopped or the
+   *  deadline passed): stop the work, its answer is no longer read. */
+  signal: AbortSignal
   /** Leave the request to another window. Returns a value to `return` from the
-   *  handler (`return request.decline()`). Once every attached window declined,
-   *  the Python half gets `PluginClientRequestError(reason="unanswered")` at once. */
+   *  handler (`return request.decline()`). Once every window declined, the
+   *  Python half gets `PluginClientRequestError(reason="unanswered")` at once. */
   decline: () => PluginRequestDeclined
 }
 
@@ -38,6 +46,9 @@ export type PluginRequestHandler = (request: PluginRequest) => unknown
 const declinedMarker = Object.freeze({}) as PluginRequestDeclined
 
 const handlers = new Map<string, PluginRequestHandler>()
+
+/** Request id → the abort controller of its running handler. */
+const running = new Map<string, AbortController>()
 
 const keyOf = (pluginId: string, name: string) => `${pluginId}\u0000${name}`
 
@@ -74,7 +85,8 @@ export type PluginRequestOutcome =
 export async function runPluginRequest(
   pluginId: string,
   name: string,
-  request: Omit<PluginRequest, 'decline'>
+  requestId: string,
+  request: Omit<PluginRequest, 'decline' | 'signal'>
 ): Promise<PluginRequestOutcome> {
   const handler = handlers.get(keyOf(pluginId, name))
 
@@ -82,8 +94,12 @@ export async function runPluginRequest(
     return { kind: 'decline' }
   }
 
+  const controller = new AbortController()
+
+  running.set(requestId, controller)
+
   try {
-    const value = await handler({ ...request, decline: () => declinedMarker })
+    const value = await handler({ ...request, decline: () => declinedMarker, signal: controller.signal })
 
     if (value === declinedMarker) {
       return { kind: 'decline' }
@@ -97,5 +113,13 @@ export async function runPluginRequest(
     }
   } catch (error) {
     return { kind: 'answer', result: { error: error instanceof Error ? error.message : String(error), ok: false } }
+  } finally {
+    running.delete(requestId)
   }
+}
+
+/** The gateway withdrew server request `requestId` (`request.cancel`): abort
+ *  the handler still running for it, if any. */
+export function abortPluginRequest(requestId: string): void {
+  running.get(requestId)?.abort()
 }

@@ -476,6 +476,25 @@ describe('reconcileUnifiedDesktopHalves', () => {
     await expect(adoptDesktopHalf(home, appRoot, '..', 'xpanel')).rejects.toThrow()
   })
 
+  it('runs the new JS after an update that kept plugin.js mtime, never the old copy under the new version', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const source = path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.0.0\n')
+    write(source, 'v1')
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    const kept = fs.statSync(source).mtime
+
+    // An archive extracted with its own timestamps, `cp -p` or a same-tick rewrite.
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 2.0.0\n')
+    write(source, 'v2')
+    fs.utimesSync(source, kept, kept)
+
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'xpanel')])
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+    expect(JSON.parse(fs.readFileSync(path.join(appRoot, 'xpanel', PACKAGE_MARKER), 'utf8')).version).toBe('2.0.0')
+  })
+
   it('stamps the version a manifest declares as written, from any manifest the inventory reads', async () => {
     const home = makeHome()
     const appRoot = path.join(home, 'desktop-plugins')

@@ -998,6 +998,7 @@ def test_verify_waits_on_the_profiles_root_the_snapshot_recorded(tmp_path, monke
     assert "plugins: [demo-connector]" in backup.read_text(encoding="utf-8")
 
 
+@pytest.mark.platforms("posix")  # Windows holds the lock as an OS byte-range lock, not a pid stamp
 def test_a_held_installer_lock_keeps_the_snapshot_waiting_between_plugins(tmp_path):
     """One pass clears each plugin's marker before the next starts: the lock it holds spans the gaps."""
     home = _home(tmp_path)

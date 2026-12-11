@@ -12,7 +12,7 @@ import {
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
-import { replySentences, SpokenLedger } from '@/lib/voice-live-reply'
+import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
@@ -351,6 +351,18 @@ export function useVoiceLiveConversation({
     )
   }, [])
 
+  /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
+   *  turn's partial answer is not a result and does not count. */
+  const unheardFinishedAnswer = useCallback((): string[] => {
+    const response = latest.current.pendingResponse()
+
+    if (!response || response.pending || busyRef.current) {
+      return []
+    }
+
+    return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
+  }, [ledger])
+
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
       setStatus('idle')
@@ -528,6 +540,9 @@ export function useVoiceLiveConversation({
             void latest.current.onInterrupt?.()
           }
 
+          const unheard = unheardFinishedAnswer()
+          const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext
+
           setDelegation(delegationId)
           ledger.clear()
           progressNoteRef.current = null
@@ -542,7 +557,7 @@ export function useVoiceLiveConversation({
           resultFlowingRef.current = false
           latest.current.consumePendingResponse()
           refreshStatus()
-          void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
+          void Promise.resolve(latest.current.onSubmit(prompt, turnContext)).catch(error => {
             notifyError(error, voiceCopy.liveDelegationFailed)
             session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
             setDelegation(null)
@@ -624,7 +639,7 @@ export function useVoiceLiveConversation({
       setStatus('idle')
       latest.current.onFatalError?.()
     }
-  }, [answerAskedPrompt, end, floor, ledger, levelStore, refreshStatus, setDelegation, voiceCopy])
+  }, [answerAskedPrompt, end, floor, ledger, levelStore, refreshStatus, setDelegation, unheardFinishedAnswer, voiceCopy])
 
   // Drive the reply back into the voice: stream commentary as Hermes writes
   // it (sentence-chunked), quiet tool progress as thinking appends, and clear

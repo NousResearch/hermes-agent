@@ -694,6 +694,76 @@ describe('Live voice while Hermes works', () => {
     expect(told.filter(text => /\bHermes\b|\bagent\b|\bhelper\b/i.test(text))).toEqual([])
   })
 
+  it('a finished answer the voice never got to say rides the next request, so Hermes can include it', async () => {
+    // GPT-Live e-bike run: the comparison and pick finished while the voice was still talking, the
+    // user's add-on ("make sure it says whether each one has a throttle") came as a new delegation,
+    // and the pick was never heard.
+    const onSubmit = vi.fn()
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onSubmit,
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+    act(() => {
+      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'compare five commuter e-bikes' }])
+    })
+    hook.rerender({ busy: true })
+    await wait(20_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    reply = { id: 'a1', pending: false, text: "I'd pick the Tenways CGO600 Pro. It is the lightest at 37 pounds." }
+    hook.rerender({ busy: false })
+    await wait(3_000)
+    act(() => handlers.onSpeakingChange?.(false))
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'make sure it says whether each one has a throttle' }])
+    })
+
+    const [prompt, context] = onSubmit.mock.calls.at(-1) as [string, string]
+    expect(prompt).toBe('make sure it says whether each one has a throttle')
+    expect(context).toContain("I'd pick the Tenways CGO600 Pro. It is the lightest at 37 pounds.")
+    expect(context).toContain('never spoken')
+  })
+
+  it('a running turn\'s partial answer is not carried into the request that supersedes it', async () => {
+    const onSubmit = vi.fn()
+    const reply = { id: 'a1', pending: true, text: 'Lisbon will be' }
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onInterrupt: vi.fn(),
+        onSubmit,
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    act(() => {
+      transport.handlers.at(-1)!.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'check Rome instead' }])
+    })
+
+    expect(String(onSubmit.mock.calls.at(-1)?.[1])).not.toContain('never spoken')
+  })
+
   /** Every sentence the voice was handed, in order (speak chunks split back into sentences). */
   const spokenSentences = (speak: ReturnType<typeof vi.fn>, delegationId: string) =>
     speak.mock.calls

@@ -51,6 +51,21 @@ export function replySentences(text: string, { final, sealed }: ReplyState): str
   return sentences
 }
 
+const UNHEARD_MAX_CHARS = 1_500
+
+/** The line a superseding request carries when the previous task's finished answer was never
+ *  spoken (it waited for quiet and the user spoke first): Hermes decides whether the new request
+ *  builds on it ("also say whether each has a throttle") or replaces it ("check Rome instead"). */
+export function unheardAnswerContext(unheard: readonly string[]): string {
+  const text = unheard.join(' ').slice(0, UNHEARD_MAX_CHARS)
+
+  return (
+    `[Not heard yet: the previous task had finished, but this part of its answer was never spoken to ` +
+    `the user: "${text}". If the new request adds to or follows from that task, your reply must ` +
+    `include that result; if it replaces the task, ignore it.]`
+  )
+}
+
 /** Which sentences the voice was already handed, counted, so a sentence a new answer repeats is
  *  still said again. */
 export class SpokenLedger {

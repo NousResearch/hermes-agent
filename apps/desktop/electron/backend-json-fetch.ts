@@ -51,11 +51,7 @@ export interface BackendJsonTransportDeps {
  * bearer and cookie legs of OAuth fallback (#112072).
  */
 export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
-  async function fetchJsonForBackend(
-    descriptor: any,
-    path: string,
-    opts: BackendFetchOptions = {}
-  ): Promise<any> {
+  async function fetchJsonForBackend(descriptor: any, path: string, opts: BackendFetchOptions = {}): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
     // A native grant names one profile and the gateway refuses `all`: assemble the unified

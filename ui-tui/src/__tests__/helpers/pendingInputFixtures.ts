@@ -46,7 +46,13 @@ export const setUpPendingInputHome = () => {
 
 export const saved = (...texts: string[]) =>
   texts.map((text, index) => {
-    const item: QueueItem = { createdAt: 1000 + index, destination, display: text, submissionId: crypto.randomUUID(), text }
+    const item: QueueItem = {
+      createdAt: 1000 + index,
+      destination,
+      display: text,
+      submissionId: crypto.randomUUID(),
+      text
+    }
     savePendingInput(item)
 
     return item
@@ -59,7 +65,12 @@ export const move = (items: QueueItem[], command: string) => {
     throw new Error(`not a queue management command: ${command}`)
   }
 
-  return applyQueuePlan(plan, { items, refresh: () => undefined, removeAt: () => undefined, rows: items.map(item => item.display) })
+  return applyQueuePlan(plan, {
+    items,
+    refresh: () => undefined,
+    removeAt: () => undefined,
+    rows: items.map(item => item.display)
+  })
 }
 
 export const onDisk = () => loadPendingInputs(destination).map(item => item.text)
@@ -142,6 +153,13 @@ export const holdLock = (owner: { at?: number; host?: string; pid?: number; thre
   real.mkdirSync(journal(), { recursive: true })
   real.writeFileSync(
     lockFile(),
-    JSON.stringify({ at: Date.now(), host: hostname(), pid: process.pid, thread: threadId + 1000, token: 'other', ...owner })
+    JSON.stringify({
+      at: Date.now(),
+      host: hostname(),
+      pid: process.pid,
+      thread: threadId + 1000,
+      token: 'other',
+      ...owner
+    })
   )
 }

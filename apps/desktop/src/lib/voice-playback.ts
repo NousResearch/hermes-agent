@@ -244,14 +244,16 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
   const queue: string[] = []
   let synthesizing = false
   let playing: HTMLAudioElement | null = null
+  let cancelPlaying: (() => void) | null = null
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
 
-  // stopVoicePlayback() → immediate barge-in: settle this session so its
-  // queued audio never resumes. Registered until settle, so a barge always
-  // reaches this session even while another playback is live alongside it
-  // (#91991).
-  const stop = () => settle(started ? 'done' : 'fallback')
+  // stopVoicePlayback() → immediate barge-in: settle as 'done' (matching
+  // openSpeechStream) so an interruption before the first sentence starts
+  // synthesizing/playing never triggers a fallback replay of the old reply.
+  // Registered until settle, so a barge always reaches this session even while
+  // another playback is live alongside it (#91991).
+  const stop = () => settle('done')
 
   const done = new Promise<'done' | 'fallback'>(resolve => {
     settle = value => {
@@ -261,6 +263,7 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
 
       settled = true
       liveStops.delete(stop)
+      queue.length = 0
 
       if (playing) {
         playing.pause()
@@ -268,6 +271,8 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
         playing = null
       }
 
+      cancelPlaying?.()
+      cancelPlaying = null
       resolve(value)
     }
   })
@@ -309,8 +314,34 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
           await new Promise<void>((resolve, reject) => {
             const audio = new Audio(url)
             playing = audio
-            audio.addEventListener('ended', () => resolve(), { once: true })
-            audio.addEventListener('error', () => reject(new Error('Playback failed')), { once: true })
+
+            const cleanupAudio = () => {
+              audio.removeEventListener('ended', onEnded)
+              audio.removeEventListener('error', onError)
+
+              if (cancelPlaying === cancel) {
+                cancelPlaying = null
+              }
+            }
+
+            const onEnded = () => {
+              cleanupAudio()
+              resolve()
+            }
+
+            const onError = () => {
+              cleanupAudio()
+              reject(new Error('Playback failed'))
+            }
+
+            const cancel = () => {
+              cleanupAudio()
+              resolve()
+            }
+
+            cancelPlaying = cancel
+            audio.addEventListener('ended', onEnded, { once: true })
+            audio.addEventListener('error', onError, { once: true })
             // `speaking` and the echo guard's audible span wait for play() to
             // resolve: a rejected device or blocked autoplay played nothing.
             void audio.play().then(() => {
@@ -324,7 +355,14 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
                 started = true
                 setVoicePlaybackState(currentState('speaking', options))
               }
-            }, reject)
+            }, error => {
+              if (settled) {
+                cancel()
+              } else {
+                cleanupAudio()
+                reject(error)
+              }
+            })
           })
         } catch {
           settle(started ? 'done' : 'fallback')
@@ -413,6 +451,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let settled = false
   let finished = false
   let sentText = ''
+  let drainTimer: number | null = null
   const pendingSends: string[] = []
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
@@ -431,6 +470,17 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       settled = true
       liveStops.delete(stop)
+      pendingSends.length = 0
+
+      if (drainTimer !== null) {
+        window.clearTimeout(drainTimer)
+        drainTimer = null
+      }
+
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onerror = null
+      ws.onclose = null
 
       try {
         ws.close()
@@ -460,9 +510,14 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   // unknown. Only a reply the server ended (`end`) and that drained played all
   // of it: then, and only then, its text was audible (the voice echo guard).
   const finishWhenDrained = (complete = false) => {
+    if (settled || drainTimer !== null) {
+      return
+    }
+
     const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
 
-    window.setTimeout(() => {
+    drainTimer = window.setTimeout(() => {
+      drainTimer = null
       if (complete && started && !settled) {
         markSpeechAudible(sanitizeTextForSpeech(sentText))()
       }
@@ -472,7 +527,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   }
 
   const schedule = (data: ArrayBuffer) => {
-    if (!context) {
+    if (settled || !context) {
       return
     }
 
@@ -520,10 +575,18 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   }
 
   ws.onopen = () => {
+    if (settled) {
+      return
+    }
+
     pendingSends.splice(0).forEach(data => ws.send(data))
   }
 
   ws.onmessage = event => {
+    if (settled) {
+      return
+    }
+
     if (typeof event.data !== 'string') {
       schedule(event.data as ArrayBuffer)
 
@@ -562,8 +625,20 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   // A drop before any audio means the endpoint is unavailable (old backend,
   // auth, network) → fall back. After audio started, replaying the whole
   // message via POST would stutter — treat what played as the playback.
-  ws.onerror = () => settle(started ? 'done' : 'fallback')
-  ws.onclose = () => (started ? finishWhenDrained() : settle('fallback'))
+  ws.onerror = () => {
+    if (!settled) {
+      settle(started ? 'done' : 'fallback')
+    }
+  }
+  ws.onclose = () => {
+    if (!settled) {
+      if (started) {
+        finishWhenDrained()
+      } else {
+        settle('fallback')
+      }
+    }
+  }
 
   return {
     // Raw deltas — the server strips markdown/emoji per *sentence*, which is
@@ -744,12 +819,23 @@ async function playSpeechDataUrl(
     }
 
     void audio.play().then(onPlaying, async () => {
+      if (!liveStops.has(stop) || !isCurrent()) {
+        return
+      }
+
       try {
         await unlockAutoplay()
+
+        if (!isCurrent()) {
+          return
+        }
+
         await audio.play()
         onPlaying()
       } catch {
-        onError()
+        if (isCurrent()) {
+          onError()
+        }
       }
     })
   })

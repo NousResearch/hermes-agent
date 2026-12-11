@@ -16,6 +16,7 @@ import {
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isRepetitiveTranscriptHallucination } from '@/lib/voice-transcript-guard'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
@@ -119,6 +120,22 @@ function isTranscribable(result: MicRecording | null, forceTranscribe: boolean):
  *  stop and say so rather than re-arm forever. */
 const METER_FAILURE_LIMIT = 2
 
+/** How many times to retry a barge-in monitor that fails before detecting
+ *  speech before warning that voice interruptions are unavailable. */
+const BARGE_MONITOR_MAX_RETRIES = 1
+
+/** Short delay before retrying a failed barge-in monitor so audio teardown
+ *  or a transient device route change can settle first. */
+const BARGE_MONITOR_RETRY_DELAY_MS = 250
+
+/** Sustained-speech window for hands-free listening so steady background video
+ *  or transient clicks do not latch speech on a single frame. */
+const HANDS_FREE_SUSTAINED_SPEECH_MS = 240
+
+function isIgnoredVoiceTranscript(transcript: string): boolean {
+  return !transcript || isRepetitiveTranscriptHallucination(transcript)
+}
+
 export function useVoiceConversation({
   busy,
   enabled,
@@ -158,6 +175,9 @@ export function useVoiceConversation({
   const spokenSourceLengthRef = useRef(0)
   const speechSessionRef = useRef<null | SpeechStreamSession>(null)
   const stopBargeMonitorRef = useRef<(() => void) | null>(null)
+  const bargeMonitorRetryTimerRef = useRef<number | null>(null)
+  const bargeMonitorFailuresRef = useRef(0)
+  const bargeMonitorWarnedRef = useRef(false)
   const bargeCapturePendingRef = useRef(false)
   const bargedRef = useRef(false)
   // Reply text that was playing when the barge tripped ('' for a
@@ -227,8 +247,25 @@ export function useVoiceConversation({
   // must not outlive the session or the hook (a stray tick after unmount hits
   // a torn-down window).
   const cancelFallbackPollRef = useRef<(() => void) | null>(null)
+  const bargeFallbackRef = useRef<(() => void) | null>(null)
 
-  useEffect(() => () => cancelFallbackPollRef.current?.(), [])
+  const clearBargeMonitorRetry = () => {
+    if (bargeMonitorRetryTimerRef.current !== null) {
+      window.clearTimeout(bargeMonitorRetryTimerRef.current)
+      bargeMonitorRetryTimerRef.current = null
+    }
+  }
+
+  useEffect(
+    () => () => {
+      clearBargeMonitorRetry()
+      cancelFallbackPollRef.current?.()
+      bargeFallbackRef.current = null
+      stopBargeMonitorRef.current?.()
+      stopBargeMonitorRef.current = null
+    },
+    []
+  )
 
   useEffect(
     () => () => {
@@ -250,7 +287,11 @@ export function useVoiceConversation({
   }
 
   const dropSpeechSession = () => {
+    clearBargeMonitorRetry()
+    bargeMonitorFailuresRef.current = 0
+    bargeMonitorWarnedRef.current = false
     cancelFallbackPollRef.current?.()
+    bargeFallbackRef.current = null
     stopBargeMonitorRef.current?.()
     stopBargeMonitorRef.current = null
     bargeCapturePendingRef.current = false
@@ -326,7 +367,7 @@ export function useVoiceConversation({
           // Silence, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          if (!transcript || heardOwnReply(transcript, result, takeEndedAt)) {
+          if (isIgnoredVoiceTranscript(transcript) || heardOwnReply(transcript, result, takeEndedAt)) {
             if (enabledRef.current) {
               pendingStartRef.current = true
             }
@@ -429,8 +470,10 @@ export function useVoiceConversation({
       // user-set value overrides the desktop's tuned 1.25 s hold, which every turn sits
       // through as dead air.
       await handle.start({
+        adaptiveFloor: true,
         silenceLevel: 0.075,
         silenceMs: $voiceSilenceMs.get(),
+        sustainedSpeechMs: HANDS_FREE_SUSTAINED_SPEECH_MS,
         idleSilenceMs: 12_000,
         onError: error => {
           notifyError(error, voiceCopy.microphoneFailed)
@@ -533,6 +576,8 @@ export function useVoiceConversation({
       bargeEchoTextRef.current = ''
 
       const resumeListening = () => {
+        bargedRef.current = false
+
         if (enabledRef.current && !mutedRef.current) {
           pendingStartRef.current = true
         }
@@ -569,7 +614,11 @@ export function useVoiceConversation({
           return
         }
 
-        if (!transcript) {
+        if (isIgnoredVoiceTranscript(transcript)) {
+          if (transcript) {
+            takeVoicePlaybackInterrupted()
+          }
+
           resumeListening()
 
           return
@@ -662,44 +711,124 @@ export function useVoiceConversation({
       return
     }
 
-    if (stopBargeMonitorRef.current) {
+    if (stopBargeMonitorRef.current || bargeMonitorRetryTimerRef.current !== null) {
       return
     }
 
-    stopBargeMonitorRef.current = monitorSpeechDuringPlayback({
-      isPlaying: () => $voicePlayback.get().status === 'speaking',
-      thresholdMultiplier: $bargeInThresholdMultiplier.get(),
-      onSpeech: duringPlayback => {
-        // Snapshot what the capture can hold before playback is cut: the text
-        // audible within the recorder's pre-roll, which spans a gap between
-        // sentences. Queued or failed text never played, so it is not echo.
-        // The WS relay streams PCM with no per-sentence text: when nothing of
-        // this reply was attributed, a trip while audio flows compares the
-        // reply as a whole.
-        const now = Date.now()
-        const replyStartedAt = replySpeechStartedAtRef.current
-        const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
-        const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
-        const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
-        bargeEchoTextRef.current = audible || wholeReply
-        bargeCapturePendingRef.current = true
-        bargedRef.current = true
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
+    if (bargeMonitorFailuresRef.current > BARGE_MONITOR_MAX_RETRIES) {
+      return
+    }
 
-        if (busyRef.current) {
-          // Mid-generation: stop the in-flight turn so the captured utterance
-          // becomes the next one instead of queueing behind a stale reply.
-          void onInterruptRef.current?.()
-        }
-      },
-      onUtterance: audio => {
-        bargeCapturePendingRef.current = false
-        stopBargeMonitorRef.current = null
-        void submitCapturedUtterance(audio)
+    const conversation = conversationRef.current
+
+    const arm = () => {
+      if (
+        !$bargeInEnabled.get() ||
+        !enabledRef.current ||
+        mutedRef.current ||
+        conversationRef.current !== conversation ||
+        stopBargeMonitorRef.current ||
+        bargeCapturePendingRef.current
+      ) {
+        return
       }
-    })
-  }, [pendingResponse, submitCapturedUtterance])
+
+      let active = true
+      let stopHandle: (() => void) | null = null
+
+      stopHandle = monitorSpeechDuringPlayback({
+        isPlaying: () => $voicePlayback.get().status === 'speaking',
+        thresholdMultiplier: $bargeInThresholdMultiplier.get(),
+        onFailure: () => {
+          if (!active || (stopHandle !== null && stopBargeMonitorRef.current !== stopHandle)) {
+            return
+          }
+
+          active = false
+
+          if (stopBargeMonitorRef.current === stopHandle) {
+            stopBargeMonitorRef.current = null
+          }
+
+          if (
+            !$bargeInEnabled.get() ||
+            !enabledRef.current ||
+            mutedRef.current ||
+            conversationRef.current !== conversation ||
+            bargeCapturePendingRef.current
+          ) {
+            return
+          }
+
+          bargeMonitorFailuresRef.current += 1
+
+          if (bargeMonitorFailuresRef.current <= BARGE_MONITOR_MAX_RETRIES) {
+            clearBargeMonitorRetry()
+            bargeMonitorRetryTimerRef.current = window.setTimeout(() => {
+              bargeMonitorRetryTimerRef.current = null
+
+              if (
+                awaitingSpokenResponseRef.current ||
+                statusRef.current === 'thinking' ||
+                statusRef.current === 'speaking'
+              ) {
+                arm()
+              }
+            }, BARGE_MONITOR_RETRY_DELAY_MS)
+
+            return
+          }
+
+          if (!bargeMonitorWarnedRef.current) {
+            bargeMonitorWarnedRef.current = true
+            notify({
+              id: 'voice-barge-in-unavailable',
+              kind: 'warning',
+              title: voiceCopy.microphoneFailed,
+              message: voiceCopy.bargeInUnavailable || voiceCopy.microphoneFailed
+            })
+          }
+        },
+        onSpeech: duringPlayback => {
+          // Snapshot audio that actually played before playback teardown. The
+          // relay lacks per-sentence attribution until its buffered audio drains.
+          const now = Date.now()
+          const replyStartedAt = replySpeechStartedAtRef.current
+          const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
+          const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
+          const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
+          bargeEchoTextRef.current = audible || wholeReply
+          clearBargeMonitorRetry()
+          bargeMonitorFailuresRef.current = 0
+          bargeMonitorWarnedRef.current = false
+          bargeCapturePendingRef.current = true
+          bargedRef.current = true
+          awaitingSpokenResponseRef.current = false
+          markVoicePlaybackInterrupted()
+          stopVoicePlayback()
+          bargeFallbackRef.current?.()
+
+          if (busyRef.current) {
+            // Mid-generation: stop the in-flight turn so the captured utterance
+            // becomes the next one instead of queueing behind a stale reply.
+            void onInterruptRef.current?.()
+          }
+        },
+        onUtterance: audio => {
+          active = false
+          bargeCapturePendingRef.current = false
+          stopBargeMonitorRef.current = null
+          void submitCapturedUtterance(audio)
+        }
+      })
+
+      if (active) {
+        stopBargeMonitorRef.current = stopHandle
+      }
+    }
+
+    arm()
+  }, [pendingResponse, submitCapturedUtterance, voiceCopy.bargeInUnavailable, voiceCopy.microphoneFailed])
 
   // `voice.barge_in` flipping off MID-TURN disarms the live monitor too: the
   // gate above only covers creation, so a config refresh that says barge-in is
@@ -714,6 +843,9 @@ export function useVoiceConversation({
         return
       }
 
+      clearBargeMonitorRetry()
+      bargeMonitorFailuresRef.current = 0
+      bargeMonitorWarnedRef.current = false
       stopBargeMonitorRef.current?.()
       stopBargeMonitorRef.current = null
 
@@ -749,6 +881,13 @@ export function useVoiceConversation({
   /** Non-streaming providers still speak completed sentences during generation. */
   const awaitFallbackSpeech = useCallback(
     (responseId: string) => {
+      if (bargedRef.current || bargeCapturePendingRef.current) {
+        awaitingSpokenResponseRef.current = false
+        settleAfterSpeech(true)
+
+        return
+      }
+
       const sentenceBuffer = new IncrementalSpeechSentenceBuffer()
       const speechQueue: string[] = []
       let sourceLength = 0
@@ -760,6 +899,7 @@ export function useVoiceConversation({
 
       const cancelPoll = () => {
         settled = true
+        speechQueue.length = 0
 
         if (pollTimer !== null) {
           window.clearTimeout(pollTimer)
@@ -769,9 +909,11 @@ export function useVoiceConversation({
         if (cancelFallbackPollRef.current === cancelPoll) {
           cancelFallbackPollRef.current = null
         }
-      }
 
-      cancelFallbackPollRef.current = cancelPoll
+        if (bargeFallbackRef.current === bargeFallback) {
+          bargeFallbackRef.current = null
+        }
+      }
 
       const finishFallback = (barged: boolean, stopped = false) => {
         if (settled) {
@@ -783,8 +925,19 @@ export function useVoiceConversation({
         settleAfterSpeech(barged, stopped)
       }
 
+      const bargeFallback = () => finishFallback(true)
+
+      cancelFallbackPollRef.current = cancelPoll
+      bargeFallbackRef.current = bargeFallback
+
       const playNext = () => {
         if (settled || playing || responseIdRef.current !== responseId) {
+          return
+        }
+
+        if (bargedRef.current || bargeCapturePendingRef.current) {
+          finishFallback(true)
+
           return
         }
 
@@ -855,6 +1008,12 @@ export function useVoiceConversation({
           return
         }
 
+        if (bargedRef.current || bargeCapturePendingRef.current) {
+          finishFallback(true)
+
+          return
+        }
+
         const response = pendingResponse()
 
         if (!response || response.id !== responseId) {
@@ -895,7 +1054,7 @@ export function useVoiceConversation({
    */
   const openLiveSpeech = useCallback(
     (responseId: string) => {
-      if (responseIdRef.current === responseId) {
+      if (responseIdRef.current === responseId || bargedRef.current || bargeCapturePendingRef.current) {
         return
       }
 
@@ -925,6 +1084,13 @@ export function useVoiceConversation({
         }
 
         if (!session) {
+          if (bargedRef.current || bargeCapturePendingRef.current) {
+            awaitingSpokenResponseRef.current = false
+            settleAfterSpeech(true)
+
+            return
+          }
+
           // Stream discovery can also fail after an explicit Stop landed
           // during its async URL lookup. In that case, do not turn the stopped
           // live attempt into fresh fallback playback.
@@ -952,6 +1118,14 @@ export function useVoiceConversation({
         speechStartSequenceRef.current = sequenceAfterStart
         speechSessionRef.current = session
 
+        if (bargedRef.current || bargeCapturePendingRef.current) {
+          stopVoicePlayback()
+          awaitingSpokenResponseRef.current = false
+          settleAfterSpeech(true)
+
+          return
+        }
+
         if (stoppedDuringStart) {
           stopVoicePlayback()
           awaitingSpokenResponseRef.current = false
@@ -973,6 +1147,13 @@ export function useVoiceConversation({
         }
 
         if (outcome === 'fallback') {
+          if (bargedRef.current || bargeCapturePendingRef.current) {
+            awaitingSpokenResponseRef.current = false
+            settleAfterSpeech(true)
+
+            return
+          }
+
           awaitFallbackSpeech(responseId)
 
           return
@@ -1133,7 +1314,7 @@ export function useVoiceConversation({
         return
       }
 
-      if (response) {
+      if (response && !bargedRef.current && !bargeCapturePendingRef.current) {
         openLiveSpeech(response.id)
 
         return

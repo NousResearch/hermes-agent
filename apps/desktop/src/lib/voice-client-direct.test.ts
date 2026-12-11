@@ -217,6 +217,9 @@ describe('transcribeAudioClientDirect', () => {
     expect(isSttSilenceHallucination('OK, do it', filter)).toBe(false)
     // No filter (older backend) → never drop.
     expect(isSttSilenceHallucination('Thank you.', null)).toBe(false)
+    // Arbitrary repeated-phrase loops from background audio/Whisper drift.
+    expect(isSttSilenceHallucination("I'll be right back. ".repeat(12), filter)).toBe(true)
+    expect(isSttSilenceHallucination("I'll be right back. ".repeat(12), null)).toBe(false)
   })
 
   it('strips only trailing .! like the relay rstrip — internal punctuation is a real turn', () => {

@@ -445,6 +445,10 @@ function failedTurnRetryMeta(
   return message.failedTurnRetry ? { failedTurnRetry: message.failedTurnRetry } : {}
 }
 
+function compactionBoundaryMeta(message: ChatMessage): { compactionBoundary: true } | Record<string, never> {
+  return message.compactionBoundary ? { compactionBoundary: true } : {}
+}
+
 // The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
@@ -510,6 +514,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
           ...pluginCardMeta(message),
+          ...compactionBoundaryMeta(message),
           ...contentRefusedMeta(message),
           ...failedTurnRetryMeta(message)
         }

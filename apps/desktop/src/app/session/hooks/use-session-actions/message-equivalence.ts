@@ -44,6 +44,7 @@ const COMPARED_FIELDS = [
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',
+  'compactionBoundary',
   'hidden',
   'branchGroupId',
   'interim',

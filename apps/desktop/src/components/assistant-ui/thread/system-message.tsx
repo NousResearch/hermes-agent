@@ -101,6 +101,21 @@ const ContentRefusedNote: FC<{ notice: string; userText: string }> = ({ notice, 
   </MessagePrimitive.Root>
 )
 
+const CompactionBoundaryNote: FC<{ label: string }> = ({ label }) => (
+  <MessagePrimitive.Root
+    aria-label={label}
+    className="flex w-full min-w-0 max-w-full items-center gap-2 self-center py-1.5"
+    data-role="system"
+    data-slot="aui_compaction-boundary"
+    role="note"
+  >
+    <div className="h-px flex-1 bg-(--ui-stroke-tertiary)" />
+    <span className="shrink-0 text-center text-[0.6875rem] leading-5 text-(--ui-text-secondary)">{label}</span>
+    <MessageTimelineTimestamp />
+    <div className="h-px flex-1 bg-(--ui-stroke-tertiary)" />
+  </MessagePrimitive.Root>
+)
+
 /**
  * The failed-turn notice, with its own resend invitation rendered as the
  * inline action it describes. Only the latest failed turn in a writable chat
@@ -206,10 +221,15 @@ const SystemMessageBody: FC = () => {
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
   const pluginCard = useClaimedPluginCard()
+  const compactionBoundary = useAuiState(s => s.message.metadata.custom?.compactionBoundary === true)
 
   const contentRefused = useAuiState(
     s => s.message.metadata.custom?.contentRefused as undefined | { notice?: string }
   )
+
+  if (compactionBoundary) {
+    return <CompactionBoundaryNote label={t.assistant.thread.compactionBoundaryLabel} />
+  }
 
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.

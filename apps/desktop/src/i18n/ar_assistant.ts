@@ -308,6 +308,7 @@ export const arAssistant = {
         action: 'أرسله مرة أخرى',
         after: ' إذا كنت لا تزال تريدني أن أنفذه.'
       },
+      compactionBoundaryLabel: 'تم تلخيص السياق. هذا ملخص للمتابعة وليس طلبًا لاستعادة محادثة سابقة.',
       editMessage: 'تحرير الرسالة',
       pinPrompts: 'تثبيت الرسائل',
       unpinPrompts: 'إلغاء تثبيت الرسائل',

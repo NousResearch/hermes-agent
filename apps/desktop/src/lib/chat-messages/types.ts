@@ -129,6 +129,8 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** Durable compaction boundary marker sourced from stored handoff metadata. */
+  compactionBoundary?: boolean
 }
 
 export type GatewayEventPayload = {

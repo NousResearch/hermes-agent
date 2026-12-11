@@ -232,6 +232,7 @@
     "assistant.themePicker.themeAccent",
     "assistant.thread.attachingFile",
     "assistant.thread.branchNewChat",
+    "assistant.thread.compactionBoundaryLabel",
     "assistant.thread.contentRefusedNotice",
     "assistant.thread.continuingWithModel",
     "assistant.thread.copy",

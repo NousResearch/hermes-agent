@@ -900,6 +900,11 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             continue
         display_view = project_compaction_message_for_display(message)
         projected = message.copy()
+        meta = projected.get("display_metadata")
+        projected["display_metadata"] = {
+            **(meta if isinstance(meta, dict) else {}),
+            "compaction_boundary": True,
+        }
         if display_view is None:
             if not projected.get("display_kind"):
                 projected["display_kind"] = "hidden"

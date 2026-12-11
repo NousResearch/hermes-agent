@@ -4777,6 +4777,7 @@ export const en: Translations = {
         action: 'Send it again',
         after: ' if you still want me to carry it out.'
       },
+      compactionBoundaryLabel: 'Context summarized. This is a continuation summary, not a request to restore an earlier chat.',
       ...enErrorCard,
       errorCodes: enErrorCodes,
       errorAuthKinds: {

@@ -315,6 +315,7 @@ export const zhHantAssistant = {
         action: '再次傳送',
         after: '，如果你仍希望我執行它。'
       },
+      compactionBoundaryLabel: '上下文已摘要。這是一份續接摘要，不是還原先前對話的請求。',
       editMessage: '編輯訊息',
       pinPrompts: '固定提示',
       unpinPrompts: '取消固定提示',

@@ -90,6 +90,9 @@ test('resume hides real context-compaction handoffs', async ({}, testInfo) => {
     await expect(transcript).toContainText(VISIBLE_USER_TEXT)
     await expect(transcript).toContainText(VISIBLE_POST_COMPACTION_TEXT)
     await expect(transcript).toContainText(MOCK_REPLY)
+    await expect(transcript).toContainText(
+      'Context summarized. This is a continuation summary, not a request to restore an earlier chat.'
+    )
     await expect(transcript).not.toContainText('[CONTEXT COMPACTION — REFERENCE ONLY]')
     await page.screenshot({ path: testInfo.outputPath('hidden-history-resume.png') })
   } finally {

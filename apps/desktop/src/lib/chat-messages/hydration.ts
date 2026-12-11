@@ -479,6 +479,47 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
   return content
 }
 
+function storedRowId(message: SessionMessage): number | undefined {
+  return message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
+}
+
+function isCompactionBoundaryRow(message: SessionMessage): boolean {
+  return (
+    message.row_kind === 'compaction' || parseDisplayMetadata(message.display_metadata)?.compaction_boundary === true
+  )
+}
+
+function isStandaloneCompactionRow(message: SessionMessage, isCompactionBoundary: boolean): boolean {
+  return isCompactionBoundary && (message.row_kind === 'compaction' || message.display_kind === 'hidden')
+}
+
+function buildCompactionBoundaryMessage(
+  message: SessionMessage,
+  index: number,
+  options: { rowId?: number; serverRowSpan?: number }
+): ChatMessage {
+  return {
+    id: `${message.timestamp || Date.now()}-${index}-compaction-boundary`,
+    role: 'system',
+    parts: [],
+    compactionBoundary: true,
+    ...(options.rowId !== undefined ? { rowId: options.rowId } : {}),
+    ...(options.serverRowSpan !== undefined ? { serverRowSpan: options.serverRowSpan } : {}),
+    ...(message.timestamp ? { timestamp: message.timestamp } : {})
+  }
+}
+
+function appendInlineCompactionBoundary(
+  result: ChatMessage[],
+  message: SessionMessage,
+  index: number,
+  isCompactionBoundary: boolean
+): void {
+  if (isCompactionBoundary) {
+    result.push(buildCompactionBoundaryMessage(message, index, { serverRowSpan: 0 }))
+  }
+}
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -685,6 +726,17 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       return
     }
 
+    const isCompactionBoundary = isCompactionBoundaryRow(message)
+    const rowId = storedRowId(message)
+
+    if (isStandaloneCompactionRow(message, isCompactionBoundary)) {
+      flushPendingTools(index)
+      activeAssistantIndex = null
+      result.push(buildCompactionBoundaryMessage(message, index, { rowId }))
+
+      return
+    }
+
     const content =
       message.display_content !== undefined
         ? message.display_content
@@ -713,7 +765,6 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const extractedAttachmentRefs = liftedRefs.length ? liftedRefs : undefined
 
     const parts: ChatMessagePart[] = []
-    const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
     const durableComplete = sourceHasTools ? false : rowId !== undefined ? true : undefined
 
@@ -827,6 +878,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
+    appendInlineCompactionBoundary(result, message, index, isCompactionBoundary)
+
     if (appendFailedTurnCard(result, message, index, rowId)) {
       activeAssistantIndex = null
       emptyRow(message)
@@ -880,7 +933,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         m.parts.some(part => part.type !== 'text') ||
         m.attachmentRefs?.length ||
         m.error ||
-        m.contentRefused
+        m.contentRefused ||
+        m.compactionBoundary
     )
   )
 }

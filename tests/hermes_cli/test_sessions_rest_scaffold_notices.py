@@ -73,6 +73,7 @@ def test_rest_projection_still_projects_compaction_summaries():
     assert len(projected) == 1
     # A pure handoff compacts to `hidden` — the pre-existing behavior this edit sits in.
     assert projected[0]["display_kind"] == "hidden"
+    assert projected[0]["display_metadata"]["compaction_boundary"] is True
 
 
 def test_rest_projection_unwraps_steer_rows_for_display():

@@ -1005,10 +1005,10 @@ class PromptCacheWarmer:
 
     def _decide(self, cached_tokens: int, uncached_tokens: int, **spend: float) -> CacheWarmingDecision:
         """``evaluate_economics``, refused outright when the estimator that bills a refresh
-        (``_record``) cannot price the refresh's cache read or the miss's cache write: a missing
+        (``_record``) cannot price the refresh's cache read or the miss (a cache write when marked): a missing
         cache rate must not read as free and approve a refresh whose saving is unknown."""
         decision = evaluate_economics(self._pricing(), cached_tokens, uncached_tokens, **spend,
-                                      output_tokens=replay_output_cap(self.agent.model))
+                                      output_tokens=replay_output_cap(self.agent.model), marked=self._marked)
         if decision.action == "warm" and not self._cache_costs_known(cached_tokens, uncached_tokens):
             return CacheWarmingDecision(
                 warm_cost=decision.warm_cost, miss_cost=decision.miss_cost,

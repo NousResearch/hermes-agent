@@ -60,3 +60,25 @@ def test_shell_runner_forwards_the_upgrade_suite_ref_knobs(tmp_path):
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.platforms("posix")
+def test_a_runner_started_through_the_shell_leaves_the_seeded_home_check_to_the_outer_one(tmp_path):
+    """A test that runs scripts/run_tests.sh starts a nested runner inside `env -i`; without the
+    owner marker it takes the check itself and can delete another test's seeded SOUL.md first."""
+    case = tmp_path / "test_owner_canary.py"
+    case.write_text(
+        "import os\n"
+        "def test_canary():\n"
+        "    assert os.environ.get('HERMES_TEST_CHECKOUT_HOMES_OWNER') == 'outer'\n",
+        encoding="utf-8",
+    )
+    root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        ["bash", str(root / "scripts/run_tests.sh"), "-j", "1", str(case)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=180,
+        env={**os.environ, "HERMES_PYTHON": sys.executable, "HERMES_TEST_FILE_RETRIES": "0",
+             "HERMES_TEST_CHECKOUT_HOMES_OWNER": "outer"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

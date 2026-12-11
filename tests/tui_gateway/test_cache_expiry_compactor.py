@@ -345,3 +345,234 @@ def test_a_reaper_close_of_a_chat_queued_behind_busy_slots_waits_for_its_compact
     assert [c["trigger"] for c in agent.calls] == ["cache_expiry"]
     assert order == [("closed", 2)]  # compacted first, then closed
     assert agent._prompt_cache_warmer.claims == [False]  # the queued claim stands; no second claim
+
+
+def _edge_state(server, monkeypatch):
+    monkeypatch.setattr(server, "_cache_expiry_in_flight", set())
+    monkeypatch.setattr(server, "_cache_expiry_after", {})
+    monkeypatch.setattr(server, "_cache_expiry_releasing", set())
+    closed = []
+    monkeypatch.setattr(server, "_close_session_by_id", lambda sid, **kw: closed.append(sid) or True)
+    return closed
+
+
+def _raise(*_args, **_kwargs):
+    raise RuntimeError("state.db")
+
+
+def test_a_reap_between_the_claim_and_the_queued_job_waits_behind_it(server, monkeypatch):
+    """The tick claims a session's edge, then a reaper runs before the job is queued: the claim is
+    already in flight, so the release waits behind the job instead of closing the session under it."""
+    session = _session(_Agent())
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+    closed = _edge_state(server, monkeypatch)
+
+    (picked,) = server._cache_expiry_candidates()  # claimed; the tick has not queued its job yet
+    assert picked[0] == "s" and "s" in server._cache_expiry_in_flight
+    waiter = server._compact_then_close("s", session, end_reason="idle")
+    assert waiter is not None and closed == []
+    server._cache_expiry_job("s", session, picked[2])
+    waiter.result(timeout=10)
+    assert closed == ["s"] and session["agent"].calls, "the claimed compaction ran before the close"
+
+
+def test_a_reap_while_the_ticker_is_inside_its_claim_waits_behind_the_job(server, monkeypatch):
+    """Greptile: the ticker can pause inside ``claim_edge`` itself. The edge is reserved before the claim,
+    so a reaper running then waits behind the job, and its own claim is never tried."""
+    closed, waiter = _edge_state(server, monkeypatch), []
+    agent = _Agent()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+    agent._prompt_cache_warmer.on_claim = lambda: waiter.append(
+        server._compact_then_close("s", session, end_reason="idle"))  # the reaper, mid-claim
+
+    (picked,) = server._cache_expiry_candidates()
+    assert closed == [] and waiter[0] is not None
+    assert agent._prompt_cache_warmer.claims == [False], "the reaper claimed too"
+    server._cache_expiry_job("s", session, picked[2])
+    waiter[0].result(timeout=10)
+    assert agent.calls and closed == ["s"] and server._cache_expiry_in_flight == set()
+
+
+def test_a_claim_that_answers_nothing_leaves_the_edge_free(server, monkeypatch):
+    _edge_state(server, monkeypatch)
+    agent = _Agent(action=None)
+    monkeypatch.setattr(server, "_sessions", {"s": _session(agent)})
+    assert server._cache_expiry_candidates() == []
+    assert server._cache_expiry_in_flight == set()
+    assert server._compact_then_close("s", _session(agent), end_reason="idle") is None
+    assert server._cache_expiry_in_flight == set()
+    agent._prompt_cache_warmer.action = "compact"  # the edge comes due later: the next tick still claims it
+    assert [(sid, action) for sid, _s, action in server._cache_expiry_candidates()] == [("s", "compact")]
+
+
+def test_a_reaper_behind_a_tick_claim_that_answers_nothing_still_compacts_at_release(server, monkeypatch):
+    """The tick claims a chat still warming (nothing due yet) while a reaper releases it; at release the
+    edge is due (``claim_edge(releasing=True)``). The reaper waits behind the tick's claim, then makes
+    its own release-time claim, so the chat is compacted before it is closed."""
+    closed, waiter = _edge_state(server, monkeypatch), []
+
+    class _Warming(_Edge):
+        def claim_edge(self, *, releasing=False, now=None):
+            self.claims.append(releasing)
+            if not releasing:
+                waiter.append(server._compact_then_close("s", session, end_reason="idle"))  # the reaper
+                return None
+            return "compact"
+
+    agent = _Agent()
+    agent._prompt_cache_warmer = _Warming()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+
+    assert server._cache_expiry_candidates() == []
+    waiter[0].result(timeout=10)
+    assert agent._prompt_cache_warmer.claims == [False, True]
+    assert [c["trigger"] for c in agent.calls] == ["cache_expiry"], "evicted without its summary"
+    assert closed == ["s"] and server._cache_expiry_in_flight == set()
+
+
+def test_a_claim_that_raises_does_not_strand_the_edges_the_tick_already_reserved(server, monkeypatch):
+    _edge_state(server, monkeypatch)
+    failing = _Agent()
+    failing._prompt_cache_warmer.on_claim = _raise
+    monkeypatch.setattr(server, "_sessions", {"a": _session(_Agent()), "b": _session(failing)})
+
+    picked = server._cache_expiry_candidates()
+    assert [(sid, action) for sid, _s, action in picked] == [("a", "compact")]
+    assert server._cache_expiry_in_flight == {"a"}  # only the edge whose job is about to be queued
+    server._cache_expiry_job(*picked[0])
+    assert server._cache_expiry_in_flight == set()
+
+
+def test_a_reaper_behind_another_reapers_empty_release_claim_closes_without_claiming_again(server, monkeypatch):
+    """Two reapers (the idle sweep and the session cap timer) release one session: the first one's
+    release-time claim answers nothing, so the second, waiting behind it, closes and claims nothing."""
+    closed, waiter = _edge_state(server, monkeypatch), []
+    agent = _Agent(action=None)
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+    agent._prompt_cache_warmer.on_claim = lambda: waiter.append(
+        server._compact_then_close("s", session, end_reason="lru_evict"))
+
+    assert server._compact_then_close("s", session, end_reason="idle_timeout") is None  # caller closes now
+    waiter[0].result(timeout=10)
+    assert agent._prompt_cache_warmer.claims == [True], "the waiting reaper claimed the edge again"
+    assert agent.calls == [] and closed == ["s"]
+    assert server._cache_expiry_in_flight == set()
+
+
+def test_a_reaper_whose_handed_back_claim_raises_still_closes(server, monkeypatch):
+    closed, waiter = _edge_state(server, monkeypatch), []
+
+    class _Warming(_Edge):
+        def claim_edge(self, *, releasing=False, now=None):
+            if releasing:
+                raise RuntimeError("state.db")
+            waiter.append(server._compact_then_close("s", session, end_reason="idle"))
+
+    agent = _Agent()
+    agent._prompt_cache_warmer = _Warming()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+
+    assert server._cache_expiry_candidates() == []
+    assert waiter[0].result(timeout=10) is None
+    assert closed == ["s"] and server._cache_expiry_in_flight == set()
+
+
+def test_a_reapers_own_claim_that_raises_hands_the_close_back_to_the_caller(server, monkeypatch):
+    closed = _edge_state(server, monkeypatch)
+    agent = _Agent()
+    agent._prompt_cache_warmer.on_claim = _raise
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+
+    assert server._compact_then_close("s", session, end_reason="idle") is None  # the caller closes now
+    assert server._cache_expiry_in_flight == set() and server._cache_expiry_releasing == set()
+    assert closed == [] and agent.calls == []
+
+
+def test_a_job_the_tick_cannot_queue_releases_the_edges_still_reserved(server, monkeypatch):
+    _edge_state(server, monkeypatch)
+    monkeypatch.setattr(server, "_sessions", {s: _session(_Agent()) for s in ("a", "b", "c")})
+    queued = []
+
+    def _submit(job, sid, *args):  # a's job is queued; b's cannot be (no thread for a worker)
+        if queued:
+            raise RuntimeError("can't start new thread")
+        queued.append(sid)
+
+    monkeypatch.setattr(server, "_cache_expiry_submit", _submit)
+    with pytest.raises(RuntimeError):
+        server._cache_expiry_tick()
+    assert queued == ["a"]
+    assert server._cache_expiry_in_flight == {"a"}, "b and c stay reserved for good, or a lost its edge"
+
+
+def _unstartable_workers(server, monkeypatch, alive):
+    import queue
+
+    from agent import memory_provider
+
+    class _Unstartable:
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(server, "_cache_expiry_queue", queue.SimpleQueue())
+    monkeypatch.setattr(server, "_cache_expiry_workers", list(alive))
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", lambda *a, **k: _Unstartable())
+
+
+def test_with_no_worker_alive_a_worker_that_cannot_start_queues_nothing_and_takes_no_slot(server, monkeypatch):
+    _unstartable_workers(server, monkeypatch, alive=[])
+    with pytest.raises(RuntimeError):
+        server._cache_expiry_submit(print, "job")
+    assert server._cache_expiry_workers == [], "a worker that never started holds a pool slot"
+    assert server._cache_expiry_queue.empty(), "a job no worker can run was queued"
+
+
+def test_a_live_worker_still_gets_the_job_when_another_cannot_start(server, monkeypatch):
+    live = object()
+    _unstartable_workers(server, monkeypatch, alive=[live])
+    future = server._cache_expiry_submit(print, "job")
+    assert server._cache_expiry_workers == [live]
+    queued, _job, args = server._cache_expiry_queue.get_nowait()
+    assert queued is future and not future.cancelled() and args == ("job",)
+
+
+def test_a_release_job_that_cannot_be_queued_closes_as_without_a_claim(server, monkeypatch):
+    closed, waiter = _edge_state(server, monkeypatch), []
+    monkeypatch.setattr(server, "_cache_expiry_submit", _raise)
+    agent = _Agent()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+    assert server._compact_then_close("s", session, end_reason="idle") is None  # the caller closes now
+    assert server._cache_expiry_in_flight == set() and server._cache_expiry_releasing == set()
+
+    class _Warming(_Edge):  # handed back: the ticker's claim answers nothing, the release's job is not queued
+        def claim_edge(self, *, releasing=False, now=None):
+            if releasing:
+                return "compact"
+            waiter.append(server._compact_then_close("s", session, end_reason="idle"))
+
+    agent._prompt_cache_warmer = _Warming()
+    assert server._cache_expiry_candidates() == []
+    assert waiter[0].result(timeout=10) is None and closed == ["s"]
+    assert server._cache_expiry_in_flight == set() and server._cache_expiry_releasing == set()
+
+
+def test_a_tick_while_a_reaper_is_inside_its_release_claim_leaves_the_edge_to_it(server, monkeypatch):
+    """The mirror case: the reaper reserves before its own ``claim_edge(releasing=True)``, so a tick
+    running meanwhile skips the session instead of claiming the same edge twice."""
+    _edge_state(server, monkeypatch)
+    agent = _Agent()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+    ticked = []
+    agent._prompt_cache_warmer.on_claim = lambda: ticked.extend(server._cache_expiry_candidates())
+
+    job = server._compact_then_close("s", session, end_reason="idle")
+    assert job is not None and ticked == []
+    assert agent._prompt_cache_warmer.claims == [True], "the tick claimed the reaper's edge too"
+    job.result(timeout=10)

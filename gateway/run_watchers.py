@@ -263,7 +263,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             release()
         return True
 
-    def _release_once(self, key: str, agent) -> Callable[[], None]:
+    def _release_once(self, key: str, agent) -> Callable[..., None]:
         """The evicted agent's release, idempotent: the job's done-callback, the loop-closed fallback
         and shutdown (:func:`drain_pending_cache_releases`, for a callback or done-callback the stopped
         loop never ran) may all reach it."""
@@ -285,10 +285,10 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         return _release
 
 
-    def _decide_compact_then_release(self, key: str, agent, release: Callable[[], None]) -> None:
+    def _decide_compact_then_release(self, key: str, agent, release: Callable[..., None]) -> None:
         jobs = self.__dict__.setdefault("_cache_expiry_jobs", {})
-        if key in jobs:
-            release()
+        if key in jobs:  # that job still runs on this agent: free it once the job is done, not under it
+            jobs[key].add_done_callback(release)
             return
         task = self._retain_background_task(asyncio.ensure_future(self._compact_then_release_job(key, agent)))
         jobs[key] = task

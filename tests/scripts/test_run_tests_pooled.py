@@ -79,6 +79,7 @@ def test_pooled_runner_executes_batches_records_durations_and_reports_failures(t
     for name in ("run_tests_parallel.py", "run_tests_launch.py", "run_tests_fork_child.py", "run_tests_pooled.py"):
         shutil.copy2(real / "scripts" / name, scripts_dir)
     shutil.copy2(real / "scripts" / "ci" / "list_os_marked_tests.py", scripts_dir / "ci")
+    shutil.copytree(real / "scripts" / "run_tests", scripts_dir / "run_tests", ignore=shutil.ignore_patterns("__pycache__"))
 
     # Root + subdirectory with its own conftest fixture + pooled hooks wiring.
     tests_dir = root / "tests"

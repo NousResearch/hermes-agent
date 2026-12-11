@@ -42,10 +42,16 @@ const BOOTSTRAP_HELPER_GRACE_MS = 15_000
 export const bootstrapLocalGateway = async (start: boolean, recover = false): Promise<GatewayConnection> => {
   const root = process.env.HERMES_PYTHON_SRC_ROOT ?? resolve(import.meta.dirname, '../../')
 
-  const { stdout } = await promisify(execFile)(resolvePython(),
+  const { stdout } = await promisify(execFile)(
+    resolvePython(),
     [pythonHelperPath('gateway_bootstrap.py', root), ...(start ? ['--start'] : recover ? ['--recover'] : [])],
-    { cwd: root, env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root },
-      timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS, maxBuffer: 1024 * 1024 })
+    {
+      cwd: root,
+      env: { ...process.env, PYTHONPATH: root, HERMES_PYTHON_SRC_ROOT: root },
+      timeout: BOOTSTRAP_ENSURE_DEADLINE_MS + BOOTSTRAP_HELPER_GRACE_MS,
+      maxBuffer: 1024 * 1024
+    }
+  )
 
   return JSON.parse(stdout) as GatewayConnection
 }

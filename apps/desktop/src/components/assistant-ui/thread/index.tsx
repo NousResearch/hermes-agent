@@ -191,7 +191,11 @@ export const Thread = memo(function Thread({
   // must not paint for those frames or the switch reads as "this chat is
   // empty" before its messages arrive (HADESK-620).
   const emptyBody =
-    loading === 'session' ? null : intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
+    loading === 'session' ? null : intro ? (
+      <Intro {...intro} />
+    ) : sessionId ? (
+      <ChatEmptySlot sessionId={sessionId} />
+    ) : null
 
   const emptyPlaceholder = emptyBody ? (
     <div

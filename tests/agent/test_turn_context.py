@@ -801,11 +801,53 @@ def test_prologue_names_a_subagent_run_through_the_writer_handle():
     assert not agent._session_db.set_auto_title.called
 
 
-def test_store_prompt_false_keeps_a_marker_not_the_typed_payload():
+_BLOCK = "not now"
+_MARKER = "[redacted: the vetoing hook asked not to retain this payload]"
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "expected_block", "expect_typed_kept"),
+    [
+        pytest.param(
+            [{"action": "block", "message": _BLOCK, "store_prompt": False}],
+            _BLOCK,
+            False,
+            id="single-veto-refuses-retention",
+        ),
+        pytest.param(
+            [{"action": "block", "message": _BLOCK}],
+            _BLOCK,
+            True,
+            id="single-veto-omits-store-prompt",
+        ),
+        pytest.param(
+            [{"action": "block"}, {"action": "block", "message": _BLOCK, "store_prompt": False}],
+            _BLOCK,
+            False,
+            id="message-less-block-then-refusing-veto",
+        ),
+        pytest.param(
+            [{"action": "block", "store_prompt": False}, {"action": "block", "message": _BLOCK}],
+            _BLOCK,
+            True,
+            id="message-less-refusing-block-then-keeping-veto",
+        ),
+        pytest.param(
+            [{"action": "block", "message": _BLOCK}, {"action": "block", "message": "later", "store_prompt": False}],
+            _BLOCK,
+            True,
+            id="first-valid-veto-decides-retention",
+        ),
+    ],
+)
+def test_store_prompt_false_keeps_a_marker_not_the_typed_payload(verdicts, expected_block, expect_typed_kept):
     """A veto with store_prompt false keeps a placeholder plus a marker.
 
     The typed secret is not in the row the prologue persists, and the
-    replay /retry uses is the marker. Regression for #167907.
+    replay /retry uses is the marker. Only a block that also carries a message
+    takes part in the retention pairing: a message-less block must neither
+    redact a later veto that keeps the prompt nor let a later refusing veto
+    leak the typed text. Regression for #167907.
     """
     import json
 
@@ -814,25 +856,23 @@ def test_store_prompt_false_keeps_a_marker_not_the_typed_payload():
 
     secret = "pw-9f3c1a-secret"
     typed = f"login password {secret}"
-    marker = "[redacted: the vetoing hook asked not to retain this payload]"
-    block = "not now"
+    expected_replay = typed if expect_typed_kept else _MARKER
     agent = _FakeAgent()
     stored: dict = {}
     agent._persist_session = lambda messages, _history: stored.update(
         messages=messages,
     )
-    verdicts = [{
-        "action": "block",
-        "message": block,
-        "store_prompt": False,
-    }]
     with patch("hermes_cli.lifecycle.invoke_hook", return_value=verdicts):
         ctx = _build(agent, user_message=typed)
     row = ctx.messages[ctx.current_turn_user_idx]
-    assert ctx.plugin_block_message == block
+    assert ctx.plugin_block_message == expected_block
     assert row["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
-    assert withheld_prompt_text(row) == marker
-    assert secret not in json.dumps(row)
+    assert withheld_prompt_text(row) == expected_replay
     replay = typed_prompt_content(row["content"], row)
-    assert replay == marker and secret not in replay
-    assert secret not in json.dumps(stored["messages"])
+    assert replay == expected_replay
+    if expect_typed_kept:
+        assert replay == typed
+    else:
+        assert secret not in json.dumps(row)
+        assert secret not in replay
+        assert secret not in json.dumps(stored["messages"])

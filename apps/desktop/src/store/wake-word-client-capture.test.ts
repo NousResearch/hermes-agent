@@ -321,6 +321,34 @@ describe('a client mic failure holds the ear off (#145749)', () => {
       notice: 'microphone track ended during client wake capture'
     })
   })
+
+  it("a late passive start's cleanup does not stop the listener the user turned back on", async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+
+    // A passive re-arm is waiting on its wake.start reply when the mic fails...
+    let started: (value: unknown) => void = () => undefined
+    socket.request
+      .mockImplementationOnce(async () => ({ available: true, capture: 'client', enabled: true, listening: false }))
+      .mockImplementationOnce(() => new Promise(resolve => (started = resolve)) as never)
+    const late = armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+
+    // ...and the user turns the ear on again before that reply lands.
+    await toggleWakeWord()
+    await flush()
+    socket.request.mockClear()
+    started({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await late
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).not.toContain('wake.stop')
+    expect($wakeWord.get().listening).toBe(true)
+  })
 })
 
 describe('connection switch', () => {

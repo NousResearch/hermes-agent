@@ -77,6 +77,9 @@ let heldOffByCaptureFailure = false
  *  failed is stale and must not re-open it. */
 let captureHoldEpoch = 0
 
+/** The mic failed after `hold` was read, and the user has turned the ear on again since. */
+const userReArmedSince = (hold: number) => hold !== captureHoldEpoch && !heldOffByCaptureFailure
+
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
   captureEpoch += 1
@@ -546,8 +549,11 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
     })
 
     if (stale()) {
-      // Started on the old backend after the switch released it, or after the mic failed: stop it.
-      void (armedHome?.request ?? request)('wake.stop', {}).catch(() => undefined)
+      // Started on the old backend after the switch released it, or after the mic failed: stop it,
+      // unless the user has turned it on again since: that newer start owns the listener now.
+      if (!userReArmedSince(hold)) {
+        void (armedHome?.request ?? request)('wake.stop', {}).catch(() => undefined)
+      }
 
       return
     }
@@ -688,7 +694,9 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
       })
 
       if (failedMeanwhile()) {
-        void request('wake.stop', {}).catch(() => undefined) // armed after the mic failed: undo it
+        if (!userReArmedSince(hold)) {
+          void request('wake.stop', {}).catch(() => undefined) // armed after the mic failed: undo it
+        }
 
         return
       }

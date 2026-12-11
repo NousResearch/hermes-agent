@@ -101,10 +101,13 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def copy_file(src: Path, dst: Path) -> None:
-    """Create an independent, durable file copy preserving POSIX mode; never hard-link."""
+def copy_file(src: Path, dst: Path, *, writable: bool = False, fingerprint: bool = False) -> str | None:
+    """Durable independent copy. Optionally hash the pre-image during transfer."""
     mkdir(dst.parent)
     mode = stat.S_IMODE(src.stat().st_mode)
+    if writable:
+        mode |= stat.S_IWUSR
+    digest = hashlib.sha256() if fingerprint else None
     with src.open('rb') as a, os.fdopen(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY |
                                                 getattr(os, 'O_BINARY', 0), mode), 'wb') as b:
         if os.name != 'nt':
@@ -118,13 +121,21 @@ def copy_file(src: Path, dst: Path) -> None:
                 cloned = True
             except OSError:
                 pass
-        if not cloned:
+        if digest is not None:
+            # A reflink copies no userspace bytes. Hash the source once in that
+            # case, otherwise hash each buffer we already have to transfer.
+            while block := a.read(1024 * 1024):
+                digest.update(block)
+                if not cloned:
+                    b.write(block)
+        elif not cloned:
             shutil.copyfileobj(a, b)
         b.flush()
         if os.name != 'nt':
             os.fchmod(b.fileno(), mode)
         os.fsync(b.fileno())
     fsync_dir(dst.parent)
+    return digest.hexdigest() if digest is not None else None
 
 
 def copy_tree(src: Path, dst: Path) -> None:
@@ -157,12 +168,35 @@ def replace(src: Path, dst: Path) -> None:
         fsync_dir(src.parent)
 
 
+def _retry_readonly(path: Path, error: BaseException) -> None:
+    """Windows only: retry unlink of a private, unshared read-only pre-image."""
+    if not isinstance(error, PermissionError) or not any(
+        p.name == '.upgrade' or p.name.startswith('.hermes-upgrade-') for p in path.parents
+    ) or path.parent.resolve(strict=True) != path.parent:
+        raise error
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & stat.S_IWUSR:
+        raise error
+    path.chmod(stat.S_IWRITE, follow_symlinks=False)
+    path.unlink()
+
+
 def remove_tree(path: Path) -> None:
     """Durably remove a tree or a single entry; never follow its leaf symlink."""
     if path.is_symlink() or path.is_file():
-        path.unlink()
+        try:
+            path.unlink()
+        except PermissionError as exc:
+            if os.name != 'nt':
+                raise
+            _retry_readonly(path, exc)
     elif path.is_dir():
-        shutil.rmtree(path)
+        def retry(function, name, exc):
+            if function is not os.unlink:
+                raise exc
+            _retry_readonly(Path(name), exc)
+
+        shutil.rmtree(path, onexc=retry if os.name == 'nt' else None)
     else:
         return
     fsync_dir(path.parent)

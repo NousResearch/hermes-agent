@@ -114,7 +114,7 @@ def reader(path: Path, probe: Path) -> sqlite3.Connection:
             for ext in ("", *SIDECARS):
                 src = Path(f"{path}{ext}")
                 if not ext or sidecar_size(src) is not None:
-                    copy_file(src, directory / ("db" + ext))
+                    copy_file(src, directory / ("db" + ext), writable=True)
             path = directory / "db"
             with closing(sqlite3.connect(path, autocommit=True)) as recovery:
                 recovery.execute("select count(*) from sqlite_schema").fetchone()
@@ -177,7 +177,15 @@ class View:
             hops += 1
             if hops > 40:
                 raise ValueError(f"symlink loop: {rel!r}")
-            target = q.readlink()
+            raw = os.readlink(q)  # noqa: PTH115 -- WindowsPath would silently repair literal slashes
+            if os.name == 'nt' and '/' in raw:
+                # A non-native reparse target is not a request to create a different,
+                # normalized file. Structural operations can still address the link.
+                try:
+                    q.stat()
+                except OSError as exc:
+                    raise FileNotFoundError(q) from exc
+            target = Path(raw)
             if target.is_absolute():
                 anchor = target.anchor
                 target = target.relative_to(anchor)
@@ -197,7 +205,10 @@ class View:
         return str(self._resolve(rel))
 
     def info(self, rel: str = "", *, follow_symlinks: bool = True) -> EntryInfo | None:
-        logical = self._resolve(rel, follow_leaf=follow_symlinks)
+        try:
+            logical = self._resolve(rel, follow_leaf=follow_symlinks)
+        except FileNotFoundError:
+            return None
         q = self.overlay.lookup(logical) if self.overlay else logical
         try:
             st = q.lstat() if q is not None else None
@@ -249,7 +260,10 @@ class View:
 
     def _read(self, rel: str) -> Path | None:
         """Return the physical read location, or None for an overlay tombstone."""
-        p = self._resolve(rel)
+        try:
+            p = self._resolve(rel)
+        except FileNotFoundError:
+            return None
         return self.overlay.lookup(p) if self.overlay else p
 
     def exists(self, rel: str) -> bool:
@@ -263,7 +277,10 @@ class View:
 
     def is_dir(self, rel: str) -> bool:
         """Include implicit parents of staged creates."""
-        p = self._resolve(rel)
+        try:
+            p = self._resolve(rel)
+        except FileNotFoundError:
+            return False
         return self.overlay.is_dir(p) if self.overlay else p.is_dir()
 
     def read_bytes(self, rel: str) -> bytes:

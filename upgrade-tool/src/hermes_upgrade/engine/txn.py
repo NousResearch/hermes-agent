@@ -93,7 +93,8 @@ def save_move(path: Path, backup: Path) -> None:
     remove_tree(tmp)
     if path.is_symlink():
         mkdir(tmp.parent)
-        tmp.symlink_to(path.readlink(), target_is_directory=path.is_dir())
+        raw = os.readlink(path)  # noqa: PTH115 -- preserve literal link spelling on rollback
+        tmp.symlink_to(raw, target_is_directory=path.is_dir())
     else:
         (copy_tree if path.is_dir() else copy_file)(path, tmp)
     replace(tmp, backup)
@@ -315,6 +316,16 @@ def _verify_document(stage: Path, original: Path | None) -> None:
     parse(stage)
 
 
+def _can_keep_sidecars(overlay: Overlay, op: Operation) -> bool:
+    """Never strand a WAL if a later edit moves its main file or reuses a sidecar name."""
+    sides = overlay.sidecar_deletes.get(Path(op['stage']))
+    if not sides:
+        return True
+    main = Path(op['path'])
+    return (overlay.lookup(main) == Path(op['stage'])
+            and all(overlay.lookup(Path(side['path'])) is None for side in sides))
+
+
 def verify(overlay: Overlay) -> None:
     """Compare stages with their actual pre-images and durably fingerprint before COMMIT_INTENT."""
     try:
@@ -332,20 +343,40 @@ def verify(overlay: Overlay) -> None:
             if p not in overlay.verbatim and not overlay.text_verified(p):
                 _verify_document(p, original)
             fsync_file(p)
+            if p in overlay.preimages:
+                _, mode = overlay.preimages[p]
+                # Only private copies temporarily gain owner-write. Respect a
+                # migration's explicit POSIX mode instead of restoring over it.
+                if not mode & stat.S_IWUSR and p not in overlay.chmod_stages:
+                    if os.name == 'nt':
+                        p.chmod(stat.S_IREAD)
+                    elif stat.S_IMODE(p.stat().st_mode) == mode | stat.S_IWUSR:
+                        chmod_durable(p, mode)
             fsync_dir(p.parent)
+        omit = set()
         for op in overlay.ops:
             if op['kind'] in ('REPLACE', 'CREATE'):
-                image = stamp(Path(op['stage']))
+                stage = Path(op['stage'])
+                image = stamp(stage)
                 if image is None:
                     raise VerificationError(f'missing stage: {op["rel"]}')
+                if stage in overlay.preimages:
+                    digest, mode = overlay.preimages[stage]
+                    if (image['sha256'] == digest and image.get('mode', mode) == mode
+                            and _can_keep_sidecars(overlay, op)):
+                        # Keep the original inode, timestamps and any existing
+                        # sidecars as one unit. Never filter CREATE or MOVE.
+                        omit.add(op['stage'])
+                        omit.update(side['stage'] for side in overlay.sidecar_deletes.get(stage, ()))
+                        continue
                 op['image'] = image
-                stage = Path(op['stage'])
                 if stage in overlay.chmod_stages:
                     st = stage.stat()
                     mode = stat.S_IMODE(st.st_mode)
                     # No inverse chmod: the rename itself restores the original inode.
                     op['change'] = ModeChange(before=mode, after=mode, dev=st.st_dev,
                                               ino=st.st_ino, directory=stage in overlay.directories)
+        overlay.ops = [op for op in overlay.ops if op['stage'] not in omit]
     except UpgradeError:
         raise
     except Exception as exc:
@@ -376,6 +407,22 @@ class Context:
         if self.owed is None:
             raise ReadOnlyViewError(self.home.id)
         self.owed.append(Owed(f'{self.source}__{self.target}', self.home.id, kind, message))
+
+
+def notice_entries(migration: Migration, readers: Sequence[HomeView], evidence: Evidence,
+                   progress: Callable[[int, int], None]) -> list[Owed]:
+    """Use the same read-only notice context with or without a transaction."""
+    owed = []
+    for notice in migration.notices:
+        for view in readers if notice.scope == 'each-home' else readers[:1]:
+            if notice.entries is not None:
+                ctx = Context(view, readers, migration.source, migration.target, evidence, progress, None)
+                entries = notice.entries(ctx)
+            else:
+                assert notice.applies is not None
+                entries = [(notice.kind, notice.message)] if notice.applies(view) else []
+            owed.extend(Owed(f'{migration.source}__{migration.target}', view.id, k, m) for k, m in entries)
+    return owed
 
 
 def cleanup_stage(work: Path, journal: Journal, txn: str) -> None:
@@ -433,15 +480,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                     checks.append((step.verify, ctx))
             journal.append(txn, 'STEP_DONE', dict(step=step.id, home=views[n].id, skipped=not needed))
             reporter.step_finished(i, total, skipped=not needed)
-        for notice in migration.notices:
-            for n, view in enumerate(readers if notice.scope == 'each-home' else readers[:1]):
-                if notice.entries:
-                    entries = notice.entries(context(readers, n))
-                else:
-                    assert notice.applies is not None  # validated at registration
-                    entries = [(notice.kind, notice.message)] if notice.applies(view) else []
-                owed.extend(Owed(f'{migration.source}__{migration.target}', view.id, k, m)
-                            for k, m in entries)
+        owed.extend(notice_entries(migration, readers, evidence, reporter.step_progress))
         for view in (*readers, *views):
             view.close()
         overlay.close(checkpoint=True)

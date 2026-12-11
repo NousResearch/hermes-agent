@@ -7,11 +7,11 @@ from pathlib import Path
 from typing import Literal
 
 from hermes_upgrade.engine.api import Evidence, Migration, Owed, Reporter
-from hermes_upgrade.engine.home import Installation
+from hermes_upgrade.engine.home import Installation, readonly_views
 from hermes_upgrade.engine.journal import InstallationJournal, Journal
 from hermes_upgrade.engine.lock import installation_lock
 from hermes_upgrade.engine.recovery import History, maintain, recover_locked, rollback_locked
-from hermes_upgrade.engine.txn import execute
+from hermes_upgrade.engine.txn import execute, notice_entries
 from hermes_upgrade.lib.fsx import create_private_file, fsync_file, replace
 
 
@@ -78,16 +78,44 @@ def _recover(installation: Installation, journal: Journal, rollback: bool,
     return None
 
 
+def _validate_notices(migrations: Sequence[Migration]) -> None:
+    for migration in migrations:
+        for notice in migration.notices:
+            if (notice.applies is None) == (notice.entries is None):
+                raise ValueError(f'notice {notice.id}: expected exactly one of applies or entries')
+
+
+def evaluate_notices(installation: Installation, migrations: Sequence[Migration], *,
+                     evidence: Evidence) -> tuple[Owed, ...]:
+    """Evaluate selected migrations' notices on the current, already recovered installation.
+
+    Return unique Owed entries in migration/notice/home order. Never run steps, recover,
+    journal or create a lock. Existing locks are respected. Hot stores may require a
+    temporary private probe; remove only newly created empty probe parents on exit.
+    """
+    _validate_notices(migrations)
+    with installation_lock(installation.root, create=False):
+        work = installation.root / '.upgrade'
+        absent = [p for p in (work / 'probe', work) if not p.exists(follow_symlinks=False)]
+        try:
+            with readonly_views(installation) as views:
+                return tuple(dict.fromkeys(
+                    entry for m in migrations
+                    for entry in notice_entries(m, views, evidence, lambda d, t: None)
+                ))
+        finally:
+            for path in absent:
+                if path.is_dir() and not any(path.iterdir()):
+                    path.rmdir()
+
+
 def run(installation: Installation, migrations: Sequence[Migration], *, reporter: Reporter,
         evidence: Evidence) -> RunResult:
     """Commit each migration independently. A step or verification failure rolls back that migration,
     calls reporter.migration_failed, then propagates the exception. Earlier commits remain in place.
     An I/O failure past COMMIT_INTENT is instead resolved by journal recovery.
     """
-    for migration in migrations:
-        for notice in migration.notices:
-            if (notice.applies is None) == (notice.entries is None):
-                raise ValueError(f'notice {notice.id}: expected exactly one of applies or entries')
+    _validate_notices(migrations)
     total = len(migrations)
     owed = []
     with installation_lock(installation.root):

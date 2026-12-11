@@ -17,6 +17,7 @@ from hermes_upgrade.lib.fsx import (
     existing_parent,
     private_directory,
     same_filesystem,
+    sha256_file,
 )
 
 type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE', 'CHMOD']
@@ -96,6 +97,8 @@ class Overlay:
         self.chmod_stages: set[Path] = set()
         # Physical pre-images, including files reached through an earlier overlay MOVE.
         self.stages: dict[Path, Path | None] = {}
+        self.preimages: dict[Path, tuple[str, int]] = {}
+        self.sidecar_deletes: dict[Path, list[Operation]] = {}
         self.directories: set[Path] = set()
         self.verbatim: set[Path] = set()
         self.text_copies: dict[Path, tuple[Path, bytes, str, str]] = {}
@@ -240,7 +243,9 @@ class Overlay:
         if exists:
             if q is None or not q.is_file():
                 raise IsADirectoryError(p)
-            copy_file(q, s)
+            digest = copy_file(q, s, writable=True, fingerprint=True)
+            assert digest is not None
+            self.preimages[s] = digest, q.stat().st_mode & 0o7777
             self.replacements[q] = s
             if p in self.modes:
                 s.chmod(self.modes.pop(p)[1]['after'])
@@ -313,15 +318,25 @@ class Overlay:
 
     def store(self, p: Path, home: Home) -> sqlite3.Connection:
         """Let SQLite recover all sidecars on a private copy; tombstone original sidecars together."""
+        fresh = self.lookup(p) not in self.stages
         s = self.stage(p, home, create=not self._exists(p), store=True)
         if s not in self.stores:
             for suffix in SIDECARS:
                 side = Path(f'{p}{suffix}')
                 q = self.lookup(side)
                 if q is not None and sidecar_size(q) is not None:
-                    copy_file(q, Path(f'{s}{suffix}'))
+                    copy_file(q, Path(f'{s}{suffix}'), writable=True)
                     self.remove(side, home)
+                    self.sidecar_deletes.setdefault(s, []).append(self.ops[-1])
             self.stores.add(s)
+            if fresh and s in self.preimages and s in self.sidecar_deletes:
+                # Compare like with like: recovery alone is not a migration.
+                # Only rebase a fresh copy, never one a step has already edited.
+                with closing(sqlite3.connect(s, autocommit=True)) as db:
+                    db.execute('select count(*) from sqlite_schema').fetchone()
+                    if db.execute('pragma wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                        raise VerificationError('busy WAL during stage recovery')
+                self.preimages[s] = sha256_file(s), self.preimages[s][1]
         if s not in self.connections:
             c = sqlite3.connect(s, autocommit=True)
             self.connections[s] = c

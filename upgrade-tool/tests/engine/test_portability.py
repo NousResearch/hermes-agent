@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
-from driver import Reporter
+from driver import Reporter, require
 from test_datum_verification import apply_to
 
 from hermes_upgrade.engine.home import discover, readonly_views
@@ -62,6 +62,31 @@ def test_unreadable_sidecar_is_not_absent(tmp_path: Path, monkeypatch):
     with pytest.raises(PermissionError):
         apply_to(tmp_path, lambda c: c.home.store('db'))
     assert wal.read_bytes() == b'pending'
+
+
+def test_literal_slashes_in_link(tmp_path: Path):
+    require(tmp_path, 'symlinks')
+    (tmp_path / 'dir').mkdir()
+    target = tmp_path / 'dir/file'
+    target.write_bytes(b'original')
+    link = tmp_path / 'link'
+    # Deliberately pass a string: WindowsPath would normalize before symlink creation.
+    link.symlink_to('dir/file')
+    stored = os.readlink(link)  # noqa: PTH115 -- literal stored target
+    with readonly_views(discover(tmp_path)) as (home,):
+        assert home.info('link', follow_symlinks=False).link_target == stored
+        try:
+            data = link.read_bytes()
+        except OSError:
+            assert not home.exists('link'), stored
+            assert home.info('link') is None
+            with pytest.raises(FileNotFoundError):
+                home.read_bytes('link')
+            with pytest.raises(FileNotFoundError):
+                apply_to(tmp_path, lambda c: c.home.write_bytes('link', b'wrong'))
+        else:
+            assert home.exists('link') and home.read_bytes('link') == data == b'original'
+    assert target.read_bytes() == b'original'
 
 
 def test_reserved_components(tmp_path: Path):

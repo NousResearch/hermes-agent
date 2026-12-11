@@ -128,11 +128,14 @@ def test_link_targets(tmp_path: Path) -> None:
     profile = root / "profiles/p"
     profile.mkdir(parents=True)
     (root / ".env").write_text("before")
-    (profile / ".env").symlink_to("../../.env")
+    link = profile / '.env'
+    link.symlink_to(Path('../../.env'))
+    original = os.readlink(link), link.lstat().st_ino  # noqa: PTH115 -- literal stored target
+    assert link.read_bytes() == b'before', original
     (root / 'absolute').symlink_to(root / '.env')
     (root / "dir").mkdir()
     (root / "linked").symlink_to("dir", target_is_directory=True)
-    (root / "dangling").symlink_to("linked/new")
+    (root / "dangling").symlink_to(Path("linked/new"))
 
     def apply(c: StepContext) -> None:
         h = c.homes[1]
@@ -158,10 +161,13 @@ def test_link_targets(tmp_path: Path) -> None:
         if r["type"] == "COMMIT_INTENT"
     )
     assert sum(op["kind"] == "REPLACE" for op in ops) == 1
-    assert (profile / ".env").is_symlink() and (root / "moved").is_symlink()
+    assert link.read_bytes() == b'after'
+    assert (os.readlink(link), link.lstat().st_ino) == original  # noqa: PTH115 -- literal stored target
+    assert link.is_symlink() and (root / "moved").is_symlink()
     assert (root / "dir/new").read_bytes() == b"new" and not (root / "linked").is_symlink()
     rollback(i, reporter=Reporter())
-    assert (profile / ".env").read_text() == "before" and (root / "dangling").is_symlink()
+    assert (os.readlink(link), link.lstat().st_ino) == original  # noqa: PTH115 -- literal stored target
+    assert link.read_text() == "before" and (root / "dangling").is_symlink()
     external = tmp_path / "dotfiles/real.yaml"
     external.parent.mkdir()
     external.write_bytes(b"old: true\n")

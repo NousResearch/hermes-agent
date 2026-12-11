@@ -238,3 +238,44 @@ class TestRateLimitBackoffEscalation:
             agent._try_activate_fallback(reason=FailoverReason.rate_limit)
         assert agent._rate_limited_until == frozen + 240
         assert agent._rate_limit_backoff_count == 3
+
+    def test_backoff_counter_resets_on_primary_api_success(self):
+        """A successful non-streaming primary API call resets the counter.
+
+        This is the other half of the #167369 contract: the counter only
+        clears when the primary actually answers, so the next rate-limit
+        starts a fresh 60s sequence instead of continuing the escalation.
+        """
+        agent = _make_agent()
+        agent._fallback_activated = False
+        agent._rate_limit_backoff_count = 4
+
+        with patch(
+            "agent.chat_completion_helpers._dispatch_nonstreaming_api_request",
+            return_value=MagicMock(),
+        ):
+            from agent.chat_completion_helpers import direct_api_call
+
+            direct_api_call(agent, {"model": agent.model, "messages": []})
+
+        assert agent._rate_limit_backoff_count == 0
+
+    def test_backoff_counter_survives_api_success_on_fallback_provider(self):
+        """A success while routed to a fallback provider does NOT reset it.
+
+        Resetting there would drop the escalation just because the fallback
+        answered, and the primary's next 429 would start over at 60s.
+        """
+        agent = _make_agent()
+        agent._fallback_activated = True
+        agent._rate_limit_backoff_count = 4
+
+        with patch(
+            "agent.chat_completion_helpers._dispatch_nonstreaming_api_request",
+            return_value=MagicMock(),
+        ):
+            from agent.chat_completion_helpers import direct_api_call
+
+            direct_api_call(agent, {"model": agent.model, "messages": []})
+
+        assert agent._rate_limit_backoff_count == 4

@@ -86,6 +86,29 @@ export const $statusbarHiddenIds = persistentAtom<string[]>(
   Codecs.json<string[]>(sanitizeHiddenIds)
 )
 
+// One-shot migration: the per-turn readouts (context meter, cache hit rate,
+// tokens/sec, system resources) used to start hidden, so existing installs
+// carry them in their stored hidden list and never see the new default. Drop
+// them once for those stores — flagged, so hiding one again later sticks.
+const ALWAYS_VISIBLE_READOUTS = ['context-usage', 'cache-hit-rate', 'tokens-per-second', 'system-resources']
+const REVEAL_MIGRATION_KEY = 'hermes.desktop.statusbarRevealMigrated.v1'
+
+function revealReadoutsOnce(ids: string[]): string[] {
+  if (typeof localStorage === 'undefined' || localStorage.getItem(REVEAL_MIGRATION_KEY)) {
+    return ids
+  }
+
+  localStorage.setItem(REVEAL_MIGRATION_KEY, '1')
+
+  return ids.filter(id => !ALWAYS_VISIBLE_READOUTS.includes(id))
+}
+
+const migratedHiddenIds = revealReadoutsOnce($statusbarHiddenIds.get())
+
+if (migratedHiddenIds.length !== $statusbarHiddenIds.get().length) {
+  $statusbarHiddenIds.set(migratedHiddenIds)
+}
+
 export function setStatusbarItemVisible(id: string, visible: boolean) {
   const hidden = $statusbarHiddenIds.get()
 

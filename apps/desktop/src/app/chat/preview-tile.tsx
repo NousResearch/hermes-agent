@@ -27,6 +27,7 @@ import {
   $narrowViewport,
   closeTabPane,
   revealTreePane,
+  setTreePaneHidden,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
@@ -36,7 +37,7 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
-import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
+import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   $browserPages,
   $dockedVisiblePreviewTabs,
@@ -321,6 +322,10 @@ export function watchPreviewTiles(): void {
       // One open for opener tracking: fronting the Overview on the way must not
       // make it the preview's opener (closing the preview returns to its opener).
       holdTabOpeners(() => {
+        if (!$overviewOpen.get()) {
+          overviewOpenedByPreview = true
+        }
+
         openOverviewPane()
         revealTreePane(OVERVIEW_PANE_ID)
         prepareDeveloperToolPanel(paneId)
@@ -405,6 +410,11 @@ export function watchPreviewTiles(): void {
  *  its session returns (the tab itself is never closed). */
 const HIDDEN_LIVE_PREVIEW_LIMIT = 8
 
+/** True when the side panel's Overview was opened by a preview reveal rather
+ *  than by the user: closing the last preview then closes it again, so the
+ *  panel doesn't outlive the thing that brought it up. */
+let overviewOpenedByPreview = false
+
 /** A page (live Browser guest or rendered HTML) whose body must survive
  *  being out of view; a text peek is cheap to re-render. */
 function keepsLiveBody(tabId: string): boolean {
@@ -480,10 +490,18 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
 
     // A page opened into the side panel must leave a usable panel behind:
     // closing its last page fronts the pinned Overview rather than an empty
-    // strip (a visible sibling tool stays put).
+    // strip (a visible sibling tool stays put). Exception: when the reveal
+    // itself brought the Overview up, closing the last page takes it away
+    // again — the panel shouldn't outlive the thing that opened it.
     if (wasInPanel && lastDocked && !$developerToolShown.get()) {
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
+      if (overviewOpenedByPreview) {
+        overviewOpenedByPreview = false
+        closeOverviewPane()
+        setTreePaneHidden(OVERVIEW_PANE_ID, true)
+      } else {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+      }
     }
   }
 })

@@ -8,6 +8,7 @@ import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
+import { ruContextPanelActions } from './ru_context_panel_actions'
 import { ruCronControl } from './ru_cron_control'
 import { ruDesktopHalf } from './ru_desktop_half'
 import { ruErrorCard } from './ru_error_codes'
@@ -3548,15 +3549,7 @@ export const ruOverrides = {
           system_prompt: 'Системный промпт',
           tool_definitions: 'Определения инструментов'
         },
-        compact: {
-          action: 'Сжать диалог',
-          busyHint: 'Сначала завершите или остановите текущий ответ',
-          confirm: 'Сжать',
-          hint: 'Сожмите старый контекст, чтобы освободить место. Разговор продолжится здесь же.',
-          question: 'Сжать этот диалог в краткое изложение?',
-          questionNamed: title => `Сжать «${title}» в краткое изложение?`,
-          working: 'Сжимаю…'
-        },
+        ...ruContextPanelActions,
         empty: 'Данных контекста пока нет',
         loading: 'Загрузка разбивки…',
         percentFull: percent => `${percent}% занято`,

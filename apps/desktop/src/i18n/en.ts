@@ -12,6 +12,7 @@ import { enClarify } from './en_clarify'
 import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
+import { enContextPanelActions } from './en_context_panel_actions'
 import { enCronControl } from './en_cron_control'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
 import { enDesktopHalf } from './en_desktop_half'
@@ -4467,15 +4468,7 @@ export const en: Translations = {
           system_prompt: 'System prompt',
           tool_definitions: 'Tool definitions'
         },
-        compact: {
-          action: 'Compact conversation',
-          busyHint: 'Finish or stop the current reply first',
-          confirm: 'Compact',
-          hint: 'Summarize older context to make room. Continue in this same conversation.',
-          question: 'Compress this chat into a summary?',
-          questionNamed: title => `Compress “${title}” into a summary?`,
-          working: 'Compacting…'
-        },
+        ...enContextPanelActions,
         empty: 'No context data yet',
         loading: 'Loading breakdown…',
         percentFull: percent => `${percent}% Full`,

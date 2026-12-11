@@ -3861,6 +3861,20 @@ export interface PromptCacheWindow {
   tier_pending?: boolean
   learned?: string | null
 }
+/** ``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition. ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``. */
+export interface SessionContextInspectResult {
+  source: 'live' | 'stored' | 'none'
+  system_prompt: string
+  system_prompt_tokens: number
+  tools: ContextPreludeTool[]
+}
+/** One tool definition as the model receives it, with its chars/4 estimate. */
+export interface ContextPreludeTool {
+  name: string
+  description: string
+  parameters?: unknown
+  tokens: number
+}
 export interface SessionCompressParams {
   session_id: string
   profile?: string | null
@@ -7145,6 +7159,8 @@ export interface RpcMethods {
   'session.compress': { params: SessionCompressParams; result: SessionCompressResult }
   /** Cursor-style split of the context window by category. */
   'session.context_breakdown': { params: SessionContextBreakdownParams; result: SessionContextBreakdownResult }
+  /** The system prompt and tool definitions the session's model receives. */
+  'session.context_inspect': { params: SessionContextBreakdownParams; result: SessionContextInspectResult }
   /** Run one allowlisted goal / loop / subgoal / heartbeat action and return the exact resulting snapshot. */
   'session.control': { params: SessionControlParams; result: SessionControlResult }
   /** Stable, allowlisted snapshot of one live session's goal / loop / heartbeat state. */
@@ -7497,6 +7513,7 @@ export const RPC_METHODS = [
   'session.close',
   'session.compress',
   'session.context_breakdown',
+  'session.context_inspect',
   'session.control',
   'session.control.read',
   'session.create',

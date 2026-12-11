@@ -194,6 +194,35 @@ async def context_breakdown(connection, ref, params) -> dict:
     return await asyncio.to_thread(gauge, payload) if agent is None else payload
 
 
+async def context_inspect(connection, ref, params) -> dict:
+    """``session.context_inspect`` on the owner: the system prompt and tool definitions this session's
+    model receives (``context_prelude``). The resident agent's cached prompt is the text it sends; with
+    no agent, or before its first build, the session row's frozen prompt and tools pin are what the next
+    agent restores. Read-only: nothing is rebuilt, so the provider's cached prefix is untouched."""
+    from gateway.session_busy_controls import authorize
+    from persistence.core.errors import AuthorityRefusal
+    if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
+        raise AuthorityRefusal('invalid_params')
+    authorize(connection, ref, params, 'session:read')
+    authority = connection.authority
+    if authority.sessions.get(ref.session_id) is None:
+        raise AuthorityRefusal('not_found')
+    agent = authority.agent(ref)
+    from gateway.session_authorities import owner_scope
+
+    def build():
+        from agent.context_breakdown import context_prelude, sent_system_prompt
+        from agent.tool_snapshot import pinned_tool_defs
+        if agent is not None and (prompt := sent_system_prompt(agent)):
+            return context_prelude(prompt, list(getattr(agent, 'tools', None) or []), source='live')
+        with owner_scope(authority):
+            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
+        if row is not None and row.system_prompt:
+            return context_prelude(row.system_prompt, pinned_tool_defs(row.tool_pin), source='stored')
+        return context_prelude('', list(getattr(agent, 'tools', None) or []), source='none')
+    return await asyncio.to_thread(build)
+
+
 def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as

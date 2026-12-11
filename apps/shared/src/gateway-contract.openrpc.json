@@ -3373,6 +3373,24 @@
       }
     },
     {
+      "name": "session.context_inspect",
+      "summary": "The system prompt and tool definitions the session's model receives.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionContextBreakdownParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionContextInspectResult"
+        }
+      }
+    },
+    {
       "name": "session.control",
       "summary": "Run one allowlisted goal / loop / subgoal / heartbeat action and return the exact resulting snapshot.",
       "params": [
@@ -16811,6 +16829,35 @@
           "status"
         ],
         "title": "ContextFileSource",
+        "type": "object"
+      },
+      "ContextPreludeTool": {
+        "additionalProperties": false,
+        "description": "One tool definition as the model receives it, with its chars/4 estimate.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "parameters": {
+            "default": null,
+            "title": "Parameters"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "tokens"
+        ],
+        "title": "ContextPreludeTool",
         "type": "object"
       },
       "CorrectionStatus": {
@@ -40272,6 +40319,44 @@
           "model"
         ],
         "title": "SessionContextBreakdownResult",
+        "type": "object"
+      },
+      "SessionContextInspectResult": {
+        "additionalProperties": false,
+        "description": "``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition.\n``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``.",
+        "properties": {
+          "source": {
+            "enum": [
+              "live",
+              "stored",
+              "none"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "system_prompt": {
+            "title": "System Prompt",
+            "type": "string"
+          },
+          "system_prompt_tokens": {
+            "title": "System Prompt Tokens",
+            "type": "integer"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ContextPreludeTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "system_prompt",
+          "system_prompt_tokens",
+          "tools"
+        ],
+        "title": "SessionContextInspectResult",
         "type": "object"
       },
       "SessionControlArgs": {

@@ -50,7 +50,9 @@ jobs:
   bundled-e2e:
     name: macOS packaged bundle (open-app-update)
     if: inputs.install-method == 'packaged-app' && inputs.update-method == 'open-app-update'
-    runs-on: blacksmith-12vcpu-macos-15
+    # Stays on the fast Blacksmith Mac by default (#155283: the OLD app's 120 s update window);
+    # repository variable MACOS_E2E_RUNNER moves it while that fleet is unhealthy.
+    runs-on: ${{ vars.MACOS_E2E_RUNNER || 'blacksmith-12vcpu-macos-15' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - name: Reject an unsupported bundle architecture
@@ -67,18 +69,30 @@ jobs:
         with:
           ref: ${{ inputs.commit || github.sha }}
 
+      # Healthy setup takes about a minute; a runner whose network hangs fails this try in
+      # minutes and gets one more, instead of sitting until the job timeout.
       - name: Set up driver tools only
+        id: setup
+        continue-on-error: true
+        timeout-minutes: 8
         uses: ./.github/actions/setup-pm
-        with:
+        with: &driver-tools
           toolchain: all
           packages: ffmpeg
           cache: false
           cache-python: false
           cache-node: false
 
+      - name: Retry driver tool setup
+        if: steps.setup.outcome == 'failure'
+        timeout-minutes: 8
+        uses: ./.github/actions/setup-pm
+        with: *driver-tools
+
       - name: Install locked chat driver dependencies
         shell: bash
-        run: just js-install-tests
+        timeout-minutes: 10
+        run: just js-install-tests || { echo "::warning::driver install failed once; retrying"; sleep 10; just js-install-tests; }
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record

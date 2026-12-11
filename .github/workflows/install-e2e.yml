@@ -47,6 +47,14 @@ on:
         required: false
         type: string
         default: ''
+      # A leg that failed on a broken test: rerun it against the same candidate with the fixed
+      # tests by passing the overlay `python scripts/release.py test-overlay` prints (the
+      # candidate with only tests/ replaced); the product and HERMES_TESTED_COMMIT stay `commit`.
+      tested-commit:
+        description: 'Test overlay to check out for the test code: a commit whose only parent is `commit` and that changes nothing outside tests/ (release.py test-overlay). Empty = the candidate''s own tests.'
+        required: false
+        type: string
+        default: ''
       route:
         description: 'Which legs to run: all = every OS; both/update/installer = the linux legs; windows-desktop / macos-desktop = that OS; bundled / windows-bundled / macos-bundled = the signed-bundle legs. Anything else selects legs by name (a leg or job name, or a fragment of one).'
         required: false
@@ -183,6 +191,25 @@ jobs:
           fi
           echo "::error::commit $COMMIT ($sha) is not on $DEFAULT_BRANCH and no release or claim tag names it: only reviewed code can feed a release run"
           exit 1
+      # Same rule stable-release admission applies (scripts/releases/resume.validate_overlay):
+      # a dispatch may swap only the test code, so a green leg still speaks for `commit`.
+      # cat-file reads the raw parent line, which a shallow checkout's graft would hide.
+      - name: Check the test overlay
+        if: inputs.tested-commit != ''
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+          TESTED: ${{ inputs.tested-commit }}
+        run: |
+          set -euo pipefail
+          [[ "$TESTED" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::tested-commit must be a full commit SHA, got: $TESTED"; exit 1; }
+          git fetch --quiet --no-tags --filter=blob:none origin "$COMMIT" "$TESTED"
+          base="$(git rev-parse --verify "$COMMIT^{commit}")"
+          parents="$(git cat-file -p "$TESTED" | sed -n 's/^parent //p')"
+          [ "$parents" = "$base" ] \
+            || { echo "::error::tested-commit $TESTED must have $base as its only parent (python scripts/release.py test-overlay)"; exit 1; }
+          outside="$(git diff --name-only --no-renames "$base" "$TESTED" -- . ':(exclude)tests/')"
+          [ -z "$outside" ] || { echo "::error::tested-commit changes files outside tests/: $outside"; exit 1; }
+          echo "Legs run the tests of $TESTED over candidate $base"
       - id: pick
         env:
           # Inputs never touch shell syntax directly: TAG_COUNT arrives via
@@ -292,7 +319,8 @@ jobs:
 
   bundle-inputs:
     name: Validate pinned bundle transitions
-    # Runs setup-pm and pnpm from its checkout, so it waits for pick-releases' commit check.
+    # Runs setup-pm and pnpm from its checkout, so it waits for pick-releases' commit and
+    # overlay checks.
     needs: pick-releases
     # Only the bundled legs read this plan, so source-only runs skip it; an explicit
     # bundled route still runs it, so bundle-plan.mjs fails fast on a missing manifest.
@@ -440,6 +468,44 @@ jobs:
               -o "$RUNNER_TEMP/e2e-inputs/$name" "$url"
             ls -l "$RUNNER_TEMP/e2e-inputs/$name"
           done
+      # HEAD's default tools for the macOS OLD -> HEAD GUI legs (install-e2e-macos-run.yml seeds
+      # them into each leg's PM fetch cache). The candidate's own pins; the pinned mirror backs
+      # the upstream url, and the hash decides.
+      - name: Fetch HEAD's default tool archives once for the macOS GUI legs
+        id: pm-fetch
+        if: matrix.os == 'macos'
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pm-fetch" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+          out = pathlib.Path(sys.argv[1])
+          lock = json.loads(pathlib.Path("pm/lock.json").read_text(encoding="utf-8"))["packages"]
+          mirror = json.loads(pathlib.Path("pm/artifact-mirror.json").read_text(encoding="utf-8"))
+          for name in ("chromium", "cua-driver"):
+              pin = lock[name]["artifacts"]["darwin-arm64"]
+              dest = out / f"fetch-{pin['sha256']}" / pin["url"].rsplit("/", 1)[-1]
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              for url in (pin["url"], f"{mirror['origin']}/{mirror['prefix']}{pin['sha256']}"):
+                  curl = ["curl", "-fsSL", "--retry", "4", "--retry-all-errors", "--retry-delay", "3",
+                          "--connect-timeout", "20", "--max-time", "240", "-o", str(dest), url]
+                  if subprocess.run(curl, check=False).returncode == 0 and \
+                          hashlib.sha256(dest.read_bytes()).hexdigest() == pin["sha256"]:
+                      print(f"{name}: {dest.stat().st_size} bytes from {url}")
+                      break
+              else:
+                  sys.exit(f"{name}: no url served the pinned bytes")
+          PY
+      - name: Upload HEAD's default tool archives
+        if: steps.pm-fetch.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: install-e2e-pm-fetch-${{ matrix.os }}
+          path: ${{ runner.temp }}/pm-fetch
+          retention-days: 3
+          if-no-files-found: error
       - name: Upload the leg inputs
         id: upload
         if: steps.fetch.outcome == 'success'
@@ -531,6 +597,7 @@ jobs:
       commit: ${{ inputs.commit }}
       tested-commit: ${{ inputs.tested-commit }}
       inputs-artifact: install-e2e-inputs-macos
+      pm-fetch-artifact: install-e2e-pm-fetch-macos
       install-method: ${{ matrix.install_method }}
       update-method: ${{ matrix.update_method }}
       install-ref: ${{ matrix.install_ref }}

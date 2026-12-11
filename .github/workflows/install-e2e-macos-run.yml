@@ -79,6 +79,11 @@ on:
         required: false
         type: string
         default: ''
+      pm-fetch-artifact:
+        description: "Artifact holding the pinned chromium and cua-driver archives (install-e2e.yml prepare-inputs). An OLD -> HEAD leg puts them in the PM fetch cache, so HEAD's post-update default-tool install unpacks them without a download. Empty or missing: HEAD downloads them."
+        required: false
+        type: string
+        default: ''
       timeout-minutes:
         description: 'Job timeout. App-update legs do a full Electron build.'
         required: false
@@ -161,6 +166,20 @@ jobs:
         with:
           name: ${{ inputs.inputs-artifact }}
           path: ${{ runner.temp }}/e2e-inputs
+
+      # Only OLD -> HEAD legs: there the default tools are a side effect of the update (on
+      # Blacksmith macOS their downloads hit 75 s connect timeouts, 7-11 min per leg in run
+      # 48685515261). HEAD -> NEXT legs keep the fresh install's real download. The archives land
+      # as pm.store's fetch-<sha256>/<file> entries; PM rehashes them, then unpacks and verifies
+      # as usual.
+      - name: Seed the PM fetch cache with HEAD's default tools
+        if: inputs.pm-fetch-artifact != '' && inputs.update-ref == 'HEAD'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.pm-fetch-artifact }}
+          path: ${{ env.HERMES_RUNTIME_DIR }}
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record

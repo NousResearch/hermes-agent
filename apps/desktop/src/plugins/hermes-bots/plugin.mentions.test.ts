@@ -248,14 +248,14 @@ describe('@-mention completions', () => {
   it('offers the remote @name-device handle from the suffixed cache entry', async () => {
     const { provide } = await contributions()
 
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+    expect(provide('').map(item => item.insert)).toContain('@vera')
   })
 
   it('still resolves when the only cached roster is under another connection id', async () => {
     // The window moved connections; the stale entry is the only one cached.
     const { provide } = await contributions({ cacheKeyConnection: 'vera' })
 
-    expect(provide('').map(item => item.insert)).toContain('@default-vera')
+    expect(provide('').map(item => item.insert)).toContain('@vera')
   })
 
   it('surfaces default as @hermes and prefix-filters on the handle', async () => {
@@ -298,13 +298,13 @@ describe('@-mention completions', () => {
 
     // 'default' on the LIVE connection is the active bot; only the Vera twin
     // is a real handoff target.
-    expect(provide('').map(item => item.insert)).toEqual(['@default-vera'])
+    expect(provide('').map(item => item.insert)).toEqual(['@vera'])
   })
 
   it('narrows on the typed prefix and labels the source device', async () => {
     const { provide } = await contributions()
 
-    expect(provide('default-v')[0]).toMatchObject({ insert: '@default-vera', meta: expect.stringContaining('Vera') })
+    expect(provide('v')[0]).toMatchObject({ insert: '@vera', meta: expect.stringContaining('Vera') })
     expect(provide('zzz')).toEqual([])
   })
 

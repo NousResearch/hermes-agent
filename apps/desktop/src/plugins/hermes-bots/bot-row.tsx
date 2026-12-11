@@ -102,6 +102,13 @@ interface BotRowProps {
   showHandle?: boolean
 }
 
+function formatBotRowTooltip(label: string, handle: string, gatewayLabel: string, statusLabel: string): string {
+  const dedupedGateway =
+    gatewayLabel && gatewayLabel.trim().toLowerCase() === label.trim().toLowerCase() ? '' : gatewayLabel
+
+  return [label, `@${handle}`, dedupedGateway, statusLabel].filter(Boolean).join(' · ')
+}
+
 export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandle }: BotRowProps) {
   const { t } = useI18n()
   const b = useBots()
@@ -187,9 +194,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
   const gatewayLabel = bot.connectionLabel || (bot.connectionId === 'local' ? b.bot.thisDevice : '')
   const showDetailsRow = Boolean(showHandle || displayPreview || fromBot)
 
-  const rowTooltip = [displayName(bot, meta), `@${handle}`, gatewayLabel, sourceStatus.label]
-    .filter(Boolean)
-    .join(' · ')
+  const rowTooltip = formatBotRowTooltip(displayName(bot, meta), handle, gatewayLabel, sourceStatus.label)
 
   const warm = () => {
     // Multi-source row: pre-dial the agent's OWN source (feature-detected).

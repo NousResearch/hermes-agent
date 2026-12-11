@@ -1155,6 +1155,8 @@ export interface ProfileCreatePayload {
 export interface ProfileInfo {
   /** Presentation-only label override (profile.yaml display_name). */
   display_name?: string
+  /** True when `display_name` was synthesized from the host's machine name rather than written in profile.yaml. */
+  display_name_from_machine?: boolean
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string

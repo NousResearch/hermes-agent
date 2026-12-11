@@ -10040,6 +10040,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
+          },
           "skill_count": {
             "default": 0,
             "title": "Skill Count",
@@ -32943,6 +32948,11 @@
             "default": "",
             "title": "Display Name",
             "type": "string"
+          },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
           },
           "skill_count": {
             "default": 0,

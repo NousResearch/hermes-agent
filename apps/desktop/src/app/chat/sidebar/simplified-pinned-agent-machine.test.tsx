@@ -69,3 +69,13 @@ it('names the machine of each pinned chat once the agents span several machines'
 it('keeps the plain profile label on a single machine', () => {
   expect(pinnedAgentText([agent('laptop', 'Laptop', 'Coder')], [chat('a', 'laptop')])).toEqual(['Hermes'])
 })
+
+it('keeps a single Cloud machine’s default agent named after its machine', () => {
+  expect(pinnedAgentText([agent('spark', 'Spark', 'Spark')], [chat('a', 'spark')])).toEqual(['Spark'])
+})
+
+it('deduplicates when a machine’s default agent shares its machine name across multiple machines', () => {
+  const agents = [agent('spark', 'Spark', 'Spark'), agent('atlas', 'Atlas', 'Atlas')]
+
+  expect(pinnedAgentText(agents, [chat('a', 'spark'), chat('b', 'atlas')])).toEqual(['Spark', 'Atlas'])
+})

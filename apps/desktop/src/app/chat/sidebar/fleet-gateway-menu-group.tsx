@@ -15,7 +15,7 @@ import { cn } from '@/lib/utils'
 import { $profileColors } from '@/store/profile'
 
 import { ConnectionGlyph } from './connection-glyph'
-import type { FleetAgent, FleetGroup } from './fleet-rail'
+import { type FleetAgent, fleetAgentLabel, fleetAgentName, type FleetGroup } from './fleet-rail'
 
 interface FleetGatewayMenuGroupProps {
   group: FleetGroup
@@ -44,7 +44,8 @@ export function FleetGatewayMenuGroup({ group, onSelect, slot, wrapRow }: FleetG
       </DropdownMenuLabel>
       {[group.defaultAgent, ...group.named].map(agent => {
         const localDefault = agent.connectionKind === 'local' && agent.isDefault
-        const label = localDefault ? p.fleet.localDevice : p.fleet.onGateway(agent.profile, group.label)
+        const name = fleetAgentName(agent)
+        const label = localDefault ? p.fleet.localDevice : fleetAgentLabel(agent)
 
         const row = (
           <DropdownMenuItem aria-label={label} className="min-w-0" key={agent.profile} onSelect={() => onSelect(agent)}>
@@ -59,7 +60,7 @@ export function FleetGatewayMenuGroup({ group, onSelect, slot, wrapRow }: FleetG
                   name={agent.profile}
                 />
               )}
-              <span className="truncate">{agent.profile}</span>
+              <span className="truncate">{name}</span>
             </span>
           </DropdownMenuItem>
         )

@@ -78,12 +78,16 @@ def account_key(user_id: str, org_id: str) -> str:
     return f"{user_id}:{org_id}"
 
 
-def _installs() -> dict[str, str]:
+def _doc() -> dict[str, Any]:
     try:
         doc = json.loads(store_path().read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return {}
-    installs = doc.get("installs") if isinstance(doc, dict) else None
+    return doc if isinstance(doc, dict) else {}
+
+
+def _installs(doc: Optional[dict[str, Any]] = None) -> dict[str, str]:
+    installs = (doc if doc is not None else _doc()).get("installs")
     return {k: v for k, v in (installs if isinstance(installs, dict) else {}).items() if isinstance(v, str)}
 
 
@@ -182,18 +186,28 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     if install is not None and install.id == account_key(install.user_id, _UNKNOWN_ORG):
         return None
     home, now = str(get_hermes_home()), install.id if install else None
-    if _installs().get(home) == now:
+    if install is None:
+        # Clear the live login marker before any early return so an in-flight relist fails is_held()
+        # instead of resurrecting signed-out rows or self-labels once its portal call returns.
+        with _logins_lock:
+            _install_logins[home] = None
+        with _auth._RESOLVE_TOKEN_CACHE_LOCK:
+            _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
+    if install is not None and _installs().get(home) == now:
         return None
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with ui_preferences._store_lock(path):
         if install is not None and not is_held(install):  # listed before a switch to another login
             return None
-        installs = _installs()
+        doc = _doc()
+        installs = _installs(doc)
+        if installs.get(home) == now:
+            return None
         before = installs.pop(home, None)
         if now is not None:
             installs[home] = now
-        atomic_json_write(path, {"version": 1, "installs": installs}, mode=0o600)
+        atomic_json_write(path, {**doc, "version": 1, "installs": installs}, mode=0o600)
     return before if before and before != now and before not in installs.values() else None
 
 

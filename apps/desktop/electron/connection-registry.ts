@@ -33,6 +33,7 @@ import { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from '../../shared/src/hermes-
 import {
   cloudMachineLink,
   type CloudMachineLink,
+  cloudSelfFields,
   disconnectedCloudMachinesField,
   normalizeDisconnectedCloudMachines
 } from './cloud-machines-types'
@@ -96,6 +97,9 @@ export interface RegistryConnection {
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
+  /** Server-owned auto-label provenance stored atomically on the `local` row by cloud_agents.sync. */
+  cloudSelfAccountId?: string
+  cloudSelfLabel?: string
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -752,7 +756,11 @@ export function profileMetadataFromApiProfiles(profiles: unknown[]): Record<stri
 
         const metadata: RosterProfileMetadata = {}
 
-        if (typeof record.display_name === 'string' && record.display_name.trim()) {
+        if (
+          typeof record.display_name === 'string' &&
+          record.display_name.trim() &&
+          record.display_name_from_machine !== true
+        ) {
           metadata.display_name = record.display_name.trim()
         }
 
@@ -1456,7 +1464,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
       seenLabels.add(labelKey(label))
       seenIds.add(id)
 
-      const clean: RegistryConnection = { id, kind, label }
+      const clean: RegistryConnection = { id, kind, label, ...cloudSelfFields(kind, entry) }
 
       if (kind === 'remote' || kind === 'cloud') {
         const url = String(entry.url || '').trim()

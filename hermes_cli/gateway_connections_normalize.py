@@ -274,6 +274,15 @@ def _cloud_machine_fields(entry: dict) -> dict:
     return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
 
 
+def _cloud_self_fields(entry: dict) -> dict:
+    """Server-owned auto-label provenance stored atomically on the ``local`` row."""
+    account = js_str(entry.get("cloudSelfAccountId")).strip()
+    label = js_str(entry.get("cloudSelfLabel")).strip()
+    if not account or not label:
+        return {}
+    return {"cloudSelfAccountId": account, "cloudSelfLabel": label}
+
+
 def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
     """``normalizeDisconnectedCloudMachines``: ``(accountId, machineId)`` pairs the user explicitly
     disconnected so auto-discovery skips them until reconnected or signed out."""
@@ -367,7 +376,9 @@ class _Normalizer:
         self.ids.add(cid)
         clean = {"id": cid, "kind": kind, "label": label}
         reason = None
-        if kind in ("remote", "cloud"):
+        if kind == "local":
+            clean.update(_cloud_self_fields(entry))
+        elif kind in ("remote", "cloud"):
             reason = _remote_like_clean(clean, entry, kind)
         elif kind == "ssh":
             reason = _ssh_clean(clean, entry)

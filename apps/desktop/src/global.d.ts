@@ -600,6 +600,11 @@ declare global {
         published: string[]
         refused: { name: string; reason: string }[]
       }>
+      /** Make the app's copy of package `name` the desktop half from `profile`'s installed package. */
+      adoptDesktopHalf?: (payload: { name: string; profile: string }) => Promise<{
+        published: string[]
+        refused: { name: string; reason: string }[]
+      }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */
       logsRoot?: (profile?: string) => Promise<string>

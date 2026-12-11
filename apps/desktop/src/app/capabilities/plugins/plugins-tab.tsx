@@ -54,6 +54,7 @@ import {
   loadPluginAutoUpdate,
   setPluginAutoUpdate
 } from '@/store/plugin-update-all'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
@@ -68,6 +69,7 @@ import { CatalogBrowser } from '../catalog/catalog-browser'
 import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
+import { DesktopHalfMismatchNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
@@ -464,6 +466,7 @@ function PackageRow({
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
+  const activeProfile = useStore($activeGatewayProfile)
 
   return (
     <>
@@ -606,6 +609,13 @@ function PackageRow({
             <Dash />
           )}
         </HalfCell>
+
+        <DesktopHalfMismatchNotice
+          agent={agent}
+          agentLabel={scopeLabel}
+          desktop={desktop}
+          profile={normalizeProfileKey(scope ?? activeProfile)}
+        />
 
         {restartNotice}
 

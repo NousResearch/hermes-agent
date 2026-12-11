@@ -38,7 +38,11 @@ import type { NotificationSettingsTranslations } from './types_notifications'
 import type { OnboardingTranslations } from './types_onboarding'
 import type { PersonalitiesTranslations } from './types_personalities'
 import type { PluginPreviewAccessTranslations } from './types_plugin_preview_access'
-import type { PluginUpdateAllTranslations, PluginUpdateTranslations } from './types_plugin_update'
+import type {
+  DesktopHalfMismatchTranslations,
+  PluginUpdateAllTranslations,
+  PluginUpdateTranslations
+} from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -1981,6 +1985,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     tabPlugins: string
     plugins: PluginUpdateTranslations &
       PluginUpdateAllTranslations &
+      DesktopHalfMismatchTranslations &
       PluginPreviewAccessTranslations & {
         agentTitle: string
         agentBlurb: string

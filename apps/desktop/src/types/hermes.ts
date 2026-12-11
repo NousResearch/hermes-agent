@@ -548,6 +548,7 @@ export interface HermesConfig {
     interim_assistant_messages?: boolean
     busy_input_mode?: string
     timestamps?: boolean
+    rescue_prose_fences?: boolean
     tool_progress?: boolean | string
   }
   desktop?: {

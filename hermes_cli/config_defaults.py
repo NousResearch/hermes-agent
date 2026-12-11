@@ -851,6 +851,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "background_process_notifications": "concise",
         "streaming": False,
         "timestamps": False,      # message timestamps (CLI labels, TUI rows, desktop transcript)
+        "rescue_prose_fences": True,  # Desktop/Webapp chat: unwrap suspected prose fences
         "timestamp_format": "%H:%M",  # strftime format, e.g. "%b-%d %H:%M"
         "final_response_markdown": "strip",  # render | strip | raw
         # Preserve recent classic-CLI output across Ctrl+L, /redraw and resize clears; disable if an

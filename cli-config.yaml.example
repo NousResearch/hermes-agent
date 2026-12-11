@@ -2111,6 +2111,12 @@ display:
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
 
+  # Desktop/Webapp chat: render fenced blocks that look like prose as plain
+  # text, to recover malformed model output. Applies per session owner profile.
+  #   true:  Unwrap suspected prose fences (default)
+  #   false: Skip the prose check; fenced blocks stay code blocks
+  # rescue_prose_fences: true
+
   # ───────────────────────────────────────────────────────────────────────────
   # Skin / Theme
   # ───────────────────────────────────────────────────────────────────────────

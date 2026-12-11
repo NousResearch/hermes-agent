@@ -508,7 +508,7 @@ function hasCloseFenceLine(body: string, marker: string): boolean {
   return false
 }
 
-function scrubBacktickNoise(text: string): string {
+function scrubBacktickNoise(text: string, rescueProseFences: boolean): string {
   const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
   const protectedRanges: { end: number; start: number }[] = []
   let match: RegExpExecArray | null
@@ -527,7 +527,7 @@ function scrubBacktickNoise(text: string): string {
     const info = match[3] || ''
     const body = match[4] || ''
 
-    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && !isLikelyProseFence(info, body)) {
+    if (!hasCloseFenceLine(body, marker) && sanitizeLanguageTag(info) && (!rescueProseFences || !isLikelyProseFence(info, body))) {
       protectedRanges.push({ end: text.length, start })
 
       break
@@ -1227,6 +1227,11 @@ function pushProseFence(out: string[], indent: string, info: string, lines: stri
   extend(out, lines)
 }
 
+// The opt-out (display.rescue_prose_fences) gates only the content-based prose check.
+function shouldRescueFence(enabled: boolean, info: string, body: string): boolean {
+  return enabled && isLikelyProseFence(info, body)
+}
+
 function findClosingFence(lines: string[], start: number, marker: string): number {
   for (let cursor = start + 1; cursor < lines.length; cursor += 1) {
     const closeMatch = (lines[cursor] || '').match(FENCE_LINE_RE)
@@ -1262,7 +1267,7 @@ function isMathFence(language: string): boolean {
   return MATH_FENCE_LANGUAGES.has(language.toLowerCase())
 }
 
-function normalizeFenceBlocks(text: string): string {
+function normalizeFenceBlocks(text: string, rescueProseFences: boolean): string {
   const sourceLines = text.split('\n')
   const out: string[] = []
   let index = 0
@@ -1322,7 +1327,7 @@ function normalizeFenceBlocks(text: string): string {
         continue
       }
 
-      if (isLikelyProseFence(infoRaw, body)) {
+      if (shouldRescueFence(rescueProseFences, infoRaw, body)) {
         pushProseFence(out, indent, infoRaw, bodyLines)
       } else if (isMathFence(language)) {
         // Streaming math fence — rewrite the language tag to "math".
@@ -1341,7 +1346,7 @@ function normalizeFenceBlocks(text: string): string {
       break
     }
 
-    if (isLikelyProseFence(infoRaw, body)) {
+    if (shouldRescueFence(rescueProseFences, infoRaw, body)) {
       pushProseFence(out, indent, infoRaw, bodyLines)
       index = closeIndex + 1
 
@@ -1372,17 +1377,16 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-export function preprocessMarkdown(text: string): string {
+export function preprocessMarkdown(text: string, rescueProseFences = true): string {
   const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
-  const scrubbed = scrubBacktickNoise(cleaned)
-  const normalizedFences = normalizeFenceBlocks(scrubbed)
-  const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)
+  const scrubbed = scrubBacktickNoise(cleaned, rescueProseFences)
+  const markdown = stripEmptyFenceBlocks(normalizeFenceBlocks(scrubbed, rescueProseFences))
   // Anchors come from the response's `Sources` section only: a marker
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectSourceListIds).
-  const sourceListIds = collectSourceListIds(strippedEmptyFences)
+  const sourceListIds = collectSourceListIds(markdown)
 
-  return splitFencedCode(strippedEmptyFences)
+  return splitFencedCode(markdown)
     .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
       if (code) {

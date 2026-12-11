@@ -286,6 +286,15 @@ The center of the app. You get:
 
 Async cron and delegation completions appear as collapsed timeline disclosures. Open the completion label to read the result body (including job output) as Markdown; long reports scroll within the disclosure. Task instructions and delivery envelopes are not shown as report content.
 
+#### Fenced code in chat
+
+Desktop and Webapp normally treat some fenced blocks as prose when their contents look like sentences or a list. If that removes the Copy button from a listing, set `display.rescue_prose_fences` to `false` in the `config.yaml` of the profile that owns the chat, then reopen Desktop or reload Webapp. Each session uses its own profile, even when two chats are open side by side. The option disables the two content-based prose checks; it does not change diagram, artifact or math rendering, or cleanup of empty and malformed fences. Without a known session owner, the normal behavior applies. The default is `true`.
+
+```yaml
+display:
+  rescue_prose_fences: false
+```
+
 #### Status bar
 
 The bar along the bottom of the chat shows live session state and exposes quick controls without opening Settings:

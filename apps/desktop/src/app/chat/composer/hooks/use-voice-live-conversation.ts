@@ -13,7 +13,7 @@ import {
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger } from '@/lib/voice-live-reply'
-import { voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
+import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
@@ -39,6 +39,10 @@ const STOP_FOLLOW_UP_MS = 1_500
 // GPT-Live cancels its own automatic spoken acknowledgement on ANY thinking append, so the
 // first status note waits until that acknowledgement has had time to start.
 const PROGRESS_NOTE_HOLD_MS = 2_500
+// The "task finished" note waits this long after the turn settles (the voice is about to say the
+// result) and then for a quiet moment, so it never lands over the result itself.
+const FINISHED_NOTE_HOLD_MS = 2_000
+const FINISHED_NOTE_POLL_MS = 300
 
 interface PendingVoiceResponse {
   id: string
@@ -237,6 +241,40 @@ export function useVoiceLiveConversation({
   const askedPromptRef = useRef<null | string>(null)
   const answeredPromptRef = useRef<null | string>(null)
   const wasEnabledRef = useRef(enabled)
+  // The settled delegation's "finished" note, waiting for a quiet moment.
+  const finishedNoteTimerRef = useRef<null | number>(null)
+
+  const cancelFinishedNote = useCallback(() => {
+    if (finishedNoteTimerRef.current !== null) {
+      window.clearInterval(finishedNoteTimerRef.current)
+      finishedNoteTimerRef.current = null
+    }
+  }, [])
+
+  /** Once the voice has finished saying the result, tell it the task is over: a later "how far along
+   *  are you?" must get "that's done", not the last progress note. Dropped if a new task starts. */
+  const scheduleFinishedNote = useCallback(
+    (session: VoiceLiveTransport, delegationId: string, result: null | string) => {
+      cancelFinishedNote()
+      const settledAt = Date.now()
+
+      finishedNoteTimerRef.current = window.setInterval(() => {
+        const now = Date.now()
+
+        if (sessionRef.current !== session || delegationRef.current !== null) {
+          cancelFinishedNote()
+
+          return
+        }
+
+        if (now - settledAt >= FINISHED_NOTE_HOLD_MS && floorRef.current?.free(now)) {
+          cancelFinishedNote()
+          session.think(delegationId, voiceFinishedNote(result))
+        }
+      }, FINISHED_NOTE_POLL_MS)
+    },
+    [cancelFinishedNote]
+  )
 
   const latest = useRef({
     turnProgress,
@@ -339,6 +377,7 @@ export function useVoiceLiveConversation({
     }
 
     userUtteranceRef.current = ''
+    cancelFinishedNote()
     const session = sessionRef.current
     sessionRef.current = null
     setDelegation(null)
@@ -348,7 +387,7 @@ export function useVoiceLiveConversation({
     setMuted(false)
     levelStore.set(0)
     setStatus('idle')
-  }, [ledger, levelStore, setDelegation])
+  }, [cancelFinishedNote, ledger, levelStore, setDelegation])
 
   const start = useCallback(async () => {
     if (sessionRef.current || startingRef.current) {
@@ -700,6 +739,7 @@ export function useVoiceLiveConversation({
       if (response) {
         if (driveReply(response, now, idleSettled)) {
           setDelegation(null)
+          scheduleFinishedNote(session, delegationId, response.text)
           refreshStatus()
         }
 
@@ -710,11 +750,12 @@ export function useVoiceLiveConversation({
       // reading "idle and no reply" as a finished turn.
       if (idleSettled && (turnObservedRef.current || now - submittedAtRef.current > SUBMIT_SETTLE_GRACE_MS)) {
         // Turn settled without a speakable reply (tool-only, error, interrupted).
+        setDelegation(null)
+
         if (ledger.empty) {
-          session.think(delegationId, 'Hermes finished that request without a spoken result.')
+          scheduleFinishedNote(session, delegationId, null)
         }
 
-        setDelegation(null)
         refreshStatus()
       }
     }
@@ -723,7 +764,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, floor, ledger, refreshStatus, setDelegation, status])
+  }, [activeDelegation, busy, floor, ledger, refreshStatus, scheduleFinishedNote, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

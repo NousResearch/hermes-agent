@@ -478,7 +478,7 @@ describe('Live engine work outlives the call', () => {
     })
 
     expect(session.speak).toHaveBeenCalledWith('d1', 'Lisbon is 14 degrees and clear.')
-    expect(session.think).not.toHaveBeenCalledWith('d1', expect.stringContaining('without a spoken result'))
+    expect(session.think).not.toHaveBeenCalledWith('d1', expect.stringContaining('no result to say'))
     vi.useRealTimers()
   })
 })
@@ -545,16 +545,16 @@ describe('Live voice while Hermes works', () => {
     await wait(2_000)
     await wait(2_000)
     expect(session.think).toHaveBeenCalledOnce()
-    expect(session.think).toHaveBeenCalledWith('d1', 'Hermes is searching the web for "Hacker News top stories". Not done yet.')
+    expect(session.think).toHaveBeenCalledWith('d1', 'Still working, nothing is finished yet. Now searching the web for "Hacker News top stories".')
 
     turn.tool = { args: { url: 'https://news.ycombinator.com/' }, name: 'web_extract' }
     await wait(400)
-    expect(session.think).toHaveBeenLastCalledWith('d1', 'Hermes is reading a web page on news.ycombinator.com. Not done yet.')
+    expect(session.think).toHaveBeenLastCalledWith('d1', 'Still working, nothing is finished yet. Now reading a web page on news.ycombinator.com.')
     expect(session.think).toHaveBeenCalledTimes(2)
     expect(session.speak).not.toHaveBeenCalled()
   })
 
-  it('status notes carry the milestones: planned steps done, the current step, what Hermes is doing', async () => {
+  it('status notes carry the milestones: planned steps, the current step, what Hermes is doing', async () => {
     const turn: Turn = {
       reply: null,
       steps: 7,
@@ -566,7 +566,7 @@ describe('Live voice while Hermes works', () => {
     await wait(3_000)
     expect(session.think).toHaveBeenLastCalledWith(
       'd1',
-      'Hermes has done 3 of 5 planned steps (current step: "Compare tent prices"); now reading a web page on rei.com. Not done yet.'
+      'Still working, nothing is finished yet. Now reading a web page on rei.com; planned steps: 3 of 5 through (current step: "Compare tent prices").'
     )
   })
 
@@ -578,7 +578,7 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).not.toHaveBeenCalled()
     await wait(400)
     expect(session.progress).toHaveBeenCalledOnce()
-    expect(session.progress).toHaveBeenCalledWith('d1', 'Hermes is searching the web for "Hacker News top stories". Not done yet.')
+    expect(session.progress).toHaveBeenCalledWith('d1', 'Still working, nothing is finished yet. Now searching the web for "Hacker News top stories".')
 
     await wait(19_600)
     expect(session.progress).toHaveBeenCalledOnce()
@@ -640,6 +640,39 @@ describe('Live voice while Hermes works', () => {
     await wait(400)
 
     expect(session.speak.mock.calls).toEqual([['d2', 'Rome is 24 degrees.']])
+  })
+
+  it('once the result is spoken, the voice is told the task is finished, not left with the last progress note', async () => {
+    const turn: Turn = { reply: null, steps: 9, tool: { args: { query: 'e-bike throttle specs' }, name: 'web_search' } }
+    const { hook, session, wait } = await delegating(turn)
+
+    await wait(4_000)
+    turn.tool = null
+    turn.reply = { id: 'a1', pending: false, text: "I'd pick the Aventon Level 3. It balances range and price." }
+    hook.rerender({ busy: false })
+    await wait(2_000)
+    expect(session.speak).toHaveBeenCalledWith('d1', "I'd pick the Aventon Level 3. It balances range and price.")
+
+    // The voice says the result; once it is quiet again, it learns the task is over.
+    act(() => transport.handlers.at(-1)!.onSpeakingChange?.(true))
+    await wait(5_000)
+    act(() => transport.handlers.at(-1)!.onSpeakingChange?.(false))
+    await wait(1_500)
+
+    const notes = session.think.mock.calls.map(([, text]) => String(text))
+    expect(notes.at(-1)).toContain('The task is finished')
+    expect(notes.at(-1)).toContain("I'd pick the Aventon Level 3.")
+    expect(notes.at(-1)).not.toContain('It balances range')
+  })
+
+  it('a status note never words the steps taken as finished work', async () => {
+    const turn: Turn = { reply: null, steps: 9, tool: { args: { query: 'Lectric XP4 throttle' }, name: 'web_search' } }
+    const { session, wait } = await delegating(turn)
+
+    await wait(3_000)
+    const note = String(session.think.mock.calls.at(-1)?.[1])
+    expect(note).toContain('9 steps taken so far')
+    expect(note).not.toMatch(/(finished|done|completed) \d+ step/i)
   })
 
   /** Every sentence the voice was handed, in order (speak chunks split back into sentences). */

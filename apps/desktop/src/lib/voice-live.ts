@@ -231,13 +231,13 @@ export function greetingInstruction(greeting: string): string {
   return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
 }
 
-/** What a model-voiced engine is told to make it say one progress line while Hermes works. */
+/** Tell a model-voiced engine to say one progress line while the task runs. */
 export function progressInstruction(note: null | string): string {
   return (
-    `Hermes is still working on the user's request; it is not done. Latest status: ${note ?? 'none yet'} ` +
-    'Tell the user in one short first-person sentence how far along it is, from that status only ' +
-    '(such as "I\'ve got three of the five so far, still checking prices."). ' +
-    'Do not guess the result and do not call a tool.'
+    `The user's task is still running; it is not finished. Latest status: ${note ?? 'none yet'} ` +
+    'Tell the user in one short first-person sentence what you are doing now, from that status only ' +
+    '(such as "Still on it, checking prices on the last two now."). Never say any part is done, added ' +
+    'or ready, do not guess the result and do not call a tool.'
   )
 }
 

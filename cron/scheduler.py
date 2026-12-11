@@ -1972,9 +1972,9 @@ def _completed_delegate_summaries(messages: Any) -> str:
     """Non-silent summaries from completed ``delegate_task`` results, in turn order.
 
     The tool result is already on the turn (``messages``) when delivery is decided.
-    A dispatched ack, a failed child, and a summary that is itself a silence marker
-    are not a substitute for the parent's reply. Empty when nothing completed with
-    deliverable text, so a bare silent tick stays silent.
+    A dispatched ack, a failed child, a budget-exhausted child (``truncated``), and a
+    summary that is itself a silence marker are not a substitute for the parent's reply.
+    Empty when nothing completed with deliverable text, so a bare silent tick stays silent.
     """
     if not isinstance(messages, list):
         return ""
@@ -1999,6 +1999,10 @@ def _completed_delegate_summaries(messages: Any) -> str:
             continue
         for entry in results:
             if not isinstance(entry, dict) or entry.get("status") != "completed":
+                continue
+            # A budget-exhausted child keeps status "completed" with a partial summary and
+            # ``truncated: True`` (agent/subagents/child_run.py); that is not a finished report.
+            if entry.get("truncated"):
                 continue
             summary = entry.get("summary")
             if not isinstance(summary, str) or not summary.strip():
@@ -2053,14 +2057,16 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
             final_response = ""
-    # Empty and [SILENT] are delivery-suppressing on their own. A child that already
-    # finished with text is the report the parent failed to forward (#167733); without
-    # this the silence gate books a clean silent success and nothing is sent.
-    if not final_response.strip() or _is_cron_silence_response(final_response):
+    # Empty is never intentional: the parent produced no reply at all, and a child that already
+    # finished with text is the report the parent failed to forward (#167733). Without this the
+    # silence gate books a clean silent success and nothing is sent. ``[SILENT]`` (and the other
+    # markers) are deliberately NOT covered: ``_CRON_HINT`` and the cron docs define the marker as
+    # an intentional suppression, so a parent that emitted it keeps suppressing delivery.
+    if not final_response.strip():
         child = _completed_delegate_summaries(result.get("messages"))
         if child:
             logger.info(
-                "Job '%s': parent reply empty or silent — delivering completed delegate_task summary",
+                "Job '%s': parent reply empty — delivering completed delegate_task summary",
                 job_id)
             return child
     return final_response

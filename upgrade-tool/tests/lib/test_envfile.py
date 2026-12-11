@@ -42,3 +42,30 @@ def test_duplicates_and_opaque_lines() -> None:
         assert envfile.parse(e.render()).get("TEST") == value
     with pytest.raises(ValueError):
         e.set("BAD KEY", "x")
+
+def test_physical_input_and_endings():
+    e = envfile.parse('\ufeffA=1\rB="abc"\rC=3\r\n')
+    assert e.get('A') == '1' and e.get('B') == 'abc'
+    e.set('D', '4')
+    assert e.render() == '\ufeffA=1\rB="abc"\rC=3\r\nD=4\r'
+    assert envfile.physical_lines('x\u2028y\r\r\nz') == ['x\u2028y\r', '\r\n', 'z']
+    assert envfile.decode_input('A=\x00'.encode('utf-16'), repair=True) == ('A=\x00', True)
+    for raw in ('A'.encode('utf-32'), b'\xff\xfeA', b'\xffoops'):
+        with pytest.raises(UnicodeError):
+            envfile.decode_input(raw, repair=True)
+    assert envfile.decode_input(b'\xffoops', repair=False) == ('\ufffdoops', False)
+
+def test_opaque_physical_comments_and_blank_lines():
+    source = '  # keep  \r  \nA="val\rINNER=opaque"\r\nB=end'
+    doc = envfile.parse(source)
+    assert doc.render() == source
+    assert doc.get('INNER') is None
+    assert doc.comment_out('A')
+    assert doc.render() == source.replace('A="', '# A="').replace('INNER=', '# INNER=')
+    assert envfile.parse(doc.render()).keys() == ('B',)
+
+def test_append_after_removal_uses_source_majority():
+    doc = envfile.parse('A=first\rA=last\rB=keep\n')
+    assert doc.remove('A')
+    doc.set('C', 'new')
+    assert doc.render() == 'B=keep\nC=new\r'

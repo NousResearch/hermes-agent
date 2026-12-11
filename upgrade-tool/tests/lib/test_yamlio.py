@@ -8,7 +8,7 @@ from hermes_upgrade.lib import yamlio as y
 @pytest.mark.parametrize('tag', ['v0.22.0', 'v1.0.2'])
 def test_release_template(tag: str) -> None:
     src = (Path(__file__).parent / 'fixtures' / f'{tag}.yaml').read_bytes().decode()
-    d = y.load(src)
+    d = y.load(src, reader='ruamel-1.1', duplicates='reject')
     assert y.dump(d) == src
     first = next(k for k, v in y.to_plain(d).items() if type(v) is int)
     before = y.get(d, (first,))
@@ -74,8 +74,7 @@ def test_created_collections_are_editable() -> None:
         y.set_value(d, ('a', 'nested', 'x'), 0)
     with pytest.raises(KeyError):
         y.rename(d, ('a', 'more'), ('a', 'nested'))
-    with pytest.raises(ValueError):
-        y.load('single scalar')
+    assert y.to_plain(y.load('single scalar')) == 'single scalar'
 
 
 @pytest.mark.parametrize('offset', [0, 2, 4])
@@ -108,3 +107,99 @@ def test_duplicate_last_wins() -> None:
     assert y.to_plain(d) == {'nested': {'a': 'last'}}
     y.set_value(d, ('nested', 'a'), 'updated')
     assert y.get(y.load(y.dump(d)), ('nested', 'a')) == 'updated'
+
+# PyYAML 6.0.3 resolver.py / SafeConstructor, ruamel.yaml 0.18.16 implicit_resolvers.
+@pytest.mark.parametrize('reader', ['pyyaml-1.1', 'ruamel-1.1'])
+@pytest.mark.filterwarnings('ignore::ruamel.yaml.error.MantissaNoDotYAML1_1Warning')
+def test_release_scalars(reader):
+    from datetime import date, datetime
+
+    modern = reader == 'ruamel-1.1'
+    cases = [('yes', True), ('NO', False), ('On', True), ('OFF', False),
+             ('y', True if modern else 'y'), ('N', False if modern else 'N'),
+             ('._3', 0.3 if modern else '._3'), ('+_7', 7 if modern else '+_7'),
+             ('010', 8), ('1:30', 90), ('~', None), ('1:30.5', 90.5),
+             ('1e3', 1000.0 if modern else '1e3'), ('2.0e3', 2000.0 if modern else '2.0e3'),
+             ('2.0e+3', 2000.0), ('2020-01-02', date(2020, 1, 2)),
+             ('2020-01-02T03:04:05.1234567', datetime(2020, 1, 2, 3, 4, 5, 123457 if modern else 123456))]
+    for spelling, expected in cases:
+        src = f'\ufeffv: {spelling} # unchanged\r\nw: old'
+        d = y.load(src, reader=reader)
+        actual = y.get(d, ('v',))
+        assert type(actual) is type(expected) and actual == expected
+        assert y.dump(d) == src
+        y.set_value(d, ('w',), spelling)
+        out = y.dump(d)
+        assert out.startswith(src.split('old')[0]) and not out.endswith('\n')
+        assert y.get(y.load(out, reader=reader), ('w',)) == spelling
+
+
+@pytest.mark.parametrize('src,kind', [('', 'empty'), ('  # comment\r', 'comments'), ('~', 'null'),
+                                      ('[1]', 'sequence'), ('no', 'scalar'), ('a: yes', 'mapping')])
+def test_document_kind(src, kind):
+    d = y.load(src)
+    assert d.kind == kind and y.dump(d) == src
+
+
+def test_interleaved_duplicates():
+    from hermes_upgrade.engine.api import UpgradeError
+
+    src = 'nested:\r  b:  [1,2]\r  a: first\r  b:   [3,4]\r  a: last\r'
+    with pytest.raises(y.DuplicateKeyError, match=r'nested.b.*line 4') as err:
+        y.load(src, duplicates='reject')
+    assert isinstance(err.value, (ValueError,)) and isinstance(err.value, UpgradeError)
+    d = y.load(src, duplicates='last-wins')
+    y.set_value(d, ('nested', 'a'), 'changed')
+    assert y.dump(d) == src.replace('last', 'changed')
+    y.delete(d, ('nested', 'a'))
+    assert y.dump(d) == 'nested:\r  b:  [1,2]\r  b:   [3,4]\r'
+
+@pytest.mark.parametrize('reader', ['pyyaml-1.1', 'ruamel-1.1'])
+def test_generated_yaml_envelopes(reader):
+    import random
+
+    gen = random.Random(343)
+
+    def ending():
+        return gen.choice(['\r', '\n', '\r\n'])
+
+    for _ in range(60):
+        source = gen.choice(['\ufeff', '']) + '# prelude' + ending()
+        for i in range(gen.randrange(1, 7)):
+            value = gen.choice(['010', 'ON', 'y', '1:30', 'FALSE', 'null', '~', "'012'", '"Yes"'])
+            source += f'key_{i}:   {value}   # note' + ending()
+        source += 'change: initial' + gen.choice(['', ending()])
+        doc = y.load(source, reader=reader)
+        assert y.dump(doc) == source
+        y.set_value(doc, ('change',), 'updated')
+        assert y.dump(doc) == source.replace('initial', 'updated')
+
+
+def test_yaml_directive_respects_reader():
+    source = '%YAML 1.2\n---\na: yes\nb: old\n'
+    for reader, value in [('ruamel-1.1', 'yes'), ('pyyaml-1.1', True)]:
+        doc = y.load(source, reader=reader)
+        assert y.get(doc, ('a',)) == value
+        y.set_value(doc, ('b',), 'new')
+        assert y.dump(doc) == source.replace('old', 'new')
+
+def test_edited_scalar_preserves_unusual_surroundings():
+    src = 'flag:    old   # keep this\n' + 'layout: [ yes,\n          010, no ]\n'
+    doc = y.load(src)
+    y.set_value(doc, ('flag',), 'older')
+    assert y.dump(doc) == src.replace('old', 'older')
+
+
+def test_merge_and_literal_merge_name_are_distinct():
+    doc = y.load('base: &b {k: 1}\nobj: {<<: *b, "<<": text}', duplicates='reject')
+    assert y.get(doc, ('obj',)) == {'k': 1, '<<': 'text'}
+
+@pytest.mark.parametrize('reader', ['pyyaml-1.1', 'ruamel-1.1'])
+def test_set_values_survive_reader(reader):
+    for value in [False, 1, 0.000000001, 'on', '010', '1e3', 'n', None, ['yes', True]]:
+        doc = y.load('a: 1\nflag: off\n', reader=reader)
+        y.set_value(doc, ('a',), value)
+        text = y.dump(doc)
+        assert '%YAML' not in text and 'flag: off\n' in text
+        actual = y.get(y.load(text, reader=reader), ('a',))
+        assert type(actual) is type(value) and actual == value

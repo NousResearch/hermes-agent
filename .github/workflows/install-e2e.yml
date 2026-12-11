@@ -159,6 +159,30 @@ jobs:
             scripts/sandbox/pick-release-tags.sh
             scripts/releases/pick_tags.py
           sparse-checkout-cone-mode: false
+      # Only reviewed code can feed a release run. A hand dispatch may name any fetchable
+      # commit, so before anything runs from it (here, and in every job that waits for this
+      # one: prepare-inputs saves the setup-pm tools cache from its checkout) it must be on the
+      # default branch or be named by a release or claim tag. A stable-release or canary call
+      # (release: true) passes its admitted candidate.
+      - name: Check the dispatched commit
+        if: inputs.commit != '' && inputs.release != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$COMMIT" --jq .sha)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$sha" --jq .status)"
+          if [ "$status" = behind ] || [ "$status" = identical ]; then
+            echo "$COMMIT ($sha) is on $DEFAULT_BRANCH"; exit 0
+          fi
+          tags="$(git ls-remote --tags origin | awk -v sha="$sha" '$1 == sha && $2 ~ /^refs\/tags\/(v[0-9]|rc\.[0-9])/ { print $2 }')"
+          if [ -n "$tags" ]; then
+            echo "$COMMIT ($sha) is named by: $tags"; exit 0
+          fi
+          echo "::error::commit $COMMIT ($sha) is not on $DEFAULT_BRANCH and no release or claim tag names it: only reviewed code can feed a release run"
+          exit 1
       - id: pick
         env:
           # Inputs never touch shell syntax directly: TAG_COUNT arrives via
@@ -268,6 +292,8 @@ jobs:
 
   bundle-inputs:
     name: Validate pinned bundle transitions
+    # Runs setup-pm and pnpm from its checkout, so it waits for pick-releases' commit check.
+    needs: pick-releases
     # Only the bundled legs read this plan, so source-only runs skip it; an explicit
     # bundled route still runs it, so bundle-plan.mjs fails fast on a missing manifest.
     if: >-
@@ -346,8 +372,14 @@ jobs:
   # inputs are missing fetches them itself, with the same bounded retries.
   prepare-inputs:
     name: Prepare ${{ matrix.os }} leg inputs
-    # Best effort at the job level too: a leg whose inputs are missing fetches them itself, so a
-    # failed preparation must not fail the workflow (and the release) when every leg passes.
+    # Its checkout runs setup-pm and saves the tools cache, so it waits for pick-releases'
+    # commit check (seconds; the legs wait for generate-matrix after it anyway).
+    needs: pick-releases
+    # Best effort, and green: every step is continue-on-error and the step budgets (20 min) fit
+    # the job's, so a runner network blip leaves a warning, never a red job. A red here would
+    # read as a planner red to the auto-waiver (the legs need it) and block a release whose only
+    # other red is a flaky leg. The job-level continue-on-error stays as a backstop so even a
+    # red one never fails the workflow; a leg whose inputs are missing fetches them itself.
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -357,16 +389,20 @@ jobs:
           - { os: macos, runner: blacksmith-6vcpu-macos-latest, packages: ffmpeg, assets: 'Hermes-Setup.dmg' }
           - { os: windows, runner: blacksmith-4vcpu-windows-2025, packages: 'ffmpeg,ripgrep', assets: 'Hermes-Setup.exe AutoHotkey_2.0.19.zip' }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        id: checkout
+        timeout-minutes: 3
+        continue-on-error: true
         with:
           ref: ${{ inputs.tested-commit || inputs.commit }}
       # The legs' exact setup-pm inputs: the tools cache key is target + toolchain + packages.
       - name: Warm the driver tools cache
         id: tools
+        if: steps.checkout.outcome == 'success'
         uses: ./.github/actions/setup-pm
-        timeout-minutes: 8
+        timeout-minutes: 5
         continue-on-error: true
         with:
           toolchain: all
@@ -374,16 +410,21 @@ jobs:
           cache-python: false
           cache-node: false
       - name: Warm the driver tools cache (second try)
+        id: tools-retry
         if: steps.tools.outcome == 'failure'
         uses: ./.github/actions/setup-pm
-        timeout-minutes: 8
+        timeout-minutes: 5
+        continue-on-error: true
         with:
           toolchain: all
           packages: ${{ matrix.packages }}
           cache-python: false
           cache-node: false
       - name: Fetch the published installers once for every leg
+        id: fetch
         if: matrix.assets != ''
+        timeout-minutes: 5
+        continue-on-error: true
         shell: bash
         env:
           ASSETS: ${{ matrix.assets }}
@@ -400,13 +441,22 @@ jobs:
             ls -l "$RUNNER_TEMP/e2e-inputs/$name"
           done
       - name: Upload the leg inputs
-        if: matrix.assets != ''
+        id: upload
+        if: steps.fetch.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: install-e2e-inputs-${{ matrix.os }}
           path: ${{ runner.temp }}/e2e-inputs
           retention-days: 3
           if-no-files-found: error
+      - name: Say what the legs fetch themselves
+        if: >-
+          steps.checkout.outcome != 'success' || steps.fetch.outcome == 'failure' || steps.upload.outcome == 'failure'
+          || (steps.tools.outcome == 'failure' && steps.tools-retry.outcome != 'success')
+        shell: bash
+        run: echo "::warning title=Leg inputs::preparing the ${{ matrix.os }} leg inputs failed; each leg fetches its own, with bounded retries"
 
   linux:
     name: ${{ matrix.name }}
@@ -497,6 +547,7 @@ jobs:
   # looks it up by that name.
   leg-player:
     name: Upload leg player
+    needs: pick-releases
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:

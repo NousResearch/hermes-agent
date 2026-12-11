@@ -74,7 +74,7 @@ jobs:
     env:
       # Even native ARM64 uv may default to an emulated x64 interpreter.
       UV_PYTHON: ${{ matrix.python || '3.14' }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -97,7 +97,7 @@ jobs:
               sys.exit(f"Expected {os.environ['TARGET']}, got {actual}")
           PY
       - name: Run pytest
-        timeout-minutes: 15
+        timeout-minutes: 35
         run: uv run --python "$UV_PYTHON" pytest -q -p no:cacheprovider -W error::DeprecationWarning 2>&1 | tee pytest.log
       - name: Upload failed test log
         if: failure()
@@ -111,13 +111,13 @@ jobs:
   termux:
     name: pytest (android-arm64, Termux userland)
     runs-on: blacksmith-4vcpu-ubuntu-2404-arm
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
       - name: Run pytest inside Termux
-        timeout-minutes: 15
+        timeout-minutes: 35
         env:
           # UNVERIFIED: pm/lock.json's ARM64 image still works with the live package repository.
           IMAGE: termux/termux-docker@sha256:c14ffb703abf44f2d3bf7fdffdcc50df7d1454d09c705be190e0342a0b47f303

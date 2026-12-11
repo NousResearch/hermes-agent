@@ -199,3 +199,20 @@ def test_startup_list_and_hand_files_fail_only_the_check(repo):
     (repo / "pyproject.toml").write_text('[tool.hermes]\nupdate-startup-files = ["oldtop.py"]\n')
     (repo / "oldtop.py").unlink()
     assert "oldtop.py: hand-written file (required_names kind 'hand') is missing" in _generate(repo, "--check").stdout
+
+
+def test_check_rejects_in_tree_imports_of_moved_and_compat_only_modules(repo):
+    # Top-level and lazy imports of moved names or COMPAT_ONLY shims fail --check in production code,
+    # while canonical imports and tests/ remain allowed.
+    _write(repo, {
+        "app/bad_top.py": "from oldpkg.tool import VALUE\n",
+        "app/bad_lazy.py": "def f():\n    import model_tools\n    return model_tools\n",
+        "app/good.py": "from hermes_agent.oldpkg.tool import VALUE\n",
+        "tests/test_compat.py": "import oldpkg.tool\nimport model_tools\n",
+    })
+    result = _generate(repo, "--check")
+    assert result.returncode == 1
+    assert "app/bad_top.py:1: imports the old name oldpkg.tool; import hermes_agent.oldpkg.tool instead" in result.stdout
+    assert "app/bad_lazy.py:2: imports model_tools, kept only for releases and plugins" in result.stdout
+    assert "app/good.py" not in result.stdout
+    assert "tests/test_compat.py" not in result.stdout

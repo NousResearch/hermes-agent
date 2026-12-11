@@ -108,7 +108,9 @@ Retries and flake telemetry (`core-config.ts`, `flake-reporter.ts`):
   (`HERMES_E2E_CORE_RETRIES=1`, set by `e2e-desktop-core.yml` when
   `inputs.retry_flakes` is `true`, or on a `push` to `refs/heads/main`) so one
   transient runner flake retries only that test instead of forcing a 15-minute
-  whole-shard rerun.
+  whole-shard rerun. That is the retry policy, not the schedule: `ci.yaml`
+  runs this lane only on release runs and manual dispatches, never on a push,
+  so in CI today the retry applies to release runs.
 - **Flakes are never hidden:** Playwright writes structured results to
   `test-results/core/results.json` and retains attempt-1 traces/screenshots on
   disk. The core-only `FlakeReporter` (`flake-reporter.ts`) inspects

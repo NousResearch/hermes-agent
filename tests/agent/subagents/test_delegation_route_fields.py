@@ -149,10 +149,9 @@ def test_unknown_route_reasoning_effort_refuses_the_task_never_the_parents_level
     assert "hgih" in refused["error"] and "xhigh" in refused["error"] and len(built) == 1
 
 
-def test_the_delegation_sections_own_effort_keeps_its_warn_and_inherit_rule():
-    """A backend that falls back to ``dict(config)`` carries the config's value; config behaviour is unchanged."""
-    result, (child,), _ = _spawn([None], cfg={"reasoning_effort": "hgih"})
-    assert result == {"status": "built"} and child["reasoning_config"] == {"enabled": True, "effort": "medium"}
+def test_unknown_configured_effort_refuses_the_task_instead_of_inheriting():
+    result, children, _ = _spawn([None], cfg={"reasoning_effort": "hgih"})
+    assert not children and "unknown reasoning_effort 'hgih'" in json.dumps(result)
 
 
 def test_labelled_route_result_reports_what_the_child_ran_on():

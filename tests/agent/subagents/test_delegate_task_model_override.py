@@ -109,6 +109,73 @@ def test_unknown_model_or_effort_refuses_only_that_task():
     assert "turbo" in errors[1] and "light" in errors[1]
 
 
+def test_unverified_model_switch_is_refused_before_child_construction():
+    from agent.subagents.routes import resolve_task_routes
+
+    with (
+        patch("agent.subagents.task_model._switch", return_value=ModelSwitchResult(
+            success=True, new_model="claude-haiku-typo", target_provider="anthropic",
+            model_recognized=False, warning_message="The catalog did not list this model.",
+        )),
+        patch("agent.subagents.task_model._catalog_match", return_value=None),
+    ):
+        (route,), error = resolve_task_routes([{"goal": "Review notes", "model": "claude-haiku-typo"}], {}, _parent())
+    assert error is None and route.error is not None
+    assert "could not verify" in route.error and "claude-haiku-typo" in route.error
+
+
+def test_known_unsupported_effort_is_refused_for_codex_subagent():
+    from agent.subagents.routes import resolve_task_routes
+
+    parent = _parent()
+    parent.model, parent.provider, parent.api_mode = "gpt-6.2-sol", "openai-codex", "codex_responses"
+    (bad, good), error = resolve_task_routes([
+        {"goal": "Review notes", "reasoning_effort": "off"},
+        {"goal": "Check sources"},
+    ], {"reasoning_effort": "light"}, parent)
+    assert error is None and bad.error is not None and "not supported" in bad.error
+    assert good.error is None and good.reasoning_effort == "low"
+
+
+def test_invalid_configured_effort_does_not_silently_inherit_parent_effort():
+    from agent.subagents.routes import resolve_task_routes
+
+    (route,), error = resolve_task_routes([{"goal": "Review notes"}], {"reasoning_effort": "turbo"}, _parent())
+    assert error is None and route.error is not None and "unknown reasoning_effort" in route.error
+
+
+def test_configured_model_rejected_by_catalog_is_not_spawned():
+    from agent.subagents.routes import resolve_task_routes
+
+    with patch("hermes_cli.models_validate.validate_requested_model", return_value={
+        "accepted": False, "recognized": False, "message": "Model is not in the provider catalog.",
+    }) as check:
+        (route,), error = resolve_task_routes([{"goal": "Review notes"}], {"model": "unavailable"}, _parent())
+    assert error is None and route.error is not None and "not in the provider catalog" in route.error
+    assert check.call_args.args == ("unavailable", "anthropic")
+
+
+def test_direct_route_without_its_own_key_never_reuses_parent_key_for_discovery():
+    from agent.subagents.routes import TaskRoute
+    from agent.subagents.task_model import validate_configured_task_model
+
+    endpoint = "https://local-models.invalid/v1"
+    route = TaskRoute({"base_url": endpoint, "model": "local"}, {"base_url": endpoint, "model": "local"})
+    with patch("hermes_cli.models_validate.validate_requested_model") as discovery:
+        validate_configured_task_model(route, _parent(), {})
+    discovery.assert_not_called()
+
+
+def test_unknown_provider_is_refused_without_falling_back_to_parent():
+    from agent.subagents.routes import resolve_task_routes
+
+    with patch("agent.subagents.task_model._catalog_match", return_value=None):
+        (route,), error = resolve_task_routes([{
+            "goal": "Review notes", "model": "claude-haiku-5-5", "provider": "not-a-real-provider",
+        }], {}, _parent())
+    assert error is None and route.error is not None and "not-a-real-provider" in route.error
+
+
 def test_identical_overrides_resolve_once_per_call():
     _, built, _, switch = _spawn([{"goal": f"task number {i}", "model": "haiku"} for i in range(3)])
     assert [kw["model"] for kw in built] == ["claude-haiku-5-5"] * 3

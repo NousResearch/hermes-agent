@@ -1957,6 +1957,7 @@ delegation:
   #                                           # delegation.model to an inexpensive one — children carry the
   #                                           # vast majority of tokens, so this is where spend is cut while
   #                                           # planning quality stays with the frontier parent.
+  # reasoning_effort: "low"                   # Default subagent reasoning; unset inherits the parent. "light" = "low".
   # task_model_override: on_request           # Prefer the configured subagent route.
   #                                           # on_request: override only when the user or active workflow instructs it
   #                                           # agent: allow the agent to pick a different route when useful

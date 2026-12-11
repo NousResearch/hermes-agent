@@ -266,19 +266,6 @@ def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[s
     return replace(cache[key], label=label)
 
 
-def _check_backend_effort(index: int, route: Mapping[str, Any], config: Mapping[str, Any]) -> None:
-    """A backend's ``reasoning_effort`` must be a known level: a typo is a tool error, never the parent's level.
-    The ``delegation`` section's own value (the default route, ``dict(config)``) keeps its warn-and-inherit rule."""
-    effort = route.get("reasoning_effort")
-    if route.get("profile") or effort in (None, "") or effort == config.get("reasoning_effort"):
-        return
-    from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
-    if parse_reasoning_effort(effort) is None:
-        raise DelegationRouteError(
-            f"Task {index}: unknown reasoning_effort {effort!r} on this route. "
-            f"Use none or one of: {', '.join(VALID_REASONING_EFFORTS)}.")
-
-
 def _undeclared_error(provider: DelegationProvider, index: int, names: list[str], config: Mapping[str, Any]) -> str:
     """Why a task carrying parameters the session's backend does not declare is refused (a model inventing them, or
     a session whose tools came from another build than its backend); dropping them would run the task on this
@@ -334,21 +321,30 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     except DelegationRouteError as exc:
         return [], str(exc)
     declared = _declared_parameters(provider, config)
-    from agent.subagents.task_model import apply_task_model_override, task_override_request
+    from agent.subagents.task_model import (
+        apply_task_model_override, task_override_request, validate_configured_task_model, validate_task_reasoning,
+    )
     cache: dict[str, TaskRoute] = {}
     override_cache: dict[str, Any] = {}
+    checked_models: dict[int, dict[str, Any]] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):
         try:
             route = _route_one(provider, declared, i, task, config)
-            _check_backend_effort(i, route, config)
+
             # The task's own model/provider/reasoning_effort ride the request too, so a continue after a restart
             # re-resolves the same override.
             request = {**{name: task[name] for name in declared if task.get(name) is not None},
                        **task_override_request(task)}
             resolved = replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
                                request=request)
-            routes.append(apply_task_model_override(resolved, task, parent_agent, i, override_cache, config))
+            resolved = apply_task_model_override(resolved, task, parent_agent, i, override_cache, config)
+            try:
+                resolved = validate_task_reasoning(resolved, config, parent_agent)
+                validate_configured_task_model(resolved, parent_agent, checked_models)
+            except DelegationRouteError as exc:
+                resolved = replace(resolved, error=f"Task {i}: {exc}")
+            routes.append(resolved)
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

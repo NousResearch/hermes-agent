@@ -99,6 +99,10 @@ def _base_route(route: Any, parent_agent: Any) -> tuple[str, str, str, str]:
     parent_key = getattr(parent_agent, "api_key", None)
     if not parent_key and isinstance(getattr(parent_agent, "_client_kwargs", None), dict):
         parent_key = parent_agent._client_kwargs.get("api_key")
+    if creds.get("base_url"):
+        return ("custom",
+                str(creds.get("model") or getattr(parent_agent, "model", "") or ""),
+                str(creds["base_url"]), str(creds.get("api_key") or ""))
     base_url, api_key = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None), parent_key)
     return (str(getattr(parent_agent, "provider", "") or ""),
             str(creds.get("model") or getattr(parent_agent, "model", "") or ""),
@@ -196,6 +200,13 @@ def _resolve_creds(request: Mapping[str, str], route: Any, parent_agent: Any) ->
         raise DelegationRouteError(
             f"model {model!r}{where} is not usable: {message} Use an exact model id (the names /model "
             f"accepts), or omit model to use the default subagent model.")
+    pinned_model = route.routing_cfg.get("model")
+    pinned_match = (pinned_model == result.new_model and base[0] == result.target_provider
+                    and base[2].rstrip("/") == (result.base_url or "").rstrip("/"))
+    if not (result.model_recognized or pinned_match):
+        raise DelegationRouteError(
+            f"could not verify model {result.new_model!r} on provider {result.target_provider!r}. "
+            "Use a listed model or configure a known subagent route in Hermes.")
     if result.warning_message:
         logger.info("delegate_task model override %s: %s", result.new_model, result.warning_message)
     target_provider = str(result.target_provider or "")
@@ -264,3 +275,76 @@ def reasoning_word(reasoning_config: Any) -> Optional[str]:
         return "none"
     effort = reasoning_config.get("effort")
     return effort if isinstance(effort, str) and effort else None
+
+
+def validate_task_reasoning(route: Any, config: Mapping[str, Any], parent_agent: Any) -> Any:
+    """Normalize explicit child effort and reject levels known not to work on the final route."""
+    from agent.reasoning_effort import codex_supported_efforts, explicit_route_efforts, route_supported_efforts
+    from agent.subagents.config import ResolvedReasoning
+    from hermes_constants import parse_reasoning_effort
+
+    raw = route.reasoning_effort
+    if route.error or route.profile_home is not None or isinstance(raw, ResolvedReasoning):
+        return route
+    if raw is None or raw == "":
+        raw = config.get("reasoning_effort")
+    if isinstance(raw, dict):
+        effort = reasoning_word(parse_reasoning_effort(raw))
+        if effort is None:
+            raise DelegationRouteError("unknown reasoning_effort in subagent reasoning configuration.")
+    else:
+        effort = normalize_effort(raw)
+    if effort is None:
+        return route
+
+    provider, model, base_url, _ = _base_route(route, parent_agent)
+    mode = route.creds.get("api_mode") or (
+        getattr(parent_agent, "api_mode", None) if not route.creds.get("provider") else None)
+    supported = explicit_route_efforts(provider, model, base_url)
+    if provider == "openai-codex":
+        supported = route_supported_efforts(provider, model, mode, base_url)
+    elif provider == "openai" and mode == "codex_responses":
+        supported = codex_supported_efforts(model)
+    elif provider == "anthropic" and model and not supported:
+        supported = _anthropic_task_efforts(model)
+    if supported and effort not in supported:
+        raise DelegationRouteError(
+            f"reasoning_effort {effort!r} is not supported by {provider}/{model}. "
+            f"Supported levels: {', '.join(supported)}.")
+    return replace(route, reasoning_effort=raw if isinstance(raw, dict) else effort)
+
+
+def validate_configured_task_model(route: Any, parent_agent: Any, checked: dict[int, dict[str, Any]]) -> None:
+    """Check explicit operator-selected models once per batch, keeping `/model`'s soft acceptance
+    for trusted configuration when a provider cannot conclusively validate the model."""
+    if route.error or route.profile_home is not None or not route.routing_cfg.get("model"):
+        return
+    if route.requested and (route.requested.keys() & {"model", "provider"}):
+        return  # The task's final model already passed the model-switch validator.
+    if route.creds.get("base_url") and not route.creds.get("api_key"):
+        return  # Do not make discovery requests with inherited credentials on a pinned endpoint.
+    from hermes_cli.models_validate import validate_requested_model
+
+    provider, model, base_url, api_key = _base_route(route, parent_agent)
+    mode = route.creds.get("api_mode") or (getattr(parent_agent, "api_mode", None) if not route.creds.get("base_url") else None)
+    key = id(route.creds)  # The route cache retains this bundle for the life of the batch.
+    if key not in checked:
+        checked[key] = validate_requested_model(model, provider, api_key=api_key, base_url=base_url, api_mode=mode)
+    verdict = checked[key]
+    if not verdict.get("accepted"):
+        reason = verdict.get("message") or "model validation failed"
+        raise DelegationRouteError(f"model {model!r} is not usable on {provider!r}: {reason}")
+
+
+def _anthropic_task_efforts(model: str) -> tuple[str, ...]:
+    from agent.anthropic_adapter import _is_pre_thinking_haiku, _supports_adaptive_thinking, _thinking_kwargs
+
+    if _is_pre_thinking_haiku(model):
+        return ("none",)
+    if not _supports_adaptive_thinking(model):
+        return ()  # Legacy transports use a thinking budget rather than an effort enum.
+    candidates = ("low", "medium", "high", "xhigh", "max")
+    enabled = tuple(level for level in candidates if _thinking_kwargs(
+        {"enabled": True, "effort": level}, model, 4096).get("output_config", {}).get("effort") == level)
+    allows_off = bool(_thinking_kwargs({"enabled": False}, model, 4096))
+    return (("none",) if allows_off else ()) + enabled

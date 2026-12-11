@@ -295,13 +295,38 @@ def _same_entry(kind: str, source_dir: Path, target: Path, rel: str) -> bool:
     """A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve
     to the same place, when both keep the same relative text into the half (its target is then compared as
     part of the tree), or when both resolve to files with the same bytes: the copy may keep a link verbatim or
-    resolved, and a checkout that repoints ``plugin.js`` at another build must still be re-copied."""
+    resolved, and a checkout that repoints ``plugin.js`` at another build must still be re-copied. A link that
+    resolves on neither side (dangling or looping) holds by its text alone (:func:`_same_unresolved_link`)."""
     source, copy = source_dir / rel, target / rel
+    if kind == "link" and not _resolves(source) and not _resolves(copy):
+        return _same_unresolved_link(source, copy)
     if kind == "link" and (
         os.path.realpath(source) == os.path.realpath(copy) or _same_link_into_half(source_dir, source, copy)
     ):
         return True
     return (kind == "file" or (source.is_file() and copy.is_file())) and _same_bytes(source, copy)
+
+
+def _resolves(link: Path) -> bool:
+    try:
+        os.path.realpath(link, strict=True)
+    except OSError:
+        return False
+    return True
+
+
+def _same_unresolved_link(source: Path, copy: Path) -> bool:
+    """Two links that resolve nowhere hold when they carry the same text (a verbatim copy) or name the same
+    place once read against their own real folders (a copy that wrote the link resolved, as Electron's does), as
+    Electron's ``sameUnresolvedLink`` decides; anything else would re-copy the half on every pass."""
+    try:
+        source_text, copy_text = os.readlink(source), os.readlink(copy)
+    except OSError:
+        return False
+    # Read against each link's real folder: the source is usually reached through the package link.
+    return source_text == copy_text or os.path.normpath(
+        os.path.join(os.path.realpath(source.parent), source_text)
+    ) == os.path.normpath(os.path.join(os.path.realpath(copy.parent), copy_text))
 
 
 def _same_link_into_half(source_dir: Path, source: Path, copy: Path) -> bool:

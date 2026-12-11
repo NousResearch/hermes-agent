@@ -3,14 +3,32 @@ import { atom } from 'nanostores'
 export type ApprovalMode = 'manual' | 'off' | 'smart'
 export type ApprovalModeRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
+/** The agent an approval mode belongs to: a profile on ONE gateway. `default` on Box and `default`
+ *  on This device are different agents with their own `approvals.mode`, so a bare profile name
+ *  cannot key the cache (#166589). A blank connection is the window's own (`local`). */
+export interface ApprovalOwner {
+  connectionId?: null | string
+  profile: string
+}
+
 const APPROVAL_MODES = new Set<ApprovalMode>(['manual', 'smart', 'off'])
 const revisions = new Map<string, number>()
 const confirmedModes = new Map<string, ApprovalMode>()
 
+/** Keyed by `approvalModeKey(owner)`. */
 export const $approvalModes = atom<Record<string, ApprovalMode>>({})
 
 function profileKey(profile: string): string {
   return profile.trim() || 'default'
+}
+
+export function approvalModeKey({ connectionId, profile }: ApprovalOwner): string {
+  return `${connectionId?.trim() || 'local'}::${profileKey(profile)}`
+}
+
+/** The cached mode for `owner` in a `$approvalModes` snapshot; an unread agent reads Smart. */
+export function approvalModeIn(modes: Readonly<Record<string, ApprovalMode>>, owner: ApprovalOwner): ApprovalMode {
+  return modes[approvalModeKey(owner)] ?? 'smart'
 }
 
 // The gateway's `config.get` / `config.set` are `@_profile_scoped`: a request with no `profile`
@@ -25,9 +43,9 @@ function scopeToProfile(profile: string, params: Record<string, unknown>): Recor
   return name ? { ...params, profile: name } : params
 }
 
-function nextRevision(profile: string): number {
-  const revision = (revisions.get(profile) ?? 0) + 1
-  revisions.set(profile, revision)
+function nextRevision(key: string): number {
+  const revision = (revisions.get(key) ?? 0) + 1
+  revisions.set(key, revision)
 
   return revision
 }
@@ -40,17 +58,16 @@ function normalizeApprovalMode(value: unknown): ApprovalMode {
   return APPROVAL_MODES.has(normalized) ? normalized : 'manual'
 }
 
-export function approvalModeForProfile(profile: string): ApprovalMode {
-  return $approvalModes.get()[profileKey(profile)] ?? 'smart'
+export function approvalModeForOwner(owner: ApprovalOwner): ApprovalMode {
+  return approvalModeIn($approvalModes.get(), owner)
 }
 
-function cacheApprovalMode(profile: string, mode: ApprovalMode): void {
-  const key = profileKey(profile)
+function cacheApprovalMode(key: string, mode: ApprovalMode): void {
   $approvalModes.set({ ...$approvalModes.get(), [key]: mode })
 }
 
-export function reconcileApprovalModeForProfile(profile: string, value: unknown): ApprovalMode {
-  const key = profileKey(profile)
+export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unknown): ApprovalMode {
+  const key = approvalModeKey(owner)
   const mode = normalizeApprovalMode(value)
   nextRevision(key)
   confirmedModes.set(key, mode)
@@ -59,14 +76,15 @@ export function reconcileApprovalModeForProfile(profile: string, value: unknown)
   return mode
 }
 
-export async function syncApprovalModeForProfile(
+/** `requestGateway` must reach `owner`'s gateway; the params name only its profile. */
+export async function syncApprovalModeForOwner(
   requestGateway: ApprovalModeRequester,
-  profile: string
+  owner: ApprovalOwner
 ): Promise<ApprovalMode> {
-  const key = profileKey(profile)
+  const key = approvalModeKey(owner)
   const revision = nextRevision(key)
 
-  const result = (await requestGateway('config.get', scopeToProfile(profile, { key: 'approvals.mode' }))) as {
+  const result = (await requestGateway('config.get', scopeToProfile(owner.profile, { key: 'approvals.mode' }))) as {
     value?: string
   }
 
@@ -80,19 +98,19 @@ export async function syncApprovalModeForProfile(
   return mode
 }
 
-export async function setApprovalModeForProfile(
+export async function setApprovalModeForOwner(
   requestGateway: ApprovalModeRequester,
-  profile: string,
+  owner: ApprovalOwner,
   mode: ApprovalMode
 ): Promise<ApprovalMode> {
-  const key = profileKey(profile)
+  const key = approvalModeKey(owner)
   const revision = nextRevision(key)
   cacheApprovalMode(key, mode)
 
   try {
     const result = (await requestGateway(
       'config.set',
-      scopeToProfile(profile, { key: 'approvals.mode', value: mode })
+      scopeToProfile(owner.profile, { key: 'approvals.mode', value: mode })
     )) as { value?: string }
 
     const authoritative = normalizeApprovalMode(result?.value)

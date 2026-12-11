@@ -18,9 +18,8 @@ import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $approvalModes, type ApprovalMode } from '@/store/approval-mode'
+import { $approvalModes, type ApprovalMode, approvalModeIn } from '@/store/approval-mode'
 import { repoStatusForCwd } from '@/store/coding-status'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree, $worktreeDialog, projectNameForCwd } from '@/store/projects'
 import { $currentCwd, $currentModelSource, $defaultReasoningEffort, setModelPickerOpen } from '@/store/session'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -35,7 +34,7 @@ import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
 import { CodingStatusRow } from './status-stack/coding-row'
 import type { ChatBarState } from './types'
-import { ComposerApprovalPill, ComposerProjectPill } from './workspace-controls'
+import { ComposerApprovalPill, ComposerProjectPill, useComposerApprovalOwner } from './workspace-controls'
 
 const UNKNOWN_TIER = atom('')
 
@@ -257,14 +256,10 @@ function useCompactControlsSummary({
   const runtimeId = useStore(view.$runtimeId)
   const viewCwd = useStore(view.$cwd)
   const globalCwd = useStore($currentCwd)
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = approvalModeIn(useStore($approvalModes), useComposerApprovalOwner(profile))
   const effectiveCwd = (cwd || viewCwd || globalCwd || '').trim()
   // Subscribed: the project tree loads, and projects get renamed, after the composer mounts.
   const projectName = useStoreSelector($projectTree, () => projectNameForCwd(effectiveCwd))
-
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
 
   const approvalLabels: Record<ApprovalMode, string> = {
     manual: t.shell.approvalMode.manual,
@@ -409,16 +404,13 @@ export function ComposerCompactKeyboardControlsButton({
   profile?: null | string
 }) {
   const { t } = useI18n()
-  const activeProfile = useStore($activeGatewayProfile)
-  const modes = useStore($approvalModes)
+  const approvalMode = approvalModeIn(useStore($approvalModes), useComposerApprovalOwner(profile))
   const press = usePressCapturedOpen(onOpen)
 
   if (!active) {
     return null
   }
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalMode: ApprovalMode = modes[targetProfile] ?? 'smart'
   const nonDefaultApproval = approvalMode !== 'smart'
 
   const approvalLabel =

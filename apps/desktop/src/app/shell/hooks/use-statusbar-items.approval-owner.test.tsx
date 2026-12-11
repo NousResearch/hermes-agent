@@ -1,0 +1,131 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { StatusbarControls } from '@/app/shell/statusbar-controls'
+import { $approvalModes } from '@/store/approval-mode'
+import type * as Gateway from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, $selectedStoredSessionId, $sessions } from '@/store/session'
+import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
+
+import { useStatusbarItems } from './use-statusbar-items'
+
+// Two gateways each serve a `default` agent: This device runs it with approvals
+// Off, the Box gateway with Smart. Every RPC names the gateway it reached.
+const configured: Record<string, string> = { 'box::default': 'smart', 'local::default': 'off' }
+const calls: { connectionId: null | string; method: string; params?: Record<string, unknown> }[] = []
+
+function answer(connectionId: null | string, profile: string, method: string, params?: Record<string, unknown>) {
+  calls.push({ connectionId, method, params })
+  const key = `${connectionId || 'local'}::${profile}`
+
+  if (method === 'config.set') {
+    configured[key] = String(params?.value)
+  }
+
+  return Promise.resolve({ value: configured[key] })
+}
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof Gateway>()),
+  activeGatewayConnectionId: () => 'local',
+  activeGatewayProfileKey: () => 'default',
+  requestGatewayForAgent: (
+    connectionId: null | string,
+    profile: string,
+    method: string,
+    params?: Record<string, unknown>
+  ) => answer(connectionId, profile, method, params),
+  requestGatewayForProfile: (profile: string, method: string, params?: Record<string, unknown>) =>
+    answer(null, profile, method, params)
+}))
+
+const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter>
+
+function ApprovalChip() {
+  const { statusbarItems } = useStatusbarItems({
+    agentsOpen: false,
+    changeSessionCwd: async () => {},
+    chatOpen: true,
+    commandCenterOpen: false,
+    extraLeftItems: [],
+    extraRightItems: [],
+    freshDraftReady: false,
+    gatewayState: 'open',
+    inferenceStatus: null,
+    openAgents: () => {},
+    openCommandCenterSection: () => {},
+    requestGateway: async () => undefined as never,
+    statusSnapshot: null,
+    toggleCommandCenter: () => {}
+  })
+
+  const item = statusbarItems.find(entry => entry.id === 'approval-mode')
+
+  return item ? <StatusbarControls items={[{ ...item, hidden: false }]} /> : null
+}
+
+beforeAll(() => {
+  stubResizeObserver()
+  stubMenuDomApis()
+})
+
+beforeEach(() => {
+  configured['box::default'] = 'smart'
+  configured['local::default'] = 'off'
+  calls.length = 0
+  $approvalModes.set({})
+  $activeGatewayProfile.set('default')
+  $connection.set({ connectionId: 'local', mode: 'local' } as never)
+  $sessions.set([
+    { connection_id: 'local', id: 'local-chat', profile: 'default' },
+    { connection_id: 'box', id: 'box-chat', profile: 'default' }
+  ] as never)
+})
+
+afterEach(() => {
+  cleanup()
+  $selectedStoredSessionId.set(null)
+  $sessions.set([])
+  $connection.set(null)
+  $approvalModes.set({})
+})
+
+describe("approval chip follows the selected chat's own gateway (#166589)", () => {
+  it("shows the Box agent's mode while a Box chat is selected, though This device is in front", async () => {
+    act(() => $selectedStoredSessionId.set('local-chat'))
+    render(<ApprovalChip />, { wrapper })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
+
+    act(() => $selectedStoredSessionId.set('box-chat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^smart$/i })).toBeTruthy())
+    expect(calls.filter(call => call.method === 'config.get').map(call => call.connectionId)).toContain('box')
+
+    act(() => $selectedStoredSessionId.set('local-chat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
+  })
+
+  it("writes a pick to the selected chat's gateway and leaves the same-named agent elsewhere alone", async () => {
+    act(() => $selectedStoredSessionId.set('box-chat'))
+    render(<ApprovalChip />, { wrapper })
+    await waitFor(() => expect(screen.getByRole('button', { name: /^smart$/i })).toBeTruthy())
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^smart$/i }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /manual/i }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy())
+    expect(calls.filter(call => call.method === 'config.set')).toEqual([
+      {
+        connectionId: 'box',
+        method: 'config.set',
+        params: { key: 'approvals.mode', profile: 'default', value: 'manual' }
+      }
+    ])
+    expect(configured['local::default']).toBe('off')
+
+    act(() => $selectedStoredSessionId.set('local-chat'))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^off$/i })).toBeTruthy())
+  })
+})

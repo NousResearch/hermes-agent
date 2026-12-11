@@ -25,11 +25,14 @@ import { Shield, ShieldOff } from '@/lib/icons'
 import {
   $approvalModes,
   type ApprovalMode,
-  type ApprovalModeRequester,
-  setApprovalModeForProfile,
-  syncApprovalModeForProfile
+  approvalModeIn,
+  type ApprovalOwner,
+  setApprovalModeForOwner,
+  syncApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
+
+import { useApprovalOwnerRequester } from './approval-owner'
 
 const declaresPerProfileApprovals = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as Partial<PluginWorkspaceOptions> | undefined)
@@ -73,17 +76,20 @@ const $showsPerProfileWorkspace = computed(
 )
 
 export function useApprovalModeStatusbarItem(
-  profile: string,
-  requestGateway: ApprovalModeRequester,
+  // The agent the chip describes and writes: the focused chat's owner, never a bare
+  // profile name, which every gateway serving a `default` shares (#166589).
+  owner: ApprovalOwner,
   gatewayState: string,
-  // Identity of the route the profile is served on (the active socket): a
-  // move between gateways that serve the same profile name re-reads the mode.
+  // Identity of the window's active route: a move between gateways re-reads the mode.
   routeIdentity?: unknown
 ): StatusbarItem {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
-  const mode = modes[profile.trim() || 'default'] ?? 'smart'
+  const mode = approvalModeIn(modes, owner)
+  const requestGateway = useApprovalOwnerRequester(owner)
+  const connectionId = owner.connectionId ?? null
+  const profile = owner.profile
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
   const labels = useMemo<Record<ApprovalMode, string>>(
@@ -111,8 +117,8 @@ export function useApprovalModeStatusbarItem(
       return
     }
 
-    void syncApprovalModeForProfile(requestGateway, profile).catch(() => undefined)
-  }, [gatewayState, profile, requestGateway, routeIdentity])
+    void syncApprovalModeForOwner(requestGateway, { connectionId, profile }).catch(() => undefined)
+  }, [connectionId, gatewayState, profile, requestGateway, routeIdentity])
 
   if (!hasProfileTarget) {
     return {
@@ -141,7 +147,9 @@ export function useApprovalModeStatusbarItem(
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForProfile(requestGateway, profile, value as ApprovalMode).catch(() => undefined)
+            void setApprovalModeForOwner(requestGateway, { connectionId, profile }, value as ApprovalMode).catch(
+              () => undefined
+            )
           }}
           value={mode}
         >

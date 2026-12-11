@@ -70,6 +70,10 @@ class TestCallSiteWiring:
         )
         plan = _plan([RuntimeRecord(kind="gateway", profile="default")] if had_gateway else [])
         update_receipt.begin_update_receipt()
+        # The old-backend step, last on each path: it is told the update finished only when nothing is owed.
+        hook = []
+        monkeypatch.setattr("hermes_cli.update_backend_notice.print_old_backend_notice",
+                            lambda plan, restart, **kw: hook.append(kw.get("update_complete")))
 
         def verify():
             fleet_verify._verify_fleet_after_update(restart, _pre_update_plan=plan,
@@ -92,6 +96,7 @@ class TestCallSiteWiring:
         # ... and the receipt is a success that names the owed step (was outcome "partial").
         assert receipt["outcome"] == "success"
         assert [f["step"] for f in receipt.get("followups", [])] == (["gateway_restart"] if had_gateway else [])
+        assert hook == ([None] if had_gateway else [True])
 
 
 
@@ -255,10 +260,13 @@ def test_same_sha_retry_adds_newly_stopped_unmapped_debt_to_an_existing_inventor
 
 
 _ON_DEMAND = ["python", "-m", "hermes_cli.main", "--profile", "default", "gateway", "run", "--quiet", "--idle-exit"]
+_ON_DEMAND_SESSIONS_ONLY = [*_ON_DEMAND, "--sessions-only"]
 
 
 @pytest.mark.parametrize("argv, record, idle", [
     (_ON_DEMAND, {"pid": 49659, "gateway_state": "running", "active_agents": 0}, True),
+    (_ON_DEMAND_SESSIONS_ONLY, {"pid": 49659, "gateway_state": "running", "active_agents": 0}, True),
+    (_ON_DEMAND_SESSIONS_ONLY, {"pid": 49659, "gateway_state": "running", "active_agents": 1}, False),
     (_ON_DEMAND, {"pid": 49659, "gateway_state": "running", "active_agents": 1}, False),  # a chat turn runs on it
     (_ON_DEMAND, {"pid": 49659, "gateway_state": "draining", "active_agents": 0,
                   "active_work": [{"kind": "chat"}]}, False),
@@ -351,3 +359,52 @@ def test_a_reused_pid_does_not_keep_an_idle_on_demand_gateway_unaccounted(monkey
     outcomes = [{"outcome": "unaccounted"}]
     fleet_verify._settle_idle_on_demand_gone(restart, runtimes, outcomes)
     assert outcomes[0]["outcome"] == ("stopped" if settled else "unaccounted")
+
+
+def test_dashboard_unit_with_idle_sessions_only_gateway_finishes_cleanly_for_backend_migration(
+    monkeypatch, tmp_path, capsys,
+):
+    """A pre-update dashboard unit that spawned an idle `--idle-exit --sessions-only` gateway (#165117)
+    finishes fleet verification with no owed follow-up and hands `update_complete=True` to the old-backend
+    auto-migration hook when that idle gateway dies with the unit restart."""
+    from hermes_cli import gateway, main, update_cmd, update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify
+    from hermes_cli import update_fleet_scope, update_receipt
+
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(gateway, "_capture_gateway_argv", lambda pid: _ON_DEMAND_SESSIONS_ONLY)
+    monkeypatch.setattr(update_fleet_scope, "gateway_pid_home", lambda pid: str(tmp_path))
+    (tmp_path / "gateway_state.json").write_text(
+        json.dumps({"pid": 49659, "gateway_state": "running", "active_agents": 0}), encoding="utf-8",
+    )
+    idle_pids = fleet._idle_on_demand_gateways([49659])
+    assert idle_pids == {49659}
+
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
+    monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)
+    hook = []
+    monkeypatch.setattr(
+        "hermes_cli.update_backend_notice.print_old_backend_notice",
+        lambda plan, restart, **kw: hook.append(kw.get("update_complete")),
+    )
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **_kw: [])
+    restart = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[49659], restarted_services=["hermes-dashboard"],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
+        idle_on_demand_pids=idle_pids,
+    )
+    plan = _plan([
+        RuntimeRecord(kind="dashboard", profile="default", pid=1001, supervisor="systemd"),
+        RuntimeRecord(kind="gateway", profile="default", pid=49659, supervisor="manual"),
+    ])
+    update_receipt.begin_update_receipt()
+    fleet_verify._verify_fleet_after_update(
+        restart, _pre_update_plan=plan, _windows_gateway_resume=None, update_complete=True,
+    )
+    capsys.readouterr()
+    receipt = json.loads((update_cmd.get_hermes_home() / "logs/update_receipts/latest.json").read_text())
+    assert restart.incomplete is False
+    assert receipt.get("followups", []) == []
+    assert hook == [True]

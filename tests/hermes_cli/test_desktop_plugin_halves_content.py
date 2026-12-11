@@ -117,7 +117,7 @@ def test_a_fresh_install_stamps_the_marker_older_writers_read(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into read-only folders")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes read-only files")
 def test_an_unwritable_marker_repair_leaves_current_content_alone(tmp_path):
     """The timestamp repair is best-effort: content already current stays current (no raise, no
     recopy) when the marker cannot be rewritten; the next pass retries the repair."""
@@ -125,11 +125,13 @@ def test_an_unwritable_marker_repair_leaves_current_content_alone(tmp_path):
     _package(root / "plugins" / "media")
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
     target = app_root / "media"
-    (target / PACKAGE_MARKER).write_text(
-        json.dumps({**_read_marker(app_root), "sourceMtimeMs": None}), encoding="utf-8")
-    os.chmod(target, stat.S_IREAD | stat.S_IEXEC)
+    marker_path = target / PACKAGE_MARKER
+    marker_path.write_text(json.dumps({**_read_marker(app_root), "sourceMtimeMs": None}), encoding="utf-8")
+    # The marker file itself: a read-only folder still lets an existing file be overwritten.
+    os.chmod(marker_path, stat.S_IREAD)
     try:
         assert materialize_desktop_half(root / "plugins" / "media", app_root, "media") is None
     finally:
-        os.chmod(target, 0o700)
+        os.chmod(marker_path, 0o600)
+    assert _read_marker(app_root)["sourceMtimeMs"] is None
     assert (target / "plugin.js").read_text(encoding="utf-8") == "v1"

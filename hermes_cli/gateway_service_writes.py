@@ -17,7 +17,7 @@ import stat
 import sys
 from pathlib import Path
 
-from hermes_cli.gateway_systemd_unit_text import (installed_unit_account, repair_command_prefix,
+from hermes_cli.gateway_systemd_unit_text import (account_ids, installed_unit_account, repair_command_prefix,
                                                   resolved_unit_account, unit_service_user)
 
 UNKNOWN_ACCOUNT = "the unit's account"  # systemd gave no usable account: never a name to run as
@@ -116,13 +116,20 @@ def refuse_unconfirmed_stop(service: str) -> None:
         sys.exit(1)
 
 
+def account_groups(account: str) -> set[int]:
+    """The gids a service account (its ``User=``) holds: its passwd entry's (``account_ids``: a numeric
+    ``User=`` by uid) primary group and the supplementary groups of that entry's name."""
+    if (ids := account_ids(account)) is None:
+        raise RuntimeError(f"Not publishing the gateway launcher: {account} has no account on this host.")
+    return set(os.getgrouplist(ids[0], ids[2]))  # windows-footgun: ok — system units are Linux systemd only
+
+
 def launcher_root(root: Path, owner: tuple[int, str] | None) -> tuple[Path, Path] | None:
     """The real checkout and real ``.hermes/bin`` to publish *root*'s launchers into, or None when
     *owner* ``(uid, name)``, another account, can change the route to either (``_checked_route``)."""
     if owner is None or owner[0] == os.geteuid():  # windows-footgun: ok — owner is set for systemd units only
         return root.resolve(), (root / ".hermes" / "bin").resolve()
-    import pwd  # windows-footgun: ok — system units are Linux systemd only
-    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
+    groups = account_groups(owner[1])
     if (real := _checked_route(root, groups, create=False)) is None:
         return None
     out = _checked_route(real / ".hermes" / "bin", groups, create=True)
@@ -136,8 +143,7 @@ def open_launcher_dirs(real: Path, out: Path, owner: tuple[int, str]) -> None:
     this process's, and set to 0755 on that descriptor. An existing one is never changed: when the
     account cannot search it, RuntimeError names the chmod for the class (owner, group, other) that
     applies to the account."""
-    import pwd  # windows-footgun: ok — system units are Linux systemd only
-    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
+    groups = account_groups(owner[1])
     for path in dict.fromkeys((real / ".hermes", out)):
         try:
             os.mkdir(path, 0o700)
@@ -204,7 +210,8 @@ def keep_account_launcher(root: Path, account: str) -> None:
     # The store the tree records, under the service's HERMES_HOME (the caller binds it), never this
     # process's HERMES_RUNTIME_DIR.
     python = _store_python(store_root(root, honor_runtime_override=False)) or "python3"
-    command = shlex.join(("sudo", "-u", account, "--", str(python), "-I",
+    who = f"#{account}" if account.isdigit() else account  # sudo -u reads a bare number as a name
+    command = shlex.join(("sudo", "-u", who, "--", str(python), "-I",
                           str(root / "hermes_cli" / "_launchers.py"), str(local)))
     if not (local / "hermes").exists():
         raise RuntimeError(f"Not publishing the gateway launcher into {local}, which {account} can change. "

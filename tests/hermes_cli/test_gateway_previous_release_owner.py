@@ -257,3 +257,51 @@ def test_restart_settings_in_a_home_the_previous_owner_adopted_write_nothing(tmp
     gw._get_restart_drain_timeout()
 
     assert sorted(p.relative_to(home) for p in home.rglob("*")) == before
+
+
+@pytest.mark.parametrize("verb", ["restart", "install"])
+@pytest.mark.parametrize("who", ["this-uid", "uid-whose-name-is-another-uid", "uid-without-account"])
+def test_a_numeric_user_line_publishes_the_launcher_by_uid(service_account, monkeypatch, capsys, verb, who):
+    """A source install publishes the launcher for ``User=<uid>`` with that uid's entry (its group for the
+    published files, never a name lookup of the digits) and goes on to the MainPID; a uid with no entry
+    is left as installed and nothing is published."""
+    from tests.hermes_cli.test_gateway_launcher_directories import _uid_named_like_another
+    from tests.hermes_cli.test_source_launcher_publication import fixture_tree
+
+    home_tests._install(False)
+    account = service_account.target_home.parent
+    uid = {"this-uid": os.geteuid(), "uid-whose-name-is-another-uid": 31415,
+           "uid-without-account": _uid_without_account()}[who]
+    if who != "uid-without-account":
+        _uid_named_like_another(monkeypatch, account, uid, gid=os.getegid())
+    repo, _home, _interpreter = fixture_tree(account, monkeypatch)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
+    monkeypatch.setenv("HOME", str(service_account.caller_home.parent))
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr(gw, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(gw, "_prepare_service_launcher", home_tests._REAL_PREPARE_LAUNCHER)
+    monkeypatch.setattr("hermes_cli._launchers.publishes_service_launcher", lambda root: True)
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: account_identity(run_as_user))
+    chowned, signalled = [], []
+    monkeypatch.setattr(os, "chown", lambda path, u, g: chowned.append((u, g)))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 5151)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid: "alive")
+    monkeypatch.setattr(gw, "_systemd_graceful_restart_action", lambda system, pid: signalled.append(pid) and None)
+
+    if verb == "restart":
+        home_tests._cli("restart", "--system", "--yes")
+        assert signalled == [5151]
+    elif who == "uid-without-account":
+        with pytest.raises(SystemExit):  # systemd could not start it either: refused before anything is written
+            home_tests._cli("install", "--system", "--force", "--run-as-user", str(uid))
+    else:
+        home_tests._cli("install", "--system", "--force", "--run-as-user", str(uid))
+
+    published = (repo / ".hermes" / "bin" / "hermes").exists()
+    assert f"User={uid}" in unit.read_text().splitlines()
+    assert published is (who != "uid-without-account")
+    assert set(chowned) == ({(uid, os.getegid())} if who == "this-uid" else set())
+    if who == "uid-without-account" and verb == "restart":
+        assert "has no account on this host, so it is left as installed" in capsys.readouterr().out

@@ -138,7 +138,7 @@ class TestEnsureSystemServiceLinger:
         """Root installing a system unit waits for the TARGET user's bus (never adopting its own env) and
         tells the operator to restart only when a bus-less gateway is already active."""
         monkeypatch.setattr(gateway, "_ensure_linger_enabled", lambda username, system=False: True)
-        monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_uid=1001))
+        monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_name=name, pw_uid=1001, pw_gid=1001))
         waited = []
         monkeypatch.setattr(gateway, "_wait_for_target_user_bus", lambda uid, timeout=5.0: waited.append(uid) or True)
         adopted = []

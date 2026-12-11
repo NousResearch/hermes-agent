@@ -107,3 +107,91 @@ def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_pat
     assert (checked is None) is (which != "relative-safe")
     if checked is not None:
         assert checked == ((route / "safe").resolve(), (route / "safe").resolve() / ".hermes" / "bin")
+
+
+def _uid_named_like_another(monkeypatch, tmp_path, uid: int, name="shared-name", name_uid=27182, gid=0o7654):
+    """NSS that names *uid* ``shared-name``, a name whose own entry is another uid; a numeric name has none."""
+    import pwd
+
+    by_uid, by_name = pwd.getpwuid, pwd.getpwnam
+
+    def entry(pw_name, pw_uid):
+        return pwd.struct_passwd((pw_name, "x", pw_uid, gid, "", str(tmp_path), "/bin/false"))
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda u: entry(name, u) if u == uid else by_uid(u))
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: entry(n, name_uid) if n == name else by_name(n))
+
+
+def test_a_numeric_account_reaches_its_launcher_by_uid(tmp_path, monkeypatch):
+    """``User=31415``: the launcher route and the directories made for it are judged with uid 31415's
+    entry (its group and that entry's supplementary groups), never by looking ``31415`` up as a name."""
+    _uid_named_like_another(monkeypatch, tmp_path, 31415)
+    asked = []
+    monkeypatch.setattr(os, "getgrouplist", lambda name, gid: asked.append((name, gid)) or [gid])
+    root = tmp_path / "checkout"
+    root.mkdir()
+
+    checked = gateway_service_writes.launcher_root(root, (31415, "31415"))
+    assert checked is not None
+    gateway_service_writes.open_launcher_dirs(checked[0], checked[1], (31415, "31415"))
+
+    assert (root / ".hermes" / "bin").is_dir() and set(asked) == {("shared-name", 0o7654)}
+
+
+def test_a_numeric_account_of_this_process_gets_its_launcher_with_the_uids_group(tmp_path, monkeypatch):
+    """The same-account leg chowns the published tree to the uid's own entry's group."""
+    from hermes_cli import _launchers, gateway as gw, gateway_launcher_viability
+
+    uid = os.geteuid()
+    _uid_named_like_another(monkeypatch, tmp_path, uid, gid=os.getegid())
+    root = tmp_path / "checkout"
+    (root / ".hermes" / "bin").mkdir(parents=True)
+    monkeypatch.setattr(gateway_launcher_viability, "service_launcher_scope",
+                        lambda **k: (root, tmp_path / "home", (uid, str(uid))))
+    monkeypatch.setattr(_launchers, "publishes_service_launcher", lambda r: True)
+
+    def publish(r, out):
+        return [str(out / name) for name in _launchers.ENTRY_POINTS if not (out / name).touch()]
+    monkeypatch.setattr(_launchers, "ensure_install_launchers", publish)
+    chowned = []
+    monkeypatch.setattr(os, "chown", lambda path, u, g: chowned.append((u, g)))
+
+    gw._prepare_service_launcher(system=True, run_as_user=str(uid))
+
+    assert chowned and set(chowned) == {(uid, os.getegid())}
+
+
+@pytest.mark.parametrize("mapped", [True, False], ids=["uid-with-entry", "uid-without-entry"])
+def test_linger_for_a_numeric_account_uses_that_uid(tmp_path, monkeypatch, capsys, mapped):
+    """``loginctl enable-linger`` gets the passwd name of uid 31415 and the bus wait that uid; with no entry
+    linger is skipped with a note."""
+    from hermes_cli import gateway as gw
+
+    if mapped:
+        _uid_named_like_another(monkeypatch, tmp_path, 31415)
+    enabled, waited = [], []
+    monkeypatch.setattr(gw, "_ensure_linger_enabled", lambda name, **k: enabled.append(name) or True)
+    monkeypatch.setattr(gw, "_wait_for_target_user_bus", lambda uid: waited.append(uid) or True)
+    monkeypatch.setattr(gw, "_systemd_unit_is_active", lambda **k: False)
+    account = "31415" if mapped else str(4_000_000_000)
+    if not mapped:
+        import pwd
+        monkeypatch.setattr(pwd, "getpwuid", lambda u: (_ for _ in ()).throw(KeyError(u)))
+
+    gw._ensure_system_service_linger(account)
+
+    if mapped:
+        assert (enabled, waited) == (["shared-name"], [31415])
+    else:
+        assert (enabled, waited) == ([], []) and "has no account on this host" in capsys.readouterr().out
+
+
+def test_the_launcher_note_for_a_numeric_account_names_the_uid_to_sudo(tmp_path):
+    """``sudo -u 31415`` would look the digits up as a name; the note names the uid as ``#31415``."""
+    root = tmp_path / "checkout"
+    root.mkdir()
+
+    with pytest.raises(RuntimeError) as refused:
+        gateway_service_writes.keep_account_launcher(root, "31415")
+
+    assert "sudo -u '#31415' -- " in str(refused.value)

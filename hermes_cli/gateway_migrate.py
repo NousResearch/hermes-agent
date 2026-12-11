@@ -34,6 +34,7 @@ from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
+from hermes_cli.gateway_systemd_unit_text import account_ids
 
 logger = logging.getLogger(__name__)
 
@@ -1044,12 +1045,8 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
                 gw._system_service_identity()  # the #110850 refusal (implicit root), before anything is removed
             except ValueError as exc:
                 return f"default: {exc}"
-        else:
-            import pwd
-            try:
-                pwd.getpwnam(run_as_user)
-            except KeyError:
-                return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+        elif account_ids(run_as_user) is None:  # a numeric User= is a uid, as systemd reads it
+            return f"default: the recorded service user '{run_as_user}' does not exist on this host"
     return None
 
 

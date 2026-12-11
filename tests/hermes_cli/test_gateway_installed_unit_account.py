@@ -351,3 +351,21 @@ def test_a_numeric_user_line_stays_that_uid(tmp_path, monkeypatch, forward_uid):
         assert gw.refresh_systemd_unit_if_needed(system=True) is False
     assert unit.read_bytes() == before
     assert lookups == [31415]  # one lookup feeds the comparison and anything the refresh generates
+
+
+@pytest.mark.parametrize("mapped", [True, False], ids=["uid-with-entry", "uid-without-entry"])
+def test_migration_preflight_reads_a_recorded_numeric_user_as_a_uid(tmp_path, monkeypatch, mapped):
+    """The recorded ``User=31415`` exists when uid 31415 has an entry; the digits are never a name."""
+    from types import SimpleNamespace as NS
+
+    from hermes_cli import gateway_migrate
+
+    if mapped:
+        _nss(monkeypatch, tmp_path, forward_uid=27182)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)
+    (tmp_path / "config.yaml").write_text("model: {default: x}\n", encoding="utf-8")
+    plan = NS(default_home=tmp_path, default=NS(service=None), standalone_secondaries=[])
+
+    verdict = gateway_migrate._preflight_apply(plan, ("systemd", True), "31415")
+
+    assert verdict == (None if mapped else "default: the recorded service user '31415' does not exist on this host")

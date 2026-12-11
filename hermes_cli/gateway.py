@@ -74,7 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
-from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, render_systemd_unit, resolved_unit_account, unit_service_user
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -3015,10 +3015,10 @@ def _prepare_service_launcher(*, system: bool = False, run_as_user: str | None =
         if len(paths) != len(ENTRY_POINTS):
             raise RuntimeError("Could not publish the gateway installation launcher")
         if owner is not None and owner[0] == os.geteuid():  # windows-footgun: ok — another account's stays root's
-            import pwd
-            gid = pwd.getpwnam(owner[1]).pw_gid
+            if (ids := account_ids(owner[1])) is None:  # the operation's entry the identity came from
+                raise RuntimeError(f"Not publishing the gateway launcher: {owner[1]} has no account on this host.")
             for path in (root / ".hermes", local, *map(Path, paths)):  # the checkout's, not a link target's parent
-                os.chown(path, owner[0], gid)
+                os.chown(path, owner[0], ids[2])
     finally:
         reset_hermes_home_override(token)
 
@@ -3257,10 +3257,9 @@ def _ensure_system_service_linger(username: str) -> None:
     asynchronously and ``--start-now`` boots the gateway immediately. A gateway that was already running
     keeps its bus-less environment and ``systemctl start`` on an active unit is a no-op — say so rather
     than let the repair silently not take."""
-    if not _ensure_linger_enabled(username, system=True):
-        return
-    import pwd
-    uid = pwd.getpwnam(username).pw_uid  # windows-footgun: ok — POSIX systemd helper, never invoked on Windows
+    if (ids := account_ids(username)) is None or not _ensure_linger_enabled(ids[0], system=True):
+        return print(f"⚠ Linger not checked: {username} has no account on this host.") if ids is None else None
+    uid = ids[1]  # a numeric User= is that uid; loginctl gets the passwd name for it
     if _wait_for_target_user_bus(uid):
         print(f"✓ /run/user/{uid}/bus is up — cron and Kanban workers can use systemd-run --user")
     else:

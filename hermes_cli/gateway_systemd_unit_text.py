@@ -205,12 +205,10 @@ def installed_unit_account(unit_path: Path) -> str | None:
     return (user or "root") if readable else None
 
 
-def account_identity(account: str) -> tuple[str, str, str, int]:
-    """``(User=, group, home, uid)`` for a service account as systemd reads ``User=``: a number is a uid
-    (looked up by uid and kept as written, never swapped for the name NSS gives it, whose own uid may
-    differ), anything else a name. One passwd lookup per account per service operation: the comparison,
-    the refresh and the generation of a unit all see the same answer. ``ValueError`` when none exists."""
-    import grp
+def _passwd(account: str):
+    """The passwd entry for a service account as systemd reads ``User=``: a number is a uid (looked up by
+    uid, never through the name NSS gives it, whose own uid may differ), anything else a name; None when
+    there is none. One lookup per account per service operation, shared by every consumer below."""
     import pwd  # windows-footgun: ok — system units are Linux systemd only
 
     from hermes_cli import gateway_service_owner as owner
@@ -218,14 +216,27 @@ def account_identity(account: str) -> tuple[str, str, str, int]:
     memo = vars(operation).setdefault("account_identities", {}) if operation is not None else {}
     if account not in memo:
         try:
-            entry = pwd.getpwuid(int(account)) if account.isdigit() else pwd.getpwnam(account)
+            memo[account] = pwd.getpwuid(int(account)) if account.isdigit() else pwd.getpwnam(account)
         except KeyError:
             memo[account] = None
-        else:
-            memo[account] = (account, grp.getgrgid(entry.pw_gid).gr_name, entry.pw_dir, entry.pw_uid)
-    if memo[account] is None:
-        raise ValueError(f"Unknown user: {account}")
     return memo[account]
+
+
+def account_identity(account: str) -> tuple[str, str, str, int]:
+    """``(User=, group, home, uid)`` for a service account (``_passwd``): ``User=`` is kept as written, so a
+    uid stays a uid. ``ValueError`` when the account has no entry."""
+    import grp
+    if (entry := _passwd(account)) is None:
+        raise ValueError(f"Unknown user: {account}")
+    return account, grp.getgrgid(entry.pw_gid).gr_name, entry.pw_dir, entry.pw_uid
+
+
+def account_ids(account: str) -> tuple[str, int, int] | None:
+    """``(passwd name, uid, gid)`` of a service account (``_passwd``), for what needs ids or, like
+    ``getgrouplist`` and ``loginctl``, the passwd name of that uid; None when it has no entry."""
+    if (entry := _passwd(account)) is None:
+        return None
+    return getattr(entry, "pw_name", account), entry.pw_uid, entry.pw_gid
 
 
 def resolved_unit_account(unit_path: Path) -> tuple[str, int] | None:

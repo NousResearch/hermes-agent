@@ -2,7 +2,7 @@ name: hermes-team-radar
 title: Hermes Team Radar
 version: "0.3.0"
 repo: https://github.com/pricioricardo/hermes-team-radar
-sha: 7568b2373a4ba0ab2e300b643a9991c0abc11718
+sha: 66a9f9867692e406e8a00d15dfc0f97c1d839e85
 description: >-
   Live, read-only observability radar for Hermes Agent multi-agent teams and Kanban boards.
   Adds an auto-docking Desktop right pane with 1-click titlebar toggle, a full /team-radar page,
@@ -10,19 +10,19 @@ description: >-
   models and providers, active subagents, session token/cost telemetry, STALLED and HIGH BURN
   alerts, and expandable block reasons. Disclosure — reads local kanban.db and sibling profile
   state.db files exclusively in SQLite read-only URI mode (?mode=ro), reads profile config.yaml
-  model/provider settings, and checks local worker PID liveness via os.kill(pid, 0); no writes,
-  no shell commands, no external network calls, no telemetry, no credential reads, and no
-  self-updating code.
+  model/provider settings, and checks local worker PID liveness via os.kill(pid, 0) on POSIX and
+  OpenProcess/GetExitCodeProcess on Windows; no writes, no shell commands, no external network
+  calls, no telemetry, no credential reads, and no self-updating code.
 maintainer: pricioricardo
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/pricioricardo/hermes-team-radar/blob/7568b2373a4ba0ab2e300b643a9991c0abc11718/README.md
-image: https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/7568b2373a4ba0ab2e300b643a9991c0abc11718/docs/images/desktop-radar-hero.png
+docs_url: https://github.com/pricioricardo/hermes-team-radar/blob/66a9f9867692e406e8a00d15dfc0f97c1d839e85/README.md
+image: https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/66a9f9867692e406e8a00d15dfc0f97c1d839e85/docs/images/desktop-radar-hero.png
 screenshots:
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/7568b2373a4ba0ab2e300b643a9991c0abc11718/docs/images/desktop-radar-hero.png
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/7568b2373a4ba0ab2e300b643a9991c0abc11718/docs/images/full-page-radar.png
-  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/7568b2373a4ba0ab2e300b643a9991c0abc11718/docs/images/cli-slash-radar.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/66a9f9867692e406e8a00d15dfc0f97c1d839e85/docs/images/desktop-radar-hero.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/66a9f9867692e406e8a00d15dfc0f97c1d839e85/docs/images/full-page-radar.png
+  - https://raw.githubusercontent.com/pricioricardo/hermes-team-radar/66a9f9867692e406e8a00d15dfc0f97c1d839e85/docs/images/cli-slash-radar.png
 readme: true
 platforms: []
 capabilities:

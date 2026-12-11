@@ -212,6 +212,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private readonly displayProfiles = new Map<string, string>()
   private readonly eventRoutes = new WeakMap<GatewayEvent, string>()
+  // Batch clarify server requests (`srq-…`) id → the session that asked; `clarify.lock` carries no session id.
+  private readonly clarifyRequestSessions = new Map<string, string>()
   private readonly reconciledEpochs = new Set<string>()
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
@@ -342,6 +344,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.readiness.fail()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
+    this.clarifyRequestSessions.clear()
     this.sessionProfiles.clear()
     this.attaching.clear()
     this.profileAliases.clear()
@@ -662,6 +665,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.attached.clear()
     this.resumedAs.clear()
     this.deliveredPrompts.clear()
+    this.clarifyRequestSessions.clear()
     this.sessionProfiles.clear()
     this.attaching.clear()
     this.profileAliases.clear()
@@ -784,6 +788,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return params
   }
 
+  // The session a request belongs to; a batch `clarify.lock` borrows the session of its clarify request.
+  private paramsSessionId(method: string, params: Record<string, unknown>): unknown {
+    const lockSession =
+      method === 'clarify.lock' ? this.clarifyRequestSessions.get(String(params.request_id ?? '')) : undefined
+
+    return params.session_id ?? params.parent_session_id ?? lockSession
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -799,7 +811,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // Prompt callbacks carry session identity, while sibling sessions share the
     // primary socket. Keep the route learned from their successful attachment.
-    const sid = this.attachParent(method, params) ?? params.session_id ?? params.parent_session_id
+    const sid = this.attachParent(method, params) ?? this.paramsSessionId(method, params)
 
     if (typeof sid === 'string' && params.profile !== undefined) {
       params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }
@@ -1428,7 +1440,23 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.role = role
     this.focusedRuntimeId = focusedRuntimeId
     registerDeviceDeclarer(this)
+    // Observe only: `false` passes every request on to the card handlers registered after this one.
+    super.onRequest(request => {
+      const sid = request.params.session_id
+
+      if (request.method === 'clarify' && typeof sid === 'string' && sid) {
+        this.clarifyRequestSessions.set(request.id, sid)
+      }
+
+      return false
+    })
     this.onEvent(event => {
+      if (event.type === 'request.cancel') {
+        const id = (event.payload as { id?: unknown } | undefined)?.id
+
+        if (typeof id === 'string') { this.clarifyRequestSessions.delete(id) }
+      }
+
       if (!this.canonical) {
         return
       }

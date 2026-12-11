@@ -493,6 +493,38 @@ async def _pty_fail(ws: WebSocket, exc: BaseException, *, surface: str = "Chat")
     await ws.close(code=1011)
 
 
+# ``/api/pty`` close code for "the workspace this tab remembered is gone".
+# Deliberately NOT 1011 (start failed / retrying cannot help): the SPA *can*
+# heal this one, because the offending path is not something the user typed in
+# this session — it is a value the picker persisted in localStorage and keeps
+# replaying on every "New chat". See ChatPage's onclose handler.
+PTY_CLOSE_BAD_WORKSPACE = 4411
+
+
+async def _pty_fail_workspace(ws: WebSocket, exc: BaseException, requested: str = "",
+                              *, surface: str = "Chat") -> None:
+    """Refuse a fresh chat whose ``?cwd=`` no longer exists, in a way the SPA can fix.
+
+    The dashboard persists the workspace it last picked (per profile, in
+    localStorage), so once that directory is deleted or moved *every* later
+    "New chat" fails identically — and the only visible symptom is a red line
+    in the terminal naming a path, with no affordance to forget it. Closing 4411
+    hands the client the decision: drop the stored pick and redial once in the
+    default directory. The offending path rides along in the close reason (and
+    the browser console) so a support report can name it.
+    """
+    from hermes_cli.web_routers.chat_ws_errors import chat_workspace_failure_message
+    detail = getattr(exc, "detail", None) or str(exc) or type(exc).__name__
+    _log.warning("pty workspace refused path=%r detail=%s peer=%s",
+                 requested, detail, (ws.client.host if ws.client else ""))
+    await ws.send_text(
+        f"\r\n\x1b[31m{chat_workspace_failure_message(requested, surface=surface)}\x1b[0m\r\n"
+        "\x1b[33mStarting in the default directory instead…\x1b[0m\r\n"
+    )
+    await ws.close(code=PTY_CLOSE_BAD_WORKSPACE,
+                   reason=_ws_close_reason(f"workspace: {requested or '(unset)'}"))
+
+
 def _resolve_chat_argv(
     resume: Optional[str] = None, sidecar_url: Optional[str] = None, profile: Optional[str] = None,
     active_session_file: Optional[str] = None,

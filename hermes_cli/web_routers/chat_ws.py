@@ -21,8 +21,8 @@ from hermes_cli.backend_retirement import retirement
 from hermes_cli.pty_session import RegistryFull, terminal_admission
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
-    _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail, _ws_auth_ok,
-    _ws_close_reason, _ws_gate, _ws_request_is_allowed,
+    _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail,
+    _pty_fail_workspace, _ws_auth_ok, _ws_close_reason, _ws_gate, _ws_request_is_allowed,
 )
 from hermes_cli.web_session_sockets import GATEWAY_SOCKET
 
@@ -535,8 +535,11 @@ async def pty_ws(ws: WebSocket) -> None:
         from hermes_cli.web_routers.chat_workspaces import resolve_chat_cwd
         try:
             workspace_cwd = resolve_chat_cwd(ws.query_params.get("cwd"))
-        except HTTPException as exc:  # dead/relative path: fail closed, never the launch dir
-            await _pty_fail(ws, exc)
+        except HTTPException as exc:
+            # Dead/relative path: fail closed, never the launch dir. Reported as
+            # 4411 rather than 1011 because the value came from the picker's
+            # persisted memory, so the SPA can drop it and retry on its own.
+            await _pty_fail_workspace(ws, exc, ws.query_params.get("cwd") or "")
             return
         if workspace_cwd:
             resolve_kwargs["workspace_cwd"] = workspace_cwd

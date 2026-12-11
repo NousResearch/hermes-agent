@@ -69,3 +69,19 @@ export const PTY_SESSION_ENDED_TERMINAL_LINE = '[chat session ended]'
 export function ptyReconnectExhausted(attempt: number, maxAttempts: number): boolean {
   return attempt >= maxAttempts
 }
+
+/**
+ * `4411`: the workspace this tab remembered no longer exists on the server.
+ *
+ * Kept out of `REJECTION_BANNERS` on purpose — recovery here has a side effect
+ * (ChatPage forgets the stored pick and redials in the default directory), so the
+ * copy has to explain what just happened instead of offering a button.
+ */
+export const PTY_CLOSE_BAD_WORKSPACE = 4411
+
+export const PTY_WORKSPACE_STALE_BANNER: PtyBanner = {
+  text:
+    'The workspace this chat remembered no longer exists on the Hermes server, so it has been forgotten. ' +
+    'This tab starts in the default directory — pick another workspace if you need a different one.',
+  action: null
+}

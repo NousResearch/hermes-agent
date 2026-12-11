@@ -82,12 +82,14 @@ import { uploadChatImage } from "@/lib/chatImagePaste";
 import { attachChatImageDropListeners } from "@/lib/chat-image-drop";
 import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload";
 import {
+  PTY_CLOSE_BAD_WORKSPACE,
   PTY_GAVE_UP_BANNER,
   PTY_RECONNECTING_BANNER,
   PTY_SESSION_ENDED_MESSAGE,
   PTY_SESSION_ENDED_TERMINAL_LINE,
   PTY_START_FAILED_MESSAGE,
   PTY_TOKEN_MISSING_BANNER,
+  PTY_WORKSPACE_STALE_BANNER,
   ptyReconnectExhausted,
   ptyRejectionBanner,
   type PtyBannerAction,
@@ -184,6 +186,17 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   useEffect(() => {
     reconnectGaveUpRef.current = reconnectGaveUp;
   }, [reconnectGaveUp]);
+  // One shot at self-healing a stale persisted workspace (close 4411). The value
+  // came from localStorage — a pick made in an earlier visit — so nothing the user
+  // did in this session explains the failure and no button on screen can fix it.
+  // ChatPage drops the pick and redials once in the default directory; the ref
+  // resets on every successful open, so a later stale pick heals too but a single
+  // tab can never loop (a second 4411 closes the pane instead).
+  const workspaceFallbackRef = useRef(false);
+  // Text to show once the workspace retry actually connects. `reconnectPty()`
+  // clears the banner as part of resetting, and onopen clears it again, so a
+  // notice set before the redial would never survive to be read.
+  const workspaceNoticeRef = useRef<string | null>(null);
   // Why ptyState is "ended": the agent process exited (/exit or crash), or the
   // server could not start it at all (close 1011; the reason is in the terminal).
   const [endedReason, setEndedReason] = useState<"exited" | "start-failed">("exited");
@@ -1256,7 +1269,12 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       clearConnectingTimer();
       connectInFlightRef.current = false;
       reconnectAttemptRef.current = 0;
-      setBanner(null);
+      // Connected: the workspace fallback (if any) has done its job.
+      workspaceFallbackRef.current = false;
+      // A healed workspace pick leaves a one-shot notice for this first frame.
+      const workspaceNotice = workspaceNoticeRef.current;
+      workspaceNoticeRef.current = null;
+      setBanner(workspaceNotice ?? null);
       setBannerAction(null);
       setReconnectGaveUp(false);
       setPtyState("open");
@@ -1413,6 +1431,27 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         // terminal. Render the restart affordance instead of a dead pane.
         setEndedReason("start-failed");
         setPtyState("ended");
+        return;
+      }
+      if (ev.code === PTY_CLOSE_BAD_WORKSPACE) {
+        // 4411: the workspace this tab remembered is gone from the server. The
+        // value lives in localStorage and is replayed on every fresh chat, so
+        // leaving it in place strands the user with a failure that offers no
+        // fix anywhere in the UI. Forget it, then redial once without it — the
+        // second 4411 (a server that still refuses) closes the pane instead of
+        // spinning the reconnect ladder forever.
+        writeStoredWorkspace(scopedProfile, "");
+        setWorkspaceCwdState("");
+        if (!workspaceFallbackRef.current) {
+          workspaceFallbackRef.current = true;
+          // reconnectPty() resets the banner, so hand the copy to onopen.
+          workspaceNoticeRef.current = PTY_WORKSPACE_STALE_BANNER.text;
+          reconnectPty();
+          return;
+        }
+        setBanner(PTY_WORKSPACE_STALE_BANNER.text);
+        setBannerAction(PTY_WORKSPACE_STALE_BANNER.action);
+        setPtyState("closed");
         return;
       }
       // Keep-alive close-code contract (web_server.pty_ws + pty_session):

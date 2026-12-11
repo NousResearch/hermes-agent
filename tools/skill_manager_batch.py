@@ -1,4 +1,4 @@
-"""Atomic batches and queued edit snapshots for ``skill_manage``. Origin state
+"""Atomic batches and queued mutation snapshots for ``skill_manage``. Origin state
 (``skill_manage``/``_find_skill``/``_skill_gate_bypass``) is reached lazily
 through ``tools.skill_manager_tool`` so that module owns it."""
 
@@ -141,10 +141,13 @@ def _validate_batch_ops(operations, default_name, tool_error):
     return names, None
 
 
-# --- Queued curator edits ---
+# --- Queued curator snapshots ---
+
+_ARCHIVE_MAX_ENTRIES = 256
+_ARCHIVE_MAX_BYTES = 16 * 1024 * 1024
 
 class PendingBaseError(ValueError):
-    """A queued edit has an invalid or unverifiable base."""
+    """A queued curator mutation has an invalid or unverifiable base."""
 
 
 @dataclass(frozen=True)
@@ -185,7 +188,7 @@ def edit_targets(payload: dict) -> tuple[EditTarget, ...]:
     return tuple(targets)
 
 
-def _read_edit_file(path: Path, limit: int) -> bytes | None:
+def _read_base_file(path: Path, limit: int) -> bytes | None:
     try:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
@@ -193,10 +196,10 @@ def _read_edit_file(path: Path, limit: int) -> bytes | None:
         return None
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise PendingBaseError("Consolidation edit targets must be regular files.")
+            raise PendingBaseError("Consolidation snapshots require regular files.")
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise PendingBaseError("A consolidation edit target exceeds the skill tool's file size limit.")
+        raise PendingBaseError("The consolidation snapshot exceeds its byte limit.")
     return data
 
 
@@ -241,7 +244,7 @@ def capture_edit_base(targets: tuple[EditTarget, ...], *, include_text: bool = F
                     resolved = path.resolve()
                     if not resolved.is_relative_to(root.resolve()):
                         raise PendingBaseError("A consolidation edit file resolves outside its skill.")
-                    data = _read_edit_file(resolved, manager.MAX_SKILL_FILE_BYTES)
+                    data = _read_base_file(resolved, manager.MAX_SKILL_FILE_BYTES)
                     checksum = hashlib.sha256(data).hexdigest() if data is not None else None
                     files[key] = (str(resolved), checksum)
                     if include_text:
@@ -254,6 +257,41 @@ def capture_edit_base(targets: tuple[EditTarget, ...], *, include_text: bool = F
         raise PendingBaseError("Could not read the consolidation edit base files.") from exc
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
     return EditBase(digest, contents)
+
+
+def capture_archive_base(root: Path) -> str:
+    """Hash the live package's location, tree and bytes without saving file contents."""
+    entries: dict[str, tuple[int, str | None]] = {}
+    remaining = _ARCHIVE_MAX_BYTES
+    directories = [root]
+    try:
+        while directories:
+            with os.scandir(directories.pop()) as children:
+                for child in children:
+                    if len(entries) >= _ARCHIVE_MAX_ENTRIES:
+                        raise PendingBaseError("The archive package exceeds the snapshot's entry limit.")
+                    path = Path(child.path)
+                    mode = child.stat(follow_symlinks=False).st_mode
+                    label = path.relative_to(root).as_posix()
+                    if _is_path_redirect(path):
+                        raise PendingBaseError("Archive snapshots cannot include symbolic links or junctions.")
+                    if stat.S_ISDIR(mode):
+                        entries[label] = (mode, None)
+                        directories.append(path)
+                        continue
+                    if not stat.S_ISREG(mode):
+                        raise PendingBaseError("Archive snapshots require regular files.")
+                    data = _read_base_file(path, remaining)
+                    if data is None:
+                        raise PendingBaseError("The archive package changed during capture. Retry the curator.")
+                    remaining -= len(data)
+                    entries[label] = (mode, hashlib.sha256(data).hexdigest())
+        package = (str(root.absolute()), str(root.resolve()), entries)
+    except (OSError, RuntimeError) as exc:
+        raise PendingBaseError("Could not read the curator archive package.") from exc
+    if "SKILL.md" not in entries or entries["SKILL.md"][1] is None:
+        raise PendingBaseError("Could not read the archive package's SKILL.md.")
+    return hashlib.sha256(json.dumps(package, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _snapshot_skills(names, snap_root, find_skill, create_targets):

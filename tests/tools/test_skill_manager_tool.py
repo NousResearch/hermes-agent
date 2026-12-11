@@ -1488,7 +1488,10 @@ def _background_origin():
         reset_current_write_origin(token)
 
 
-@pytest.mark.parametrize("changed", ["none", "ownership", "alias", "cron", "unreadable-cron", "legacy-prune"])
+@pytest.mark.parametrize("changed", [
+    "none", "ownership", "alias", "cron", "unreadable-cron", "legacy",
+    "body", "reference", "add-file", "remove-file",
+])
 def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_path, monkeypatch, changed):
     from approval import write_approval
     from cron import jobs
@@ -1504,13 +1507,17 @@ def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_p
     content = _skill_content(source)
     live = skills / source / "SKILL.md"
     archived = skills / ".archive" / source / "SKILL.md"
+    reference = live.parent / "references" / "procedure.md"
     with _skill_dir(skills):
         _create_curator_skill(source, content)
         _create_curator_skill(umbrella, _skill_content(umbrella))
-        if changed == "legacy-prune":
+        reference.parent.mkdir()
+        reference.write_text("Check the report date.\n", encoding="utf-8")
+        if changed == "legacy":
             record = write_approval.stage_write(
-                write_approval.SKILLS, {"action": "delete", "name": source},
-                summary="delete skill", origin=BACKGROUND_REVIEW,
+                write_approval.SKILLS,
+                {"action": "delete", "name": source, "absorbed_into": umbrella, "_curator_consolidation": True},
+                summary="archive skill", origin=BACKGROUND_REVIEW,
             )
             pending_id = record["id"]
         else:
@@ -1519,9 +1526,7 @@ def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_p
                 assert staged["staged"], staged
                 pending_id = staged["pending_id"]
         assert live.read_text(encoding="utf-8") == content
-        preview = handle_pending_subcommand("skills", ["diff", pending_id])
-
-        expected_content = content
+        expected_content = content + "\nVerify report totals.\n" if changed == "body" else content
         if changed == "alias":
             live.parent.rename(skills / "previous-folder")
             expected_content = _skill_content("unrelated-skill")
@@ -1533,9 +1538,14 @@ def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_p
                 "Run the reporting workflow.", "every 1h", paused=True, skills=[str(live.parent)]),
             "unreadable-cron": lambda: monkeypatch.setattr(
                 jobs, "load_jobs", Mock(side_effect=RuntimeError("cron database unavailable"))),
+            "body": lambda: live.write_text(expected_content, encoding="utf-8"),
+            "reference": lambda: reference.write_text("Verify the report date.\n", encoding="utf-8"),
+            "add-file": lambda: reference.with_name("notes.md").write_text("Keep the source.\n", encoding="utf-8"),
+            "remove-file": reference.unlink,
         }
         if mutate := mutations.get(changed):
             mutate()
+        preview = handle_pending_subcommand("skills", ["diff", pending_id])
         result = handle_pending_subcommand("skills", ["approve", pending_id])
         assert not is_background_review()
 
@@ -1543,19 +1553,24 @@ def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_p
         assert "Approved 1 skills write(s)" in result
         assert not live.exists()
         assert archived.read_text(encoding="utf-8") == content
+        assert (archived.parent / reference.relative_to(live.parent)).is_file()
         assert skill_usage.get_record(source)["state"] == skill_usage.STATE_ARCHIVED
         assert "archive skill 'specialized-reporting' into 'reporting' (recoverable)" in preview
         assert write_approval.get_pending(write_approval.SKILLS, pending_id) is None
     else:
         expected = {
-            "ownership": "not curator-managed",
+            "ownership": "only local, curator-managed skills",
             "alias": "selected skill and archive source do not match",
             "cron": "a cron job still references",
             "unreadable-cron": "scheduled skill references could not be verified",
-            "legacy-prune": "absorbed_into=<umbrella>",
+            "legacy": "queued without a package snapshot",
         }
+        message = expected.get(changed, "skill package has changed")
         assert "Approved 0 skills write(s)" in result
-        assert expected[changed] in result
+        assert message in result
+        if changed in {"legacy", "body", "reference", "add-file", "remove-file"}:
+            assert message in preview
+            assert "(recoverable)" not in preview
         assert live.read_text(encoding="utf-8") == expected_content
         if changed == "alias":
             assert (skills / "previous-folder" / "SKILL.md").read_text(encoding="utf-8") == content

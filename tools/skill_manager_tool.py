@@ -41,7 +41,7 @@ from tools.skill_manager_guards import (
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
     EditBase, EditTarget, PendingBaseError, _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING,
-    _op_shape_error, _skill_manage_batch, capture_edit_base, edit_targets)
+    _op_shape_error, _skill_manage_batch, capture_archive_base, capture_edit_base, edit_targets)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
@@ -798,6 +798,33 @@ _approved_skill_write: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 _CURATOR_CONSOLIDATION_KEY = "_curator_consolidation"
 
 
+def _pending_archive_name(payload: dict[str, Any]) -> str:
+    name = payload.get("name")
+    if not isinstance(name, str) or _validate_name(Path(name).name):
+        raise PendingBaseError("Invalid curator archive skill name.")
+    return name
+
+
+def _archive_base(name: str) -> str:
+    selected = _find_skill(name)
+    source = skill_usage._find_skill_dir(name)
+    if selected is None or source is None or source != selected["path"]:
+        raise PendingBaseError(f"Cannot archive '{name}': the selected skill and archive source do not match.")
+    if _validate_delete_target(source):
+        raise PendingBaseError("Curator archive snapshots require a local skill directory.")
+    return capture_archive_base(source)
+
+
+def _capture_curator_base(payload: dict[str, Any]) -> str:
+    if payload.get("action") == "delete":
+        name = _pending_archive_name(payload)
+        with _skill_mutation_lock(name):
+            return _archive_base(name)
+    targets = edit_targets(payload)
+    with _skill_mutation_locks({target.name for target in targets}):
+        return capture_edit_base(targets).digest
+
+
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
@@ -813,16 +840,11 @@ def _run_write_gate(build_staging):
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
     origin = wa.current_origin()
-    if origin == BACKGROUND_REVIEW and is_curator_consolidation():
-        if payload.get("action") == "delete":
-            payload[_CURATOR_CONSOLIDATION_KEY] = True
-        else:
-            try:
-                targets = edit_targets(payload)
-                with _skill_mutation_locks({target.name for target in targets}):
-                    payload[_CURATOR_CONSOLIDATION_KEY] = capture_edit_base(targets).digest
-            except PendingBaseError as exc:
-                return tool_error(str(exc), success=False)
+    if origin == BACKGROUND_REVIEW and (payload.get("action") == "delete" or is_curator_consolidation()):
+        try:
+            payload[_CURATOR_CONSOLIDATION_KEY] = _capture_curator_base(payload)
+        except PendingBaseError as exc:
+            return tool_error(str(exc), success=False)
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=origin)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -867,23 +889,35 @@ def _check_curator_edit_base(
     return base
 
 
-def curator_edit_preview(payload: dict[str, Any]) -> tuple[dict[str, dict[str, str]] | None, str | None]:
-    """Return verified base text for a pending consolidation edit, or a refusal."""
-    if _CURATOR_CONSOLIDATION_KEY not in payload or payload.get("action") == "delete":
-        return None, None
+def _check_curator_archive_base(payload: dict[str, Any], name: str) -> None:
+    expected = payload.get(_CURATOR_CONSOLIDATION_KEY)
+    if not isinstance(expected, str):
+        raise PendingBaseError("This archive was queued without a package snapshot. Reject it and rerun the curator.")
+    if _archive_base(name) != expected:
+        raise PendingBaseError("The queued archive's skill package has changed. Reject it and rerun the curator.")
+
+
+def curator_pending_preview(payload: dict[str, Any]) -> tuple[dict[str, dict[str, str]] | None, str | None]:
+    """Verify a queued curator snapshot and return any base text needed by the preview."""
     try:
-        with capture_curator_archives():
-            base = _check_curator_edit_base(payload, edit_targets(payload), include_text=True)
+        if payload.get("action") == "delete":
+            _check_curator_archive_base(payload, _pending_archive_name(payload))
+        elif _CURATOR_CONSOLIDATION_KEY in payload:
+            with capture_curator_archives():
+                return _check_curator_edit_base(payload, edit_targets(payload), include_text=True).contents, None
     except PendingBaseError as exc:
         return None, str(exc)
-    return base.contents, None
+    return None, None
 
 
 def _apply_curator_pending(payload: dict[str, Any], *, archive: bool) -> str:
     with capture_curator_archives():
-        if archive:
-            return _skill_manage_from(payload)
         try:
+            if archive:
+                name = _pending_archive_name(payload)
+                with _skill_mutation_lock(name):
+                    _check_curator_archive_base(payload, name)
+                    return _skill_manage_from(payload)
             targets = edit_targets(payload)
             with _skill_mutation_locks({target.name for target in targets}):
                 _check_curator_edit_base(payload, targets)
@@ -905,7 +939,7 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
             from agent.curator_revision import apply_approved_revision  # health: allow PLC0415 -- only curator receipts load the curator workflow, which uses this manager to commit
 
             return apply_approved_revision(payload)
-        if background and _CURATOR_CONSOLIDATION_KEY in payload:
+        if archive or (background and _CURATOR_CONSOLIDATION_KEY in payload):
             return _apply_curator_pending(payload, archive=archive)
         return _skill_manage_from(payload)
     finally:

@@ -287,9 +287,13 @@ Approval rechecks local ownership and pins for queued consolidation edits. Edits
 to the skill body and files they touch at queue time. The diff preview uses file contents
 that match this snapshot. Reject and requeue an edit if those files
 have changed or if it was queued before file snapshots were recorded.
-A curator consolidation approved later still archives its source. Approval rechecks the
-skill's ownership and umbrella target. A pending archive stays pending while a cron job
-references the source, since the scheduled consolidation's cron rewrite runs separately.
+A queued retirement records a fingerprint of the live skill package, including supporting files.
+The snapshot accepts up to 256 files and directories and 16 MiB of file contents. Symbolic links
+and junctions cause the queue request to be refused.
+Preview and approval refuse the retirement if the package has changed or the queue entry predates
+package snapshots. Approval also rechecks the skill's ownership and umbrella target. A pending
+archive stays pending while a cron job references the source, since the scheduled consolidation's
+cron rewrite runs separately.
 A bundled or hub-installed skill the review has edited counts as locally
 modified, so `hermes update` / `hermes skills update` stop overwriting it.
 

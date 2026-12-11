@@ -314,16 +314,16 @@ def _staged_base(
 def skill_pending_diff(
     record: dict[str, Any], staged: Optional[dict[str, dict[str, str]]] = None
 ) -> str:
-    """Render the pending skill write, checking a curator edit's queued base first."""
+    """Render the pending skill write, checking any required curator snapshot first."""
     payload = record.get("payload", {})
     if RECEIPT_KEY in payload:
         return pending_diff(payload)
     origin = record.get("origin")
     verified = None
     if origin == "background_review":
-        from tools.skill_manager_tool import curator_edit_preview  # health: allow PLC0415 -- skill tools are needed only for background skill previews
+        from tools.skill_manager_tool import curator_pending_preview  # health: allow PLC0415 -- skill tools are needed only for background skill previews
 
-        verified, refusal = curator_edit_preview(payload)
+        verified, refusal = curator_pending_preview(payload)
         if refusal:
             return refusal
     return _skill_operation_diff(payload, origin, staged, verified)

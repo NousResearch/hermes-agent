@@ -8,9 +8,7 @@ version: "0.1.2"
 repo: https://github.com/beeeeeeef/hermes-context-insight
 sha: "d47a5294cb809b76a64f3b46aa090dbaa6d0bfb2"
 title: Context Insight
-description: Four cards on what the context window is made of — cumulative input/output
-  with cache traffic, live occupancy against the model limit, a labelled per-category
-  breakdown, and elapsed time. Read-only, no backend, no network.
+description: Four cards on what the context window is made of — cumulative input/output with cache traffic, live occupancy against the model limit, a labelled per-category breakdown, and elapsed time. Read-only, no backend, no network.
 maintainer: beeeeeef
 tier: community
 category: desktop

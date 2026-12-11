@@ -89,6 +89,7 @@ import {
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
+import { $navRailVisible } from '@/store/nav-rail-prefs'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import {
@@ -453,6 +454,15 @@ registry.registerMany([
     keywords: ['profile rail', 'profile bar', 'profile strip', 'profiles', 'sidebar', 'hide', 'show', 'chrome'],
     get: () => $profileRailVisible.get(),
     set: enabled => $profileRailVisible.set(enabled)
+  }),
+  paletteToggle({
+    id: 'view.toggleNavRail',
+    label: 'Toggle navigation rail',
+    action: 'view.toggleNavRail',
+    icon: PanelTop,
+    keywords: ['nav rail', 'navigation rail', 'left rail', 'icon rail', 'sidebar', 'hide', 'show', 'chrome'],
+    get: () => $navRailVisible.get(),
+    set: enabled => $navRailVisible.set(enabled)
   }),
   paletteToggle({
     id: 'view.toggleTabStrip',

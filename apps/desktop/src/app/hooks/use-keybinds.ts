@@ -87,6 +87,7 @@ import {
   switchToDefaultProfile,
   toggleShowAllProfiles
 } from '@/store/profile'
+import { toggleNavRailVisible } from '@/store/nav-rail-prefs'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { openFolderAsProject } from '@/store/projects'
 import { toggleReview } from '@/store/review'
@@ -491,6 +492,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
         : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
+    'view.toggleNavRail': toggleNavRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
     'view.showFiles': showFiles,

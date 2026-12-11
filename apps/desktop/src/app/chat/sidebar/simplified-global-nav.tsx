@@ -47,6 +47,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { $navRailVisible } from '@/store/nav-rail-prefs'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -477,16 +478,18 @@ function useGlobalNavResize() {
   }, [cancelTipTimer])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
+  const navRailVisible = useStore($navRailVisible)
+
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.style.setProperty('--portal-rail-width', `${effectiveWidth}px`)
+    root.style.setProperty('--portal-rail-width', navRailVisible ? `${effectiveWidth}px` : '0px')
     root.dataset.globalNavCollapsed = collapsed ? 'true' : 'false'
 
     return () => {
       root.style.removeProperty('--portal-rail-width')
       delete root.dataset.globalNavCollapsed
     }
-  }, [collapsed, effectiveWidth])
+  }, [collapsed, effectiveWidth, navRailVisible])
 
   // `[` toggles the global nav sidebar between collapsed (80px) and remembered expanded width (§4).
   // Capture phase runs ahead of chat type-to-focus in use-keybinds.ts so `[` works on Chat too.
@@ -786,6 +789,7 @@ function useGlobalNavResize() {
  *  every width so the glyphs and their labels interpolate instead of swapping. */
 export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
+  const navRailVisible = useStore($navRailVisible)
   const { pathname, search } = useLocation()
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
   // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
@@ -986,7 +990,11 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       data-suppress-hover={suppressHover ? 'true' : undefined}
       id={navId}
       ref={navRef}
-      style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
+      style={{
+        ...navProgressStyle(effectiveWidth, direction),
+        width: `${effectiveWidth}px`,
+        ...(navRailVisible ? {} : { display: 'none' })
+      }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
         <GlobalNavWingBadge collapsed={collapsed} compact={compact} navId={navId} onToggle={toggleNav} />

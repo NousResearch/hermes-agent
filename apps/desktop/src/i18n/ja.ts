@@ -193,6 +193,7 @@ export const jaOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT には ELEVENLABS_API_KEY が必要です。',
+      noSttProvider: 'このエージェントで使える音声認識プロバイダーがありません。設定 → 音声 で選んでください。',
       elevenLabsRejectedKey: 'ElevenLabs が API キーを拒否しました (401)。',
       diskFull: 'ディスク容量不足です — 空きを作ってからもう一度お試しください。',
       gatewayAuthFailed: 'ゲートウェイ認証に失敗しました — API_SERVER_KEY を確認してください。',
@@ -810,6 +811,7 @@ export const jaOverrides = {
         autoTts: '応答を読み上げる'
       },
       stt: {
+        language: '話す言語',
         enabled: '音声認識',
         provider: '音声認識プロバイダー',
         local: {
@@ -970,6 +972,7 @@ export const jaOverrides = {
         autoTts: 'アシスタントの応答を自動で読み上げます。'
       },
       stt: {
+        language: '話す言語です。すべての文字起こしプロバイダーにヒントとして送られます（en、es など）。空欄ならプロバイダーが自動検出します。',
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',
         elevenlabs: {
           languageCode: '任意の ISO-639-3 言語コードです。空欄なら ElevenLabs が自動検出します。'

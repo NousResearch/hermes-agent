@@ -27,6 +27,8 @@ export interface ConfigFieldProps {
   /** Options listed but not selectable on that machine (shown dimmed). */
   disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
+  /** Per-option note shown beside the label in the open list only (e.g. a provider's readiness). */
+  optionHints?: Record<string, string>
   onChange: (value: unknown) => void
   descriptionExtra?: ReactNode
   descriptionOverride?: string
@@ -58,6 +60,7 @@ export function ConfigField({
   disabled,
   disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
   descriptionExtra,
   descriptionOverride,
@@ -187,6 +190,7 @@ export function ConfigField({
       <EnumControl
         disabledOptions={disabledOptions}
         onChange={onChange}
+        optionHints={optionHints}
         optionLabels={optionLabels}
         options={selectOptions}
         schemaKey={schemaKey}
@@ -314,6 +318,7 @@ interface EnumControlProps {
   options: string[]
   disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
   onChange: (value: unknown) => void
   segmented: boolean
 }
@@ -324,6 +329,7 @@ function EnumControl({
   options,
   disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
   segmented
 }: EnumControlProps) {
@@ -361,6 +367,7 @@ function EnumControl({
         {options.map(option => (
           <SelectItem
             disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
             key={option || EMPTY_SELECT_VALUE}
             value={option || EMPTY_SELECT_VALUE}
           >

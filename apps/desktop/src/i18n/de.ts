@@ -482,6 +482,7 @@ export const deOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs-STT braucht ELEVENLABS_API_KEY.',
+      noSttProvider: 'Für diesen Agenten ist kein Speech-to-Text-Anbieter bereit. Wählen Sie einen unter Einstellungen → Stimme.',
       elevenLabsRejectedKey: 'ElevenLabs hat den API-Key abgelehnt (401).',
       diskFull: 'Festplatte voll – geben Sie Speicherplatz frei und versuchen Sie es dann erneut.',
       storageFailure:
@@ -1299,6 +1300,7 @@ export const deOverrides = {
         }
       },
       stt: {
+        language: 'Gesprochene Sprache',
         enabled: 'Spracherkennung',
         echoTranscripts: 'Transkripte wiedergeben',
         provider: 'Spracherkennungs-Anbieter',
@@ -1494,6 +1496,7 @@ export const deOverrides = {
         }
       },
       stt: {
+        language: 'Die Sprache, die Sie sprechen; wird jedem Transkriptionsanbieter als Hinweis gesendet (en, es, …). Leer lassen für automatische Erkennung.',
         enabled: 'Lokale oder anbieterbasierte Sprachtranskription aktivieren.',
         echoTranscripts: 'Das rohe 🎙️-Transkript von Sprachnachrichten zurück in den Chat posten.',
         elevenlabs: {

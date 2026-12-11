@@ -57,6 +57,7 @@ import {
   isExternalMemoryProvider,
   sectionFieldEntries,
   setConfigField,
+  setNested,
   voiceFieldVisible
 } from './helpers'
 import { HostGatedConfigField } from './host-gated-config-field'
@@ -84,6 +85,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
+import { SttProviderField } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -869,6 +871,21 @@ function ConfigSettingsInner({
   // The agent whose backend answers what a row can do (host probes, removals).
   const hostScope = () => writeScope ?? requestScope
 
+  // A field the backend itself just saved (the STT provider pick runs `hermes tools`' selection):
+  // the draft and its baseline both take the value, so the page shows it and never re-sends it.
+  const adoptSavedField = (key: string, value: unknown) => {
+    const pending = draft.current
+
+    if (!pending) {
+      return
+    }
+
+    pending.baseline = setNested(pending.baseline, key, value)
+    pending.config = setNested(pending.config, key, value)
+    setConfig(pending.config)
+    void queryClient.invalidateQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+  }
+
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
@@ -879,6 +896,15 @@ function ConfigSettingsInner({
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
         </SubagentModelGate>
+      ) : key === 'stt.provider' ? (
+        <SttProviderField
+          config={config}
+          {...agentRowCopy(key)}
+          onCommandProvider={value => updateConfig(setConfigField(config, key, value))}
+          onSaved={value => adoptSavedField(key, value)}
+          profile={hostScope()}
+          schema={field}
+        />
       ) : key === 'display.personality' ? (
         <PersonalityField
           config={config}

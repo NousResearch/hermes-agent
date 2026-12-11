@@ -484,6 +484,7 @@ export const esOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'La entrada de voz necesita una clave de ElevenLabs. Añade una en Configuración → Claves.',
+      noSttProvider: 'Ningún proveedor de voz a texto está listo para este agente. Elige uno en Ajustes → Voz.',
       elevenLabsRejectedKey:
         'ElevenLabs no aceptó tu clave API. Actualízala en Configuración → Claves e inténtalo de nuevo.',
       diskFull: 'Disco lleno — libera espacio y vuelve a intentarlo.',
@@ -1301,6 +1302,7 @@ export const esOverrides = {
         }
       },
       stt: {
+        language: 'Idioma hablado',
         enabled: 'Voz a texto',
         echoTranscripts: 'Eco de transcripciones',
         provider: 'Proveedor de voz a texto',
@@ -1499,6 +1501,7 @@ export const esOverrides = {
         }
       },
       stt: {
+        language: 'El idioma en que hablas; se envía a cada proveedor de transcripción como pista (en, es, …). Déjalo en blanco para que el proveedor lo detecte.',
         enabled: 'Activa transcripción de voz local o respaldada por proveedor.',
         echoTranscripts: 'Publica la transcripción sin procesar 🎙️ de los mensajes de voz en el chat.',
         elevenlabs: {

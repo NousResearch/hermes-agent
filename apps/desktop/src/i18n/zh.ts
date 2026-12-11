@@ -287,6 +287,7 @@ export const zhOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
+      noSttProvider: '此智能体没有可用的语音转文字提供商。请在 设置 → 语音 中选择一个。',
       elevenLabsRejectedKey: 'ElevenLabs 拒绝了该 API key (401)。',
       diskFull: '磁盘已满 — 请腾出一些空间后再试。',
       gatewayAuthFailed: '网关认证失败 — 请检查你的 API_SERVER_KEY。',
@@ -1027,6 +1028,7 @@ export const zhOverrides = {
         }
       },
       stt: {
+        language: '口述语言',
         enabled: '语音转文字',
         provider: '语音转文字提供方',
         echoTranscripts: '回显转写文本',
@@ -1205,6 +1207,7 @@ export const zhOverrides = {
         }
       },
       stt: {
+        language: '你说话所用的语言，会作为提示发送给每个转录提供商（en、es……）。留空则由提供商自动检测。',
         enabled: '启用本地或提供方支持的语音转写。',
         echoTranscripts: '将语音消息的原始 🎙️ 转写文本发回聊天。',
         elevenlabs: {

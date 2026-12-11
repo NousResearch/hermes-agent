@@ -445,6 +445,7 @@ export const en: Translations = {
     },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
+      noSttProvider: 'No speech-to-text provider is ready for this agent. Choose one in Settings → Voice.',
       elevenLabsRejectedKey: "ElevenLabs didn't accept your API key. Update it in Settings → Keys, then try again.",
       diskFull: 'Disk full — free some space, then try again.',
       storageFailure: "Hermes couldn't save to its data folder. Open Maintenance to check and repair it.",

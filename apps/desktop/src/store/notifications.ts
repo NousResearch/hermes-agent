@@ -225,6 +225,13 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
     action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
   },
   {
+    // The transcriber's autodetect found nothing that can run here; its own text lists every
+    // provider and runs past the toast limit, which collapsed it to a bare "failed".
+    category: 'api_key_missing',
+    test: msg => /No STT provider available\b/.test(msg),
+    summarize: () => translateNow('notifications.errors.noSttProvider')
+  },
+  {
     category: 'method_not_allowed',
     test: msg => /method not allowed/i.test(msg),
     summarize: () => translateNow('notifications.errors.methodNotAllowed'),

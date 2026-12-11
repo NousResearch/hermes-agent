@@ -311,7 +311,12 @@ Get a key at [perplexity.ai/account/api](https://www.perplexity.ai/account/api).
 
 ### Exa
 
-Neural search with semantic understanding. Good for research and finding conceptually related content.
+Web search with query-relevant highlights and page extraction.
+
+With **Exa · Paid**, `web_search` supports `depth: "quick"` (Exa Lite), `"standard"`
+(the default search), and `"deep"` (Exa Deep). Set `web.max_depth: deep` to let
+agents request Deep. The default cap is `standard`. When Hermes caps a request
+or the current backend cannot apply its depth, the results include a `depth_note`.
 
 ```bash
 # ~/.hermes/.env

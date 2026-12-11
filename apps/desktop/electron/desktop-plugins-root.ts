@@ -15,6 +15,7 @@
 //      stays where it is (it runs in that profile's gateway); the desktop half
 //      is COPIED out as `<root>/<name>/` with a `.hermes-package.json` marker
 //      so the UI can pair it back to the agent row and re-copy on update.
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -31,8 +32,8 @@ export interface DesktopHalfMarker {
   package: string
   /** Where the half was copied from — refreshed whenever that source changes. */
   source: string
-  /** mtimeMs of the source `plugin.js` at copy time. Informational: freshness is a byte
-   *  comparison of the entry point, and older writers still read this field. */
+  /** mtimeMs of the source `plugin.js` at copy time. Informational: freshness is the whole
+   *  half's content (`copyHolds`), and older writers still read this field. */
   sourceMtimeMs: number
   /** The package folder is a symlink (a dev checkout linked into `plugins/`):
    *  the copy re-syncs on ANY byte difference and the renderer watches the
@@ -45,6 +46,10 @@ export interface DesktopHalfMarker {
   catalogName?: string
   /** The package's `plugin.yaml` version when copied, so the app can say which version it runs. */
   version?: string
+  /** `treeDigest` of the source half this copy was last verified against, and when (`Date.now()`):
+   *  a settled source with this exact listing is current without a byte read. */
+  sourceTreeDigest?: string
+  sourceTreeVerifiedAtMs?: number
 }
 
 /** Provenance of an installed agent package: catalog sidecar first, then the
@@ -371,6 +376,179 @@ const ROOT_LAYOUT_SKIP = new Set(['.git', '__pycache__'])
 
 export const rootLayoutFilter = (src: string) => !ROOT_LAYOUT_SKIP.has(path.basename(src))
 
+/** Timestamp steps coarser than this (FAT's 2 s) are not trusted to tell two writes apart: a source file
+ *  whose mtime falls this close to the last verification is compared byte for byte instead (the
+ *  gateway's `RACY_WINDOW_MS`). */
+const RACY_WINDOW_MS = 2000
+const COMPARE_CHUNK = 1024 * 1024
+
+/** One published entry: `[kind, size, mtimeNs, changedNs]`. `changedNs` is the later of the mtime and
+ *  the ctime: a `cp -p`, `tar -x` or `touch -r` can set any mtime, but not the inode change time. */
+export type TreeEntry = readonly ['file' | 'link', number, bigint, bigint]
+
+/** The files a publication of `folder` holds, by `/`-separated relative path: names `skip` (a root-layout
+ *  half's `ROOT_LAYOUT_SKIP`) leaves out at any depth and the top-level marker are not part of the half, and
+ *  a link is listed, not followed. `null` when the tree cannot be read or passes the copy's size cap. */
+async function treeListing(folder: string, skip: ReadonlySet<string>): Promise<Map<string, TreeEntry> | null> {
+  const listing = new Map<string, TreeEntry>()
+  const pending: [string, string][] = [[folder, '']]
+  let total = 0
+
+  try {
+    while (pending.length > 0) {
+      const [dir, prefix] = pending.pop()!
+
+      for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+        const rel = prefix + entry.name
+
+        if (skip.has(entry.name) || rel === PACKAGE_MARKER) {
+          continue
+        }
+
+        if (entry.isSymbolicLink()) {
+          listing.set(rel, ['link', 0, 0n, 0n])
+        } else if (entry.isDirectory()) {
+          pending.push([path.join(dir, entry.name), `${rel}/`])
+        } else {
+          const stat = await fs.promises.lstat(path.join(dir, entry.name), { bigint: true })
+          total += Number(stat.size)
+
+          if (total > DESKTOP_TREE_MAX_BYTES) {
+            return null
+          }
+
+          listing.set(rel, ['file', Number(stat.size), stat.mtimeNs, stat.ctimeNs > stat.mtimeNs ? stat.ctimeNs : stat.mtimeNs])
+        }
+      }
+    }
+  } catch {
+    return null
+  }
+
+  return listing
+}
+
+/** The marker's `sourceTreeDigest`: SHA-256 over `path NUL kind NUL size NUL mtimeNs LF` per entry, sorted by
+ *  the path's UTF-8 bytes — the gateway's `tree_digest`, so a copy one writer verified is not re-verified by
+ *  the other on every pass. */
+export function treeDigest(listing: ReadonlyMap<string, TreeEntry>): string {
+  const lines = [...listing.entries()]
+    .sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    .map(([rel, [kind, size, mtimeNs]]) => `${rel}\0${kind}\0${size}\0${mtimeNs}\n`)
+
+  return createHash('sha256').update(lines.join('')).digest('hex')
+}
+
+/** Same bytes, read in chunks so a large file is never held twice in memory. Unreadable is no match. */
+async function sameBytes(a: string, b: string): Promise<boolean> {
+  let left: fs.promises.FileHandle | undefined
+  let right: fs.promises.FileHandle | undefined
+
+  try {
+    left = await fs.promises.open(a, 'r')
+    right = await fs.promises.open(b, 'r')
+    const leftChunk = Buffer.alloc(COMPARE_CHUNK)
+    const rightChunk = Buffer.alloc(COMPARE_CHUNK)
+
+    for (;;) {
+      const [l, r] = await Promise.all([left.read(leftChunk, 0, COMPARE_CHUNK), right.read(rightChunk, 0, COMPARE_CHUNK)])
+
+      if (l.bytesRead !== r.bytesRead || !leftChunk.subarray(0, l.bytesRead).equals(rightChunk.subarray(0, r.bytesRead))) {
+        return false
+      }
+
+      if (l.bytesRead === 0) {
+        return true
+      }
+    }
+  } catch {
+    return false
+  } finally {
+    await left?.close()
+    await right?.close()
+  }
+}
+
+/** The source still has the exact listing this copy was last verified against, and no file of it changed
+ *  after, or within `RACY_WINDOW_MS` before, that verification, where a timestamp cannot tell two writes
+ *  apart. */
+function stampCurrent(listing: ReadonlyMap<string, TreeEntry>, existing: DesktopHalfMarker): boolean {
+  const verifiedAt = existing.sourceTreeVerifiedAtMs
+
+  return (
+    existing.sourceTreeDigest === treeDigest(listing) &&
+    typeof verifiedAt === 'number' &&
+    [...listing.values()].every(([, , , changedNs]) => Number(changedNs) / 1e6 < verifiedAt - RACY_WINDOW_MS)
+  )
+}
+
+/** The copy at `target` holds the whole half `listing` describes: the same files and sizes, then the same
+ *  bytes, whose read `stampCurrent` lets a settled, already verified source skip. */
+async function copyHolds(
+  sourceDir: string,
+  target: string,
+  skip: ReadonlySet<string>,
+  listing: ReadonlyMap<string, TreeEntry>,
+  existing: DesktopHalfMarker
+): Promise<boolean> {
+  const copy = await treeListing(target, skip)
+
+  if (
+    !copy ||
+    copy.size !== listing.size ||
+    [...listing].some(([rel, [kind, size]]) => copy.get(rel)?.[0] !== kind || copy.get(rel)?.[1] !== size)
+  ) {
+    return false
+  }
+
+  if (stampCurrent(listing, existing)) {
+    return true
+  }
+
+  // Links are listed, not followed: their targets are the checkout's business, as the copy keeps them.
+  for (const [rel, [kind]] of listing) {
+    if (kind === 'file' && !(await sameBytes(path.join(sourceDir, rel), path.join(target, rel)))) {
+      return false
+    }
+  }
+
+  return true
+}
+
+/** Whether the copy at `target` stays: the same source, link mode and version as `marker`, holding the
+ *  whole half, whatever the clock says. A timestamp alone misses a `cp -p`, an archive extracted with its
+ *  own mtimes or a same-tick rewrite, and an update that changes only a stylesheet or chunk; a new version
+ *  is always a new copy, so the marker never names a version its files are not. A copy verified byte for
+ *  byte is stamped (and a corrupt `sourceMtimeMs`, which older writers still read, repaired) best-effort,
+ *  so the next pass skips the read or retries the stamp instead of failing a healthy half. */
+async function keepCurrentCopy(
+  target: string,
+  existing: DesktopHalfMarker,
+  marker: DesktopHalfMarker,
+  listing: ReadonlyMap<string, TreeEntry> | null,
+  skip: ReadonlySet<string>
+): Promise<boolean> {
+  if (
+    existing.source !== marker.source ||
+    Boolean(existing.linked) !== Boolean(marker.linked) ||
+    existing.version !== marker.version ||
+    !listing ||
+    !(await copyHolds(marker.source, target, skip, listing, existing))
+  ) {
+    return false
+  }
+
+  if (typeof existing.sourceMtimeMs !== 'number' || !stampCurrent(listing, existing)) {
+    try {
+      await writeDesktopHalfMarker(target, marker)
+    } catch (error) {
+      console.warn(`[desktop-plugins] cannot repair marker of ${marker.package}: ${String(error)}`)
+    }
+  }
+
+  return true
+}
+
 /** Copy one unified package's desktop half into the app root as
  *  `<appRoot>/<packageName>/`, stamping the marker: its `desktop/` folder, or
  *  the package root (minus `ROOT_LAYOUT_SKIP`) when `plugin.js` sits at the root, as the
@@ -404,13 +582,19 @@ export async function materializeDesktopHalf(
     return null
   }
 
+  const skip: ReadonlySet<string> = rootLayout ? ROOT_LAYOUT_SKIP : new Set()
+  // Taken before the listing, so a file written while this pass copies lands inside the racy window.
+  const verifiedAtMs = Date.now()
+  const listing = await treeListing(sourceDir, skip)
+
   const marker: DesktopHalfMarker = {
     package: packageName,
     source: sourceDir,
     sourceMtimeMs: stat.mtimeMs,
     ...(linked ? { linked } : {}),
     ...(await packageOrigin(packageDir)),
-    ...(await packageVersion(packageDir))
+    ...(await packageVersion(packageDir)),
+    ...(listing ? { sourceTreeDigest: treeDigest(listing), sourceTreeVerifiedAtMs: verifiedAtMs } : {})
   }
 
   if (fs.existsSync(target)) {
@@ -440,34 +624,7 @@ export async function materializeDesktopHalf(
       }
     }
 
-    // The copy is current when its entry point already holds the source's bytes, whatever the
-    // clock says: mtime alone misses a `cp -p` / `git stash pop` / restore that lands the same
-    // or an older timestamp on changed content (the copy would stay stale silently), and
-    // needlessly re-copies a touch. The marker keeps `sourceMtimeMs` for older writers; only a
-    // corrupt one is repaired here, best-effort, so the next pass retries the stamp instead of
-    // failing a healthy half.
-    if (
-      existing &&
-      !targetIsLink &&
-      existing.source === sourceDir &&
-      Boolean(existing.linked) === linked &&
-      (await sameFile(path.join(target, 'plugin.js'), entry))
-    ) {
-      // A copy made before markers named the version learns it in place, so the app can say what it runs.
-      if (existing.version !== marker.version) {
-        await writeDesktopHalfMarker(target, { ...existing, version: marker.version })
-
-        return target
-      }
-
-      if (typeof existing.sourceMtimeMs !== 'number') {
-        try {
-          await writeDesktopHalfMarker(target, marker)
-        } catch (error) {
-          console.warn(`[desktop-plugins] cannot repair marker of ${packageName}: ${String(error)}`)
-        }
-      }
-
+    if (existing && !targetIsLink && (await keepCurrentCopy(target, existing, marker, listing, skip))) {
       return null
     }
   }

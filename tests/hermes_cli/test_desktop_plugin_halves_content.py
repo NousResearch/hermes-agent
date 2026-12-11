@@ -17,6 +17,8 @@ import pytest
 
 from hermes_cli.desktop_plugin_halves import (
     PACKAGE_MARKER,
+    TreeEntry,
+    tree_digest,
     materialize_desktop_half,
     mtime_ms,
     reconcile_desktop_halves,
@@ -57,12 +59,13 @@ def test_unchanged_content_with_a_newer_mtime_is_not_recopied(tmp_path):
     root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
     entry = _package(root / "plugins" / "media")
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
-    marker_before = (app_root / "media" / PACKAGE_MARKER).read_bytes()
+    copy_inode = (app_root / "media" / "plugin.js").stat().st_ino
 
     _retime(entry, entry.stat().st_mtime_ns + 3_600_000_000_000)
 
+    # Verified by content, so only the marker's stamp moves; the copy itself stays.
     assert reconcile_desktop_halves(root, app_root) == []
-    assert (app_root / "media" / PACKAGE_MARKER).read_bytes() == marker_before
+    assert (app_root / "media" / "plugin.js").stat().st_ino == copy_inode
 
 
 def test_a_legacy_marker_is_judged_by_content_not_by_its_timestamp(tmp_path):
@@ -135,3 +138,74 @@ def test_an_unwritable_marker_repair_leaves_current_content_alone(tmp_path):
         os.chmod(marker_path, 0o600)
     assert _read_marker(app_root)["sourceMtimeMs"] is None
     assert (target / "plugin.js").read_text(encoding="utf-8") == "v1"
+
+
+def _half_with_assets(folder: Path, version: str) -> Path:
+    (folder / "desktop" / "assets").mkdir(parents=True)
+    (folder / "plugin.yaml").write_text(f"name: media\nversion: {version}\n", encoding="utf-8")
+    (folder / "desktop" / "plugin.js").write_text("import './chunk.js'; export default {}", encoding="utf-8")
+    (folder / "desktop" / "chunk.js").write_text("export const v = 1", encoding="utf-8")
+    (folder / "desktop" / "assets" / "app.css").write_text("body{color:red}", encoding="utf-8")
+    return folder / "desktop"
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.0"], ids=["same-version", "version-bump"])
+def test_an_update_that_changes_only_a_stylesheet_or_chunk_is_installed(tmp_path, version):
+    """plugin.js keeps its bytes (a git pull leaves an unchanged file alone); the copy must still take the
+    new chunk and stylesheet, and never name a version whose files it does not hold."""
+    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
+    half = _half_with_assets(root / "plugins" / "media", "1.0.0")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+
+    (half.parent / "plugin.yaml").write_text(f"name: media\nversion: {version}\n", encoding="utf-8")
+    (half / "chunk.js").write_text("export const v = 2", encoding="utf-8")
+    (half / "assets" / "app.css").write_text("body{color:#00f}", encoding="utf-8")
+
+    copy = app_root / "media"
+    assert reconcile_desktop_halves(root, app_root) == [str(copy)]
+    assert (copy / "chunk.js").read_text(encoding="utf-8") == "export const v = 2"
+    assert (copy / "assets" / "app.css").read_text(encoding="utf-8") == "body{color:#00f}"
+    assert _read_marker(app_root)["version"] == version
+
+
+def test_a_same_size_rewrite_in_the_same_tick_is_installed(tmp_path):
+    """Equal size and an identical mtime: only the bytes tell, inside the window a timestamp cannot split."""
+    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
+    entry = _package(root / "plugins" / "media")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    kept_ns = entry.stat().st_mtime_ns
+
+    entry.write_text("v2", encoding="utf-8")
+    _retime(entry, kept_ns)
+
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "v2"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads unreadable files")
+def test_a_settled_verified_half_is_current_without_reading_its_bytes(tmp_path):
+    """The steady state costs a listing, not a read of every file: a source whose listing matches the stamp
+    and did not change since well before the verification is current as it stands."""
+    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
+    _half_with_assets(root / "plugins" / "media", "1.0.0")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    # A later pass verified it (files written this instant are inside the racy window).
+    marker_path = app_root / "media" / PACKAGE_MARKER
+    marker = _read_marker(app_root)
+    marker_path.write_text(json.dumps({**marker, "sourceTreeVerifiedAtMs": marker["sourceTreeVerifiedAtMs"] + 60_000}),
+                           encoding="utf-8")
+    unreadable = app_root / "media" / "chunk.js"
+    os.chmod(unreadable, 0)
+    try:
+        assert reconcile_desktop_halves(root, app_root) == []
+    finally:
+        os.chmod(unreadable, 0o600)
+
+
+def test_both_writers_stamp_the_same_tree_digest():
+    # Electron's ``treeDigest`` pins the same vector (desktop-plugins-root.test.ts).
+    listing = {"plugin.js": TreeEntry("file", 2, 1_700_000_000_123_456_789, 9),
+               "assets/app.css": TreeEntry("file", 15, 7, 9), "assets/\u00e9.svg": TreeEntry("file", 0, 0, 9),
+               "img": TreeEntry("link", 0, 0, 0)}
+    assert tree_digest(listing) == "d089cead2ab42e773fef0c64ed3c60499d774e0fcf79a7d9eda3c9ffbd1a4cd8"

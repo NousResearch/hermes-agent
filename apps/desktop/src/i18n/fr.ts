@@ -506,7 +506,8 @@ export const frOverrides = {
       restartHermes: 'Redémarrer Hermes',
       openKeys: 'Ouvrir les clés',
       openGateways: 'Ouvrir les gateways',
-      openMaintenance: 'Ouvrir Maintenance'
+      openMaintenance: 'Ouvrir Maintenance',
+      undoArchive: 'Annuler'
     },
     voice: {
       configureSpeechToText: 'Configurez la reconnaissance vocale pour utiliser le mode vocal.',
@@ -651,6 +652,7 @@ export const frOverrides = {
       'session.focusSearch': 'Rechercher des sessions',
       'session.togglePin': 'Épingler / désépingler la session actuelle',
       'session.archive': 'Archiver la session actuelle',
+      'session.undoArchive': "Annuler l'archivage",
       'workspace.newWorktree': 'Nouveau worktree',
       'workspace.openFolder': 'Ouvrir le dossier comme projet',
       'composer.focus': 'Mettre le focus sur le compositeur',

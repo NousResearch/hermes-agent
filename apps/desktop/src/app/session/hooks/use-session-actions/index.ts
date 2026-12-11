@@ -16,8 +16,7 @@ import {
   deleteSession,
   fetchStoredTranscriptAcrossBackends,
   getAllSessionMessages,
-  getLatestSessionMessages,
-  setSessionArchived
+  getLatestSessionMessages
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
@@ -40,7 +39,6 @@ import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { $pinnedSessionIds } from '@/store/layout'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
@@ -75,7 +73,6 @@ import {
   resolveComposerSessionKey,
   restoreComposerModelSelection,
   rotateFreshDraftKey,
-  sessionPinId,
   setActiveSessionId,
   setActiveSessionStoredIdRotation,
   setAwaitingResponse,
@@ -101,11 +98,8 @@ import {
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
 import {
-  beginSessionMutation,
   endSessionMutation,
-  isSessionRemovalPending,
-  tombstoneSessions,
-  untombstoneSessions
+  isSessionRemovalPending
 } from '@/store/session-removal'
 import {
   isSessionOwnerRoute,
@@ -130,8 +124,6 @@ import {
   type TileDock
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
-import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
@@ -147,6 +139,7 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
+import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
@@ -222,7 +215,6 @@ import {
   cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
-  dropListedSession,
   findListedSession,
   goneSessionVerdict,
   isSessionGoneError,
@@ -234,7 +226,6 @@ import {
   resolveResumedBusy,
   resolveSessionProfile,
   resolveStoredSession,
-  restoreListedSession,
   selectBranchMessages,
   sessionMatchesStoredId,
   sessionShouldHaveTranscript,
@@ -3135,116 +3126,12 @@ export function useSessionActions({
     ]
   )
 
-  const archiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
-      const listed = findListedSession(storedSessionId)
-      const archived = ownerRow ?? listed?.session
-      const stampedProfile = archived?.profile?.trim()
-      const profile = stampedProfile || (await resolveSessionProfile(storedSessionId))
-
-      if (
-        listed &&
-        !stampedProfile &&
-        !profile?.trim() &&
-        $profiles.get().filter(item => item.name.trim()).length > 1
-      ) {
-        notifyError(new Error('Session ownership could not be resolved'), copy.archiveFailed)
-
-        return
-      }
-
-      const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
-      const previousPinned = $pinnedSessionIds.get()
-      // Pins are keyed on the durable lineage-root id; the stored id may be the
-      // live tip after compression. Drop both so the pin can't linger.
-      const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
-      const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
-
-      // Soft-hide: drop from every sidebar slice immediately, keep the data.
-      dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds)
-      beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
-
-      if (wasSelected) {
-        startFreshSessionDraft(true)
-      }
-
-      try {
-        await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
-        // Archived rows never reach the sidebar, so their persisted unread can
-        // only rot. Dropped after the RPC so a failed archive keeps it.
-        forgetSessionUnread(archivedIds, profile)
-        // An archived session is hidden from the sidebar; its tile must go too.
-        const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
-        closeSessionTile(storedSessionId)
-
-        if (tiledRuntimeId) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-          sessionStateByRuntimeIdRef.current.delete(tiledRuntimeId)
-          dropSessionState(tiledRuntimeId)
-        }
-
-        notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
-      } catch (err) {
-        if (archived) {
-          restoreListedSession(archived, listed?.slice)
-        }
-
-        untombstoneSessions(archivedIds)
-        $pinnedSessionIds.set(previousPinned)
-        notifyError(err, copy.archiveFailed)
-      } finally {
-        endSessionMutation(archivedIds)
-      }
-    },
-    [
-      copy,
-      runtimeIdByStoredSessionIdRef,
-      selectedStoredSessionIdRef,
-      sessionStateByRuntimeIdRef,
-      startFreshSessionDraft
-    ]
-  )
-
-  // Archived rows (Archived view, search hits) dispatch here through the row
-  // menu's archive verb (#98813); `row` stands in for a cold archive cache.
-  // Like Settings → Archived Chats: flip the flag off, drop the archived-view
-  // row, and resurface the session in the sidebar without a full refresh.
-  const unarchiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
-      const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
-      const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
-
-      try {
-        await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
-
-        // Drop the archived-view row first so the view reflects the restore
-        // even when the session cannot be re-listed below (e.g. it belongs to
-        // a profile the current query does not cover).
-        $archivedSessions.set(
-          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
-        )
-
-        if (archived) {
-          // Lift any optimistic eviction so the grouped tree shows it again,
-          // and re-list through the slice router so a messaging/cron row lands
-          // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived._lineage_root_id])
-          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
-        }
-
-        notify({ durationMs: 2_000, kind: 'success', message: copy.restored })
-      } catch (err) {
-        notifyError(err, copy.unarchiveFailed)
-      }
-    },
-    [copy]
-  )
+  const { archiveSession, unarchiveSession } = useArchiveActions({
+    runtimeIdByStoredSessionIdRef,
+    selectedStoredSessionIdRef,
+    sessionStateByRuntimeIdRef,
+    startFreshSessionDraft
+  })
 
   return {
     archiveSession,

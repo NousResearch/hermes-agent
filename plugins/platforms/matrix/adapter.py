@@ -1232,10 +1232,10 @@ class MatrixAdapter(BasePlatformAdapter):
         if not content:
             return SendResult(success=True)
         last_event_id = None
-        for chunk in self.truncate_message(
-                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
+        for index, chunk in enumerate(self.truncate_message(
+                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn)):
             msg_content = self._build_text_message_content(chunk)
-            self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
+            self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata, first_message=index == 0)
             try:
                 last_event_id = await self._send_room_message(chat_id, msg_content)
                 logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
@@ -1640,7 +1640,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 msg_content["info"]["duration"] = audio_metadata["duration"]
             if audio_metadata:
                 msg_content["org.matrix.msc1767.audio"] = audio_metadata
-        self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
+        self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata, first_message=True)
         return await self._send_content_event(room_id, msg_content)
 
     async def _room_needs_encrypted_upload(self, room_id: str) -> bool:
@@ -2757,19 +2757,24 @@ class MatrixAdapter(BasePlatformAdapter):
 
     def _apply_relation_metadata(
         self, msg_content: dict[str, Any], *, reply_to: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None) -> None:
-        """Apply Matrix reply/thread relation metadata to an outbound payload."""
-        thread_id = str((metadata or {}).get("thread_id") or "")
-        if reply_to:
-            msg_content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
-        if thread_id:
-            relates_to = msg_content.get("m.relates_to", {})
-            relates_to["rel_type"] = "m.thread"
-            relates_to["event_id"] = thread_id
-            relates_to["is_falling_back"] = True
-            # Non-thread clients render the reply fallback; default it to the thread root.
-            relates_to.setdefault("m.in_reply_to", {"event_id": reply_to or thread_id})
+        metadata: Optional[dict[str, Any]] = None, first_message: bool) -> None:
+        """Only the first event of a threaded send with a non-root ``reply_to`` is genuine.
+
+        Fallbacks prefer nonblank ``matrix_thread_fallback_event_id``, then nonblank
+        ``thread_fallback_event_id``, then ``reply_to``, then the thread root.
+        """
+        if thread_id := str((metadata or {}).get("thread_id") or ""):
+            genuine = first_message and bool(reply_to) and reply_to != thread_id
+            anchor = (str((metadata or {}).get("matrix_thread_fallback_event_id") or "").strip()
+                      or str((metadata or {}).get("thread_fallback_event_id") or "").strip())
+            # Replace on an explicit reply; otherwise preserve existing relation fields.
+            relates_to = {} if reply_to else msg_content.get("m.relates_to", {})
+            relates_to.update(rel_type="m.thread", event_id=thread_id, is_falling_back=not genuine)
+            target = reply_to if genuine else anchor or reply_to or thread_id
+            relates_to.setdefault("m.in_reply_to", {"event_id": target})
             msg_content["m.relates_to"] = relates_to
+        elif reply_to:
+            msg_content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
 
     def _extract_outbound_mentions(self, text: str) -> list[str]:
         protected, _ = self._protect_outbound_mention_regions(text)

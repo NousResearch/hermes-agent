@@ -91,7 +91,7 @@ describe('settling a deliberately interrupted live turn', () => {
     const notice = card('rt-stop')
     expect(notice).toBeDefined()
     expect(notice?.errorSurface?.code).toBe('interrupted')
-    expect(errorRecoveryPlan(notice?.errorSurface).retry).toBe(false)
+    expect(errorCardOffers(notice?.errorSurface, 'retry')).toBe(false)
   })
 
   it('still offers the retry card when an uninterrupted turn ends with no reply', async () => {

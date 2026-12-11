@@ -5,7 +5,7 @@ import types
 import pytest
 
 from agent import interrupt_compat
-from tools import async_delegation
+from agent.subagents import background as async_delegation
 from tui_gateway import server
 
 

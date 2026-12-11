@@ -43,6 +43,7 @@ def test_interrupt_before_any_tool_persists_a_why(tmp_path, monkeypatch):
             _vprint=lambda *args, **kwargs: None,
             _drop_trailing_empty_response_scaffolding=lambda msgs: None,
             _persist_session=lambda *args, **kwargs: None,
+            _drain_pending_steer=lambda: None,
         )
 
         def clear_interrupt(*, preserve_redirect=False, hard_cancel=False):
@@ -106,6 +107,7 @@ def test_unrecorded_interrupt_before_any_tool_is_not_a_user_stop(tmp_path, monke
             _vprint=lambda *args, **kwargs: None,
             _drop_trailing_empty_response_scaffolding=lambda msgs: None,
             _persist_session=lambda *args, **kwargs: None,
+            _drain_pending_steer=lambda: None,
         )
 
         def clear_interrupt(*, preserve_redirect=False, hard_cancel=False):

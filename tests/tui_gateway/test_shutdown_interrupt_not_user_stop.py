@@ -16,7 +16,7 @@ def test_exit_interrupt_names_shutdown_not_the_user(monkeypatch):
     )
     monkeypatch.setattr(tui_server, "_sessions_lock", threading.RLock(), raising=False)
     monkeypatch.setattr(
-        "tools.environments.base.kill_live_foreground_processes",
+        "terminal_backends.environment_foreground.kill_live_foreground_processes",
         lambda **_kwargs: None,
     )
 

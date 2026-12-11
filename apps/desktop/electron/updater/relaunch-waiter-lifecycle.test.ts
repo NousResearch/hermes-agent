@@ -447,6 +447,8 @@ interface PackageReleaseOptions {
   failAfterQuit?: boolean
   pollMillis?: number
   expectStatus?: number
+  /** HRESULTs the WinRT registration call returns, one per attempt; it is faked only when set. */
+  registerResults?: number[]
 }
 
 function packageReleaseWrapper(root: string, opts: PackageReleaseOptions): string {
@@ -515,6 +517,24 @@ function Stop-Process {
 function Add-Type {
   Add-Content -LiteralPath ${quote(calls)} -Value 'register' -Encoding UTF8
   throw 'WinRT projection unavailable'
+}
+${
+  opts.registerResults
+    ? `# PowerShell resolves an alias before a function, so these replace only the WinRT pieces.
+$global:registerResults = @(${opts.registerResults.join(', ')})
+$global:registerAttempt = 0
+function Fake-NewPackageRegistrar { return 'registrar' }
+function Fake-InvokePackageRegistration {
+  param($Registrar, $FullName, $Options)
+  Add-Content -LiteralPath ${quote(calls)} -Value "register:$Options" -Encoding UTF8
+  $hr = $global:registerResults[$global:registerAttempt]
+  $global:registerAttempt++
+  if ($hr -eq 0) { $global:opened = $true; return [pscustomobject]@{ ExtendedErrorCode = $null; ErrorText = '' } }
+  return [pscustomobject]@{ ExtendedErrorCode = [pscustomobject]@{ HResult = $hr }; ErrorText = 'Running apps: python.exe' }
+}
+Set-Alias New-PackageRegistrar Fake-NewPackageRegistrar
+Set-Alias Invoke-PackageRegistration Fake-InvokePackageRegistration`
+    : ''
 }
 function Start-Process {
   param($FilePath)
@@ -665,3 +685,17 @@ test.skipIf(!powershell)('an error before Hermes quits launches nothing: the app
   assert.match(log, /failed:[\s\S]*process query failed while Hermes still runs/)
   assert.doesNotMatch(log, /starting Hermes again/)
 }, 40_000)
+
+test.skipIf(!powershell)(
+  'registration asks Windows to close what still holds the package only after the package was in use',
+  (): void => {
+    // 0x80073D02 (ERROR_PACKAGES_IN_USE) as the signed HRESULT WinRT reports, then success.
+    const { lines, log } = runPackageRelease({ gatewayPolls: 0, drainSeconds: 0, registerResults: [0x80073d02 - 2 ** 32, 0] })
+
+    assert.deepEqual(lines, ['register:None', 'register:ForceTargetApplicationShutdown', LAUNCH_HERMES])
+    assert.match(log, /register attempt=1 options=None fullName=\S+ hr=0x80073D02/)
+    assert.match(log, /register attempt=2 options=ForceTargetApplicationShutdown fullName=\S+ hr=0x00000000/)
+    assert.doesNotMatch(log, /register attempt=3/)
+  },
+  40_000
+)

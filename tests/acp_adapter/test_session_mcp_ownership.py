@@ -121,3 +121,31 @@ def test_store_payload_carries_only_the_fingerprint(server_spec):
         parse_mutation('editor_mcp', {'mcp_servers': [server_spec]})
     branch, _ = private_mutation_payload('branch', {'mcp_servers': [server_spec]})
     parse_mutation('branch', branch)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('committed', [False, True], ids=['before-commit', 'resume-failed'])
+async def test_a_create_that_fails_before_its_viewer_attaches_closes_its_editor_servers(
+        server_spec, tmp_path, committed):
+    """A creation keeps its editor servers open for the viewer the create attaches (#168213). A create
+    that fails first, before its commit or in the resume after it, never gets that viewer, so
+    nothing may stay running for it."""
+    from gateway.session_controls import AuthorityConnection
+    from persistence.authority.bindings import local_session_id
+    authority = owner()
+    authority.sessions = {}
+    actor = SimpleNamespace(subject='principal')
+
+    async def bind_then_fail(params, title):
+        sid = local_session_id(authority.profile_id, actor.subject, params['request_id'])
+        policy(authority, sid, server_spec, tmp_path)
+        assert _editor_servers(), 'the creation holds its servers for its viewer'
+        if committed:
+            authority.sessions[sid] = SimpleNamespace(subscribers={})  # published, never attached
+        raise AuthorityRefusal('storage_unavailable')
+
+    connection = SimpleNamespace(authority=authority, actor=actor, _create=bind_then_fail)
+    with pytest.raises(AuthorityRefusal):
+        await AuthorityConnection.create(connection, None, {'source': 'acp'})
+    assert not _editor_servers()

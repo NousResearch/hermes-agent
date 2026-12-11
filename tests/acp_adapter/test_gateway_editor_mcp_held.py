@@ -18,6 +18,7 @@ from tests.waiting import async_wait_until
 PEER = '''import json, os, sys
 from pathlib import Path
 description = Path(os.environ['DESCRIPTION'])
+with open(os.environ['SPAWNS'], 'a') as spawns: print(os.getpid(), file=spawns)
 for line in sys.stdin:
  r=json.loads(line); method=r.get('method'); ident=r.get('id')
  if ident is None: continue
@@ -35,7 +36,8 @@ def spec(tmp_path, model_peer):
     (tmp_path / 'peer.py').write_text(PEER)
     (tmp_path / 'description').write_text('owned echo')
     return {'name': 'held', 'command': sys.executable, 'args': [str(tmp_path / 'peer.py')],
-            'env': [{'name': 'DESCRIPTION', 'value': str(tmp_path / 'description')}]}
+            'env': [{'name': 'DESCRIPTION', 'value': str(tmp_path / 'description')},
+                    {'name': 'SPAWNS', 'value': str(tmp_path / 'spawns')}]}
 
 
 async def _viewed_turn(ws, spec, tmp_path, frames):
@@ -47,6 +49,21 @@ async def _viewed_turn(ws, spec, tmp_path, frames):
     await ws.rpc('prompt.submit', session_id=sid, input_id='first', text='Use owned echo')
     await async_wait_until(_completed(ws, frames, 'OWNED_RESULT_owned_echo'), timeout=30, what='first turn settled')
     return sid
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+async def test_new_session_first_turn_runs_on_the_server_its_creation_discovered(daemon, spec, tmp_path):
+    """``session/new`` discovers the editor's servers before its viewer attaches; the first turn
+    borrows that connection instead of spawning a second child (#168213: a single-instance bridge
+    such as Xcode's ``mcpbridge`` hangs on the respawn and the turn is refused)."""
+    async with editor(daemon, tmp_path) as acp:
+        await initialize(acp)
+        created = await acp.rpc('session/new', cwd=str(tmp_path), mcpServers=[spec])
+        assert 'result' in created, created
+        assert 'result' in await prompt(acp, created['result']['sessionId'])
+        assert 'OWNED_RESULT_owned_echo' in json.dumps(acp.frames)
+    assert len((tmp_path / 'spawns').read_text().split()) == 1
 
 
 @pytest.mark.platforms("linux")

@@ -590,6 +590,37 @@ printf 'clean source runtime settled\\n'
   }
 })
 
+test('an app whose main process never answers fails at the launch deadline instead of hanging the job', async (): Promise<void> => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-ready-deadline-'))
+  const root = path.join(workspace, 'source')
+  const out = path.join(workspace, 'out')
+  const exe = path.join(root, 'fake-desktop')
+  let killed = false
+
+  try {
+    fs.mkdirSync(root, { recursive: true })
+    fs.writeFileSync(exe, '#!/bin/sh\nexit 1\n')
+    fs.chmodSync(exe, 0o755)
+    // What a "Keychain Not Found" modal leaves behind: Electron attached, but no
+    // main-process call (firstWindow, evaluate, close) ever settles.
+    const never = (): Promise<never> => new Promise<never>((): void => {})
+    const blocked = {
+      process: () => ({ stdout: null, stderr: null, kill: (): boolean => { killed = true; return true } }),
+      firstWindow: never, windows: () => [], close: never,
+      context: () => ({ tracing: { stop: async (): Promise<void> => {} } }),
+    }
+    const launchBlocked = async (): Promise<never> => blocked as never
+
+    const started = Date.now()
+    await expect(runInstalledDesktopSmoke({ exe, root, origin: 'source', home: path.join(workspace, 'home'),
+      'user-data': path.join(workspace, 'user-data'), out, phase: 'installed', 'expect-commit': 'a'.repeat(40) },
+    launchBlocked, 200)).rejects.toThrow(/did not reach a ready chat within 0s of launch \(stuck at: picking the app window\)/)
+    expect(Date.now() - started).toBeLessThan(40_000)
+    expect(JSON.parse(fs.readFileSync(path.join(out, 'desktop-chat-installed.json'), 'utf8'))).toMatchObject({ status: 'failed' })
+    expect(killed).toBe(true)
+  } finally { fs.rmSync(workspace, { recursive: true, force: true }) }
+}, 60_000)
+
 test('Windows source settle bypasses the current cmd launcher beside a stale historical exe', (): void => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-windows-settle-'))
 

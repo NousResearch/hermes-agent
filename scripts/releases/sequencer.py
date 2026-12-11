@@ -335,7 +335,7 @@ def _run_verdict(repository: str, runs: list[dict], *, claimed_at: datetime, has
         auto = waiver.auto_waived(jobs, waivers, latest["id"])
     if state == "green" and live is not None:
         live_jobs = {row["name"]: row.get("conclusion") for row in live}
-        auto, pending = waiver.failed_tests(live_jobs), waiver.pending_tests(live_jobs)
+        auto, pending = waiver.failed_tests(live_jobs), waiver.pending_in_run(live_jobs)
     why = ("no Stable Release run yet" if latest is None else
            f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
            f"{latest.get('status')}/{latest.get('conclusion') or '-'}")

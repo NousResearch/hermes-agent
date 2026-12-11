@@ -9,7 +9,7 @@ so its routes (``web_routers/desktop_plugins.py``) run this pass at the same poi
 whenever the loader asks for the root, and on demand after an install.
 
 Both writers share the folder on a host that runs native Desktop too, so this keeps Electron's
-on-disk contract exactly: the marker's fields, the first-home-wins order, adoption of a byte-equal
+on-disk contract exactly: the marker's fields, the order (a copy follows its package, else first home wins), adoption of a byte-equal
 marker-less copy, a byte compare for linked dev checkouts, staged publication, and a prune that
 only fires when the source is really gone.
 """
@@ -39,6 +39,9 @@ TREE_MAX_BYTES = 64 * 1024 * 1024
 #: Folders a root-layout half never publishes (Electron's ``ROOT_LAYOUT_SKIP`` matches).
 ROOT_LAYOUT_SKIP = (".git", "__pycache__")
 _GIT_ORIGIN = re.compile(r'\[remote "origin"\][^[]*?url\s*=\s*(\S+)')
+#: Electron's ``MANIFEST_VERSION``: the ``version:`` line of ``plugin.yaml``, matched rather than parsed so both
+#: writers stamp the same value.
+_MANIFEST_VERSION = re.compile(r"""^version\s*:\s*['"]?([^'"#\s]+)""", re.MULTILINE)
 #: Electron serializes every writer of the root in its main process; the server's threads do here.
 #: Public: ``desktop_plugin_install`` takes it too, so a clone-publish never interleaves with a
 #: reconcile pass copying the same package's folder.
@@ -82,6 +85,16 @@ def _package_origin(package_dir: Path) -> dict:
     except OSError:
         return {}
     return {"repo": match.group(1)} if match else {}
+
+
+def _package_version(package_dir: Path) -> dict:
+    """The package's ``plugin.yaml`` version, the value its agent row reports, so the app can say which
+    version its one copy runs."""
+    try:
+        match = _MANIFEST_VERSION.search((package_dir / "plugin.yaml").read_text(encoding="utf-8-sig"))
+    except OSError:
+        return {}
+    return {"version": match.group(1)} if match else {}
 
 
 def mtime_ms(st: os.stat_result) -> float:
@@ -240,6 +253,7 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
         "sourceMtimeMs": mtime_ms(entry_stat),
         **({"linked": True} if linked else {}),
         **_package_origin(package_dir),
+        **_package_version(package_dir),
     }
 
     if target.exists():
@@ -261,7 +275,11 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
                 else existing.get("sourceMtimeMs", 0) >= marker["sourceMtimeMs"]
             )
         ):
-            return None
+            # A copy made before markers named the version learns it in place.
+            if existing.get("version") == marker.get("version"):
+                return None
+            _write_marker(target, {**existing, "version": marker.get("version")})
+            return target
 
     ignore = root_layout_ignore(source_dir, package_dir)
     if ignore is not None or not linked:
@@ -289,10 +307,51 @@ def _source_gone(name: str, entry: Path) -> bool:
     return False
 
 
+def _homes(hermes_root: Path) -> list[Path]:
+    return [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
+
+
+def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:
+    """The package each existing copy was taken from, while it is still installed in one of *homes* with a
+    desktop half: the copy keeps following it (Electron's ``followedPackages``), so :func:`adopt_desktop_half`
+    is not undone by the next pass."""
+    followed: list[tuple[str, Path]] = []
+    for name in _list_dirs(app_root):
+        marker = read_package_marker(app_root / name)
+        if marker is None:
+            continue
+        source = os.path.abspath(marker["source"])
+        for home in homes:
+            package_dir = home / "plugins" / name
+            if source in (os.path.abspath(package_dir), os.path.abspath(package_dir / "desktop")) and desktop_source(
+                package_dir
+            ):
+                followed.append((name, package_dir))
+                break
+    return followed
+
+
+def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: str) -> dict:
+    """Make the app's one copy of package *name* the desktop half from *profile*'s installed package: the
+    user's explicit "Use vX in the app", through the same copy and marker as :func:`materialize_desktop_half`.
+    Raises :class:`ValueError` for a profile or package this host does not have."""
+    home = hermes_root if profile == "default" else hermes_root / "profiles" / profile
+    if not all(part and Path(part).name == part and part not in {".", ".."} for part in (name, profile)):
+        raise ValueError(f"Not a plugin package: {profile}/{name}")
+    if home not in _homes(hermes_root):
+        raise ValueError(f"No local agent named {profile}")
+    package_dir = home / "plugins" / name
+    if desktop_source(package_dir) is None:
+        raise ValueError(f"{profile} has no desktop half of {name}")
+    with ROOT_WRITER:
+        published = materialize_desktop_half(package_dir, app_root, name)
+    return {"published": [str(published)] if published is not None else [], "refused": []}
+
+
 def reconcile_desktop_halves(hermes_root: Path, app_root: Path) -> list[str]:
-    """Materialize every local home's desktop halves into *app_root* (first home wins for a name in
-    several profiles, the default home first) and drop copies whose package is gone. Returns the
-    folders it wrote or removed."""
+    """Materialize every local home's desktop halves into *app_root*, one copy per name: a copy keeps
+    following the package it was taken from, and a name with no copy yet takes the first home that has it
+    (the default home first). Drops copies whose package is gone. Returns the folders it wrote or removed."""
     return reconcile_desktop_halves_report(hermes_root, app_root)["touched"]
 
 
@@ -304,23 +363,27 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
         touched: list[str] = []
         refused: list[dict[str, str]] = []
         seen: set[str] = set()
-        homes = [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
-        for home in homes:
-            plugins_root = home / "plugins"
-            for name in _list_dirs(plugins_root, follow_links=True):
-                if name in seen:
-                    continue
-                try:
-                    result = materialize_desktop_half(plugins_root / name, app_root, name)
-                except OSError as exc:
-                    # One unreadable or refused package must not stop every other half from loading.
-                    logger.warning("desktop-plugins: skipping package %s: %s", name, exc)
-                    refused.append({"name": name, "reason": str(exc)})
-                    continue
-                if result is not None or desktop_source(plugins_root / name) is not None:
-                    seen.add(name)
-                if result is not None:
-                    touched.append(str(result))
+        homes = _homes(hermes_root)
+        candidates = _followed_packages(homes, app_root) + [
+            (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
+        ]
+        tried: set[Path] = set()
+        for name, package_dir in candidates:
+            # A followed package comes first and again in its home's listing; it is tried once.
+            if name in seen or package_dir in tried:
+                continue
+            tried.add(package_dir)
+            try:
+                result = materialize_desktop_half(package_dir, app_root, name)
+            except OSError as exc:
+                # One unreadable or refused package must not stop every other half from loading.
+                logger.warning("desktop-plugins: skipping package %s: %s", name, exc)
+                refused.append({"name": name, "reason": str(exc)})
+                continue
+            if result is not None or desktop_source(package_dir) is not None:
+                seen.add(name)
+            if result is not None:
+                touched.append(str(result))
 
         # Links count too: a marker read through one is an earlier copy of a linked checkout that kept
         # the link. Only the link goes, never the folder it points at.

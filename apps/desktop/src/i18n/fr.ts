@@ -9,6 +9,7 @@ import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
 import { frConnectorCard } from './fr_connector_card'
 import { frCronControl } from './fr_cron_control'
+import { frDesktopHalf } from './fr_desktop_half'
 import { frErrorCard } from './fr_error_card'
 import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
@@ -2649,6 +2650,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',
       uninstallTip: (name: string, profile: string) => `Désinstaller ${name} de ${profile}`,

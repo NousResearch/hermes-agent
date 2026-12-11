@@ -1,0 +1,104 @@
+import { useStore } from '@nanostores/react'
+import { useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { Tip } from '@/components/ui/tooltip'
+import type { PluginRecord } from '@/contrib/plugins-store'
+import { useI18n } from '@/i18n'
+import type { AgentPluginRow } from '@/store/agent-plugins'
+import { notify, notifyError } from '@/store/notifications'
+import { $connection } from '@/store/session'
+
+/** An agent's installed package against the app's one copy of its desktop half, as display labels. */
+export interface DesktopHalfMismatch {
+  agent: string
+  app: string
+}
+
+const shortSha = (sha: string) => sha.slice(0, 7)
+
+/** Where the agent's package and the app's desktop copy differ: the `plugin.yaml` versions (the agent row
+ *  and the copy's package marker), else the catalog commits when both name one. Null when they agree or
+ *  either side cannot say, so the page never claims a difference it cannot see. */
+export function desktopHalfMismatch(
+  agent: AgentPluginRow | null | undefined,
+  desktop: null | PluginRecord | undefined
+): DesktopHalfMismatch | null {
+  if (!agent?.has_desktop_half || !desktop?.packageName) {
+    return null
+  }
+
+  if (agent.version && desktop.packageVersion && agent.version !== desktop.packageVersion) {
+    return { agent: `v${agent.version}`, app: `v${desktop.packageVersion}` }
+  }
+
+  const agentSha = agent.installed_sha?.toLowerCase()
+  const appSha = desktop.packageOrigin?.sha?.toLowerCase()
+
+  return agentSha && appSha && agentSha !== appSha ? { agent: shortSha(agentSha), app: shortSha(appSha) } : null
+}
+
+interface DesktopHalfMismatchNoticeProps {
+  agent: AgentPluginRow | null | undefined
+  desktop: null | PluginRecord | undefined
+  /** The agent's profile key, whose installed package "Use … in the app" copies. */
+  profile: string
+  /** The agent's display name. */
+  agentLabel: string
+}
+
+/** The mismatch line and its one action. The action copies the agent's half over the app's through the
+ *  same reconcile copy and marker, then reloads it: the app never switches copies by itself. A remote
+ *  backend's packages are not on this machine, so it says so instead of offering the copy. */
+export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile }: DesktopHalfMismatchNoticeProps) {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+  const remote = useStore($connection)?.mode === 'remote'
+  const [busy, setBusy] = useState(false)
+  const mismatch = desktopHalfMismatch(agent, desktop)
+  const adopt = window.hermesDesktop?.adoptDesktopHalf
+
+  if (!mismatch || !desktop?.packageName) {
+    return null
+  }
+
+  const packageName = desktop.packageName
+
+  const run = async () => {
+    if (!adopt) {
+      return
+    }
+
+    setBusy(true)
+
+    try {
+      await adopt({ name: packageName, profile })
+      // Loaded on use: the loader's module graph is the app's plugin host, not this row's.
+      const { discoverRuntimePlugins } = await import('@/contrib/runtime-loader')
+      await discoverRuntimePlugins()
+      notify({ kind: 'success', message: p.desktopHalfInApp(desktop.name, mismatch.agent) })
+    } catch (error) {
+      notifyError(error, p.desktopHalfAdoptFailed(desktop.name))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <span
+      className="mt-1 flex flex-wrap items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)"
+      data-testid={`desktop-half-mismatch-${packageName}`}
+    >
+      <span>{p.desktopHalfMismatch(agentLabel, mismatch.agent, mismatch.app)}</span>
+      {remote || !adopt ? (
+        <Tip label={p.desktopHalfRemoteTip}>
+          <span className="text-(--ui-text-tertiary)">{p.desktopHalfRemote}</span>
+        </Tip>
+      ) : (
+        <Button disabled={busy} onClick={() => void run()} size="xs" variant="outline">
+          {p.useDesktopHalfInApp(mismatch.agent)}
+        </Button>
+      )}
+    </span>
+  )
+}

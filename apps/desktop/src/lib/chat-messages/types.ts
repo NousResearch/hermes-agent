@@ -110,6 +110,14 @@ export type ChatMessage = {
   attachmentRefs?: string[]
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
+  /** The stored row's place in the transcript (`display_position` of the row
+   *  `rowId` names). Row ids are not in transcript order: compaction re-saves
+   *  earlier messages under new ids. Absent when the source carried none; order
+   *  by `transcriptOrder` (lib/chat-messages), never by `rowId`. */
+  rowPosition?: number
+  /** `message_uid` of the user or assistant row `rowId` names: the message's
+   *  identity across compaction copies, which keep it under a new id. */
+  rowUid?: string
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
   /** Backend transcript rows this message represents — the hydration fold

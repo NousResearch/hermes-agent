@@ -972,6 +972,16 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
+def _page_wire_row(row) -> dict:
+    """A transcript page row as the Desktop reads it: the stored row dict plus ``display_position``, the key the
+    page is ordered by. A compaction copy or summary carrier has a newer id than rows it is shown before, so
+    the Desktop orders rows it holds from separate pages by this position, not by id."""
+    wire = row.as_wire_row()
+    if row.display_position is not None:
+        wire["display_position"] = row.display_position
+    return wire
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
@@ -1005,7 +1015,7 @@ async def get_session_messages(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
             tool_preview_chars=tool_preview_chars))
-        return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
+        return sid, _limit, latest_page, [_page_wire_row(row) for row in page.rows], page.has_more, page.next_cursor
 
     try:
         result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)

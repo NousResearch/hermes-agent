@@ -216,6 +216,27 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
+// The REST page's `display_position` (transcript-order.ts); a non-integer is a malformed row, so it carries none.
+function storedRowPosition(message: SessionMessage): number | undefined {
+  return Number.isSafeInteger(message.display_position) ? message.display_position : undefined
+}
+
+// A user or assistant row's `message_uid`. Not a tool row's: a pruned tool stub shares its original's uid
+// while the history keeps showing the original.
+function storedRowUid(message: SessionMessage): string | undefined {
+  const uid = message.message_uid
+
+  return (message.role === 'user' || message.role === 'assistant') && typeof uid === 'string' && uid ? uid : undefined
+}
+
+// A stored row's place and message uid; a row with no stored id carries neither.
+function storedRowFields(message: SessionMessage, rowId?: number): Pick<ChatMessage, 'rowPosition' | 'rowUid'> {
+  const rowPosition = rowId === undefined ? undefined : storedRowPosition(message)
+  const rowUid = rowId === undefined ? undefined : storedRowUid(message)
+
+  return { ...(rowPosition !== undefined ? { rowPosition } : {}), ...(rowUid !== undefined ? { rowUid } : {}) }
+}
+
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
 function isPainted(message: SessionMessage): boolean {
@@ -294,7 +315,13 @@ function failedTurnRetryField(
   }
 }
 
-function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, index: number, rowId?: number): boolean {
+function appendFailedTurnCard(
+  result: ChatMessage[],
+  message: SessionMessage,
+  index: number,
+  rowId?: number,
+  rowPosition?: number
+): boolean {
   const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
 
   if (!failure) {
@@ -312,6 +339,7 @@ function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, in
     pending: false,
     serverRowSpan: replacesNotice ? 1 : 0,
     ...(replacesNotice && rowId !== undefined ? { rowId } : {}),
+    ...(replacesNotice && rowPosition !== undefined ? { rowPosition } : {}),
     ...failure,
     ...(message.timestamp ? { timestamp: message.timestamp } : {})
   })
@@ -714,6 +742,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     const parts: ChatMessagePart[] = []
     const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
+    const storedRow = storedRowFields(message, rowId)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
     const durableComplete = sourceHasTools ? false : rowId !== undefined ? true : undefined
 
@@ -827,7 +856,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
-    if (appendFailedTurnCard(result, message, index, rowId)) {
+    if (appendFailedTurnCard(result, message, index, rowId, storedRow.rowPosition)) {
       activeAssistantIndex = null
       emptyRow(message)
 
@@ -853,6 +882,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...storedRow,
       ...promptSubmission(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

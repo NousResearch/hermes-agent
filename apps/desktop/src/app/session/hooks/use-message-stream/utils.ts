@@ -311,7 +311,8 @@ export function replaceTurnWithContentRefused(messages: ChatMessage[], occurredA
     timestamp: prompt.timestamp ?? occurredAt,
     completedAt: occurredAt,
     contentRefused: {},
-    ...(prompt.rowId !== undefined ? { rowId: prompt.rowId } : {})
+    ...(prompt.rowId !== undefined ? { rowId: prompt.rowId } : {}),
+    ...(prompt.rowPosition !== undefined ? { rowPosition: prompt.rowPosition } : {})
   }
 
   return [...messages.slice(0, userIndex), refused]

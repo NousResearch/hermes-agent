@@ -833,6 +833,15 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /**
+   * Where the REST transcript page placed this row: the key the page is ordered
+   * by. A compaction copy or summary carrier keeps the position of the message
+   * it stands for, so its `id` is newer than rows it is shown before. Absent on
+   * the gateway resume path and on a backend older than this app.
+   */
+  display_position?: number
+  /** The logical message's durable identity. A compaction copy keeps its original's uid. */
+  message_uid?: null | string
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string

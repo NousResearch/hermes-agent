@@ -110,6 +110,8 @@ class MessageReadsMixin(MessageBase):
         keep = _IN_VIEW[request.view]
         lineage_root = SessionId(ids[0])
         next_cursor: Optional[TranscriptCursor] = None
+        # Each served row's position: the key the page is ordered by, as a before_cursor naming the row carries it.
+        position: dict[int, int] = {}
 
         if len(ids) > 1:
             display = request.view is TranscriptView.DISPLAY
@@ -129,6 +131,7 @@ class MessageReadsMixin(MessageBase):
                 page, has_more = chosen[start:end], start > 0
             else:
                 page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
+            position = {r.id: int(sort_positions.get(r.id, r.id)) for _s, r in page}
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
                 next_cursor = TranscriptCursor.for_lineage(
@@ -149,6 +152,7 @@ class MessageReadsMixin(MessageBase):
             else:
                 page_slots, has_more = _page_with_more(slots, limit=request.limit, offset=request.offset, latest=request.latest)
             page = [pair for _slot, pair in page_slots]
+            position = {row.id: int(slot) for slot, (_sid, row) in page_slots}
             if request.latest and has_more and page_slots:
                 durable_map = self._durable_ids(pairs, slots)  # type: ignore[attr-defined]
                 slot, (_sid, oldest_row) = page_slots[0]
@@ -166,6 +170,7 @@ class MessageReadsMixin(MessageBase):
                 and (cursor is None or p[1].id < int(cursor.durable_id))
             ]
             page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
+            position = {r.id: int(r.id) for _s, r in page}
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
                 next_cursor = TranscriptCursor.for_lineage(
@@ -183,6 +188,7 @@ class MessageReadsMixin(MessageBase):
                 limit=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
             )
+        rows = tuple(replace(row, display_position=position[int(row.id)]) for row in rows)
         return TranscriptPage(rows=rows, has_more=has_more, next_cursor=next_cursor)
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:

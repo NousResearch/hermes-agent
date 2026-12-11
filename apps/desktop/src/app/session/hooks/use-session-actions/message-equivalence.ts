@@ -25,6 +25,10 @@ const _chatMessageFieldsExhaustive: {
 
 const COMPARED_FIELDS = [
   'rowId',
+  // Where the row sits in the transcript, and its message uid: a merge orders
+  // and replaces re-saved copies by them (transcript-order.ts).
+  'rowPosition',
+  'rowUid',
   'persistedTurn',
   'durableComplete',
   'recovered',

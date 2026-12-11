@@ -1036,6 +1036,8 @@ class TranscriptRow:
     """One stored row as the store serves it: ``content``, ``tool_calls`` and ``display_metadata`` decoded (reactions included), the JSON sidecars and identity columns as their stored text.
 
     ``as_wire_row()`` emits the stored row dict: every column in table order, the ``(active, compacted)`` pair derived from ``visibility``, and ``_compressed_summary: True`` last on a summary row.
+
+    ``display_position`` is where the page that served the row put it: the key that page is ordered by, the same one a ``before_cursor`` naming the row carries. A row no compaction re-wrote has its id; a compaction copy or summary carrier keeps the position of the message it stands for, so it is lower than its id. None outside ``read_transcript_page``. It is read metadata, not a column: ``as_wire_row()`` leaves it out, so stored-row dicts compare and copy as before.
     """
 
     id: MessageId
@@ -1068,6 +1070,7 @@ class TranscriptRow:
     content_truncated: bool = False
     content_bytes: Optional[int] = None
     content_chars: Optional[int] = None
+    display_position: Optional[int] = None
 
     def as_wire_row(self) -> dict[str, JsonValue]:
         active, compacted = {

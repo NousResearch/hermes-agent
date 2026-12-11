@@ -427,3 +427,34 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert p3["pagination"]["next_cursor"] is None
 
 
+
+
+def test_pages_place_each_row_where_the_transcript_shows_it(cursor_client):
+    """An in-place compaction re-saves the opening ask as a newer row shown first: every page says so."""
+    from persistence.conversation.messages import ConversationRequest
+
+    db, client, _ = cursor_client
+    _append_messages(db, "cursor-sess", 12, prefix="turn")
+    loaded = db.messages.read_conversation("cursor-sess", ConversationRequest(include_row_ids=True))
+    head = NewMessage.from_live(loaded[0].as_openai_message())
+    tail = [NewMessage.from_live(m.as_openai_message()) for m in loaded[-2:]]
+    watermark = db.messages.active_watermark("cursor-sess")
+    db.messages.compact("cursor-sess", [head, NewMessage("user", "[CONTEXT COMPACTION] summary"), *tail],
+                        watermark=watermark, carried_tail_count=len(tail))
+
+    whole = client.get("/api/sessions/cursor-sess/messages?limit=500&order=latest&include_compacted=true").json()
+    rows = whole["messages"]
+    positions = [m["display_position"] for m in rows]
+    assert positions == sorted(positions) and len(set(positions)) == len(positions)
+    assert rows[0]["content"] == "turn-0" and rows[0]["id"] > rows[0]["display_position"]
+    assert [m["id"] for m in rows] != sorted(m["id"] for m in rows)
+
+    placed = {m["id"]: m["display_position"] for m in rows}
+    newest = client.get("/api/sessions/cursor-sess/messages?limit=4&order=latest&include_compacted=true").json()
+    cursor = newest["pagination"]["next_cursor"]
+    older = client.get(
+        f"/api/sessions/cursor-sess/messages?limit=4&order=latest&include_compacted=true&before_cursor={cursor}"
+    ).json()
+    for page in (newest, older):
+        assert page["messages"]
+        assert all(m["display_position"] == placed[m["id"]] for m in page["messages"])

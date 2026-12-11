@@ -269,6 +269,29 @@ describe('rebindSurvivorRowIds', () => {
     expect(rebound[2].rowId).toBe(1002)
     expect(rebound[3].rowId).toBeUndefined()
   })
+
+  it('drops the old row place and uid with its id', () => {
+    // A compaction copy: row 7 shown at the first place, under message uid u0.
+    const copy = { ...user('u0', 7), rowPosition: 1, rowUid: 'u0' }
+    const later = { ...user('u1', 8), rowPosition: 8, rowUid: 'u1' }
+
+    for (const rebound of [
+      rebindSurvivorRowIds([copy, later], [12]),
+      rebindSurvivorRowIds(
+        [copy, later],
+        new Map([
+          [7, 12],
+          [8, null]
+        ])
+      )
+    ]) {
+      expect(rebound[0]).toMatchObject({ rowId: 12 })
+      expect(rebound[0]).not.toHaveProperty('rowPosition')
+      expect(rebound[0]).not.toHaveProperty('rowUid')
+      expect(rebound[1].rowId).toBeUndefined()
+      expect(rebound[1]).not.toHaveProperty('rowPosition')
+    }
+  })
 })
 
 describe('finalizeInterruptedMessages', () => {

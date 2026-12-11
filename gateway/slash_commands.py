@@ -1095,7 +1095,7 @@ class GatewaySlashCommandsMixin(
         # (tool calls to a log file instead of the chat) is a messaging mode: a local client renders
         # every tool event itself.
         from gateway.display_config import resolve_display_setting
-        cycle = ["off", "new", "all", "verbose"] + ([] if live is not None else ["log"])
+        cycle = ["off", "new", "all", "verbose"] + ([] if live is not None else ["full", "log"])
         current = (getattr(live, "tool_progress_mode", None) if live is not None else None) or \
             resolve_display_setting(user_config, platform_key, "tool_progress", "all")
         requested = event.get_command_args().strip().lower()

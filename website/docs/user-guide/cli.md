@@ -536,7 +536,7 @@ The CLI shows animated feedback as the agent works:
   ┊ 📄 web_extract (2.1s)
 ```
 
-Cycle through display modes with `/verbose`: `off → new → all → verbose`. This command can also be enabled for messaging platforms — see [configuration](./configuration.md#display-settings).
+Cycle through display modes with `/verbose`: `off → new → all → verbose`. This command can also be enabled for messaging platforms, where `/verbose full` selects complete redacted argument JSON. The classic CLI maps a shared `full` setting to `all`. See [configuration](./configuration.md#display-settings).
 
 ### Tool Preview Length
 

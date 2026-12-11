@@ -222,6 +222,7 @@ from plugins.platforms.telegram.callback_answer import TOAST_LIMIT as _TOAST_LIM
 from plugins.platforms.telegram.telegram_network import (
     SEED_FALLBACK_IPS, TelegramFallbackTransport, bot_api_urls, build_ptb_requests, discover_fallback_ips,
     parse_fallback_ip_env, proxy_target_hosts, telegram_verify)
+from plugins.platforms.telegram.telegram_literal_progress import classify_edit_failure, edit_literal, format_literal_message, interim_edit_skipped, is_literal, send_chunks, send_literal_locked
 from plugins.platforms.telegram.telegram_outbound import is_visually_empty, resolve_notifications_mode
 from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
@@ -3219,11 +3220,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             _TimedOut = None  # type: ignore[assignment,misc]
         return _NetErr, _BadReq, _TimedOut
 
-    async def _send_chunk_markdown_or_plain(self, chunk: str, send_kwargs: dict[str, Any]):
+    async def _send_chunk_markdown_or_plain(self, chunk: str, send_kwargs: dict[str, Any], *, literal=False):
         """MarkdownV2 first; on a Bot API entity-parse refusal resend as stripped plain text."""
         def send(text: str, mode: Any):
             return _await_with_thread_deadline(self._bot.send_message(text=text, parse_mode=mode, **send_kwargs),
                                                timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
+        if literal:
+            return await send(chunk, ParseMode.HTML)
         try:
             return await send(chunk, ParseMode.MARKDOWN_V2)
         except Exception as md_error:
@@ -3255,7 +3258,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 send_kwargs = {
                     "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id, **thread_kwargs,
                     **self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
-                return await self._send_chunk_markdown_or_plain(chunk, send_kwargs), used_thread_fallback
+                return await self._send_chunk_markdown_or_plain(chunk, send_kwargs, literal=is_literal(metadata)), used_thread_fallback
             except _NetErr as send_err:
                 # BadRequest subclasses NetworkError in PTB but is permanent; handle specific cases.
                 if _BadReq and isinstance(send_err, _BadReq):
@@ -3415,6 +3418,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self.name, chat_id, slot_remaining)
             await asyncio.sleep(slot_remaining)
         self._hold_chat_outbound_slot(chat_id)
+        if is_literal(metadata):
+            return await send_literal_locked(self, chat_id, content, reply_to, metadata)
         error_types = self._telegram_error_types()
         chunks: list[str] = []
         delivered: list[str] = []
@@ -3435,30 +3440,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             classified = classify_send_exception(self, e)
             return self._with_partial_send(classified, chunks[len(delivered):], delivered, tail_certain=classified.retryable)
 
-    async def _send_chunks(
-        self, chat_id: str, chunks: list[str], delivered: list[str], reply_to: Optional[str],
-        metadata: Optional[dict[str, Any]], error_types: tuple) -> SendResult:
-        """Deliver ``chunks`` in order, appending landed ids to ``delivered`` (pre-seeded on resume: the
-        routing chunk index continues). A mid-loop refusal returns the ``partial_overflow`` result."""
-        thread_id, used_thread_fallback, prior = self._metadata_thread_id(metadata), False, len(delivered)
-        requested_thread_id = self._message_thread_id_for_send(thread_id)
-        reply_to = split_reply_anchor(self, chat_id, reply_to, metadata, prior + len(chunks))
-        for chunk in chunks:
-            outcome = await self._send_chunk_with_retries(
-                chat_id, chunk, len(delivered), reply_to, metadata, thread_id, used_thread_fallback, error_types)
-            if isinstance(outcome, SendResult):
-                # Every SendResult returned here is a DEFINITE non-delivery (flood cap, DM-topic refusal);
-                # ambiguous timeouts raise instead, so the remainder is safe to resume from.
-                return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered)
-            msg, used_thread_fallback = outcome
-            delivered.append(str(msg.message_id))
-            # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
-            await self._record_sent_text(chat_id, msg.message_id, quotable_text(chunk, mdv2=True))
-        await self._retrigger_typing(chat_id, metadata)
-        return SendResult(
-            success=True, message_id=delivered[0] if delivered else None,
-            raw_response={
-                "message_ids": list(delivered), "requested_thread_id": requested_thread_id, "thread_fallback": used_thread_fallback})
+    async def _send_chunks(self, chat_id, chunks, delivered, reply_to, metadata, error_types):
+        return await send_chunks(self, chat_id, chunks, delivered, reply_to, metadata, error_types)
 
     @staticmethod
     def _with_partial_send(
@@ -3549,6 +3532,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         continuations, and return the final chunk's id as the next edit target."""
         if not self._bot:
             return await self._edit_via_replacement(chat_id, message_id, content, finalize=finalize, metadata=metadata)
+        if is_literal(metadata):
+            return await edit_literal(self, chat_id, message_id, content)
         # Shared per-chat budget (#116312): an interim (preview) edit is SKIPPED when the slot is busy —
         # the text it would show is shown by the next edit anyway, so a burst of edits can't trip flood
         # control. A final edit is never gated (the completed answer is always delivered). Sends wait for
@@ -3557,14 +3542,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # edit actually fires. The skip is flagged in raw_response so the stream consumer does not
         # record never-shown text as the visible prefix (a later flood fallback would then drop the
         # tail the user never saw).
-        if (
-            not finalize
-            and utf16_len(content) <= self.MAX_MESSAGE_LENGTH
-            and self._chat_outbound_slot_remaining(chat_id) > 0
-        ):
-            logger.debug(
-                "[%s] skipping interim edit for chat %s (shared send+edit budget: slot busy)",
-                self.name, chat_id)
+        if interim_edit_skipped(self, chat_id, content, finalize):
             return SendResult(success=True, message_id=message_id, raw_response={"skipped": True})
         self._hold_chat_outbound_slot(chat_id)
         # Rich finalize (Bot API 10.1): edit the preview IN PLACE via rich_message — no fresh send + delete.
@@ -3658,14 +3636,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     return SendResult(success=False, error=safe_retry_error)
             safe_error = _redact_telegram_error_text(e)
             # Transient network errors must not permanently disable progress-message editing.
-            _transient_markers = (
-                "connecterror", "connect error", "connection error", "networkerror", "network error", "timed out", "readtimeout",
-                "writetimeout", "server disconnected", "temporarily unavailable", "temporary failure", "httpx")
-            if any(m in err_str for m in _transient_markers):
-                logger.warning("[%s] Transient network error editing message %s (will retry): %s", self.name, message_id, safe_error)
-                return SendResult(success=False, error=safe_error, retryable=True)
-            logger.error("[%s] Failed to edit Telegram message %s: %s", self.name, message_id, safe_error)
-            return SendResult(success=False, error=safe_error)
+            return classify_edit_failure(self, message_id, err_str, safe_error)
 
     def _truncate_stream_overflow_preview(self, content: str) -> str:
         """One-message preview for oversized streaming edits (edits must keep targeting the original id;
@@ -5185,6 +5156,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error("[%s] Failed to get Telegram chat info for %s: %s", self.name, chat_id, _redact_telegram_error_text(
                 e), exc_info=True)
             return {"name": str(chat_id), "type": "dm", "error": str(e)}
+
+    format_literal_message = staticmethod(format_literal_message)
 
     def format_message(self, content: str) -> str:
         """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``)."""

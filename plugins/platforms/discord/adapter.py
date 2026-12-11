@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import traceback
+from plugins.platforms.discord.adapter_literal_delivery import edit_literal, format_literal_message, send_literal, send_to_forum, suppressed_mentions
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
@@ -3016,10 +3017,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     ) -> SendResult:
         """Send a message to a Discord channel or thread (metadata thread_id wins over
         chat_id; forum channels auto-create a thread post since they reject direct sends)."""
-        if not self._client:
+        if not self._client or discord is None:
             # Dead transport: classify as send_path_degraded so the delivery ledger's reconnect
             # sweep can replay this; a generic "Not connected" error would strand the output.
             return SendResult(success=False, error="send_path_degraded", retryable=True)
+        if metadata and metadata.get("_literal_text"):
+            return await send_literal(self, chat_id, content, reply_to, metadata, suppressed_mentions(discord))
         if not (content or "").strip():
             logger.warning(
                 "[%s] Dropped empty message to chat=%s (caller bug). Call site:\n%s", self.name,
@@ -3104,32 +3107,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         return thread_channel, thread_id, starter_msg, message_id
 
     async def _send_to_forum(self, forum_channel: Any, content: str) -> SendResult:
-        """Create a forum thread post with the message as starter (forum channels reject direct
-        sends; name from the first line). Chunk failures land in ``raw_response['warnings']``."""
-        formatted = self.format_message(content)
-        chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-        thread_name = _derive_forum_thread_name(content)
-        starter_content = chunks[0] if chunks else thread_name
-        try:
-            thread = await forum_channel.create_thread(name=thread_name, content=starter_content)
-        except Exception as e:
-            logger.error("[%s] Failed to create forum thread in %s: %s", self.name, forum_channel.id, e)
-            return SendResult(success=False, error=f"Forum thread creation failed: {e}")
-        thread_channel, thread_id, _starter_msg, message_id = self._forum_thread_parts(thread)
-        message_ids = [message_id]
-        warnings: list[str] = []
-        for chunk in chunks[1:]:
-            try:
-                msg = await thread_channel.send(content=chunk)
-                message_ids.append(str(msg.id))
-            except Exception as e:
-                warning = f"Failed to send follow-up chunk to forum thread {thread_id}: {e}"
-                logger.warning("[%s] %s", self.name, warning)
-                warnings.append(warning)
-        raw_response: dict[str, Any] = {"message_ids": message_ids, "thread_id": thread_id}
-        if warnings:
-            raw_response["warnings"] = warnings
-        return SendResult(success=True, message_id=message_ids[0], raw_response=raw_response)
+        return await send_to_forum(self, forum_channel, content, _derive_forum_thread_name(content))
 
     async def _forum_post_file(
         self, forum_channel: Any, *, thread_name: Optional[str] = None, content: str = "",
@@ -3197,8 +3175,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         splitting mid-stream would move the edit target to a continuation and the next accumulated-token
         tick would re-split, looping forever (the Telegram #48648 lesson).
         """
-        if not self._client:
+        if not self._client or discord is None:
             return SendResult(success=False, error="Not connected")
+        if metadata and metadata.get("_literal_text"):
+            return await edit_literal(self, chat_id, message_id, content, metadata, suppressed_mentions(discord))
         try:
             channel = await self._resolve_channel(chat_id)
             msg = channel.get_partial_message(int(message_id))
@@ -4242,6 +4222,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             _replace_bridged_env("DISCORD_ALLOWED_USERS", ",".join(sorted(numeric_ids)))
         if self._username_resolved_ids:
             print(f"[{self.name}] Updated DISCORD_ALLOWED_USERS with {len(self._username_resolved_ids)} resolved ID(s)")
+
+    format_literal_message = staticmethod(format_literal_message)
 
     def format_message(self, content: str) -> str:
         """Format for Discord: GFM tables become bullet lists (Discord doesn't render pipe tables)."""

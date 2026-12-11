@@ -20,6 +20,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import typing_metadata_for_turn
 from gateway.turn_context import TurnContext
+from gateway import run_turn_progress_full as full_progress
 from hermes_cli.config import cfg_get
 from utils import is_truthy_value
 
@@ -350,6 +351,9 @@ class GatewayTurnProgressMixin:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
             adapter = None
+        if ctx.progress_mode == "full":
+            full_progress.enqueue_full(ctx, tool_name, args, emoji)
+            return None
         code_full, code_short = self._progress_terminal_blocks(adapter, tool_name, args, emoji)
         verbose = ctx.progress_mode == "verbose"
         code = code_full if verbose else code_short
@@ -640,39 +644,15 @@ class GatewayTurnProgressMixin:
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
         owed_tail: Any = None
         owed_tail_failures: int = 0
+        pending_full_edit: bool = False
+        full_pending_entries: list[str] = dataclasses.field(default_factory=list)
+        full_suppressed: bool = False
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
-        ctx = self._ctx
-        len_fn = adapter.message_len_fn if isinstance(adapter, BasePlatformAdapter) else len
-        try:
-            raw_limit = int(getattr(adapter, "MAX_MESSAGE_LENGTH", 4000) or 4000)
-        except Exception:  # health: allow BLE001 -- moved unchanged from run_turn_runner.py (main has the same handler): a plugin adapter's odd MAX_MESSAGE_LENGTH falls back to 4000
-            raw_limit = 4000
-        # Per-chat resolution (relay adapter fronting N platforms): cap and length unit follow the
-        # chat's underlying platform; native adapters return their scalar/property unchanged.
-        if isinstance(adapter, BasePlatformAdapter):
-            with suppress(Exception):
-                raw_limit = int(adapter.max_message_length_for_chat(ctx.source.chat_id) or 4000)
-                len_fn = adapter.message_len_fn_for_chat(ctx.source.chat_id)
-        return self._ProgressEditState(
-            adapter=adapter, progress_lines=[], progress_msg_id=None,
-            # "separate" = one message per tool (pre-v0.9 behavior)
-            can_edit=ctx.progress_grouping != "separate",
-            _progress_len_fn=len_fn,
-            # Leave room for platform quirks / formatting; tiny test adapters keep a usable limit.
-            _PROGRESS_TEXT_LIMIT=max(1, raw_limit - (64 if raw_limit > 128 else 0)),
-            # Overflow edits pass metadata (Telegram topic/thread routing) only when edit_message takes it.
-            _edit_accepts_metadata=bool(ctx._progress_metadata) and _accepts_keyword(adapter.edit_message, "metadata"),
-        )
+        return full_progress.make_edit_state(self, adapter, _accepts_keyword)
 
     async def _edit_progress_message(self, st, message_id: str, content: str):
-        ctx = self._ctx
-        kwargs = {"chat_id": ctx.source.chat_id, "message_id": message_id, "content": content}
-        if getattr(st.adapter, "REQUIRES_EDIT_FINALIZE", False):
-            kwargs["finalize"] = True
-        if st._edit_accepts_metadata:
-            kwargs["metadata"] = ctx._progress_metadata
-        return await st.adapter.edit_message(**kwargs)
+        return await full_progress.edit_progress_message(self, st, message_id, content)
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -841,6 +821,9 @@ class GatewayTurnProgressMixin:
 
     async def _drain_progress_on_cancel(self, st) -> None:
         ctx = self._ctx
+        if ctx.progress_mode == "full":
+            await full_progress.drain(self, st)
+            return
         with suppress(Exception):
             while not ctx.progress_queue.empty():
                 raw = ctx.progress_queue.get_nowait()
@@ -961,13 +944,19 @@ class GatewayTurnProgressMixin:
                 if not ctx._run_still_current():
                     self._drain_progress_queue()
                     return
+                await full_progress.retry_pending_entries(self, st)
                 raw = ctx.progress_queue.get_nowait()
                 # Drain silently when interrupted: events queued in the window between tool parse
                 # and interrupt processing should not render as bubbles.
                 if self._agent_interrupted():
                     await asyncio.sleep(0)
                     continue
+                if full_progress.is_full(raw):
+                    await full_progress.send_entry(self, st, raw[1])
+                    continue
                 if self._is_reset_marker(raw):
+                    if ctx.progress_mode == "full" and not await full_progress.reset_after_flush(self, st):
+                        continue
                     self._reset_progress_bubble(st)
                     continue
                 msg = self._progress_absorb(st, raw)
@@ -988,7 +977,13 @@ class GatewayTurnProgressMixin:
             except queue.Empty:
                 if time.monotonic() - last_edit_ts >= EDIT_INTERVAL and await self._deliver_flood_pending_progress(st):
                     last_edit_ts = time.monotonic()
-                await asyncio.sleep(0.3)
+                try:
+                    await asyncio.sleep(0.3)
+                except asyncio.CancelledError:
+                    if ctx.progress_mode != "full":
+                        raise
+                    await self._drain_progress_on_cancel(st)
+                    return
             except asyncio.CancelledError:
                 await self._drain_progress_on_cancel(st)
                 return

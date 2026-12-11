@@ -2452,7 +2452,7 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 
 ```yaml
 display:
-  tool_progress: all      # off | new | all | verbose
+  tool_progress: all      # off | new | all | verbose | full | log
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
   focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)
@@ -2573,8 +2573,11 @@ display:
 | `new` | Tool indicator only when the tool changes |
 | `all` | Every tool call with a short preview (default) |
 | `verbose` | Full args, results, and debug logs |
+| `full` | Gateway only: complete redacted argument JSON, regardless of `tool_preview_length`; classic CLI maps this shared setting to `all` |
 
 In the CLI, cycle through these modes with `/verbose`. To use `/verbose` in messaging platforms (Telegram, Discord, Slack, etc.), set `tool_progress_command: true` in the `display` section above. The command will then cycle the mode and save to config.
+
+Use `/verbose full` after enabling `display.tool_progress_command`, or set `display.tool_progress: full` globally or under `display.platforms.<platform>`. Full mode masks recognized credential fields recursively, URL userinfo/query values/fragments, sensitive headers and common password/token CLI options. Only the display copy is redacted; execution and stored arguments are unchanged. This is diagnostic output, not a guarantee of application-specific secret detection. Long JSON is delivered in bounded literal messages; Slack uses native plain-text blocks without mentions or link previews.
 
 Tool progress requires a gateway adapter that can display progress updates safely. Platforms without message editing support, including Signal, suppress tool-progress bubbles even if `/verbose` saves a non-`off` mode.
 

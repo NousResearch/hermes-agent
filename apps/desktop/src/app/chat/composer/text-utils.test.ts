@@ -244,6 +244,24 @@ describe('extractClipboardImageBlobs', () => {
     expect(blobs[0]?.type).toBe('image/png')
   })
 
+  // An Office copy (Excel cells, a Word paragraph) carries text/plain, RTF and a
+  // rendered picture of the selection: the user copied text, so no image attaches.
+  // A browser "Copy image" has the picture plus text/plain + text/html, never RTF.
+  it('treats an Office copy with RTF as text, but keeps a browser-copied image', () => {
+    const picture = new File([new Uint8Array([9, 9, 9])], 'image.png', { type: 'image/png', lastModified: 1 })
+
+    const clipboardWith = (types: string[]) =>
+      ({
+        types,
+        files: { length: 1, item: () => picture },
+        getData: (type: string) => (type === 'text/plain' ? 'Q3 revenue\t42' : ''),
+        items: [{ kind: 'file', type: 'image/png', getAsFile: () => picture }]
+      }) as unknown as DataTransfer
+
+    expect(extractClipboardImageBlobs(clipboardWith(['text/plain', 'text/html', 'text/rtf', 'Files']))).toEqual([])
+    expect(extractClipboardImageBlobs(clipboardWith(['text/plain', 'text/html', 'Files']))).toEqual([picture])
+  })
+
   it('drops sub-thumbnail inline images — spacers, trackers, blurhash placeholders', () => {
     const clipboard = {
       files: { length: 0, item: () => null },

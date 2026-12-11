@@ -205,13 +205,41 @@ def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
     )
 
 
-def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+def source_fallback_chain(
+    config: dict[str, Any] | None, source: str | None, inherited: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """Replace profile-root inheritance only when this native source has a declared list.
+
+    Callers supply trusted execution metadata, never prompt text or tool availability. An absent
+    key preserves the caller's previous inheritance; an explicit empty list must not revive the
+    root's legacy ``fallback_model``. Invalid declarations fail closed rather than spend on root.
+    """
+    if not source:
+        return inherited
+    sources = (config or {}).get("fallback_providers_by_source", {})
+    if not isinstance(sources, dict):
+        logger.warning("fallback_providers_by_source must be a mapping; source fallback disabled")
+        return []
+    if source not in sources:
+        return inherited
+    declared = sources[source]
+    if not isinstance(declared, list):
+        logger.warning("fallback_providers_by_source entry must be a list; source fallback disabled")
+        return []
+    return get_fallback_chain({"fallback_providers": declared})
+
+
+def get_fallback_chain(
+    config: dict[str, Any] | None, *, source: str | None = None,
+) -> list[dict[str, Any]]:
     """Return the effective fallback chain merged across old and new config keys.
 
     ``fallback_providers`` remains the primary source of truth and keeps its order. Legacy
     ``fallback_model`` entries are appended afterwards unless they target the same
     provider/model/base_url route as an earlier entry. The returned list always contains fresh dict
     copies.
+    Passing a native source through ``source=`` selects ``fallback_providers_by_source`` instead.
+    Missing source/key leaves this legacy merge unchanged; a present list replaces both roots.
     """
     config = config or {}
     chain: list[dict[str, Any]] = []
@@ -222,7 +250,7 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
             if identity not in seen:
                 seen.add(identity)
                 chain.append(entry)
-    return chain
+    return source_fallback_chain(config, source, chain) or []
 
 
 def scoped_fallback_chain(

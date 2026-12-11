@@ -59,6 +59,41 @@ OpenAI-compatible base URL continues to use the compatible client instead.
 `fallback_providers` (plural, list) is the current config shape and supports multiple fallbacks tried in order. `fallback_model` (singular) is the legacy single-fallback key — Hermes still honors it for back-compat, but `hermes fallback` writes the current `fallback_providers` key and migrates legacy config on write. When both are set, `fallback_providers` takes priority.
 :::
 
+### Source-scoped profile fallback
+
+Keep the interactive chat chain unchanged while preventing unattended work from borrowing it:
+
+```yaml
+fallback_providers:                  # existing interactive chat chain, unchanged
+  - provider: openrouter
+    model: anthropic/claude-sonnet-4
+fallback_providers_by_source:
+  kanban: []
+  cron: []
+  subagent: []
+  auxiliary: []
+```
+
+`fallback_providers_by_source` is optional and profile-local. A missing mapping or source key keeps
+previous behavior. A present list **replaces**, rather than extends, the inherited profile chain;
+`[]` disables that inheritance, including the legacy `fallback_model`. Nonempty lists accept the
+same route entries as `fallback_providers`. Malformed source declarations are reported by config
+validation and do not fall through to the root chain.
+
+Sources are selected by native execution metadata, never prompt text: the validated Kanban
+session launch policy, cron runner, delegated child resolver, or auxiliary client. Exposing Kanban
+tools in a chat does not make it a Kanban worker; a child or cron invocation inside a worker uses
+its own source. Source selection applies both before agent creation and during provider failover.
+An explicit delegated route's `fallback_providers` (including `[]`) remains authoritative. A
+profile-routed child uses the target profile's source policy. Existing provider/model pins still
+prevent borrowing an inherited chain; source overrides do not unpin jobs or delegated routes.
+Explicit auxiliary task `fallback_chain` settings retain their precedence.
+
+This is a control on **profile-root fallback inheritance**, not a provider denylist: it does not
+block a provider explicitly chosen by a job/route, same-provider credential-pool rotation, or the
+auxiliary client's independent discovery policy. Configure those separately if needed. The
+`hermes fallback` manager/checker still manages the root chat chain, not these source overrides.
+
 ### Checking the chain
 
 `hermes fallback check` reports whether each entry would work if the fallback switch reached it, without starting an agent session:

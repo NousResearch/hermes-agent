@@ -1473,7 +1473,7 @@ def format_runtime_provider_error(error: Exception) -> str:
 
 def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested: Optional[str] = None,
                                   target_model: Optional[str] = None, explicit_base_url: Optional[str] = None,
-                                  explicit_api_key: Optional[str] = None,
+                                  explicit_api_key: Optional[str] = None, source: Optional[str] = None,
                                   ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
     """``resolve_runtime_provider`` plus resolution-time fallback: ``(runtime, fallback_entry_or_None)``.
 
@@ -1491,7 +1491,7 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
                                         explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
     except AuthError as primary_exc:
         from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
-        for entry in get_fallback_chain(config):
+        for entry in get_fallback_chain(config, source=source):
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
             if not provider or not model:

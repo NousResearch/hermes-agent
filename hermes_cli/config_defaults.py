@@ -23,9 +23,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
-    # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
-    # of switching the turn to a fallback model.
+    "fallback_providers_by_source": {},  # absent source inherits; [] disables root fallback
+    # min_switch_reset_seconds: opt-in (0 = off). Stay on a rate-limited primary when its
+    # declared reset is sooner than this many seconds; otherwise switch to a fallback.
     "fallback": {"min_switch_reset_seconds": 0},
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],

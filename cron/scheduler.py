@@ -107,7 +107,7 @@ def _job_fallback_chain(job: dict, cfg: Any) -> Optional[list]:
     credential-pool rotation is not the chain and still applies. Unpinned jobs inherit the chain.
     """
     return scoped_fallback_chain(
-        get_fallback_chain(cfg), None, pinned=_job_route_pinned(job), owner="cron job")
+        get_fallback_chain(cfg, source="cron"), None, pinned=_job_route_pinned(job), owner="cron job")
 
 
 def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
@@ -123,7 +123,7 @@ def _fallback_chain_phrase(job: Optional[dict] = None) -> str:
         )
     try:
         cfg = load_config() or {}
-        chain = get_fallback_chain(cfg)
+        chain = get_fallback_chain(cfg, source="cron")
     except Exception:
         return "No backup provider succeeded either."
     if chain:

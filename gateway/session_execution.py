@@ -184,7 +184,8 @@ class GatewaySessionAgentMixin:
             gateway_session_key=ctx.session_key, persistence=getattr(runner, "persistence", None),
             # Reload from disk — do not reuse the startup snapshot.
             # See #60955.
-            fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(),
+            fallback_model=None if api_runtime_locked() else self._runner._refresh_fallback_model(
+                source=policy.source if policy else None),
             skip_context_files=skip_context_files,
             # Keep the persona even with minimal context: soul identity is one small file.
             load_soul_identity=not bool(policy and policy.ignore_rules),
@@ -236,7 +237,10 @@ class GatewaySessionAgentMixin:
             with cache_lock:
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
-            self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
+            from gateway.session_policy import policy_for_source
+            policy = policy_for_source(runner, ctx.source)
+            self._runner._apply_fallback_chain_to_agent(
+                agent, None if locked else runner._refresh_fallback_model(source=policy.source if policy else None))
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)

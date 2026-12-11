@@ -201,6 +201,7 @@ def _profile_route(home: Path) -> TaskRoute:
     """The profile's own primary route, resolved inside its scope (its config.yaml + secrets). The
     child never borrows the launching profile's key, pool, fallback chain or reasoning level."""
     from hermes_cli.config import load_config_readonly
+    from hermes_cli.fallback_config import source_fallback_chain
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_constants import resolve_reasoning_config
     from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command
@@ -213,7 +214,7 @@ def _profile_route(home: Path) -> TaskRoute:
         except Exception as exc:
             raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
         model = request["target_model"] or rt.get("model") or None
-        fallback = cfg.get("fallback_providers")
+        fallback = source_fallback_chain(cfg, "subagent", cfg.get("fallback_providers"))
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.
     requested = str(rt.get("requested_provider") or "").strip()

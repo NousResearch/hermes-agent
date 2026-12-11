@@ -40,7 +40,7 @@ def task_model(task, config) -> tuple[str, bool]:
     if base_url and _self_hosted(base_url):
         return '', False
     model = '' if entry else get_default_model_for_provider(identity)
-    return model, not model and not get_fallback_chain(config)
+    return model, not model and not get_fallback_chain(config, source='kanban')
 
 
 def _turn_provider(held, identity) -> str:

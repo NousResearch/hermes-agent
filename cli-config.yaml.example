@@ -9,6 +9,16 @@
 # has. Hermes manages it: do not copy it into another config.
 _config_version: 57
 
+# Optional source-specific replacements for profile-root fallback inheritance.
+# Leave your existing fallback_providers (interactive chat chain) unchanged.
+# Missing mapping/key preserves prior behavior; [] also suppresses legacy fallback_model.
+# Explicit delegated-route / auxiliary-task chains retain precedence; pins stay pinned.
+# fallback_providers_by_source:
+#   kanban: []
+#   cron: []
+#   subagent: []
+#   auxiliary: []
+
 # =============================================================================
 # Database Configuration
 # =============================================================================

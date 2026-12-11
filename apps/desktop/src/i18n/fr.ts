@@ -70,7 +70,7 @@ export const frOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',
-    lookupFailed: "Impossible de retrouver ce groupe sur la passerelle. Réessayez.",
+    lookupFailed: 'Impossible de retrouver ce groupe sur la passerelle. Réessayez.',
     missing: 'Cette discussion de groupe n’existe plus.'
   },
   sharedMetrics: frSharedMetrics,
@@ -479,7 +479,8 @@ export const frOverrides = {
     },
     configIssues: {
       title: 'Problèmes dans config.yaml',
-      message: (count: number) => `Hermes a trouvé ${count} ${count === 1 ? 'problème' : 'problèmes'} dans config.yaml. Ces réglages peuvent être ignorés tant qu’ils ne sont pas corrigés.`
+      message: (count: number) =>
+        `Hermes a trouvé ${count} ${count === 1 ? 'problème' : 'problèmes'} dans config.yaml. Ces réglages peuvent être ignorés tant qu’ils ne sont pas corrigés.`
     },
     errors: {
       elevenLabsNeedsKey: 'STT ElevenLabs nécessite ELEVENLABS_API_KEY.',
@@ -1599,7 +1600,8 @@ export const frOverrides = {
       updates: 'Mises à jour',
       channel: frUpdateChannel,
       prestageTitle: 'Préparer les mises à jour en arrière-plan',
-      prestageDesc: 'Télécharger et préparer les mises à jour pendant que Hermes tourne pour un redémarrage en quelques secondes.',
+      prestageDesc:
+        'Télécharger et préparer les mises à jour pendant que Hermes tourne pour un redémarrage en quelques secondes.',
       prestageFailed: 'Impossible d’enregistrer le réglage de préparation en arrière-plan'
     },
     config: {
@@ -1861,7 +1863,8 @@ export const frOverrides = {
       saveForRestart: 'Enregistrer pour le prochain redémarrage',
       saveAndReconnect: 'Enregistrer et se reconnecter',
       diagnostics: 'Diagnostiques',
-      diagnosticsDesc: 'Afficher desktop.log dans votre gestionnaire de fichiers — utile quand le gateway ne démarre pas.',
+      diagnosticsDesc:
+        'Afficher desktop.log dans votre gestionnaire de fichiers — utile quand le gateway ne démarre pas.',
       openLogs: 'Ouvrir les journaux',
       incompleteTitle: 'Gateway distant incomplet',
       incompleteSignIn: 'Saisissez une URL distante et connectez-vous avant de passer en distant.',
@@ -1930,12 +1933,13 @@ export const frOverrides = {
       empty: 'Rien configuré dans cette catégorie pour le moment.',
       customTitle: 'Clés personnalisées',
       customHint:
-        'Variables d\'environnement du .env que Hermes ne définit pas lui-même. Utilisez-les pour des skills, des scripts, des serveurs MCP ou vos propres outils.',
+        "Variables d'environnement du .env que Hermes ne définit pas lui-même. Utilisez-les pour des skills, des scripts, des serveurs MCP ou vos propres outils.",
       addCustomKey: 'Ajouter une clé personnalisée',
       customKeyName: 'Nom de la variable',
       customKeyNamePlaceholder: 'ex. MY_SERVICE_API_KEY',
       customKeyExists: 'Une variable portant ce nom existe déjà.',
-      invalidKeyName: 'Utilisez uniquement des lettres, des chiffres et des tirets bas (doit commencer par une lettre ou un tiret bas).',
+      invalidKeyName:
+        'Utilisez uniquement des lettres, des chiffres et des tirets bas (doit commencer par une lettre ou un tiret bas).',
       add: 'Ajouter'
     },
     search: {
@@ -2000,7 +2004,7 @@ export const frOverrides = {
       perMonth: (amount: string) => `${amount}/mois`,
       creditsPerMonth: (amount: string) => `${amount} crédits/mois`,
       usageLabel: (label: string) => `Utilisation ${label}`,
-  freeTier: {
+      freeTier: {
         signIn: 'Se connecter',
         title: 'Vous utilisez l’offre gratuite Nous',
         message: 'Connectez-vous avec un compte Nous pour débloquer davantage de modèles et d’outils.',
@@ -2324,13 +2328,16 @@ export const frOverrides = {
       removedTitle: 'Compte supprimé',
       removedMessage: provider => `${provider} a été supprimé.`,
       revokeFailedTitle: 'Identifiants locaux supprimés — échec de la révocation distante',
-      revokeFailedMessage: provider => `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué.`,
-      revokeFailedMessageWithUrl: (provider, url) => `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué. Révoquez l'accès sur ${url}.`,
+      revokeFailedMessage: provider =>
+        `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `La connexion locale à ${provider} a été supprimée, mais la révocation distante a échoué. Révoquez l'accès sur ${url}.`,
       manageConnections: 'Gérer les applications connectées',
       signOutLocal: 'Se déconnecter sur cet appareil',
       disconnectAccount: 'Dissocier le compte',
       signOutConfirm: 'Les autres appareils connectés à ce compte restent connectés.',
-      disconnectConfirm: 'Cela révoque l\'accès de Hermes auprès du fournisseur et supprime les identifiants de cet appareil.',
+      disconnectConfirm:
+        "Cela révoque l'accès de Hermes auprès du fournisseur et supprime les identifiants de cet appareil.",
       failedRemove: provider => `Impossible de supprimer ${provider}`,
       noProviderKeys: 'Aucune clé API de fournisseur disponible.',
       searchKeys: 'Rechercher des fournisseurs…',
@@ -2504,7 +2511,7 @@ export const frOverrides = {
         signinsFailed: "Impossible d'importer les connexions dans le navigateur intégré",
         prompt: {
           title: 'Restez connecté à vos sites',
-          body: 'Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s\'ouvrent avec vos sessions déjà connectées, pour l\'agent et dans le navigateur intégré.',
+          body: "Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s'ouvrent avec vos sessions déjà connectées, pour l'agent et dans le navigateur intégré.",
           bulletSnapshot: 'Les cookies et identifiants de connexion sont copiés dans un instantané géré.',
           bulletLiveProfile: "Votre profil de navigateur actif n'est jamais ouvert directement.",
           bulletLocal: 'Rien ne quitte cet ordinateur.',
@@ -3051,15 +3058,17 @@ export const frOverrides = {
       sectionTitle: 'Disponibles à installer',
       badges: { official: 'Officiel', verified: 'Vérifié' },
       notInstalled: 'Non installé',
-      intro: (name: string) => `${name} est un plugin du catalogue Hermes. L'installation l'active, puis vous pouvez saisir ses identifiants ici.`,
+      intro: (name: string) =>
+        `${name} est un plugin du catalogue Hermes. L'installation l'active, puis vous pouvez saisir ses identifiants ici.`,
       disclosure: 'Divulgation :',
       install: 'Installer',
       installing: 'Installation…',
       installed: (name: string) => `${name} installé`,
       installedDetail: 'Saisissez ses identifiants pour le connecter.',
       installFailed: (name: string) => `Impossible d'installer ${name}`,
-      lazyOff: 'Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l\'installe donc pas d\'ici.',
-      runCommand: 'L\'installer depuis un terminal :',
+      lazyOff:
+        "Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l'installe donc pas d'ici.",
+      runCommand: "L'installer depuis un terminal :"
     },
     search: 'Rechercher dans la messagerie...',
     statusFilter: {
@@ -3176,7 +3185,8 @@ export const frOverrides = {
       refused: (platform: string) => `${platform} a refusé l’association. Demandez un nouveau code et réessayez.`,
       qrAlt: (platform: string) => `Code QR du bot ${platform} partagé`,
       managed: 'Géré par Team Gateway',
-      managedNote: (platform: string) => `Team Gateway assure la messagerie sur cette instance : le gateway désactive donc la connexion directe ${platform} à chaque démarrage. Pour l’utiliser en plus du relais, définissez GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true dans l’environnement du gateway (une connexion directe empêche l’instance de descendre à zéro et peut livrer les messages deux fois).`,
+      managedNote: (platform: string) =>
+        `Team Gateway assure la messagerie sur cette instance : le gateway désactive donc la connexion directe ${platform} à chaque démarrage. Pour l’utiliser en plus du relais, définissez GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true dans l’environnement du gateway (une connexion directe empêche l’instance de descendre à zéro et peut livrer les messages deux fois).`,
       managedIntro: 'Les comptes de cet agent se lient depuis Nous Portal.',
       openPortal: 'Lier des comptes dans Nous Portal',
       noNewAccount: (platform: string) =>
@@ -3388,7 +3398,8 @@ export const frOverrides = {
     fieldDeliver: 'Livrer vers',
     fieldDeliverOnly: 'Livrer le payload uniquement',
     fieldSignature: 'Signature',
-    fieldSignatureHint: 'Le seul schéma de signature accepté par cette route. Les livraisons GitHub, GitLab et Linear exigent leur propre schéma.',
+    fieldSignatureHint:
+      'Le seul schéma de signature accepté par cette route. Les livraisons GitHub, GitLab et Linear exigent leur propre schéma.',
     signatureOptions: {
       generic: 'Générique (horodatée)',
       github: 'GitHub',
@@ -3912,12 +3923,14 @@ export const frOverrides = {
       statusBackgroundAdvanced: 'Tâche de fond',
       popoverWorkingSimple: count => `Rédaction · ${count} ${count === 1 ? 'tâche' : 'tâches'} en cours`,
       popoverWorkingAdvanced: count => `Rédaction · ${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
-      popoverDelegatingSimple: count => `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,
+      popoverDelegatingSimple: count =>
+        `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,
       popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
       taskStatusRunning: 'En cours',
       taskStatusDone: 'Terminé',
       srDelegatingSimple: count => `réponse prête, ${count} ${count === 1 ? 'tâche encore' : 'tâches encore'} en cours`,
-      srDelegatingAdvanced: count => `réponse prête, ${count} ${count === 1 ? 'sous-agent encore' : 'sous-agents encore'} en cours`,
+      srDelegatingAdvanced: count =>
+        `réponse prête, ${count} ${count === 1 ? 'sous-agent encore' : 'sous-agents encore'} en cours`,
       srAllTasksDoneSimple: 'toutes les tâches terminées',
       srAllTasksDoneAdvanced: 'tous les sous-agents terminés',
       rollupNeedsYou: count => `${count} vous attend`,
@@ -4095,7 +4108,8 @@ export const frOverrides = {
         'Afficher l’utilisation des jetons et les limites de débit ; `reset` utilise une réinitialisation de limite Codex en réserve',
       '/platform': 'Suspendre, reprendre ou lister une plateforme de gateway en échec',
       '/version': 'Afficher la version de Hermes Agent',
-      '/debug': 'Rapport de débogage (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal) : affiche d\'abord l\'avis de confidentialité ; /debug upload partage les liens',
+      '/debug':
+        "Rapport de débogage (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal) : affiche d'abord l'avis de confidentialité ; /debug upload partage les liens",
       '/model': 'Changer le modèle de cette session'
     },
     hotkeyDescs: {
@@ -4551,8 +4565,7 @@ export const frOverrides = {
     remoteSetupDesc:
       "Entrez l'URL du gateway. Hermes Desktop détectera s'il a besoin d'un jeton ou d'une connexion par navigateur.",
     remoteUrlTitle: 'URL du gateway',
-    remoteUrlDesc:
-      "Utilisez l'URL de base du gateway Hermes, y compris https:// pour les connexions distantes.",
+    remoteUrlDesc: "Utilisez l'URL de base du gateway Hermes, y compris https:// pour les connexions distantes.",
     remoteUrlPlaceholder: 'https://gateway.example.com/hermes',
     probing: "Détection de l'authentification du gateway...",
     probeError: "Impossible d'atteindre ce gateway Hermes.",
@@ -4810,7 +4823,8 @@ export const frOverrides = {
     },
     approvalMode: {
       perProfile: 'Par profil',
-      perProfileDescription: 'Le mode d’approbation est défini par profil. Ouvrez un bot ou un profil pour modifier son mode.',
+      perProfileDescription:
+        'Le mode d’approbation est défini par profil. Ouvrez un bot ou un profil pour modifier son mode.',
       title: "Mode d'approbation",
       ariaLabel: mode => `Mode d'approbation : ${mode}`,
       manual: 'Manuel',
@@ -4845,7 +4859,8 @@ export const frOverrides = {
       promptCacheCold: 'Cache froid',
       promptCacheLiveTitle: until =>
         `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
-      promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
+      promptCacheColdTitle:
+        'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
       togglePromptCache: 'Cache du prompt',
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',
@@ -4987,8 +5002,10 @@ export const frOverrides = {
       'La passerelle sur laquelle ce terminal tournait a été supprimée ; il ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayNoShellBody:
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
-    terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
-    terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
+    terminalGatewayTooOldBody:
+      'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
+    terminalGatewayUnresolvedBody:
+      'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     addToChat: 'Ajouter à la conversation'
@@ -5498,7 +5515,8 @@ export const frOverrides = {
       copyFile: 'Copier le fichier',
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
-      notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
+      notRecordedCalls: (count: number) =>
+        `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',

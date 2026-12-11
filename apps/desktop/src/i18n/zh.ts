@@ -61,7 +61,7 @@ export const zhOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['zh'],
   gatewayGroupOpen: {
     opening: '正在打开群聊…',
-    lookupFailed: "无法在网关上查找此群组，请重试。",
+    lookupFailed: '无法在网关上查找此群组，请重试。',
     missing: '此群聊已不存在。'
   },
   catalog: zhCatalog,
@@ -205,7 +205,8 @@ export const zhOverrides = {
       backendStopped: '后端已停止',
       desktopBootFailed: '桌面启动失败',
       gatewayConnectionLost: '与网关的连接已断开',
-      gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      gatewayConnectionLostDetail:
+        'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       gatewaySignInRequired: '需要登录网关',
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
@@ -1476,8 +1477,7 @@ export const zhOverrides = {
       duplicateSsh: (label: string) => `已存在指向此 SSH 主机的连接（“${label}”）。`,
       sameBackendHint: (label: string) => `与“${label}”是同一后端`,
       localAddHint: '“本地”不可用：应用管理的本地连接已存在（永远只有一个）。',
-      cloudAddHint:
-        '提示：在上方登录 Hermes Cloud 可自动添加你的机器——此表单仅用于手动注册已知的机器 URL。',
+      cloudAddHint: '提示：在上方登录 Hermes Cloud 可自动添加你的机器——此表单仅用于手动注册已知的机器 URL。',
       save: '保存连接',
       saving: '保存中…',
       cancel: '取消',
@@ -1485,7 +1485,8 @@ export const zhOverrides = {
     },
     managedUpdates: {
       title: '托管更新',
-      intro: '以事务方式更新由桌面端托管的 SSH 安装：先排空会话，再更新远端检出，最后恢复每个 profile，并生成关联回执。',
+      intro:
+        '以事务方式更新由桌面端托管的 SSH 安装：先排空会话，再更新远端检出，最后恢复每个 profile，并生成关联回执。',
       sshConnection: '桌面端托管的 SSH 安装',
       update: '更新',
       updating: '更新中…',
@@ -1617,8 +1618,7 @@ export const zhOverrides = {
       failedLoad: 'API 密钥加载失败',
       empty: '此类别暂时没有配置项。',
       customTitle: '自定义密钥',
-      customHint:
-        '.env 中、Hermes 本身未定义的环境变量。可用于技能、脚本、MCP 服务器或你自己的工具。',
+      customHint: '.env 中、Hermes 本身未定义的环境变量。可用于技能、脚本、MCP 服务器或你自己的工具。',
       addCustomKey: '添加自定义密钥',
       customKeyName: '变量名',
       customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
@@ -1687,7 +1687,7 @@ export const zhOverrides = {
       perMonth: amount => `${amount}/月`,
       creditsPerMonth: amount => `${amount} 额度/月`,
       usageLabel: label => `${label}用量`,
-  freeTier: {
+      freeTier: {
         signIn: '登录',
         title: '你正在使用 Nous 免费服务',
         message: '登录 Nous 账户以解锁更多模型和工具。',
@@ -1949,7 +1949,8 @@ export const zhOverrides = {
       removedMessage: provider => `${provider} 已移除。`,
       revokeFailedTitle: '已移除本地凭据 — 远程撤销失败',
       revokeFailedMessage: provider => `已移除 ${provider} 的本地登录，但远程撤销失败。`,
-      revokeFailedMessageWithUrl: (provider, url) => `已移除 ${provider} 的本地登录，但远程撤销失败。请在 ${url} 撤销访问权限。`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `已移除 ${provider} 的本地登录，但远程撤销失败。请在 ${url} 撤销访问权限。`,
       manageConnections: '管理已关联的应用',
       signOutLocal: '在此设备上退出登录',
       disconnectAccount: '断开账户连接',
@@ -2217,9 +2218,7 @@ export const zhOverrides = {
       restartRequiredTip: '重启 Hermes 后此插件才会生效。',
       restartRequiredToast: (name: string) => `${name} 已开启。重启 Hermes 后生效。`,
       restartRequiredBanner: (count: number, names: string) =>
-        count === 1
-          ? `${names} 需要重启 Hermes 才能生效。`
-          : `${count} 个插件需要重启 Hermes 才能生效：${names}。`,
+        count === 1 ? `${names} 需要重启 Hermes 才能生效。` : `${count} 个插件需要重启 Hermes 才能生效：${names}。`,
       legacyBackend: '此后端版本较旧，不支持按键名切换插件 — 请更新 Hermes 后再在此管理。',
       portableBadge: '便携',
       alreadyInstalled: (name: string) => `${name} 已安装在此配置中。`,
@@ -2589,7 +2588,7 @@ export const zhOverrides = {
       installedDetail: '填写凭据以完成连接。',
       installFailed: (name: string) => `无法安装 ${name}`,
       lazyOff: '插件自动安装已关闭（security.allow_lazy_installs），因此 Hermes 不会在此安装。',
-      runCommand: '在终端中安装：',
+      runCommand: '在终端中安装：'
     },
     search: '搜索消息平台…',
     statusFilter: {
@@ -2698,7 +2697,8 @@ export const zhOverrides = {
       refused: (platform: string) => `${platform} 拒绝了关联。请获取新代码后重试。`,
       qrAlt: (platform: string) => `共享 ${platform} 机器人的二维码`,
       managed: '由 Team Gateway 管理',
-      managedNote: (platform: string) => `此实例的消息由 Team Gateway 承载，因此网关每次启动都会关闭 ${platform} 的直连。若要与中继同时使用，请在网关环境中设置 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直连会使实例无法缩容到零，并可能重复投递消息）。`,
+      managedNote: (platform: string) =>
+        `此实例的消息由 Team Gateway 承载，因此网关每次启动都会关闭 ${platform} 的直连。若要与中继同时使用，请在网关环境中设置 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直连会使实例无法缩容到零，并可能重复投递消息）。`,
       managedIntro: '此代理的账号在 Nous Portal 中关联。',
       openPortal: '在 Nous Portal 中关联账号',
       noNewAccount: (platform: string) =>
@@ -4239,8 +4239,7 @@ export const zhOverrides = {
       showTerminal: '显示终端',
       promptCacheLive: '缓存有效',
       promptCacheCold: '缓存失效',
-      promptCacheLiveTitle: until =>
-        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
+      promptCacheLiveTitle: until => `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
       promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
       togglePromptCache: '提示缓存',
       hideTerminal: '隐藏终端',
@@ -4870,7 +4869,8 @@ export const zhOverrides = {
     sudoRequestClosed: '命令已不再等待密码。请再运行一次。',
     secretSendFailed: '无法发送密钥',
     sudoTitle: '管理员密码',
-    sudoDesc: '输入 sudo 密码前，请先检查命令。Hermes 将密码保存在内存中，并传给 sudo 而不是模型，用于此命令及本次会话中之后的任何 sudo 命令。命令的输出仍会发送给模型。',
+    sudoDesc:
+      '输入 sudo 密码前，请先检查命令。Hermes 将密码保存在内存中，并传给 sudo 而不是模型，用于此命令及本次会话中之后的任何 sudo 命令。命令的输出仍会发送给模型。',
     sudoCommandUnavailable: '此 agent 未提供命令。如果无法在对话中确认，请取消。',
     sudoInstallDesc:
       'Hermes 需要你的 sudo 密码，以在网关主机上安装 Bot Screen 软件包（TigerVNC + Xfce）。它只会发送到该主机。',
@@ -4910,8 +4910,7 @@ export const zhOverrides = {
     sessionOpenFailed: '无法打开此会话',
     sessionUnavailable: '会话不可用',
     sessionOwnerConflictTitle: '无法打开此聊天',
-    sessionOwnerConflictBody:
-      '已打开另一个具有相同 ID 的聊天。请先关闭它，或在新窗口中打开此聊天。',
+    sessionOwnerConflictBody: '已打开另一个具有相同 ID 的聊天。请先关闭它，或在新窗口中打开此聊天。',
     createSessionFailed: '无法创建新会话',
     promptFailed: '提示词发送失败',
     providerCredentialRequired: '发送第一条消息前请先添加提供方凭据。',

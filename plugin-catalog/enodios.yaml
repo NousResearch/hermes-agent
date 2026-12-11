@@ -1,28 +1,29 @@
 name: enodios
 repo: https://github.com/okyssta/enodios
-sha: c74deaef141c6c10e5e2a0952f640f749df14264
+sha: 791d9daeaa87d1010a5c4db0bde34a53c777c3f7
 description: >-
-  Cluster networking for Hermes (unofficial community plugin). Pair two or more of your own
-  machines — LAN, tailnet, or a public host behind a TLS proxy — and one chat can list, read,
-  write, patch, search, copy and run on any of them, node to node, with no central server and no
-  cloud in the path. A roster places every call by path owner, declared tag or live load, files
-  copy straight between nodes, and one OpenAI-compatible endpoint routes a model request to the
-  paired box that serves it fastest while the model server itself stays on loopback. Pairing is a
-  single-use invite code, calls are HMAC-signed, paths are jailed to the roots each node shares,
-  and any write or command can be parked for out-of-band approval on that machine.
+  Cluster networking for Hermes (unofficial community plugin). Your agent on a VPS gets hands on
+  your laptop: pair two or more of your own machines — LAN, tailnet, or a public host behind a TLS
+  proxy — and one chat can list, read, write, patch, search, copy files and whole folders, and run
+  commands on any of them, node to node, with no central server and no cloud in the path. A machine
+  set to `policy: ask` makes the agent request time-boxed access for a job (ops, minutes, a purpose
+  line the owner reads); the owner approves once on that machine and the grant expires on its own,
+  so a multi-step task does not become one prompt per command. A roster places each call by path
+  owner, declared tag or live load; warm calls measure ~8 ms p50 over loopback.
   Disclosure — it runs a TCP listener (loopback until `init --lan`/`--public`/`--tailscale`,
   default port 8919) that accepts signed HTTP from machines holding the cluster secret, reads,
-  writes, searches and executes only inside each node's declared roots, and sends results back to
-  the caller; plain HTTP is accepted only on loopback/RFC1918/CGNAT and refused for a public host;
-  it keeps an audit log in plugin-data and makes no calls to third-party services; it never reads
-  .env or auth.json.
+  writes, searches, packs, unpacks and executes only inside each node's declared roots, and sends
+  results back to the caller; plain HTTP is accepted only on loopback/RFC1918/CGNAT and refused for
+  a public host; it keeps an audit log in plugin-data, answers LAN discovery probes with its name,
+  URL and cluster id (never paths), and makes no calls to third-party services; it never reads .env
+  or auth.json.
 maintainer: okyssta
 tier: community
 category: tools
 requires_hermes: ">=1.0.0"
 version: "0.1.0"
 docs_url: https://github.com/okyssta/enodios#readme
-image: https://raw.githubusercontent.com/okyssta/enodios/c74deaef141c6c10e5e2a0952f640f749df14264/assets/card.jpg
+image: https://raw.githubusercontent.com/okyssta/enodios/791d9daeaa87d1010a5c4db0bde34a53c777c3f7/assets/card.jpg
 readme: true
 platforms: [linux, macos, windows]
 capabilities:
@@ -35,6 +36,7 @@ capabilities:
     - enodios_search
     - enodios_exec
     - enodios_copy
+    - enodios_ask
     - enodios_models
   provides_hooks: []
   provides_middleware: []

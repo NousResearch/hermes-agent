@@ -89,11 +89,15 @@ on:
         description: 'Job timeout. The install leg does real toolchain work and the update leg a full Electron rebuild.'
         required: false
         type: number
-        # Green legs take up to ~40 min; from v2026.9.24 the update alone runs the venv->PM
-        # takeover plus the JS install and a Desktop rebuild (24 min in 108542725043, 11 of them
-        # one npm ci), and the app-update driver may wait 30 min. pty-run.py's deadline and the
-        # per-step budgets bound real hangs, so the job cap only has to clear a slow runner.
-        default: 90
+        # Green legs took 12-17 min of job time across the 53 legs of three v1.0.x release runs
+        # (leg step at most 15 min). The leg's own --pass-timeout (25 min) and --budget (40 min)
+        # end a hung or retried leg first; this cap only has to clear setup and evidence upload.
+        default: 50
+      inputs-artifact:
+        description: "Artifact holding Hermes-Setup.exe and the AutoHotkey zip fetched once for the run (install-e2e.yml prepare-inputs). Empty or missing: the leg downloads them itself."
+        required: false
+        type: string
+        default: ''
       bundle-manifest-url:
         type: string
         default: ''
@@ -153,18 +157,46 @@ jobs:
 
       # Old installers refresh PATH after winget installs ripgrep, dropping the
       # process-only uv path. Supply the tool before running those shipped scripts.
+      # Restore-only: install-e2e.yml's prepare-inputs saves this store once per OS per run, so
+      # a leg on a healthy cache makes no network call here. Bounded and tried twice: on a cache
+      # miss over a dead network this step used to run 40-59 min (rc.2-v1.0.2) and take the job
+      # timeout with it.
       - name: Set up driver tools only
+        id: tools
         uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           toolchain: all
           packages: ffmpeg,ripgrep
-          cache: false
+          save-tools-cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Set up driver tools only (second try)
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        with:
+          toolchain: all
+          packages: ffmpeg,ripgrep
+          save-tools-cache: false
           cache-python: false
           cache-node: false
 
       - name: Install locked chat driver dependencies
         shell: bash
+        timeout-minutes: 8
         run: just js-install-tests
+
+      - name: Fetch the run's shared leg inputs
+        if: inputs.inputs-artifact != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.inputs-artifact }}
+          path: ${{ runner.temp }}/e2e-inputs
 
       # A released tag prints its one-shot chat through prompt_toolkit, whose Windows
       # output object needs a console screen buffer -- piping the CLI's stdout into the
@@ -180,6 +212,11 @@ jobs:
       # (psutil's, as gateway.status records it) proves it is the one gateway.pid names.
       - name: Install the pseudoconsole runner's dependency
         shell: pwsh
+        timeout-minutes: 5
+        env:
+          # A dead index fails in about a minute instead of uv's default 30 s x 3 per request.
+          UV_HTTP_TIMEOUT: '20'
+          UV_HTTP_RETRIES: '5'
         run: |
           $uvDir = Get-ChildItem $env:HERMES_RUNTIME_DIR -Filter 'uv-*' -Directory | Select-Object -First 1
           if (-not $uvDir) { throw "uv not found under $env:HERMES_RUNTIME_DIR" }
@@ -227,11 +264,21 @@ jobs:
           SETUP_EXE_URL: ${{ inputs.setup-exe-url }}
         run: |
           $work = [System.IO.Path]::GetFullPath($env:HERMES_E2E_WORKROOT)
+          # The run's shared copies (prepare-inputs), when the leg uses the published defaults.
+          $setupExeUrl = $env:SETUP_EXE_URL
+          $ahkZipUrl = 'https://github.com/AutoHotkey/AutoHotkey/releases/download/v2.0.19/AutoHotkey_2.0.19.zip'
+          $shared = Join-Path $env:RUNNER_TEMP 'e2e-inputs'
+          if ($setupExeUrl -eq 'https://hermes-assets.nousresearch.com/Hermes-Setup.exe' -and (Test-Path -LiteralPath (Join-Path $shared 'Hermes-Setup.exe'))) {
+            $setupExeUrl = ([System.Uri](Join-Path $shared 'Hermes-Setup.exe')).AbsoluteUri
+          }
+          if (Test-Path -LiteralPath (Join-Path $shared 'AutoHotkey_2.0.19.zip')) {
+            $ahkZipUrl = ([System.Uri](Join-Path $shared 'AutoHotkey_2.0.19.zip')).AbsoluteUri
+          }
           $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
-          python tests\install\e2e-assets\leg_retry.py --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
+          python tests\install\e2e-assets\leg_retry.py --pass-timeout 1500 --budget 2400 --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
             --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
             --phase stage --phase install --phase update --phase verify-stamp -- `
-            powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $env:SETUP_EXE_URL
+            powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $setupExeUrl -AhkZipUrl $ahkZipUrl
           exit $LASTEXITCODE
 
       - name: Stage known-failure receipt

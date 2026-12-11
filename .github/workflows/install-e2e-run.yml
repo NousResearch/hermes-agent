@@ -81,7 +81,9 @@ on:
         description: 'Job timeout. A cold run installs real toolchains twice, and app-update legs add a full Electron build + launch.'
         required: false
         type: number
-        default: 60
+        # Green legs take 4-7 min of leg time (linux and macOS alike); the leg's own
+        # --pass-timeout (15 min) and --budget (22 min) end a hung or retried leg first.
+        default: 30
 
 permissions:
   contents: read
@@ -111,17 +113,36 @@ jobs:
           fetch-depth: 0
 
       # The checkout owns the chat driver, not OLD's installed Node/runtime.
+      # Restore-only: install-e2e.yml's prepare-inputs saves this store once per OS per run, so
+      # a leg on a healthy cache makes no network call here. Bounded and tried twice: on a cache
+      # miss over a dead network this step used to run 40-59 min (rc.2-v1.0.2) and take the job
+      # timeout with it.
       - name: Set up driver tools only
+        id: tools
         uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        continue-on-error: true
         with:
           toolchain: all
           packages: ffmpeg
-          cache: false
+          save-tools-cache: false
+          cache-python: false
+          cache-node: false
+
+      - name: Set up driver tools only (second try)
+        if: steps.tools.outcome == 'failure'
+        uses: ./.github/actions/setup-pm
+        timeout-minutes: 8
+        with:
+          toolchain: all
+          packages: ffmpeg
+          save-tools-cache: false
           cache-python: false
           cache-node: false
 
       - name: Install locked chat driver dependencies
         shell: bash
+        timeout-minutes: 8
         run: just js-install-tests
 
       # One recording mechanism on every OS (Xvfb gives headless linux a
@@ -137,6 +158,11 @@ jobs:
       - name: Install the leg retry's dependency
         if: runner.os != 'Linux'
         shell: bash
+        timeout-minutes: 5
+        env:
+          # A dead index fails in about a minute instead of uv's default 30 s x 3 per request.
+          UV_HTTP_TIMEOUT: '20'
+          UV_HTTP_RETRIES: '5'
         run: |
           set -euo pipefail
           uv="$(command -v uv || find "$HERMES_RUNTIME_DIR" -maxdepth 2 -name uv -type f | head -1)"
@@ -153,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/hermes-installer-script-e2e"  # installer-script-e2e.sh's WORK_ROOT
-          python3 tests/install/e2e-assets/leg_retry.py \
+          python3 tests/install/e2e-assets/leg_retry.py --pass-timeout 900 --budget 1320 \
             --archive "$HERMES_E2E_LOG_DIR=$HERMES_E2E_LOG_DIR/attempt-1" --keep recording.mkv \
             --gateway-home "$work/home/.hermes" --archive "$work=$work-attempt-1" -- \
             tests/install/installer-script-e2e.sh \

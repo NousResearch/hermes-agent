@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +12,7 @@ import { $activeTreeGroup, $hiddenTreePanes, $layoutTree } from '@/components/pa
 import { registry } from '@/contrib/registry'
 import { $approvalModes } from '@/store/approval-mode'
 import { $focusedTreePaneId } from '@/store/session-focus'
+import { providePortalPresentation } from '@/store/shell-presentation'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { useApprovalModeStatusbarItem } from './approval-mode-menu'
@@ -168,5 +173,92 @@ describe('approval mode statusbar item', () => {
       expect(requestGateway).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'boot' })
       expect(screen.getByRole('button', { name: /off/i })).toBeTruthy()
     })
+  })
+})
+
+/** Unconditional rules of a stylesheet in source order (rules inside @media/@supports are skipped). */
+function topLevelRules(css: string): Array<{ selector: string; body: string }> {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const rules: Array<{ selector: string; body: string }> = []
+  let depth = 0
+  let start = 0
+  let selector = ''
+
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') {
+      if (depth === 0) {
+        selector = text.slice(start, i).trim()
+        start = i + 1
+      }
+
+      depth++
+    } else if (text[i] === '}') {
+      depth--
+
+      if (depth === 0) {
+        if (!selector.startsWith('@')) {
+          rules.push({ body: text.slice(start, i), selector })
+        }
+
+        start = i + 1
+      }
+    }
+  }
+
+  return rules
+}
+
+describe('approval mode Off on the redesign status bar', () => {
+  afterEach(() => {
+    providePortalPresentation(atom(false))
+    delete window.document.documentElement.dataset.shell
+  })
+
+  // The bar restyles every chip the same (`portal-status-bar.css`), so Off must win its own fill and ink
+  // there, and keep the slashed shield the classic bar draws: a chat running without approvals stands out.
+  it('gives Off its own fill, ink and slashed shield, while Smart and Manual stay alike', async () => {
+    const rules = topLevelRules(readFileSync(resolve(process.cwd(), 'src/app/redesign/portal-status-bar.css'), 'utf8'))
+
+    const declared = (el: Element, property: string) =>
+      rules
+        .filter(rule => el.matches(rule.selector))
+        .map(rule => new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+)`).exec(rule.body)?.[1].trim())
+        .filter(Boolean)
+        .at(-1)
+
+    window.document.documentElement.dataset.shell = 'portal'
+    providePortalPresentation(atom(true))
+
+    const chipFor = async (mode: 'manual' | 'off' | 'smart') => {
+      act(() => $approvalModes.set({ default: mode }))
+      const view = render(<Harness requestGateway={vi.fn(async () => ({ value: mode }))} />)
+      const button = await waitFor(() => screen.getByRole('button', { name: new RegExp(`^${mode}$`, 'i') }))
+      // The bar puts each item's element straight into its chip box.
+      const chip = button.ownerDocument.createElement('div')
+      chip.dataset.slot = 'portal-status-bar-chip'
+      button.ownerDocument.body.append(chip)
+      chip.append(button)
+
+      const look = {
+        background: declared(button, 'background'),
+        color: declared(button, 'color'),
+        glyph: button.querySelector('svg')?.innerHTML
+      }
+
+      chip.remove()
+      view.unmount()
+
+      return look
+    }
+
+    const smart = await chipFor('smart')
+    const manual = await chipFor('manual')
+    const off = await chipFor('off')
+
+    expect(manual).toEqual(smart)
+    expect(off.background).not.toBe(smart.background)
+    expect(off.color).not.toBe(smart.color)
+    expect(off.glyph).toBeTruthy()
+    expect(off.glyph).not.toBe(smart.glyph)
   })
 })

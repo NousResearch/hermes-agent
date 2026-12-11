@@ -64,6 +64,16 @@ def _process_exe(pid: int) -> str | None:
         return None
 
 
+def _process_started(pid: int) -> float | None:
+    """When ``pid`` started: with the pid it names one process, since Windows reuses pids."""
+    import psutil
+
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError):
+        return None
+
+
 def pause(owner_pid: int, record: Path) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter."""
     from gateway.control_socket import pause_gateway_for_update
@@ -80,7 +90,8 @@ def pause(owner_pid: int, record: Path) -> dict:
         ack = pause_gateway_for_update(gateway.home)
         accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
         entries.append({
-            "pid": gateway.pid, "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
+            "pid": gateway.pid, "started": _process_started(gateway.pid),
+            "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
             # Units are named by count only: their goals and commands are user content.
             "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
         })
@@ -97,13 +108,19 @@ _EXIT_WAIT_SECONDS = 15.0
 _RESTART_TIMEOUT_SECONDS = 30.0
 
 
-def _restart_exited(pid: int, home: Path) -> bool:
-    """Start a gateway the failed update already stopped again, once it has gone (``gateway ensure``)."""
+def _restart_exited(pid: int, started: float | None, home: Path) -> bool:
+    """Start a gateway the failed update already stopped again, once it has gone (``gateway ensure``).
+
+    The pid counts as the recorded gateway only while its start time still matches: a reused pid
+    is another process, so the gateway has already gone.
+    """
     import psutil
     from hermes_cli.gateway_runtime import ensure_gateway_runtime
 
     try:
-        psutil.Process(pid).wait(timeout=_EXIT_WAIT_SECONDS)
+        proc = psutil.Process(pid)
+        if started is None or abs(proc.create_time() - started) < 1.0:
+            proc.wait(timeout=_EXIT_WAIT_SECONDS)
     except psutil.NoSuchProcess:
         pass
     except psutil.TimeoutExpired:
@@ -127,7 +144,7 @@ def cancel(record: Path) -> dict:
             ack = cancel_gateway_update_pause(home)
             outcome = {"pid": entry.get("pid"), "cancelled": bool(ack and ack.get("cancelled"))}
             if not outcome["cancelled"]:
-                outcome["restarted"] = _restart_exited(int(entry["pid"]), home)
+                outcome["restarted"] = _restart_exited(int(entry["pid"]), entry.get("started"), home)
             outcomes.append(outcome)
     record.unlink(missing_ok=True)
     return {"gateways": outcomes}

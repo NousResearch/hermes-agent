@@ -1196,6 +1196,18 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        self._judged: Optional[tuple[float, str]] = None
+        self.superseded = False
+
+    @contextlib.contextmanager
+    def unless_replaced(self):
+        """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
+        local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
+        self._judged = (self._state.created_at, self._state.goal) if self._state is not None else None
+        try:
+            yield
+        finally:
+            self._judged = None
 
     def refresh(self) -> None:
         """Re-read state from the DB (another writer, e.g. a tool, moved it)."""
@@ -1247,6 +1259,16 @@ class GoalManager:
     def _save(self) -> GoalState:
         state = self._state
         assert state is not None
+        if self._judged is not None:
+            # One compare-and-set over the row as read: a replacement committed after this read wins.
+            db, key = _get_session_db(), _meta_key(self.session_id)
+            raw = db.state_meta.get(key) if db is not None else None
+            current = GoalState.from_json(raw) if raw else None
+            if db is None or current is None or (current.created_at, current.goal) != self._judged:
+                self.superseded = True
+                return state
+            self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            return state
         save_goal(self.session_id, state)
         return state
 

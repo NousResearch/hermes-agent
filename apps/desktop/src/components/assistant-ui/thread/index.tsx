@@ -11,6 +11,7 @@ import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
 import { ThreadTimeline } from '@/components/assistant-ui/thread/timeline'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Intro, type IntroProps } from '@/components/chat/intro'
@@ -82,8 +83,11 @@ export const Thread = memo(function Thread({
   const copy = t.assistant.thread
   const { isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
-  // messages mount again from the session once the tab signs back in.
+  // Messages mount again from the session once the tab signs back in.
   const signedOut = useStore($webappSignedOut)
+  // A warm/cached switch lands inside this quiet window, so it never flashes a
+  // spinner on the way to its transcript. Slow loads still get the loader.
+  const showSessionSpinner = useDelayedLoading(loading === 'session')
 
   if (isHistorical) {
     onBranchInNewChat = undefined
@@ -182,10 +186,18 @@ export const Thread = memo(function Thread({
   // nothing in it yet gets whichever plugin owns it. The slot often renders
   // nothing, which costs an empty container — harmless, since there is no
   // content to lay out until the first message swaps this branch out.
-  const emptyBody = intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
+  // A routing switch empties the viewport while the next transcript loads. The
+  // empty slot is the session's landing/empty state, not a loading state: it
+  // must not paint for those frames or the switch reads as "this chat is
+  // empty" before its messages arrive (HADESK-620).
+  const emptyBody =
+    loading === 'session' ? null : intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
 
   const emptyPlaceholder = emptyBody ? (
-    <div className="flex min-h-0 w-full flex-col items-center justify-center pt-[var(--composer-measured-height)]">
+    <div
+      className="flex min-h-0 w-full flex-col items-center justify-center pt-[var(--composer-measured-height)]"
+      data-chat-empty-host={intro ? undefined : ''}
+    >
       {emptyBody}
     </div>
   ) : undefined
@@ -215,7 +227,7 @@ export const Thread = memo(function Thread({
               sessionKey={sessionKey}
               sessionLoading={loading === 'session'}
             />
-            {loading === 'session' && <CenteredThreadSpinner />}
+            {showSessionSpinner && <CenteredThreadSpinner />}
             <ThreadTimeline />
           </>
         )}

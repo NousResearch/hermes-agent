@@ -252,7 +252,7 @@ def _blocked(*a, **kw):
 # fallback path. The real backends are blocked outright: a missed seam must fail the cell, never mint
 # a connect link on the operator's account.
 connectors_pkg.manage_connections = manage_connections_stub
-connectors_tool.run_managed_action = connectors_tool.run_mcp_operation = _blocked
+connectors_tool.run_managed_action = connectors_tool.run_mcp_operation = _blocked  # ty: ignore[invalid-assignment]
 gateway_config.connectors_available = lambda: True
 entry = registry.get_entry("manage_connections")
 if entry is None:

@@ -19,8 +19,8 @@ import hermes_yaml as yaml
 
 from agent import model_metadata_http
 from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
-from agent.context_default_record import mark_context_defaulted, records_context_defaults
-from agent.model_metadata_llamacpp import llamacpp_context
+from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
+from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
@@ -456,7 +456,7 @@ _URL_TO_PROVIDER: dict[str, str] = {
     "dashscope.aliyuncs.com": "alibaba", "dashscope-intl.aliyuncs.com": "alibaba", "portal.qwen.ai": "qwen-oauth",
     "openrouter.ai": "openrouter", "generativelanguage.googleapis.com": "gemini",
     "inference-api.nousresearch.com": "nous", "api.deepseek.com": "deepseek",
-    "api.fireworks.ai": "fireworks", "opencode.ai": "opencode-go", "api.x.ai": "xai",
+    "api.fireworks.ai": "fireworks", "opencode.ai": "opencode-go", "api.x.ai": "xai", "cli-chat-proxy.grok.com": "xai",
     "integrate.api.nvidia.com": "nvidia", "api.xiaomimimo.com": "xiaomi", "xiaomimimo.com": "xiaomi",
     "api.gmi-serving.com": "gmi", "api.novita.ai": "novita",
     "tokenhub.tencentmaas.com": "tencent-tokenhub", "api.lkeap.cloud.tencent.com": "tencent-tokenplan",
@@ -473,13 +473,13 @@ except Exception:
     pass
 
 
-def _infer_provider_from_url(base_url: str) -> Optional[str]:
-    """models.dev provider name for a base URL (custom endpoints need no explicit provider)."""
+def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
+    """Provider name for a base URL; opt out of catalog-only claims for inference routing."""
     host = base_url_hostname(base_url)
     if not host:
         return None
     from providers import profile_for_host
-    if (profile := profile_for_host(base_url, metadata=True)) is not None:  # profile claims beat table rows
+    if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
         return profile.name
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):
@@ -982,38 +982,6 @@ def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[st
         if isinstance(alt_id, str) and alt_id and alt_id != model_id:
             _add_model_aliases(cache, alt_id, entry)
     return cache
-
-
-def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: str, headers: dict[str, str], verify) -> None:
-    """Overwrite ``context_length`` with llama.cpp's allocated ``n_ctx`` from /props (``/v1/props``, then
-    ``/props`` for older builds). In router mode the bare endpoint 400s, so each LOADED child is read
-    via ``/props?model=``; unloaded children are skipped — probing could autoload them."""
-    base = request_candidate.rstrip("/").replace("/v1", "")
-    def _props(params=None):
-        resp = model_metadata_http.get(base + "/v1/props", params=params, headers=headers, timeout=5, verify=verify)
-        if resp.is_error:
-            resp = model_metadata_http.get(base + "/props", params=params, headers=headers, timeout=5, verify=verify)
-        return resp
-    def _n_ctx(props: dict[str, Any]) -> Any:
-        return (props.get("default_generation_settings") or {}).get("n_ctx")
-    props_resp = _props()
-    if not props_resp.is_error:
-        props = props_resp.json()
-        n_ctx, model_alias = _n_ctx(props), props.get("model_alias", "")
-        if n_ctx and model_alias and model_alias in cache:
-            cache[model_alias]["context_length"] = n_ctx
-        return
-    native = model_metadata_http.get(base + "/models", headers=headers, timeout=5, verify=verify)
-    if native.is_error:
-        return
-    for child in (native.json() or {}).get("data", [])[:16]:
-        child_id = child.get("id") if isinstance(child, dict) else None
-        if not child_id or child_id not in cache or (child.get("status") or {}).get("value") not in ("loaded", "ready"):
-            continue
-        pr = _props({"model": child_id, "autoload": "false"})  # it may have unloaded since /models
-        child_ctx = _n_ctx(pr.json()) if not pr.is_error else None
-        if child_ctx:
-            cache[child_id]["context_length"] = child_ctx
 
 
 def _parse_models_payload(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -2032,11 +2000,8 @@ def _resolve_custom_endpoint_context_length(model: str, base_url: str, api_key: 
         _save_unless_skipped(model, base_url, ctx, provider)
         return ctx
     # 3. Probe-down fallback after endpoint-specific detection failed
-    logger.info(
-        "Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
-        "Set model.context_length in config.yaml to override.",
-        model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}",
-    )
+    logger.info("Could not detect context length for model %r at %s — defaulting to %s tokens (probe-down). "
+                "Set model.context_length in config.yaml to override.", model, base_url, f"{DEFAULT_FALLBACK_CONTEXT:,}")
     return _catalog_or_fallback(model, base_url)
 
 
@@ -2045,6 +2010,9 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
     its model name still matches DEFAULT_CONTEXT_LENGTHS), else the warned 256K default."""
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower())
     if hit:
+        mark_context_unconfirmed()  # the endpoint's own /models decides; a name match is never saved as its window
+        if model_metadata_http.is_offline():  # offline it is the resolver's guess outright
+            mark_context_defaulted()
         (logger.debug if model_metadata_http.is_offline() else logger.info)(
             "Using hardcoded context length %s for model %r (custom endpoint, catalog match on %r)", f"{hit[1]:,}", model, hit[0])
         return hit[1]

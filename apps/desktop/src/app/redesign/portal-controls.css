@@ -168,6 +168,8 @@
   [data-slot='dialog-footer']
   :is(button, a)[data-size][data-variant][data-variant='ghost'] {
   padding-inline: 1rem;
+  font-size: var(--portal-type-body-size);
+  line-height: 1.4;
   background-color: var(--portal-surface-control);
   box-shadow: inset 0 0 0 1px var(--portal-stroke-control);
   color: var(--ui-text-primary);
@@ -565,19 +567,19 @@
   line-height: 1.4;
 }
 
-:root[data-shell='portal'] [data-slot='scope-chip']:hover:not([aria-pressed='true']) {
+:root[data-shell='portal'] [data-slot='scope-chip']:hover:not([aria-pressed='true']):not([data-active='true']) {
   background-color: var(--portal-surface-control-hover);
   color: var(--ui-text-primary);
 }
 
-:root[data-shell='portal'] [data-slot='scope-chip'][aria-pressed='true'] {
+:root[data-shell='portal'] [data-slot='scope-chip']:is([aria-pressed='true'], [data-active='true']) {
   border-color: transparent;
   background-color: var(--portal-surface-brand-selected);
   box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
   color: var(--ui-text-primary);
 }
 
-:root[data-shell='portal']:not(.dark) [data-slot='scope-chip'][aria-pressed='true'] {
+:root[data-shell='portal']:not(.dark) [data-slot='scope-chip']:is([aria-pressed='true'], [data-active='true']) {
   background-color: var(--portal-surface-brand-selected);
 }
 

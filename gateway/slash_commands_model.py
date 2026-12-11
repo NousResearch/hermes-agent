@@ -17,6 +17,7 @@ from typing import Any, Optional
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from utils import base_url_host_matches
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
@@ -331,7 +332,7 @@ class GatewayModelCommandsMixin:
             model_cfg.get("default") or model_cfg.get("model"), model_cfg.get("provider"), model_cfg.get("base_url"))
         ctx_len = await resolve_display_context_length_async(
             result.new_model, result.target_provider, base_url=base_url,
-            api_key=result.api_key or ctx.current_api_key or "", model_info=mi,
+            api_key=switch_probe_key(result, ctx.current_api_key, ctx.current_base_url), model_info=mi,
             custom_providers=ctx.custom_provs, config_context_length=config_ctx,
         )
         if ctx_len:
@@ -579,7 +580,7 @@ class GatewayModelCommandsMixin:
             warning = await asyncio.to_thread(
                 combined_selection_warning, result.new_model, provider=result.target_provider,
                 base_url=result.base_url or ctx.current_base_url or "",
-                api_key=result.api_key or ctx.current_api_key or "", model_info=result.model_info,
+                api_key=switch_probe_key(result, ctx.current_api_key, ctx.current_base_url), model_info=result.model_info,
                 selection_context=selection_context_for_agent(self._cached_agent_for(ctx.session_key)),
             )
         except Exception:

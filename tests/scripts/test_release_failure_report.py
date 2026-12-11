@@ -5,6 +5,7 @@ publish; ``release.py publish`` refuses without ``--accept-waived`` and the sequ
 autopublishes such an attempt. Only an infrastructure red reruns, once.
 """
 import json
+import subprocess
 
 import pytest
 
@@ -142,6 +143,22 @@ def test_a_blocked_run_never_reads_green_and_lost_coverage_is_reported():
     assert "COVERAGE LOST** in install-e2e: no leg passed for windows" in text
     assert failure_report.document(failures, run_id=1, run_attempt=1, claim_tag="c", auto=[LEG], blocking={},
                                    lost={"install-e2e": ["windows"]})["coverageLost"] == {"install-e2e": ["windows"]}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_coloured_job_log_reaches_the_classifier_as_plain_text(monkeypatch, legacy):
+    def gh(argv, **kwargs):
+        if legacy and "--allow-escape-sequences" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "unknown flag: --allow-escape-sequences")
+        if not legacy and "--allow-escape-sequences" not in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "the response contains terminal escape sequences")
+        coloured = "2026-12-08T09:41:01Z \x1b[31mTimeoutError: Operation timed out\x1b[0m\n"
+        return subprocess.CompletedProcess(argv, 0, coloured, "")
+
+    monkeypatch.setattr(failure_report.subprocess, "run", gh)
+    log = failure_report.fetch_log("example/project", 7, sleep=lambda _: None)
+    assert failure_report.infra(_row(BUILD, "Stage packages"), log)
+    assert failure_report.excerpt(log) == "TimeoutError: Operation timed out"
 
 
 def test_a_slow_log_service_leaves_an_empty_excerpt_instead_of_holding_the_gate(monkeypatch):

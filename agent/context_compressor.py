@@ -844,12 +844,20 @@ _PRUNED_SKILLS_SECTION_HEADING = "## Pruned Skills"
 def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
     """Deterministically restore prune markers the summarizer dropped.
     Presence is checked against the canonical marker string; the appended block is plain body text (no
-    handoff prefix/scaffolding) and is redacted like all others."""
+    handoff prefix/scaffolding) and is redacted like all others. When the summarizer already echoed
+    the ``## Pruned Skills`` heading of the previous summary, missing markers merge into that
+    section instead of appending a second one — observed 2026-12-11: 9/161 stored summaries carried
+    the heading twice (summarizer-formatted section + code-appended section, different marker sets)."""
     missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
     if not missing:
         return summary
-    # How to react to the markers is the handoff's Skill Safety Rule (``with_skill_safety_rule``), not repeated here.
-    return summary + _redact_compaction_text("\n\n" + _PRUNED_SKILLS_SECTION_HEADING + "\n" + "\n".join(missing))
+    if (heading_at := summary.find(_PRUNED_SKILLS_SECTION_HEADING)) < 0:
+        # How to react to the markers is the handoff's Skill Safety Rule (``with_skill_safety_rule``), not repeated here.
+        return summary + _redact_compaction_text("\n\n" + _PRUNED_SKILLS_SECTION_HEADING + "\n" + "\n".join(missing))
+    block = _redact_compaction_text("\n".join(missing))
+    if (line_end := summary.find("\n", heading_at)) < 0:  # heading is the final line
+        return summary + "\n" + block
+    return summary[: line_end + 1] + block + "\n" + summary[line_end + 1 :]
 
 
 # Lean tail mode: small recency window; continuity via verbatim user messages in

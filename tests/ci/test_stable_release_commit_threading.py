@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 
+from scripts.releases.resume import OVERLAY_CALLERS
 from tests.ci.workflow_steps import is_checkout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,13 +107,19 @@ def test_every_checkout_follows_the_commit_input():
                 assert f"inputs.{key}" in ref, f"{name}:{job_name}[{index}] checks out {ref or 'the default sha'}"
 
 
+OVERLAY = "${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}"
+
+
 def test_stable_release_calls_pass_the_admitted_commit():
     jobs = load("stable-release.yml")["jobs"]
     for job_name, job, called in local_calls({"jobs": jobs}):
         if called in CLAIM_ADMITTING:
             continue
         value = job["with"][commit_input(called)]
-        assert value == "${{ needs.admit.outputs.commit }}", f"{job_name}: {value}"
+        # A retry's test overlay (release.py retry --test-ref) reaches only the source test
+        # callers; every build and package-bound test keeps the admitted release commit.
+        expected = (OVERLAY if job_name in OVERLAY_CALLERS else "${{ needs.admit.outputs.commit }}")
+        assert value == expected, f"{job_name}: {value}"
         needs = job.get("needs", [])
         assert "admit" in ([needs] if isinstance(needs, str) else needs), f"{job_name} reads admit without needing it"
 

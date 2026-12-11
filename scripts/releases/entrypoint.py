@@ -124,7 +124,8 @@ def _is_claim_run(row: dict, claim_tag: str, commit: str) -> bool:
 
 
 def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None:
-    """The workflow run for ``ref`` at ``commit``, or None when none is listed."""
+    """The newest workflow run for ``ref`` at ``commit`` (a retry is a newer run of the same
+    claim, and the sequencer judges by it too: sequencer.newest_run), or None when none is listed."""
     raw = execute([
         "gh", "run", "list", "--repo", repository, "--workflow", WORKFLOW, "--limit", "100",
         "--json", RUN_FIELDS,
@@ -133,8 +134,9 @@ def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None
         rows = json.loads(raw or "[]")
     except json.JSONDecodeError:
         return None
-    return next((row for row in rows if isinstance(row, dict) and _is_claim_run(row, ref, commit)
-                 and row.get("url") and row.get("databaseId") is not None), None)
+    return max((row for row in rows if isinstance(row, dict) and _is_claim_run(row, ref, commit)
+                and row.get("url") and isinstance(row.get("databaseId"), int)),
+               key=lambda row: row["databaseId"], default=None)
 
 
 def _refuse_outstanding(outstanding: tuple[str, int, str], *, repo: Path, remote: str,
@@ -847,3 +849,59 @@ def cmd_waive(args) -> None:
                    execute=lambda command: _execute(repo, command),
                    inspect=lambda command: _inspect(repo, command))
     print(waive_steps(result))
+
+
+def _retry_claim(args, repo: Path, remote: str) -> tuple[str, str, frozenset, str]:
+    """The claim a retry targets: ``(claim tag, commit, lanes, policy)``, read from its tag."""
+    _refresh_claims(repo, remote)
+    if args.tag:
+        claim_tag = args.tag
+        _git(repo, "fetch", remote, f"+refs/tags/{claim_tag}:refs/tags/{claim_tag}")
+        commit = _claim_commit(repo, claim_tag)
+        if not stable.is_canary_claim(claim_tag):
+            raise ReleaseRefused("--tag takes a canary claim; retry a stable attempt with --version")
+        metadata = stable.stamped_claim(_git(repo, "tag", "-l", claim_tag, "--format=%(contents)"),
+                                        tag=claim_tag, commit=commit)
+        return claim_tag, commit, frozenset(metadata["lanes"]), "canary"
+    matching = [found for found in _outstanding_attempts(repo, remote) if found[0] == args.version]
+    if len(matching) != 1:
+        raise ReleaseRefused(f"stable {args.version} has no single outstanding attempt to retry")
+    version, attempt, claim_tag = matching[0]
+    commit = _claim_commit(repo, claim_tag)
+    metadata = stable._claim_metadata(_git(repo, "tag", "-l", claim_tag, "--format=%(contents)"),
+                                      version=version, attempt=attempt, commit=commit)
+    return claim_tag, commit, frozenset(metadata["lanes"]), "stable"
+
+
+def cmd_retry(args) -> None:
+    """The ``retry`` subcommand: a new run of the same claim at main's CI code (scripts/releases/resume.py)."""
+    from scripts.releases import resume
+
+    repo, remote, repository = _command_repository(args)
+
+    def inspect(command: list[str]) -> str:
+        return _inspect(repo, command)
+
+    try:
+        claim_tag, commit, lanes, policy = _retry_claim(args, repo, remote)
+        chosen, newest = resume.preview(inspect, repository, claim_tag, lanes, policy, start=args.start,
+                                        reuse_run=args.reuse_run, rerun=args.rerun or ())
+        overlay = ""
+        if args.test_ref:
+            with tempfile.TemporaryDirectory() as directory:
+                overlay = resume.make_overlay(repo, commit, args.test_ref, args.test_path or (),
+                                              index_file=str(Path(directory) / "index"))
+            existing = [line.split("\t")[-1].removeprefix("refs/tags/") for line in
+                        _git(repo, "ls-remote", "--tags", remote, f"refs/tags/retest-{claim_tag}-*").splitlines()]
+            ref = resume.retest_ref(claim_tag, existing)
+            _git(repo, "tag", ref, overlay)
+            _git(repo, "push", remote, f"refs/tags/{ref}")
+    except ValueError as error:
+        raise ReleaseRefused(str(error)) from error
+    print(f"Retrying {claim_tag} ({commit[:12]}) from {args.start}, reusing run {newest} and earlier runs.")
+    print(resume.describe(chosen))
+    if overlay:
+        print(f"Source test callers check out {overlay} ({ref}): {commit[:12]} with tests from {args.test_ref}.")
+    _execute(repo, resume.dispatch_command(repository, claim_tag, start=args.start, reuse_run=args.reuse_run,
+                                           rerun=args.rerun or (), test_commit=overlay))
+    print(f"Dispatched. Watch: https://github.com/{repository}/actions/workflows/{WORKFLOW}")

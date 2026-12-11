@@ -148,6 +148,20 @@ def _workflow_runs(repository: str, run=output) -> list[dict]:
     return rows
 
 
+def newest_run(runs: list[dict]) -> dict:
+    """The run row that decides a claim: the newest attempt of its newest run.
+
+    A claim may own several runs: ``release.py retry`` dispatches a NEW run of the same claim
+    (scripts/releases/resume.py). The state, the infra rerun, the auto-waivers and the failure
+    report are all read from this one row, so an older red run never outvotes its retry.
+    """
+    if any(not isinstance(row.get("id"), int) or isinstance(row.get("id"), bool) for row in runs):
+        raise ValueError("Stable workflow run id is invalid")
+    if not runs:
+        raise ValueError("A claim with no workflow run has no newest run")
+    return max(runs, key=lambda row: (row["id"], row.get("run_attempt") or 0))
+
+
 def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
                   now: datetime | None = None, has_draft: bool = False,
                   jobs: dict[str, str | None] | None = None, waivers: list[dict] = (),
@@ -170,10 +184,7 @@ def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
             raise ValueError("A claim without a workflow needs its immutable claim time")
         now = now or datetime.now(UTC)
         return ("running", None) if now < claimed_at + CLAIM_GRACE else ("burned", None)
-    run_ids = {row.get("id") for row in runs}
-    if len(run_ids) != 1 or None in run_ids:
-        raise ValueError("Stable claim owns multiple workflow runs")
-    latest = max(runs, key=lambda row: row.get("run_attempt", 0))
+    latest = newest_run(runs)
     attempt = latest.get("run_attempt")
     if not isinstance(attempt, int) or attempt < 1:
         raise ValueError("Stable workflow run attempt is invalid")
@@ -314,14 +325,14 @@ def infra_red(rows: list[dict], read_log) -> bool:
 def _run_verdict(repository: str, runs: list[dict], *, claimed_at: datetime, has_draft: bool,
                  waivers: list[dict], run, read_log) -> tuple[str, dict | None, list[str], list[str], str, str]:
     """``(state, retry, auto-waived or failed test jobs, pending test jobs, run URL, why)`` of a
-    claim with no final tag, from its latest run attempt.
+    claim with no final tag, from the latest attempt of its newest run (``newest_run``).
 
     A run still in progress whose ``Stable release is publishable`` job passed is green with
     its unfinished test jobs ``pending`` (and any test job already red listed with the
     auto-waived ones): every job whose output ships has passed, and only
     ``release.py publish --accept-pending`` ships it before the tests end (``plan``).
     """
-    latest = max(runs, key=lambda row: row.get("run_attempt", 0), default=None)
+    latest = newest_run(runs) if runs else None
     rows = _red_run_rows(repository, latest, run)
     live = _publishable_rows(repository, latest, run)
     jobs = None if rows is None else {row["name"]: row.get("conclusion") for row in rows}

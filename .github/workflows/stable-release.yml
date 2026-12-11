@@ -27,6 +27,23 @@ on:
         description: Optional HTTPS manifest of the previous published stable packages
         default: ''
         type: string
+      # Retry inputs (scripts/release.py retry, scripts/releases/resume.py). Empty on a cut.
+      resume-from:
+        description: 'Retry only: build | bundle | smoke | acceptance | gates | failed. Earlier stages come from the claim''s earlier runs'
+        default: ''
+        type: string
+      reuse-run:
+        description: 'Retry only: newest earlier run of this claim to reuse (default: the newest completed one)'
+        default: ''
+        type: string
+      rerun:
+        description: 'Retry only: comma-separated jobs to run even though they passed (e.g. install-e2e)'
+        default: ''
+        type: string
+      test-commit:
+        description: 'Optional test overlay: the release commit with only tests/ replaced (release.py retry --test-ref). Source test callers check it out'
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -52,8 +69,10 @@ jobs:
     # A read token cannot see a draft release, so gh release view answers
     # "release not found" for a draft that exists. Write is the permission
     # that can read it.
+    # actions: read lists the claim's earlier runs and their jobs for a retry.
     permissions:
       contents: write
+      actions: read
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       claim-tag: ${{ steps.admit.outputs.claim-tag }}
@@ -77,6 +96,16 @@ jobs:
       # A commit build's baked bundle defaults (its claim's bundleEnv); `{}` for every release.
       # Each candidate call passes it on and its validate re-checks it against the claim.
       bundle-env: ${{ steps.admit.outputs.bundle-env }}
+      # A retry's plan (scripts/releases/resume.py): the jobs taken from earlier runs (`jobs`
+      # already has them off; the gates read them as passed), the staged group receipts those
+      # reused builds would have output, and the admitted test overlay commit ('' when none).
+      reused: ${{ steps.admit.outputs.reused }}
+      public-base: ${{ steps.admit.outputs.public-base }}
+      test-commit: ${{ steps.admit.outputs.test-commit }}
+      darwin-arm64-receipt-url: ${{ steps.admit.outputs.darwin-arm64-receipt-url }}
+      darwin-arm64-receipt-sha256: ${{ steps.admit.outputs.darwin-arm64-receipt-sha256 }}
+      win32-bundle-receipt-url: ${{ steps.admit.outputs.win32-bundle-receipt-url }}
+      win32-bundle-receipt-sha256: ${{ steps.admit.outputs.win32-bundle-receipt-sha256 }}
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -91,6 +120,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CLAIM_TAG: ${{ inputs.tag }}
+          RESUME_FROM: ${{ inputs.resume-from }}
+          RESUME_RUN: ${{ inputs.reuse-run }}
+          RESUME_RERUN: ${{ inputs.rerun }}
+          TEST_COMMIT: ${{ inputs.test-commit }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
 
   ci:
     name: Full CI pipeline
@@ -103,7 +137,7 @@ jobs:
       security-events: write
     uses: ./.github/workflows/ci.yaml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   docker:
@@ -129,7 +163,7 @@ jobs:
     if: fromJSON(needs.admit.outputs.jobs)['nix']
     uses: ./.github/workflows/nix.yml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
       version: ${{ needs.admit.outputs.version }}
 
@@ -139,7 +173,7 @@ jobs:
     uses: ./.github/workflows/pm-bundle.yml
     with:
       release: true
-      ref: ${{ needs.admit.outputs.commit }}
+      ref: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
 
   termux-checks:
     needs: admit
@@ -150,7 +184,7 @@ jobs:
     uses: ./.github/workflows/termux-verify.yml
     secrets: inherit
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   windows-live:
@@ -158,7 +192,7 @@ jobs:
     if: fromJSON(needs.admit.outputs.jobs)['windows-live']
     uses: ./.github/workflows/windows-venv-e2e.yml
     with:
-      commit: ${{ needs.admit.outputs.commit }}
+      commit: ${{ needs.admit.outputs.test-commit || needs.admit.outputs.commit }}
       release: true
 
   install-e2e:
@@ -208,7 +242,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-darwin-arm64']
     permissions:
       contents: write
@@ -234,7 +268,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-arm64']
     permissions:
       contents: write
@@ -262,7 +296,7 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-win32-x64']
     permissions:
       contents: write
@@ -290,8 +324,8 @@ jobs:
     # Starts with the gates; the acceptance join is what requires CI.
     if: >-
       !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['candidates-win32-bundle']
-      && needs.candidates-win32-arm64.result == 'success'
-      && needs.candidates-win32-x64.result == 'success'
+      && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
+      && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
       contents: write
       actions: read
@@ -315,7 +349,7 @@ jobs:
     # Termux is off by default.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-termux']
     permissions:
       contents: write
@@ -343,7 +377,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-darwin-arm64']
-      && needs.candidates-darwin-arm64.result == 'success'
+      && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
     permissions:
       contents: read
     strategy:
@@ -363,8 +397,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-darwin-arm64.outputs.public-base }}
-      public-root: ${{ needs.candidates-darwin-arm64.outputs.public-root }}
+      public-base: ${{ needs.candidates-darwin-arm64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-darwin-arm64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   smoke-win32-x64:
@@ -374,7 +408,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-x64']
-      && needs.candidates-win32-x64.result == 'success'
+      && (needs.candidates-win32-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-x64'))
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -390,8 +424,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-win32-x64.outputs.public-base }}
-      public-root: ${{ needs.candidates-win32-x64.outputs.public-root }}
+      public-base: ${{ needs.candidates-win32-x64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-x64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   smoke-win32-arm64:
@@ -402,7 +436,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-win32-arm64']
-      && needs.candidates-win32-arm64.result == 'success'
+      && (needs.candidates-win32-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-arm64'))
     permissions:
       contents: read
     uses: ./.github/workflows/desktop-bundle-smoke.yml
@@ -418,8 +452,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-win32-arm64.outputs.public-base }}
-      public-root: ${{ needs.candidates-win32-arm64.outputs.public-root }}
+      public-base: ${{ needs.candidates-win32-arm64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-win32-arm64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   candidates-linux-x64:
@@ -429,7 +463,7 @@ jobs:
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
     permissions:
       contents: write
@@ -452,7 +486,7 @@ jobs:
     # on for canaries, never in candidate-manifest, publish-canary, acceptance, or complete needs.
     if: >-
       !cancelled() && needs.admit.result == 'success'
-      && needs.archive-inputs.result == 'success'
+      && (needs.archive-inputs.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'archive-inputs'))
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
     permissions:
       contents: write
@@ -471,7 +505,9 @@ jobs:
   transitions-darwin-arm64:
     name: Pin actual OLD and NEW signed packages (darwin-arm64)
     needs: [admit, candidates-darwin-arm64]
-    if: fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-darwin-arm64']
+      && (needs.candidates-darwin-arm64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-arm64'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     outputs:
@@ -492,8 +528,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT: darwin-arm64
-          RECEIPT_URL: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-url }}
-          RECEIPT_SHA256: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-sha256 }}
+          RECEIPT_URL: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-url || needs.admit.outputs.darwin-arm64-receipt-url }}
+          RECEIPT_SHA256: ${{ needs.candidates-darwin-arm64.outputs.darwin-arm64-receipt-sha256 || needs.admit.outputs.darwin-arm64-receipt-sha256 }}
           RELEASE_TAG: ${{ needs.admit.outputs.tag }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
@@ -507,7 +543,9 @@ jobs:
   transitions-win32:
     name: Pin actual OLD and NEW signed packages (win32)
     needs: [admit, candidates-win32-bundle]
-    if: fromJSON(needs.admit.outputs.jobs)['transitions-win32']
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-win32']
+      && (needs.candidates-win32-bundle.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-win32-bundle'))
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     outputs:
@@ -528,8 +566,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT: win32-bundle
-          RECEIPT_URL: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-url }}
-          RECEIPT_SHA256: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-sha256 }}
+          RECEIPT_URL: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-url || needs.admit.outputs.win32-bundle-receipt-url }}
+          RECEIPT_SHA256: ${{ needs.candidates-win32-bundle.outputs.win32-bundle-receipt-sha256 || needs.admit.outputs.win32-bundle-receipt-sha256 }}
           RELEASE_TAG: ${{ needs.admit.outputs.tag }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}

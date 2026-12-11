@@ -304,7 +304,7 @@ class TurnLeaseAdmission:
     conversation_history: Optional[list[dict[str, Any]]] = None
 
 
-def _committed_lease_expiry(db, store, session_id: str, holder: str, floor: float) -> float:
+def _committed_lease_expiry(store, session_id: str, holder: str, floor: float) -> float:
     """The admitted row's committed ``expires_at``; when unreadable, ``floor + TTL`` (taken before
     acquisition, so never later than the real expiry). Overstating it lets a successor reclaim the
     row while this turn still believes it holds the lease."""
@@ -401,7 +401,7 @@ def admit_durable_turn_lease(
     # row; persist paths read the agent attr so a late flush is fenced in the same transaction.
     lease = DurableTurnLease(
         agent, db, session_id, holder,
-        expires_at=_committed_lease_expiry(db, store, session_id, holder, authority_floor), persistence=store,
+        expires_at=_committed_lease_expiry(store, session_id, holder, authority_floor), persistence=store,
     )
     agent._active_session_turn_lease_holder = holder
     agent._active_session_turn_lease_ttl_seconds = LEASE_TTL_SECONDS

@@ -61,17 +61,29 @@ def _nothing_to_scan(what: str) -> NoReturn:
     raise SystemExit(2)
 
 
-def _parse(path: Path) -> ast.Module | None:
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, ValueError):
-        return None
+def _parse_text(text: str) -> ast.Module | None:
     if _SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3]):
         return None  # a generated move shim re-exports another module; its target is scanned instead
     try:
         return ast.parse(text)
     except (SyntaxError, ValueError):
         return None
+
+
+def _parse(path: Path, cache: dict[Path, ast.Module | None] | None = None, *, text: str | None = None) -> ast.Module | None:
+    if cache is not None and path in cache:
+        return cache[path]
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8-sig")
+        except (OSError, ValueError):
+            if cache is not None:
+                cache[path] = None
+            return None
+    tree = _parse_text(text)
+    if cache is not None:
+        cache[path] = tree
+    return tree
 
 
 def _literal(node: ast.AST | None) -> str | None:
@@ -201,7 +213,8 @@ def _owns_probe(fn: ast.FunctionDef | ast.AsyncFunctionDef, imports: _Imports) -
 
 
 def signature_helpers(files: Iterable[tuple[Path, Path]], hermes: frozenset[str],
-                      canonical: Callable[[str], str]) -> SignatureHelpers:
+                      canonical: Callable[[str], str],
+                      parsed: dict[Path, ast.Module | None] | None = None) -> SignatureHelpers:
     """Index the signature helpers of ``files`` (``(path, repo-relative path)`` pairs) and the
     module-level imports of every file that names one."""
     index = SignatureHelpers()
@@ -213,7 +226,7 @@ def signature_helpers(files: Iterable[tuple[Path, Path]], hermes: frozenset[str]
         except (OSError, ValueError):
             continue
     for path, rel, text in texts:
-        if not any(f in text for f in _SIGNATURE_FUNCS) or (tree := _parse(path)) is None:
+        if not any(f in text for f in _SIGNATURE_FUNCS) or (tree := _parse(path, parsed, text=text)) is None:
             continue
         module, _package = _module_of(rel, canonical)
         imports = _Imports(tree, list(ast.walk(tree)), hermes)
@@ -233,8 +246,8 @@ def signature_helpers(files: Iterable[tuple[Path, Path]], hermes: frozenset[str]
         found = [(t, spelled.search(t[2]) is not None) for t in unread]
         hits, unread = [t for t, hit in found if hit], [t for t, hit in found if not hit]
         fresh: set[str] = set()
-        for path, rel, _text in hits:
-            if (tree := _parse(path)) is None:
+        for path, rel, text in hits:
+            if (tree := _parse(path, parsed, text=text)) is None:
                 continue
             module, package = _module_of(rel, canonical)
             for bound, target in _import_bindings(package, _top_level(tree), canonical):
@@ -410,7 +423,7 @@ def _helper_calls(tree: ast.Module, nodes: list[ast.AST], module: str, package: 
             heads = next((own for (c_start, c_end), own in classes if c_start <= start and end <= c_end), set())
         else:
             heads = names.get(expr.id, set())
-        return {".".join([head, *reversed(attrs)]) for head in heads}
+        return {canonical(".".join([head, *reversed(attrs)])) for head in heads}
 
     classes = [(_span(stmt), {f"{module}.{stmt.name}", *(name for base in stmt.bases for name in dotted(base))})
                for stmt in tree.body if isinstance(stmt, ast.ClassDef)]
@@ -458,7 +471,8 @@ def file_sites(rel: str, tree: ast.Module, nodes: list[ast.AST], helper_calls: s
 
 
 def blindfold(core: Iterable[tuple[Path, Path]], shipped: Iterable[tuple[Path, Path]], hermes: frozenset[str],
-              catalog: Path, canonical: Callable[[str], str]) -> dict[str, list[str]]:
+              catalog: Path, canonical: Callable[[str], str],
+              parsed: dict[Path, ast.Module | None] | None = None) -> dict[str, list[str]]:
     """``{rule: ["<rel>:<line> <target>", ...]}`` over ``core`` (``(path, pre-move rel)`` pairs); names and
     signature helpers are indexed over every ``shipped`` file (``(path, rel)`` pairs, a superset of
     ``core``). ``canonical`` maps a dotted module name to its pre-move spelling."""
@@ -469,11 +483,12 @@ def blindfold(core: Iterable[tuple[Path, Path]], shipped: Iterable[tuple[Path, P
     if not any(fnmatch(rel, pattern) for rel in core_rels.values() for pattern in TURN_RUNTIME):
         _nothing_to_scan("no core file matches TURN_RUNTIME, so the turn-runtime gates")
     shipped = list(shipped)
-    helpers = signature_helpers(shipped, hermes, canonical)
+    cache: dict[Path, ast.Module | None] = {} if parsed is None else parsed
+    helpers = signature_helpers(shipped, hermes, canonical, cache)
     defined: set[str] = set()
     sites: list[tuple[str, str, int, str]] = []
     for path, shipped_rel in shipped:
-        if (tree := _parse(path)) is None:
+        if (tree := _parse(path, cache)) is None:
             continue
         nodes = list(ast.walk(tree))
         _define(nodes, defined)

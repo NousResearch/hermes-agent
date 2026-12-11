@@ -373,6 +373,11 @@ def _(rid, params: dict) -> dict:
                 str(params.get("session_id") or ""), request_id=f"reload-mcp-{rid}")
         except Exception as exc:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
+        if isinstance(ack, dict):
+            ack_resp = ack.get("response") if isinstance(ack.get("response"), dict) else {}
+            if ack.get("type") in {"control.error", "error"} or ack_resp.get("error"):
+                detail = ack.get("message") or ack.get("error") or ack_resp.get("error") or "unknown error"
+                return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
         with _session_profile_runtime_scope({"profile_home": target_home}):  # ty: ignore[unresolved-reference]  # rebound from server.py
             _persist_mcp_reload_always(params)  # ty: ignore[unresolved-reference]  # rebound from server.py
         return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})

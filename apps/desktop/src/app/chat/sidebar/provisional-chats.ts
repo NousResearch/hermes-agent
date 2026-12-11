@@ -11,6 +11,7 @@ import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
+import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -21,7 +22,6 @@ import {
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import { $projectScope } from '@/store/project-scope'
-import { resolveFreshDraftCwd } from '@/store/projects'
 import {
   $activeSessionId,
   $cronSessions,

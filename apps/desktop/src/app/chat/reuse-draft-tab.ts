@@ -2,6 +2,7 @@ import { defaultNewSessionTarget } from '@/app/session/new-session-route'
 import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
+import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -9,7 +10,7 @@ import {
   normalizeProfileKey,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
-import { projectIdForCwd, resolveFreshDraftCwd, resolveNewSessionCwd } from '@/store/projects'
+import { projectIdForCwd, resolveNewSessionCwd } from '@/store/projects'
 import {
   $activeSessionId,
   $selectedStoredSessionId,

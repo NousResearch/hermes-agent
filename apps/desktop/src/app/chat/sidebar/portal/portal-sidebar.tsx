@@ -72,6 +72,7 @@ import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-age
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
+import { bucketAgentSessions } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
@@ -743,36 +744,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const allAgentSessionsById = new Map(
                 sessions.filter(row => !row.provisional).map(row => [row.id, row])
               )
-              const loadedByProject = new Map<string, typeof ordered>()
-              const draftsByProject = new Map<string, typeof ordered>()
-              const looseSessions: typeof ordered = []
-
-              if (showArchived) {
-                looseSessions.push(...ordered)
-              } else {
-                for (const row of ordered) {
-                  const projectId =
-                    row.provisional && (searching || statusOrArchivedFiltering)
-                      ? null
-                      : !row.provisional && resolvedMap?.has(row.id)
-                        ? (resolvedMap.get(row.id) ?? null)
-                        : resolvePortalProjectForSession(agentProjects, row, backendOwnerMap, {
-                            backendSupportsProjectId,
-                            optimistic: optimisticMap[portalOptimisticKey(owner, row.id)]
-                          })
-
-                  // An unsent draft renders inside the project its first send files it
-                  // into, so the row never changes parent; it has no stored session, so
-                  // it stays out of the project's view and count.
-                  const bucket = projectId ? (row.provisional ? draftsByProject : loadedByProject) : null
-
-                  if (bucket && projectId) {
-                    bucket.set(projectId, [...(bucket.get(projectId) ?? []), row])
-                  } else {
-                    looseSessions.push(row)
-                  }
-                }
-              }
+              const { draftsByProject, loadedByProject, looseSessions } = showArchived
+                ? { draftsByProject: new Map<string, typeof ordered>(), loadedByProject: new Map<string, typeof ordered>(), looseSessions: ordered }
+                : bucketAgentSessions(ordered, {
+                    agentProjects,
+                    backendOwnerMap,
+                    backendSupportsProjectId,
+                    draftsLoose: searching || statusOrArchivedFiltering,
+                    optimisticMap,
+                    owner,
+                    resolvedMap
+                  })
 
               const sessionsByProject = new Map<string, typeof ordered>()
               const projectCounts = new Map<string, number>()

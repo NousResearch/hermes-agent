@@ -131,7 +131,10 @@ function requestDeadline(timeoutMs: number | undefined): number {
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<
+  HermesConnection,
+  'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'
+>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -153,6 +156,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private readonly displayProfiles = new Map<string, string>()
   private readonly eventRoutes = new WeakMap<GatewayEvent, string>()
+  // Batch clarify server requests (`srq-…`) by id → the session that asked. `clarify.lock` carries no
+  // session id, so its route comes from here; unrouted, a shared socket's launch profile answers
+  // `expired` for a sibling's open request and the turn waits out its clarify timeout.
+  private readonly clarifyRequestSessions = new Map<string, string>()
   private readonly reconciledEpochs = new Set<string>()
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
@@ -274,6 +281,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.readiness.fail()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
+    this.clarifyRequestSessions.clear()
     this.sessionProfiles.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
@@ -486,6 +494,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.attached.clear()
     this.resumedAs.clear()
     this.deliveredPrompts.clear()
+    this.clarifyRequestSessions.clear()
     this.sessionProfiles.clear()
     this.profileAliases.clear()
     this.retainReplayOwners()
@@ -551,6 +560,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
+  // The session a request belongs to. A batch `clarify.lock` names only its request, so the
+  // session comes from the `clarify` server request that asked it.
+  private paramsSessionId(method: string, params: Record<string, unknown>): unknown {
+    const lockSession =
+      method === 'clarify.lock' ? this.clarifyRequestSessions.get(String(params.request_id ?? '')) : undefined
+
+    return params.session_id ?? params.parent_session_id ?? lockSession
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -566,7 +584,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // Prompt callbacks carry session identity, while sibling sessions share the
     // primary socket. Keep the route learned from their successful attachment.
-    const sid = params.session_id ?? params.parent_session_id
+    const sid = this.paramsSessionId(method, params)
 
     if (typeof sid === 'string' && params.profile !== undefined) {
       params = { ...params, profile: this.resolveSessionProfile(sid, params.profile) }
@@ -901,7 +919,25 @@ export class HermesGateway extends JsonRpcGatewayClient {
     })
     this.dialTarget = dialTarget
     registerDeviceDeclarer(this)
+    // Observe only: `false` passes every request on to the card handlers registered after this one.
+    super.onRequest(request => {
+      const sid = request.params.session_id
+
+      if (request.method === 'clarify' && typeof sid === 'string' && sid) {
+        this.clarifyRequestSessions.set(request.id, sid)
+      }
+
+      return false
+    })
     this.onEvent(event => {
+      if (event.type === 'request.cancel') {
+        const id = (event.payload as { id?: unknown } | undefined)?.id
+
+        if (typeof id === 'string') {
+          this.clarifyRequestSessions.delete(id)
+        }
+      }
+
       if (!this.canonical) {
         return
       }
@@ -1380,7 +1416,5 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== ambientOwnerConnectionId()
-    ? { connectionId, profile }
-    : { profile }
+  return connectionId && connectionId !== ambientOwnerConnectionId() ? { connectionId, profile } : { profile }
 }

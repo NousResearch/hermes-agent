@@ -3247,6 +3247,7 @@ export const jaOverrides = {
     },
     statusbar: {
       unknown: '不明',
+      moreProjects: 'その他のプロジェクト',
       restart: '再起動',
       update: '更新',
       updateInProgress: '更新中',

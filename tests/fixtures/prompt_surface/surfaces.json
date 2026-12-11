@@ -5,7 +5,7 @@
       "stable": 1836,
       "volatile": 1268
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -26,6 +26,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -37,7 +38,7 @@
       "stable": 1225,
       "volatile": 1268
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -58,6 +59,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -69,7 +71,7 @@
       "stable": 1646,
       "volatile": 1266
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -90,6 +92,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -101,7 +104,7 @@
       "stable": 2420,
       "volatile": 1264
     },
-    "tool_tokens": 10423,
+    "tool_tokens": 10690,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -122,6 +125,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -133,7 +137,7 @@
       "stable": 1225,
       "volatile": 1268
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -154,6 +158,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -165,7 +170,7 @@
       "stable": 1018,
       "volatile": 1268
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -186,6 +191,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -197,7 +203,7 @@
       "stable": 1552,
       "volatile": 1269
     },
-    "tool_tokens": 10999,
+    "tool_tokens": 11266,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -219,6 +225,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -230,7 +237,7 @@
       "stable": 1244,
       "volatile": 1269
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -251,6 +258,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"
@@ -262,7 +270,7 @@
       "stable": 1330,
       "volatile": 1269
     },
-    "tool_tokens": 10343,
+    "tool_tokens": 10610,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -283,6 +291,7 @@
       "tool_describe",
       "tool_search",
       "vision_analyze",
+      "vision_ocr",
       "web_extract",
       "web_search",
       "write_file"

@@ -485,6 +485,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     errors: {
       elevenLabsNeedsKey: string
+      noSttProvider: string
       elevenLabsRejectedKey: string
       diskFull: string
       storageFailure: string

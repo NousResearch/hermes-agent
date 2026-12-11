@@ -227,6 +227,11 @@ export function inferFieldSchema(value: unknown): ConfigFieldSchema {
   return { type: 'string' }
 }
 
+// Rows a page draws even while the key is unset. `stt.provider` has no seeded default (unset =
+// autodetect, Local Whisper first), so neither the schema nor the config names it on a fresh agent,
+// and the page lost its only provider picker.
+const UNSET_FIELD_SCHEMAS: Record<string, ConfigFieldSchema> = { 'stt.provider': { type: 'select' } }
+
 // Backend schema omits some declared keys; config presence is the availability signal.
 export function sectionFieldEntries(
   schema: Record<string, ConfigFieldSchema>,
@@ -237,7 +242,7 @@ export function sectionFieldEntries(
       s.id,
       s.keys.flatMap(k => {
         const value = getNested(config, k)
-        const field = schema[k] ?? (value === undefined ? undefined : inferFieldSchema(value))
+        const field = schema[k] ?? (value === undefined ? UNSET_FIELD_SCHEMAS[k] : inferFieldSchema(value))
 
         return field ? [[k, field] as [string, ConfigFieldSchema]] : []
       })
@@ -401,7 +406,7 @@ function isCommandProvider(value: unknown): boolean {
 // name the runtime would actually resolve as a command provider — built-ins are
 // excluded case-insensitively, matching the runtime's `provider.lower().strip()`
 // guard, so a ``providers.EDGE`` command block is not offered.
-function commandProviderNames(config: HermesConfigRecord, section: 'tts' | 'stt'): string[] {
+export function commandProviderNames(config: HermesConfigRecord, section: 'tts' | 'stt'): string[] {
   const builtins = section === 'tts' ? BUILTIN_TTS_PROVIDERS : BUILTIN_STT_PROVIDERS
   const names = new Set<string>()
 

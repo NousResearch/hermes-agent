@@ -483,6 +483,7 @@ export const frOverrides = {
     },
     errors: {
       elevenLabsNeedsKey: 'STT ElevenLabs nécessite ELEVENLABS_API_KEY.',
+      noSttProvider: 'Aucun fournisseur de reconnaissance vocale n’est prêt pour cet agent. Choisissez-en un dans Réglages → Voix.',
       elevenLabsRejectedKey: 'ElevenLabs a rejeté la clé API (401).',
       diskFull: "Le disque est plein. Libérez de l'espace disque, puis réessayez.",
       storageFailure:
@@ -1305,6 +1306,7 @@ export const frOverrides = {
         }
       },
       stt: {
+        language: 'Langue parlée',
         enabled: 'Reconnaissance vocale',
         echoTranscripts: 'Réémettre les transcriptions',
         provider: 'Fournisseur de reconnaissance vocale',
@@ -1502,6 +1504,7 @@ export const frOverrides = {
         }
       },
       stt: {
+        language: 'La langue que vous parlez, transmise à chaque fournisseur de transcription comme indice (en, es, …). Laissez vide pour la détection automatique.',
         enabled: 'Activer la transcription vocale locale ou via fournisseur.',
         echoTranscripts: 'Publier la transcription brute 🎙️ des messages vocaux dans la conversation.',
         elevenlabs: {

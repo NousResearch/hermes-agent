@@ -1306,6 +1306,10 @@ export interface ToolProvider {
    *  provider's voice/model settings (tts.<key>.*). Absent on other toolsets
    *  and older backends. */
   tts_provider?: string
+  /** STT toolset only: the provider key written to stt.provider when this row is selected ('nous'
+   *  for the managed row instead), doubling as its stt.<key>.* section. Plugin rows carry their
+   *  registered name. Absent on other toolsets and older backends. */
+  stt_provider?: string
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]

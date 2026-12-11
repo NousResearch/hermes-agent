@@ -556,6 +556,7 @@ export const zhHantSettings = {
         }
       },
       stt: {
+        language: '口述語言',
         enabled: '語音轉文字',
         provider: '語音轉文字提供方',
         echoTranscripts: '回傳轉寫文字',
@@ -734,6 +735,7 @@ export const zhHantSettings = {
         }
       },
       stt: {
+        language: '你說話所用的語言，會作為提示傳送給每個轉錄供應商（en、es……）。留空則由供應商自動偵測。',
         enabled: '啟用本機或提供方支援的語音轉寫。',
         echoTranscripts: '將語音訊息的原始 🎙️ 轉寫文字傳回聊天。',
         elevenlabs: {

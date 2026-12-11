@@ -30,6 +30,8 @@ const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
 const getTerminalBackends = vi.fn()
 const getStatus = vi.fn()
+const getToolsetConfig = vi.fn()
+const selectToolsetProvider = vi.fn()
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -47,6 +49,9 @@ vi.mock('@/hermes', async () => ({
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
+  getToolsetConfig: (name: string, scope?: unknown) => getToolsetConfig(name, scope),
+  selectToolsetProvider: (name: string, provider: string, model?: string, scope?: unknown) =>
+    selectToolsetProvider(name, provider, model, scope),
   setApiRequestProfile: () => {}
 }))
 
@@ -101,6 +106,7 @@ beforeEach(() => {
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
   getStatus.mockResolvedValue({ config_unset: ['personalities', 'agent.personalities'] })
+  getToolsetConfig.mockRejectedValue(new Error('no toolset config in this suite'))
 })
 
 afterEach(() => {
@@ -948,9 +954,13 @@ describe('Advanced sub-view tabs', () => {
 describe('ConfigSettings voice providers', () => {
   // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
   beforeAll(() => {
-    Element.prototype.scrollIntoView = vi.fn()
-    Element.prototype.hasPointerCapture = vi.fn(() => false)
-    Element.prototype.releasePointerCapture = vi.fn()
+    for (const [name, value] of [
+      ['scrollIntoView', vi.fn()],
+      ['hasPointerCapture', vi.fn(() => false)],
+      ['releasePointerCapture', vi.fn()]
+    ] as const) {
+      Object.defineProperty(Element.prototype, name, { configurable: true, value })
+    }
   })
 
   it('offers a plugin-registered TTS provider from the backend schema (#136485)', async () => {
@@ -961,9 +971,64 @@ describe('ConfigSettings voice providers', () => {
 
     renderConfigSettings('voice')
 
-    fireEvent.pointerDown(await screen.findByRole('combobox'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.pointerDown(await fieldCombobox('tts.provider'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
 
     expect(await screen.findByRole('option', { name: 'Fish-Audio' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'Edge' })).toBeTruthy()
   })
+
+  it('picks speech-to-text from the backend rows with their readiness, before any provider is set', async () => {
+    const row = (name: string, sttProvider: string, status: string, envVars: unknown[] = []) => ({
+      name,
+      stt_provider: sttProvider,
+      status,
+      env_vars: envVars,
+      post_setup: null,
+      is_active: false,
+      tag: ''
+    })
+
+    getHermesConfigRecord.mockResolvedValue({ stt: { enabled: true } })
+    getToolsetConfig.mockResolvedValue({
+      name: 'stt',
+      has_category: true,
+      providers: [
+        row('Local Whisper', 'local', 'ready'),
+        row('Groq', 'groq', 'needs_keys', [{ key: 'GROQ_API_KEY', prompt: 'Groq API key', is_set: false }]),
+        row('Probe ASR (plugin)', 'probe-asr', 'ready')
+      ]
+    })
+    selectToolsetProvider.mockResolvedValue({ ok: true })
+
+    renderConfigSettings('voice')
+
+    // Unset stt.provider is Local Whisper (autodetect), and the page still draws its picker.
+    const picker = await fieldCombobox('stt.provider')
+    await waitFor(() => expect(picker.textContent).toContain('Local Whisper'))
+    fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+
+    expect(await screen.findByRole('option', { name: 'Probe ASR (plugin)' })).toBeTruthy()
+    const groq = screen.getByRole('option', { name: /Groq/ })
+    expect(groq.textContent).toContain('Needs keys')
+
+    fireEvent.click(groq)
+
+    await waitFor(() => expect(selectToolsetProvider).toHaveBeenCalledWith('stt', 'Groq', undefined, 'default'))
+    // The pick still needs its key: the field to add it opens right below the picker.
+    expect(await screen.findByText('GROQ_API_KEY')).toBeTruthy()
+    // The backend wrote stt.provider; the page never re-saves it as a draft edit.
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
 })
+
+async function fieldCombobox(key: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const box = screen.queryAllByRole('combobox').find(el => el.closest(`[id="setting-field-${key}"]`))
+
+    if (!box) {
+      throw new Error(`no ${key} picker yet`)
+    }
+
+    return box
+  })
+}

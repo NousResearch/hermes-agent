@@ -173,6 +173,20 @@ def _toast(key: str, **kwargs: Any) -> str:  # ``t()`` for ``query.answer(text=.
     return t(key, **kwargs)[:_TOAST_LIMIT]
 
 
+def _session_key_is_dm_of(session_key: Any, user_id: Any) -> bool:
+    """Whether *session_key* is a Telegram DM session belonging to the private chat *user_id*.
+
+    Session keys are ``<ns>:telegram:<chat_type>:<chat_id>[:<thread>]`` (``gateway/session.py``); a
+    private chat's id IS the user's id, so this proves an approval was issued to the tapper's own DM
+    even when the tapped card can no longer be restored from the DM card index (#167987).
+    """
+    if not session_key or user_id is None:
+        return False
+    parts = str(session_key).split(":")
+    return any(part == "telegram" and parts[at + 1] == "dm" and parts[at + 2] == str(user_id)
+               for at, part in enumerate(parts[:-2]))
+
+
 def _bold_label_html(line: str) -> str:
     """HTML-bold the ``Label:`` prefix of a translated line (whole line when it has no colon)."""
     label, sep, rest = line.partition(":")
@@ -4319,6 +4333,24 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await answer_callback(query, denial_text)
         return False
 
+    def _unbound_tap_still_answers(self, prefix: str, data: str, query) -> bool:
+        """Whether a tap with no card (the DM index could not restore it) may still reach its handler.
+
+        Only an exec approval qualifies: ``_handle_exec_approval_callback`` binds on
+        ``_approval_state`` (ids this process issued), so it needs no message — only proof that the
+        approval belongs to the tapper's own private chat. Every other state-bound prompt keeps
+        failing closed: its handler needs the card's chat/thread, and answering a tap with no chat
+        binding would let a group tap resolve a DM prompt (#163119, #167987).
+        """
+        if prefix != "ea:":
+            return False
+        parts = data.split(":", 2)
+        try:
+            approval_id = int(parts[2])
+        except (IndexError, ValueError):
+            return False
+        return _session_key_is_dm_of(self._approval_state.get(approval_id), getattr(query.from_user, "id", None))
+
     async def _handle_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Dispatch inline keyboard button clicks on the callback_data prefix."""
         query = update.callback_query
@@ -4357,7 +4389,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
             ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
-                if needs_card and query.message is None:
+                if needs_card and query.message is None and not self._unbound_tap_still_answers(prefix, data, query):
+                    logger.warning("[%s] refused a message-less %s tap with no bound card (user=%s)",
+                                   self.name, prefix, getattr(query.from_user, "id", None))
                     await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
                 else:
                     await handler(query, data, cb)
@@ -4418,8 +4452,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await answer_callback(query, label[:_TOAST_LIMIT])
         await edit_keeping_prompt(self, query, edit_text)
         # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.
-        if count and cb["chat_id"] is not None:
-            self.resume_typing_for_chat(str(cb["chat_id"]))
+        # A message-less DM tap carries no chat, but its private chat IS the tapper's id (#167987).
+        typing_chat = cb["chat_id"] if cb["chat_id"] is not None else getattr(query.from_user, "id", None)
+        if count and typing_chat is not None:
+            self.resume_typing_for_chat(str(typing_chat))
 
     async def _handle_slash_confirm_callback(self, query, data: str, cb: dict[str, Any]) -> None:
         """``sc:<choice>:<confirm_id>`` — resolve a slash-command confirmation."""

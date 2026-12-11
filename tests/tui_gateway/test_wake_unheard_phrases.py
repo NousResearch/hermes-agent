@@ -1,6 +1,7 @@
 """A wake phrase the keyword model cannot spell is reported where the user sees wake state."""
 
 import types
+from contextlib import suppress
 
 import pytest
 
@@ -84,38 +85,99 @@ def test_a_listener_that_can_hear_no_phrase_refuses_with_the_list(monkeypatch):
                        "unheard": [{"phrase": "hey josé", "profile": "default", "reason": "cannot_spell"}]}
 
 
-@pytest.mark.parametrize("saved", [None, False])
-def test_a_gesture_that_can_hear_no_phrase_leaves_wake_enabled_as_it_was(monkeypatch, saved):
-    # The click flips wake_word.enabled on before the engine builds; when it then hears nothing,
-    # the file must end as it started. Unset stays UNSET: an explicit false would read as an
-    # opt-out and drop Hermes from every other agent's listener.
-    from hermes_cli.config import read_user_config_raw
-    from hermes_constants import get_hermes_home
+def _deaf(_cfg):
+    raise NoHearablePhrase((UnheardPhrase("hey josé", "default", "cannot_spell"),))
 
-    config_path = get_hermes_home() / "config.yaml"
-    line = "" if saved is None else "  enabled: false\n"
-    config_path.write_text(f"wake_word:\n  phrase: hey worker\n{line}", encoding="utf-8")
+
+def _broken(_cfg):
+    raise RuntimeError("engine exploded")
+
+
+def _in_use(*_args, **_kwargs):
+    raise wake_word.WakeWordInUse("another surface owns the mic")
+
+
+# (name, wake_word.surface in config, engine, start_listening override)
+_REFUSALS = [
+    ("unheard", "auto", _deaf, None),
+    ("disabled_for_surface", "tui", _deaf, None),
+    ("failed", "auto", _broken, None),
+    ("owned", "auto", _deaf, _in_use),
+]
+
+
+def _click(monkeypatch, *, surface: str, engine, start=None) -> dict:
+    """An explicit gesture (persist: true) from the GUI on a profile whose config has wake off."""
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: {
-        "enabled": False, "phrase": "hey worker", "surface": "auto", "capture": "client",
+        "enabled": False, "phrase": "hey worker", "surface": surface, "capture": "client",
         "start_new_session": True})
     monkeypatch.setattr(wake_word, "check_wake_word_requirements", lambda _cfg: {
         "available": True, "phrase": "hey worker", "provider": "sherpa", "hint": "", "capture": "client"})
-
-    def deaf(_cfg):
-        assert read_user_config_raw(config_path)["wake_word"]["enabled"] is True  # the flip landed
-        raise NoHearablePhrase((UnheardPhrase("hey josé", "default", "cannot_spell"),))
-
-    monkeypatch.setattr(wake_word, "_build_engine", deaf)
+    monkeypatch.setattr(wake_word, "_build_engine", engine)
+    if start is not None:
+        monkeypatch.setattr(wake_word, "start_listening", start)
     transport = types.SimpleNamespace(_closed=False, write=lambda _obj: True, close=lambda: None)
     server._wake_owner_transport, server._wake_owner_surface = None, ""
     token = bind_transport(transport)
     try:
-        started = server.handle_request({"id": "click", "method": "wake.start",
-                                         "params": {"surface": "gui", "persist": True}})["result"]
+        return server.handle_request({"id": "click", "method": "wake.start",
+                                      "params": {"surface": "gui", "persist": True}})
     finally:
         reset_transport(token)
+        with suppress(Exception):
+            wake_word.stop_listening(owner=transport)
         server._wake_owner_transport, server._wake_owner_surface = None, ""
 
-    assert started["started"] is False and started["reason"] == "unheard"
-    wake = read_user_config_raw(config_path)["wake_word"]
-    assert wake.get("enabled", "unset") == ("unset" if saved is None else False)
+
+@pytest.mark.parametrize("existing", ["wake_word:\n  phrase: hey worker\n", "wake_word:\n  enabled: false\n", None])
+@pytest.mark.parametrize(("name", "surface", "engine", "start"), _REFUSALS, ids=[r[0] for r in _REFUSALS])
+def test_a_gesture_that_does_not_arm_writes_nothing(monkeypatch, existing, name, surface, engine, start):
+    # Nothing is persisted before the listener runs, so a refusal or failure leaves the file
+    # byte-identical, and a profile with no config file still has none.
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.unlink(missing_ok=True)
+    if existing is not None:
+        config_path.write_text(existing, encoding="utf-8")
+
+    reply = _click(monkeypatch, surface=surface, engine=engine, start=start)
+
+    result = reply.get("result") or {}
+    assert result.get("started") is not True
+    assert name == "failed" or result.get("reason") == name
+    if existing is None:
+        assert not config_path.exists()
+    else:
+        assert config_path.read_text(encoding="utf-8") == existing
+
+
+def test_an_enabled_value_another_surface_writes_meanwhile_survives_a_failed_gesture(monkeypatch):
+    # /wake on from the TUI lands while the GUI click's engine is still building.
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+
+    def deaf_after_tui_turned_it_on(cfg):
+        from cli import save_config_value
+        save_config_value("wake_word.enabled", True)
+        _deaf(cfg)
+
+    _click(monkeypatch, surface="auto", engine=deaf_after_tui_turned_it_on)
+
+    assert read_user_config_raw(config_path)["wake_word"]["enabled"] is True
+
+
+def test_a_gesture_that_arms_persists_enabled(monkeypatch):
+    from hermes_cli.config import read_user_config_raw
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose())["result"]
+
+    assert result["started"] is True and result["enabled_persisted"] is True
+    assert read_user_config_raw(config_path)["wake_word"]["enabled"] is True

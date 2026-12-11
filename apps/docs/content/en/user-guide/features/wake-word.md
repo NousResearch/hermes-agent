@@ -134,7 +134,10 @@ that fans out of it. The ear is solid when the wake word is listening.
 
 The toggle IS the setting: turning the wake word on or off — via `/wake` or the
 desktop ear button — also writes `wake_word.enabled` to `~/.hermes/config.yaml`,
-so your choice persists across sessions. You can also flip it by hand:
+so your choice persists across sessions. Turning it on writes the setting only
+once the listener has started; if it cannot start (no microphone, no phrase it
+can hear, scoped to another surface), the config file is left as it was. You
+can also flip it by hand:
 
 ```yaml
 wake_word:

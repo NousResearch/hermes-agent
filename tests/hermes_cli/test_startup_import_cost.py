@@ -34,3 +34,16 @@ def test_pending_update_warning_in_a_home_without_receipts_loads_no_updater(tmp_
         "print(sorted(m for m in ('hermes_cli.update_cmd', 'hermes_cli.version_info') if m in sys.modules))\n"
     )
     assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"
+
+
+def test_listing_skills_loads_no_http_stack(tmp_path):
+    """Installed skills are read from disk; the hub's guarded HTTP client loads only for a fetch."""
+    code = (
+        "import io, sys\n"
+        "from rich.console import Console\n"
+        "from hermes_cli.skills_hub import do_list\n"
+        "do_list(console=Console(file=io.StringIO()))\n"
+        "print(sorted(m for m in ('httpx', 'tools.skills_hub_http', 'session_rules.turns') if m in sys.modules))\n"
+    )
+    assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"
+

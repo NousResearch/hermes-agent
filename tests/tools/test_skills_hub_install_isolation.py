@@ -54,7 +54,7 @@ def reserved_remote(monkeypatch):
         assert url.endswith("/venv/SKILL.md")
         return SimpleNamespace(status_code=200, text="# Environment docs\n")
 
-    monkeypatch.setattr(hub, "_guarded_http_get", get)
+    monkeypatch.setattr("tools.skills_hub_http._guarded_http_get", get)
     monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource(), WellKnownSkillSource()])
 
 

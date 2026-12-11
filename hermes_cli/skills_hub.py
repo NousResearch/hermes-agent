@@ -332,7 +332,7 @@ def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None
 def _resolve_identifier(identifier: str, sources, c) -> tuple:
     """Short-name resolution + (meta, bundle, source). identifier == "" means unresolved."""
     from tools.skill_revocation import refuse_resolved
-    from tools.skills_hub import skills_hub_http_session
+    from tools.skills_hub_http import skills_hub_http_session
     from tools.skills_hub_search import lookup_sources
     sources = lookup_sources(sources, identifier)
     with skills_hub_http_session():
@@ -1038,7 +1038,8 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     attempt["registry"] = "none"
     from tools.skill_revocation import refuse_install
     from tools.skills_hub_install import bundle_content_hash
-    from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
+    from tools.skills_hub import ensure_hub_dirs
+    from tools.skills_hub_http import skills_hub_http_session
     from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
     from tools.skills_hub_search import registry_from_identifier
     from tools.skills_guard import should_allow_install
@@ -1181,7 +1182,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     from tools.skills_sync import _read_manifest
     from tools.skills_tool import _skill_catalog
     from agent.skill_utils import TIER_CREATE_DIR, TIER_EXTERNAL, TIER_PROJECT, get_disabled_skill_names
-    from agent.skill_commands import skill_command_collision_note
+    from agent.skill_utils import skill_command_collision_note
     c = console or _console
     ensure_hub_dirs()
     hub_installed = {e["name"]: e for e in HubLockFile().list_installed()}

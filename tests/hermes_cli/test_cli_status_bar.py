@@ -525,29 +525,34 @@ class TestCacheHitBaselineReset:
         assert "weekly-digest" not in text
 
 
-class TestStatusPrefixSkinConfigurable:
-    """The status-bar model prefix is a skin value, not a hardcoded glyph."""
-
-    def test_active_status_prefix_follows_the_active_skin(self):
-        from hermes_cli.skin_engine import get_active_status_prefix, set_active_skin
-
-        set_active_skin("default")
-        default_prefix = get_active_status_prefix()
-        set_active_skin("ares")
-        ares_prefix = get_active_status_prefix()
-
-        assert default_prefix.strip() and ares_prefix.strip()
-        assert default_prefix != ares_prefix
-
-    def test_status_bar_text_uses_the_skin_prefix(self):
-        from hermes_cli import cli_status_bar_mixin as status_bar_mod
-
-        cli_obj = _make_cli()
-        with patch.object(status_bar_mod, "get_active_status_prefix", return_value="★ "):
-            assert cli_obj._build_status_bar_text(120).startswith("★ ")
-
-    def test_missing_status_prefix_falls_back_without_raising(self):
+class TestSkinStatusPrefix:
+    def test_normal_and_styled_status_bar_use_the_skin_prefix(self, monkeypatch):
         from hermes_cli import skin_engine
 
-        with patch.object(skin_engine, "get_active_skin", side_effect=RuntimeError("no skin")):
-            assert skin_engine.get_active_status_prefix() == "☤ "
+        cli_obj = _make_cli("test-model")
+        cli_obj._status_bar_visible = True
+        skin = skin_engine.SkinConfig(name="custom", branding={"status_prefix": "★"})
+        monkeypatch.setattr(skin_engine, "get_active_skin", lambda: skin)
+        monkeypatch.setattr(cli_obj, "_get_tui_terminal_width", lambda: 120)
+
+        assert cli_obj._build_status_bar_text(width=120).startswith("★ test-model")
+        parts = cli_obj._get_status_bar_fragments()
+        assert parts[:2] == [("class:status-bar", " ★ "), ("class:status-bar-strong", "test-model")]
+
+    def test_status_bar_falls_back_if_skin_cannot_load(self, monkeypatch):
+        from hermes_cli import skin_engine
+
+        cli_obj = _make_cli("test-model")
+
+        def unavailable():
+            raise RuntimeError("cannot load skin")
+
+        monkeypatch.setattr(skin_engine, "get_active_skin", unavailable)
+        assert cli_obj._build_status_bar_text(width=120).startswith("☤ test-model")
+
+    def test_whitespace_only_skin_prefix_uses_default(self, monkeypatch):
+        from hermes_cli import skin_engine
+
+        skin = skin_engine.SkinConfig(name="custom", branding={"status_prefix": "  "})
+        monkeypatch.setattr(skin_engine, "get_active_skin", lambda: skin)
+        assert skin_engine.get_active_status_prefix() == "☤ "

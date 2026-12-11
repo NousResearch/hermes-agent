@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
 import {
   connectionIdForLabel,
@@ -271,17 +272,28 @@ export function plainSecrets(
     return secret
   }
 
-  const withPlainSecrets = <T extends { headers?: unknown; token?: unknown }>(entry: T, id: string): T => {
+  const convertMap = (map: unknown, id: string, field: string) =>
+    map && typeof map === 'object' && !Array.isArray(map)
+      ? Object.fromEntries(Object.entries(map).map(([name, secret]) => [name, convert(secret, id, `${field}.${name}`)]))
+      : undefined
+
+  const withPlainSecrets = <T extends { headers?: unknown; ownerTokens?: unknown; token?: unknown }>(
+    entry: T,
+    id: string
+  ): T => {
     const next = { ...entry }
 
     if (entry.token !== undefined) {
       next.token = convert(entry.token, id, 'token')
     }
 
-    if (entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)) {
-      next.headers = Object.fromEntries(
-        Object.entries(entry.headers).map(([name, secret]) => [name, convert(secret, id, `headers.${name}`)])
-      )
+    // Per-owner SSH reuse tokens (#142454) are secrets of the same kind.
+    for (const field of ['headers', 'ownerTokens'] as const) {
+      const plain = convertMap(entry[field], id, field)
+
+      if (plain) {
+        next[field] = plain
+      }
     }
 
     return next
@@ -390,17 +402,68 @@ export function mergeRegistries(store: ConnectionRegistry, incoming: ConnectionR
   const primary = store.primary === LOCAL_CONNECTION_ID ? mapId(incoming.primary) : store.primary
   const lastUsed = store.lastUsed === store.primary ? mapId(incoming.lastUsed) : store.lastUsed
 
+  const disconnectedCloudMachines = normalizeDisconnectedCloudMachines([
+    ...(store.disconnectedCloudMachines || []),
+    ...(incoming.disconnectedCloudMachines || [])
+  ])
+
   return normalizeRegistry({
     ...store,
     connections,
     primary,
     launchMode: store.launchMode === 'primary' ? incoming.launchMode : store.launchMode,
     lastUsed,
-    ...(quarantined.length ? { quarantined } : {})
+    ...(quarantined.length ? { quarantined } : {}),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : {})
   })
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
+/**
+ * Per-owner SSH reuse tokens (#142454) merge key by key: two writers that
+ * adopted different owners from the same revision must both survive, or the
+ * loser's owner presents a stale token and its live serve is reaped.
+ */
+function rebaseOwnerTokens(
+  base: RegistryConnection | undefined,
+  next: RegistryConnection,
+  disk: RegistryConnection | undefined
+): RegistryConnection {
+  if (next.kind !== 'ssh' || disk?.kind !== 'ssh') {
+    return next
+  }
+
+  const before = base?.ownerTokens ?? {}
+  const after = next.ownerTokens ?? {}
+  const merged: Record<string, unknown> = { ...disk.ownerTokens }
+
+  for (const id of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (!sameJson(before[id], after[id])) {
+      merged[id] = after[id]
+    }
+  }
+
+  const ownerTokens = Object.fromEntries(Object.entries(merged).filter(([, envelope]) => envelope !== undefined))
+  const { ownerTokens: _drop, ...rest } = next
+
+  return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
+}
+
+const disconnectedKey = (item: CloudMachineLink) => `${item.accountId}\0${item.machineId}`
+
+function rebaseDisconnectedCloudMachines(
+  base: CloudMachineLink[] | undefined,
+  next: CloudMachineLink[] | undefined,
+  disk: CloudMachineLink[] | undefined
+): CloudMachineLink[] {
+  const baseKeys = new Set((base || []).map(disconnectedKey))
+  const nextKeys = new Set((next || []).map(disconnectedKey))
+  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
+
+  return normalizeDisconnectedCloudMachines([...kept, ...added])
+}
 
 /**
  * Re-apply what a caller changed (`base` → `next`) on top of a store another
@@ -418,14 +481,26 @@ export function rebaseRegistry(
 
   for (const entry of next.connections) {
     if (!sameJson(baseById.get(entry.id), entry)) {
+      const merged = rebaseOwnerTokens(
+        baseById.get(entry.id),
+        entry,
+        connections.find(c => c.id === entry.id)
+      )
+
       connections = connections.some(c => c.id === entry.id)
-        ? connections.map(c => (c.id === entry.id ? entry : c))
-        : [...connections, entry]
+        ? connections.map(c => (c.id === entry.id ? merged : c))
+        : [...connections, merged]
     }
   }
 
   const pick = <K extends 'lastUsed' | 'launchMode' | 'primary' | 'quarantined'>(key: K) =>
     sameJson(base[key], next[key]) ? disk[key] : next[key]
+
+  const disconnectedCloudMachines = rebaseDisconnectedCloudMachines(
+    base.disconnectedCloudMachines,
+    next.disconnectedCloudMachines,
+    disk.disconnectedCloudMachines
+  )
 
   return normalizeRegistry({
     ...disk,
@@ -433,7 +508,8 @@ export function rebaseRegistry(
     primary: pick('primary'),
     launchMode: pick('launchMode'),
     lastUsed: pick('lastUsed'),
-    quarantined: pick('quarantined')
+    quarantined: pick('quarantined'),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : { disconnectedCloudMachines: undefined })
   })
 }
 

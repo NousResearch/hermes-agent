@@ -18,11 +18,12 @@ from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env
+from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
+from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
-from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name, merge_tree,
-                      tree_digest)
+from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
+                      matching_tree_digest, merge_tree, tree_digest)
 
 LOG = logging.getLogger(__name__)
 
@@ -386,6 +387,17 @@ def _settle_previous_entry(package, store, entry, previous_entry, previous, targ
         _restore_previous_entry(store, entry, previous_entry)
 
 
+def _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target) -> None:
+    """``_settle_previous_entry``; it renames the entry too, so a lockout names the same fix."""
+    try:
+        _settle_previous_entry(package, store, entry, previous_entry, previous, target)
+    except PermissionError as e:
+        if (denied := denied_store_entry(e, store.root)) is None:
+            raise
+        raise InstallError(package.name, f"could not settle an interrupted install: {e}",
+                           denied_entry_remedy(denied)) from e
+
+
 def _entry_current(package, lockfile, facts, store, entry, previous, version, pin, target) -> bool:
     if facts is not None:
         return previous is not None and facts.installed(
@@ -444,16 +456,22 @@ def _refresh_found_env(package, location, target, operation) -> None:
                               previous, target)
 
 
-def _copy_verified_source(package, lockfile, copy_from, staged, version, target) -> None:
+def _copy_verified_source(
+    package, lockfile, copy_from, staged, version, target, *, source_verified: bool = False
+) -> str:
     source_facts, source_store = copy_from
     source = source_facts.get(package.name)
-    if (not source_facts.installed(package.name, version, source_store.root,
+    if not source_verified and (
+        not source_facts.installed(package.name, version, source_store.root,
                                    _identity(lockfile, package.name, target))
-            or not _entry_verified(package, source, source_store, target)):
+        or not _entry_verified(package, source, source_store, target)
+    ):
         raise InstallError(package.name, "bundled copy source failed verification")
     shutil.copytree(source_store.entry(source["entry"]), staged, symlinks=True)
-    if not digest_matches(staged, source["digest"]):
+    copied_digest = matching_tree_digest(staged, source["digest"])
+    if copied_digest is None:
         raise InstallError(package.name, "copied bytes do not match the bundled source")
+    return copied_digest
 
 
 def _log_repair(package, previous, version, artifacts) -> None:
@@ -480,6 +498,8 @@ def _install(
     copy_from: tuple[Facts, Store] | None = None,
     _lock_held: bool = False,
     _fresh_copy: bool = False,
+    _source_verified: bool = False,
+    _commit_lock: threading.Lock | None = None,
 ) -> Path:
     """Realize one pin. Host installs commit facts; cross-target stages carry a marker."""
     version = lockfile.version(package.name)
@@ -499,29 +519,31 @@ def _install(
     entry_component(entry_name)
     artifacts = lockfile.artifacts(package.name, target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
+    commit_guard = _commit_lock if _commit_lock is not None else nullcontext()
 
     with nullcontext() if _lock_held else store.install_lock():
         if pause_event is not None and pause_event.is_set():
             raise DownloadPaused("install paused")
-        if facts is not None:
-            facts.reload()
-        previous = facts.get(package.name) if facts is not None else None
-        if facts is not None:
-            previous = next((row for row in facts.variants(package.name)
-                             if row["entry"] == entry_name), previous)
-        selected_facts = facts.selected(package.name, previous) if previous is not None else facts
-        previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
-        _settle_previous_entry(package, store, entry, previous_entry, previous, target)
-        _reclaim_set_aside(store)
-        if (_entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)
-                and not _fresh_copy):
+        with commit_guard:
             if facts is not None:
-                # A hit on another pin's history row re-selects it: build admission and the
-                # staged-store prune read the selected row, not this lock's pin.
-                _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
-                                      select=(facts.get(package.name) or {}).get("entry") != entry_name)
-            _remove_downloads(store, artifacts)
-            return entry
+                facts.reload()
+            previous = facts.get(package.name) if facts is not None else None
+            if facts is not None:
+                previous = next((row for row in facts.variants(package.name)
+                                 if row["entry"] == entry_name), previous)
+            selected_facts = facts.selected(package.name, previous) if previous is not None else facts
+            previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
+            _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
+            _reclaim_set_aside(store)
+            if (not _fresh_copy
+                    and _entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)):
+                if facts is not None:
+                    # A hit on another pin's history row re-selects it: build admission and the
+                    # staged-store prune read the selected row, not this lock's pin.
+                    _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
+                                          select=(facts.get(package.name) or {}).get("entry") != entry_name)
+                _remove_downloads(store, artifacts)
+                return entry
         if not artifacts:
             raise InstallError(
                 package.name,
@@ -531,8 +553,12 @@ def _install(
         with store.scratch() as scratch:
             staged = scratch / "tree"
             try:
+                copied_digest: str | None = None
                 if copy_from is not None:
-                    _copy_verified_source(package, lockfile, copy_from, staged, version, target)
+                    copied_digest = _copy_verified_source(
+                        package, lockfile, copy_from, staged, version, target,
+                        source_verified=_source_verified,
+                    )
                 else:
                     staged = _prepare_artifacts(package, store, scratch, artifacts, version, target,
                                                 progress=progress, pause_event=pause_event,
@@ -542,24 +568,36 @@ def _install(
                 if progress is not None:
                     progress("verify", 0, 0, "")
                 reason, remedy = package.verify(staged, target), ""
+                repaired = False
                 if reason:
+                    repaired = True
                     reason, remedy = package.repair_staged_verification(staged, target, reason)
                 if reason:
                     raise InstallError(package.name, f"staged entry failed verification: {reason}", remedy)
                 if facts is None:
                     (staged / ".pm-stage-pin.json").write_text(pin, encoding="utf-8")
-                with _publish_entry(package, store, staged, entry, previous_entry, target):
-                    if facts is not None:
-                        facts.record(
-                            package.name, version, entry_name, package.env(entry, target), store.root,
-                            target=target, artifacts=[a["sha256"] for a in artifacts],
-                            digest=tree_digest(entry),
-                        )
-                _remove_downloads(store, artifacts)
+                with commit_guard:
+                    if facts is not None and _commit_lock is not None:
+                        facts.reload()
+                    with _publish_entry(package, store, staged, entry, previous_entry, target):
+                        if facts is not None:
+                            final_digest = (
+                                copied_digest
+                                if copied_digest is not None and not repaired
+                                else tree_digest(entry)
+                            )
+                            facts.record(
+                                package.name, version, entry_name, package.env(entry, target), store.root,
+                                target=target, artifacts=[a["sha256"] for a in artifacts],
+                                digest=final_digest,
+                            )
+                    _remove_downloads(store, artifacts)
             except (InstallError, DownloadPaused):
                 raise
             except Exception as e:
-                raise InstallError(package.name, f"install failed: {e}") from e
+                denied = denied_store_entry(e, store.root)
+                raise InstallError(package.name, f"install failed: {e}",
+                                   denied_entry_remedy(denied) if denied is not None else "") from e
 
         _log_repair(package, previous, version, artifacts)
     return entry
@@ -765,6 +803,9 @@ def venv_is_current(*, extras: list[str] | None = None, plugins: Members | Candi
     from pm.packages import Venv
 
     root = paths.repo_root() if project_root is None else Path(project_root).absolute()
+    if project_root is None or root.resolve() == paths.repo_root().resolve():
+        if (package := nix_package()) is not None:
+            return not package.missing(extras or (), *_nix_members(plugins, extras))
     package = get_package("venv") if project_root is None else Venv(root)
     fact = Facts(runtime_facts_path(root), strict=True).get("venv")
     if fact is None:
@@ -841,8 +882,8 @@ def _publication(plugins: PluginInput | None):
     return None
 
 
-def _publish_inactive(change) -> None:
-    """A disabled plugin's code changes without touching the dependency environment."""
+def _publish_unbuilt(change, reason: str) -> None:
+    """A plugin change that builds nothing: a disabled plugin's code, or any change on a Nix package."""
     from pm import receipt
     from hermes_cli.runtime_state import finish_publication, recover_publication
 
@@ -852,7 +893,7 @@ def _publish_inactive(change) -> None:
     except BaseException:
         recover_publication(paths.repo_root())
         raise
-    receipt.record_venv_rebuild(False, "inactive plugin")
+    receipt.record_venv_rebuild(False, reason)
 
 
 def _target_selection(package, fact: dict, *, extras, inputs: dict, repair: bool, shipped, frozen):
@@ -947,6 +988,64 @@ def decline_extras(names: list[str]) -> None:
         record_declined_extras(add=names, project_root=paths.repo_root())
 
 
+def _nix_members(plugins: PluginInput | None, extras):
+    """(members judged whole, enabled members judged only on what *extras* add) for a call that
+    changes no selection: it asks about the plugins it names (Members replace discovery, as in a
+    build), and an enabled plugin it does not name is not its doing (see _nix_changed_members).
+    """
+    from pm.publication import candidate_members
+
+    named = plugins.dirs if isinstance(plugins, (Candidates, Members)) else ()
+    if isinstance(plugins, Members) or not extras:
+        return named, ()
+    asked = {Path(directory).resolve() for directory in named}
+    return named, [directory for directory in candidate_members() if Path(directory).resolve() not in asked]
+
+
+def _nix_changed_members(change):
+    """The members a plugin change adds or replaces.
+
+    A plugin that was already enabled is not this change's doing: one the package cannot satisfy
+    (enabled by hand, or before a package downgrade) must not keep every other plugin from being
+    enabled or disabled, itself included.
+    """
+    from collections.abc import Mapping
+    from pm.publication import candidate_members
+
+    if isinstance(change.members, Mapping):  # a staged update: only the plugin being replaced
+        target = change.target.resolve()
+        return {identity: source for identity, source in change.members.items() if Path(identity).resolve() == target}
+    before = {Path(directory).resolve() for directory in candidate_members()}
+    return [directory for directory in change.members if Path(directory).resolve() not in before]
+
+
+def _sync_nix(nix: NixPackage, extras, *, plugins: PluginInput | None, repair: bool) -> None:
+    """sync_venv on a Nix package, under the held dependency lock (see pm.nix_admission).
+
+    The environment is the package's store closure, so no generation is built and no dependency
+    state is recorded. A plugin change is published when that closure already satisfies what it
+    brings in; a missing package refuses it by name.
+    """
+    from pm import receipt
+    from pm.publication import StagedPlugin
+
+    if repair:
+        raise InstallError("venv", "this install's dependency environment is part of its Nix package",
+                           "rebuild or reinstall the package")
+    if unavailable := nix.unavailable(extras or ()):
+        raise InstallError("venv", "this Nix package cannot provide " + ", ".join(unavailable), "nothing was changed")
+    change = _publication(plugins)
+    members, enabled = (_nix_changed_members(change), ()) if change is not None else _nix_members(plugins, extras)
+    lacking = nix.missing(extras or (), members, enabled)
+    if lacking:
+        raise InstallError("venv", "the Nix package's dependency environment lacks " + ", ".join(lacking), NIX_REMEDY)
+    if change is None:
+        receipt.record_venv_rebuild(False, "nix package")
+    else:
+        _publish_unbuilt(change, "inactive plugin" if isinstance(change, StagedPlugin) and not change.active
+                         else "nix package")
+
+
 def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, shipped, frozen,
                  evict_incompatible_plugins: bool) -> None:
     """sync_venv's body under the held dependency lock."""
@@ -955,7 +1054,7 @@ def _sync_locked(extras, *, package, plugins, repair: bool, explicit: bool, ship
 
     change = _publication(plugins)
     if isinstance(change, StagedPlugin) and not change.active:
-        _publish_inactive(change)
+        _publish_unbuilt(change, "inactive plugin")
     elif evict_incompatible_plugins:
         from pm.plugin_eviction import sync_evicting
 
@@ -1023,9 +1122,16 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
             raise ValueError("only an explicit sync of the discovered plugin selection may disable plugins")
         if carried and (repair or plugins is not None or not set(carried) <= set(extras or ())):
             raise ValueError("carried extras belong to a feature sync of the discovered selection")
+        from hermes_cli.runtime_state import recover_publication
+
+        if (nix := nix_package()) is not None:
+            with _venv_install_lock(patient=explicit or repair):
+                recover_publication(paths.repo_root())
+                _sync_nix(nix, extras, plugins=plugins, repair=repair)
+            outcome = "ok"
+            return
         shipped, frozen = _feature_policy(extras, repair=repair)
         package = get_package("venv")
-        from hermes_cli.runtime_state import recover_publication
         from functools import partial
         sync = partial(_sync_locked, package=package, plugins=plugins, repair=repair, explicit=explicit,
                        shipped=shipped, frozen=frozen, evict_incompatible_plugins=evict_incompatible_plugins)
@@ -1077,6 +1183,10 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
     it installed. Lockfile packages this build doesn't know (version skew
     during a partial update) are skipped, not fatal."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
+        return {}
+    if nix_package() is not None:
+        # The package puts its pinned tools on PATH (runtimeDeps in nix/hermes-agent.nix) and its
+        # environment is its closure: a tool PM installed beside it is opt-in, never owed.
         return {}
 
     problems: dict[str, str] = {}

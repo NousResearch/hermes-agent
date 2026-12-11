@@ -70,6 +70,23 @@ def test_local_browser_row_ready_only_when_setup_would_be_a_noop(harness, chromi
         assert _POST_SETUP_READY['browserbase']() is harness
 
 
+@pytest.mark.platforms('windows')
+def test_windows_offers_chromium_despite_a_baked_path_file(capsys, tmp_path):
+    """No image bakes one on Windows, and any account may create ``<drive>:\\etc\\hermes``."""
+    baked = tmp_path / 'chromium-executable-path'
+    baked.write_text('C:\\chrome.exe', encoding='utf-8')
+    found = iter([None, 'C:\\pm\\chromium\\chrome.exe'])
+    with (
+        patch('tools.browser_use_cli._find_cli', return_value=['harness']),
+        patch('hermes_cli.browser_runtime.BAKED_EXECUTABLE_FILE', baked),
+        patch('hermes_cli.browser_runtime.chromium_executable', side_effect=lambda **_kw: next(found)),
+        patch('pm.ensure') as ensure,
+    ):
+        _run_post_setup('chromium')
+    ensure.assert_called_once_with('chromium', explicit=True)
+    assert 'Chromium ready' in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("key,extra", [
     ("ddgs", "ddgs"), ("faster_whisper", "stt-whisper"),
     ("kittentts", "kittentts"), ("piper", "piper"),

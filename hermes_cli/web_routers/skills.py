@@ -11,6 +11,9 @@ import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
+
+from hermes_cli.web_read_coalescing import coalesced_read
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _hub_action_name, _installed_hub_identifiers
@@ -18,8 +21,8 @@ from hermes_cli.web_models import (
     SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, http_failure, log as _log, require, scoped_to_thread,
-    spawn_profile_action)
+    _profile_scope, config_write_scope, http_failure, log as _log,
+    require, scoped_to_thread, spawn_profile_action)
 
 hub_router = APIRouter()
 router = APIRouter()
@@ -121,21 +124,24 @@ async def update_skills_hub(
         log_msg="Failed to spawn skills update", prefix="Failed to update skills")
 
 
-@hub_router.get("/api/skills/hub/updates")
-async def list_skill_hub_updates(profile: Optional[str] = None):
-    """Hub-installed skills with an upstream update, scoped to ``profile`` (the
-    ``hermes skills check`` pass; fetches from each skill's recorded source)."""
+def _check_hub_updates(profile: Optional[str]):
+    from tools.skills_hub_install import check_for_skill_updates
 
-    def _run():
-        from tools.skills_hub_install import check_for_skill_updates
-
+    with _config_profile_scope(profile):
         rows = check_for_skill_updates()
         return {"updates": [
             {k: row.get(k, "") for k in ("name", "identifier", "source")}
             for row in rows if row.get("status") == "update_available"]}
 
+
+_check_hub_updates = coalesced_read(
+    _check_hub_updates, thread_runner=lambda func: run_in_threadpool(func))
+
+
+@hub_router.get("/api/skills/hub/updates")
+async def list_skill_hub_updates(profile: Optional[str] = None):
     with http_failure("skills hub update check failed", 502, "Update check failed"):
-        return await scoped_to_thread(profile, _run)
+        return await _check_hub_updates(profile)
 
 
 @hub_router.get("/api/skills/hub/official")

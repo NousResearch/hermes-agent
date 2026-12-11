@@ -187,3 +187,43 @@ def probe_root(tmp_path):
     """
     (tmp_path / "hermes_bootstrap.py").write_text("", encoding="utf-8")
     return tmp_path
+
+
+_DECLARING_MEMORY_PROVIDER = '''\
+from pathlib import Path
+
+from agent.memory_provider import MemoryProvider
+
+
+class Provider(MemoryProvider):
+    name = "declaring"
+
+    def is_available(self):
+        return True
+
+    def initialize(self, *a, **kw):
+        pass
+
+    def get_tool_schemas(self):
+        return []
+
+    def backup_paths(self):
+        return [str(Path.home() / rel) for rel in {declared!r}]
+
+
+def register(ctx):
+    ctx.register_memory_provider(Provider())
+'''
+
+
+@pytest.fixture
+def install_memory_provider():
+    """Install a user memory provider in ``<hermes_home>/plugins/`` whose ``backup_paths()`` declares
+    the given paths relative to ``Path.home()`` at call time, as a catalog install would."""
+    def install(hermes_home, *declared, name="declaring"):
+        plugin = hermes_home / "plugins" / name
+        plugin.mkdir(parents=True, exist_ok=True)
+        (plugin / "__init__.py").write_text(
+            _DECLARING_MEMORY_PROVIDER.format(declared=[str(p) for p in declared]), encoding="utf-8")
+        return plugin
+    return install

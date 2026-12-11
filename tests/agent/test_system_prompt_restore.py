@@ -179,8 +179,8 @@ class TestSurfaceSwitch:
         from unittest.mock import patch
 
         with (
-            patch("tools.mcp_tool_agent.restore_agent_tool_prefix") as pin,
-            patch("tools.mcp_tool_agent.persist_agent_tool_names") as persist,
+            patch("agent.tool_snapshot.restore_agent_tool_prefix") as pin,
+            patch("agent.tool_snapshot.persist_agent_tool_names") as persist,
         ):
             self._restore(stored="desktop", current="tui", tool_names='["desktop_ui_tool"]')
         pin.assert_called_once()
@@ -198,7 +198,7 @@ class TestSurfaceSwitch:
             agent.tools = [self._tool("read_file"), self._tool("focus_pane")]
             return True
 
-        with patch("tools.mcp_tool_agent.restore_agent_tool_prefix", _carry_desktop_tool):
+        with patch("agent.tool_snapshot.restore_agent_tool_prefix", _carry_desktop_tool):
             agent = self._restore(stored="desktop", current="tui", tool_names='["focus_pane"]',
                                   tools=[self._tool("read_file")])
         assert "focus_pane" in agent._surface_switch_note
@@ -287,7 +287,7 @@ class TestStoredPromptReuse:
         rebuild keeps the pinned array and never persists its own surface's build over the pin."""
         from unittest.mock import patch as _patch
 
-        from tools.mcp_tool_agent import tool_pin_version
+        from agent.tool_snapshot import tool_pin_version
 
         def _tool(name):
             return {"type": "function", "function": {"name": name, "description": f"{name} v1", "parameters": {}}}
@@ -627,7 +627,7 @@ def test_null_stored_prompt_does_not_take_the_stale_probe_path(tmp_path):
         session_id="test-session-id",
     )
     with patch(
-        "tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False
+        "bots.roster_probe.stored_prompt_capability_stale", return_value=False
     ) as probe:
         assert _bot_chat_prompt_stale(agent, None) is False
         probe.assert_not_called()
@@ -639,7 +639,7 @@ def test_null_stored_prompt_does_not_take_the_stale_probe_path(tmp_path):
         restoring = _make_agent(session_db=db, prebuilt_prompt="BUILT")
         restoring.persistence = db
         with patch(
-            "tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False
+            "bots.roster_probe.stored_prompt_capability_stale", return_value=False
         ) as probe:
             _restore_or_build_system_prompt(
                 restoring, None, [{"role": "user", "content": "hi"}]
@@ -677,7 +677,7 @@ class TestRestoreThroughTheWriterHandle:
 
     def test_rebuild_keeps_the_pinned_tools_and_persists_through_the_handle(self, handle):
         from persistence.conversation.sessions import NewSession
-        from tools.mcp_tool_agent import tool_pin_version
+        from agent.tool_snapshot import tool_pin_version
 
         def _tool(name):
             return {"type": "function", "function": {"name": name, "description": f"{name} v1", "parameters": {}}}
@@ -704,7 +704,7 @@ class TestRestoreThroughTheWriterHandle:
 
     def test_bot_chat_title_is_read_through_the_handle(self, tmp_path):
         from agent.conversation_loop import _bot_chat_prompt_stale
-        from tools.bot_mode_probe import BOT_CHAT_TITLE
+        from bots.roster_probe import BOT_CHAT_TITLE
 
         handle = SimpleNamespace(read_only=False, sessions=MagicMock(), scope=SimpleNamespace(profile_dir=tmp_path))
         handle.sessions.get_title.return_value = BOT_CHAT_TITLE
@@ -712,8 +712,8 @@ class TestRestoreThroughTheWriterHandle:
             _session_db=MagicMock(), persistence=handle, session_id="sess-1", _session_title_hint="",
             _bot_mode_protocol=True,
         )
-        with patch("tools.bot_mode_probe.stored_prompt_capability_stale", return_value=False), \
-                patch("tools.bot_mode_probe.stored_bot_chat_prompt_needs_upgrade", return_value=True) as needs_upgrade:
+        with patch("bots.roster_probe.stored_prompt_capability_stale", return_value=False), \
+                patch("bots.roster_probe.stored_bot_chat_prompt_needs_upgrade", return_value=True) as needs_upgrade:
             assert _bot_chat_prompt_stale(agent, "STORED") is True
         needs_upgrade.assert_called_once_with("STORED", tmp_path)
         handle.sessions.get_title.assert_called_once_with("sess-1")

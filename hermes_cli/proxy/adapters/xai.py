@@ -7,7 +7,7 @@ import threading
 from typing import FrozenSet, Optional
 
 from agent.credential_pool import CredentialPool, PooledCredential, load_pool
-from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL
+from hermes_cli.auth import DEFAULT_XAI_OAUTH_BASE_URL, xai_grok_proxy_headers_for
 from hermes_cli.proxy.adapters.base import UpstreamAdapter, UpstreamCredential
 
 logger = logging.getLogger(__name__)
@@ -99,9 +99,12 @@ class XAIGrokAdapter(UpstreamAdapter):
             )
         base_url = str(
             getattr(entry, "runtime_base_url", None) or entry.base_url or DEFAULT_XAI_OAUTH_BASE_URL
-        ).strip().rstrip("/")
+        ).strip().rstrip("/") or DEFAULT_XAI_OAUTH_BASE_URL
         return UpstreamCredential(
-            bearer=bearer, base_url=base_url or DEFAULT_XAI_OAUTH_BASE_URL, expires_at=entry.expires_at
+            bearer=bearer,
+            base_url=base_url,
+            expires_at=entry.expires_at,
+            extra_headers=tuple(xai_grok_proxy_headers_for(base_url).items()),
         )
 
 

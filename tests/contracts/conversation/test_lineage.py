@@ -1198,6 +1198,83 @@ def test_counters_default_persist_and_clamp(backend, scope_a):
     assert store_a.lineage.compression_recovery_deadline(sid) == deadline + 60
 
 
+def test_compression_recovery_probe_fences_stale_owners(backend, scope_a):
+    store = backend.open(scope_a)
+    repo = store.lineage
+    sid, child = SessionId("probe-parent"), SessionId("probe-child")
+    store.sessions.create(_new(sid))
+    repo.set_compression_ineffective_count(sid, 2)
+    repo.set_compression_recovery_deadline(sid, 100.0)
+
+    def claim():
+        return backend.open(scope_a).lineage.claim_compression_recovery_probe(
+            sid, now=100.0, recovery_seconds=60.0,
+        )
+
+    contenders = run_concurrently(claim, claim)
+    assert sum(result["claimed"] for result in contenders) == 1
+    token = contenders[0]["probe_token"]
+    assert token and contenders[1]["probe_token"] == token
+    assert repo.validate_compression_recovery_probe(sid, probe_token=token, now=159.0)
+    assert not repo.validate_compression_recovery_probe(sid, probe_token=token, now=160.0)
+
+    successor = repo.claim_compression_recovery_probe(sid, now=160.0, recovery_seconds=60.0)
+    new_token = successor["probe_token"]
+    assert successor["claimed"] and new_token and new_token != token
+    assert not repo.release_compression_recovery_probe(sid, probe_token=token, now=161.0)
+    for expected in (token, ""):
+        assert not repo.set_compression_breaker_state(
+            sid, ineffective_count=0, fallback_streak=0, expected_probe_token=expected,
+        )
+    still_owned = repo.get_compression_breaker_state(sid)
+    assert still_owned == {
+        "ineffective_count": 2, "fallback_streak": 0,
+        "recovery_at": 0.0, "probe_until": 220.0, "probe_token": new_token,
+    }
+    _continue(backend, scope_a, sid, child, model_config={"keep": "child setting"})
+    assert repo.copy_compression_breaker_state(sid, child)
+    assert backend.open(scope_a).lineage.get_compression_breaker_state(child) == still_owned
+    assert store.sessions.get(child).model_config["keep"] == "child setting"
+    assert repo.release_compression_recovery_probe(child, probe_token=new_token, now=162.0)
+    assert repo.compression_recovery_deadline(child) == 162.0
+    assert not repo.validate_compression_recovery_probe(child, probe_token=new_token, now=162.0)
+    repo.set_compression_fallback_streak(sid, 3)
+    assert repo.set_compression_breaker_state(
+        sid, ineffective_count=0, fallback_streak=None, expected_probe_token=new_token,
+    )
+    assert repo.compression_fallback_streak(sid) == 3
+    assert not repo.validate_compression_recovery_probe(sid, probe_token=new_token, now=162.0)
+
+
+def test_compression_recovery_probe_bypasses_only_the_deadline(backend, scope_a):
+    store = backend.open(scope_a)
+    repo = store.lineage
+    sid = SessionId("probe-bypass")
+    store.sessions.create(_new(sid, model_config={"_compression_anti_thrash_recovery_at": 130.0}))
+    assert repo.compression_recovery_deadline(sid) == 130.0
+    assert repo.set_compression_breaker_state(
+        sid, ineffective_count=0, fallback_streak=0, expected_probe_token="",
+    )
+    assert repo.compression_recovery_deadline(sid) == 0.0
+    assert not repo.claim_compression_recovery_probe(
+        sid, now=100.0, recovery_seconds=60.0, bypass_deadline=True,
+    )["claimed"]
+
+    repo.set_compression_fallback_streak(sid, 2)
+    assert not repo.claim_compression_recovery_probe(sid, now=100.0, recovery_seconds=60.0)["claimed"]
+    assert repo.compression_recovery_deadline(sid) == 160.0
+    probe = repo.claim_compression_recovery_probe(
+        sid, now=100.0, recovery_seconds=60.0, bypass_deadline=True,
+    )
+    assert probe["claimed"] and probe["probe_token"] and probe["probe_until"] == 160.0
+    duplicate = repo.claim_compression_recovery_probe(
+        sid, now=101.0, recovery_seconds=60.0, bypass_deadline=True,
+    )
+    assert not duplicate["claimed"]
+    assert duplicate["probe_token"] == probe["probe_token"]
+    assert duplicate["probe_until"] == probe["probe_until"]
+
+
 def test_overload_streak_defaults_clamps_and_increments_atomically(backend, scope_a, scope_b):
     """The sustained-overload abort streak a rebuilt compressor inherits."""
     store_a = backend.open(scope_a)

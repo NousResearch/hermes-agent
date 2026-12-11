@@ -871,19 +871,29 @@ function ConfigSettingsInner({
   // The agent whose backend answers what a row can do (host probes, removals).
   const hostScope = () => writeScope ?? requestScope
 
-  // A field the backend itself just saved (the STT provider pick runs `hermes tools`' selection):
-  // the draft and its baseline both take the value, so the page shows it and never re-sends it.
-  const adoptSavedField = (key: string, value: unknown) => {
+  // A field the backend writes itself (the STT provider pick runs `hermes tools`' selection) joins
+  // the autosave queue: an older save still in flight would otherwise cache its snapshot after the
+  // pick and paint the previous value back. Draft and baseline both take the value afterwards, so
+  // the page shows it and never re-sends it.
+  const runBackendWrite = (key: string, value: unknown, write: () => Promise<unknown>) => {
     const pending = draft.current
 
     if (!pending) {
-      return
+      return write()
     }
 
-    pending.baseline = setNested(pending.baseline, key, value)
-    pending.config = setNested(pending.config, key, value)
-    setConfig(pending.config)
-    void queryClient.invalidateQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+    const run = pending.queue.then(async () => {
+      await write()
+      await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+      pending.baseline = setNested(pending.baseline, key, value)
+      pending.config = setNested(pending.config, key, value)
+      hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
+      setConfig(pending.config)
+    })
+
+    pending.queue = run.catch(() => undefined)
+
+    return run
   }
 
   // An agent page names its primary rows the way its design draws them.
@@ -901,7 +911,7 @@ function ConfigSettingsInner({
           config={config}
           {...agentRowCopy(key)}
           onCommandProvider={value => updateConfig(setConfigField(config, key, value))}
-          onSaved={value => adoptSavedField(key, value)}
+          onSelect={(value, write) => runBackendWrite(key, value, write)}
           profile={hostScope()}
           schema={field}
         />

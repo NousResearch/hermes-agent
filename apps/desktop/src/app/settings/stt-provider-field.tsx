@@ -38,8 +38,9 @@ interface SttProviderFieldProps {
   profile: ProfileScope
   labelOverride?: string
   descriptionOverride?: string
-  /** The backend wrote `stt.provider` (the same selection `hermes tools` makes): mirror it. */
-  onSaved: (value: string) => void
+  /** Run *write* (the backend's own `stt.provider` selection, as `hermes tools` makes it) in the
+   *  page's save order, then mirror *value* into the page. */
+  onSelect: (value: string, write: () => Promise<unknown>) => Promise<unknown>
   /** A config.yaml command provider has no picker row: the page saves it like any field. */
   onCommandProvider: (value: string) => void
 }
@@ -57,7 +58,7 @@ export function SttProviderField({
   profile,
   labelOverride,
   descriptionOverride,
-  onSaved,
+  onSelect,
   onCommandProvider
 }: SttProviderFieldProps) {
   const { t } = useI18n()
@@ -80,9 +81,13 @@ export function SttProviderField({
   const { oauthPending, signInWithOAuth } = useToolsetOAuth({ copy, onApproved: refresh, profile, toolset: 'stt' })
 
   const value = asText(getNested(config, STT_KEY))
-  const rows = data?.has_category ? data.providers.filter(row => sttSelectionValue(row)) : []
+  // Only a backend that names each row's stt.provider value can drive this picker (the managed row
+  // alone would otherwise pass for one); an older one or a failed read keeps the plain select.
+  const rows =
+    data?.has_category && data.providers.some(row => row.stt_provider)
+      ? data.providers.filter(row => sttSelectionValue(row))
+      : []
 
-  // An older backend (no stt_provider on rows) or a failed read keeps the plain select.
   if (isError || (data && rows.length === 0)) {
     return (
       <ConfigField
@@ -137,8 +142,7 @@ export function SttProviderField({
     setSelecting(true)
 
     try {
-      await selectToolsetProvider('stt', row.name, undefined, profile)
-      onSaved(next)
+      await onSelect(next, () => selectToolsetProvider('stt', row.name, undefined, profile))
       await queryClient.invalidateQueries({ queryKey })
     } catch (err) {
       notifyError(err, copy.failedSelect(row.name))

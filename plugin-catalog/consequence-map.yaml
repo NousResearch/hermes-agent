@@ -4,25 +4,7 @@ repo: https://github.com/BitSempre/ConsequenceMap
 sha: f2d836d33ec01f33e1eba5eedfc3e1656e4d2916
 subdir: ConsequenceMap/plugin
 version: "0.3.0"
-description: >-
-  Decision intelligence for AI agents: forecasts the consequence of an action
-  before it happens, preserves the decision and its evidence, and compares the
-  forecast with what actually occurred. An outcome that cannot be verified stays
-  NOT_VERIFIABLE, so the derived verdict is INCONCLUSIVE rather than a clean
-  pass. Five Hermes hooks (pre_tool_call, pre_approval_request,
-  post_approval_response, post_tool_call, transform_tool_result); a dashboard
-  tab and a command-palette entry. The agent proposes and escalates; it never
-  decides and never holds a key. Disclosure — the Security Guard that decides
-  and executes is a library and is NOT installed on any host, so the
-  authorization boundary this plugin exists to provide is not yet active; the
-  plugin records and escalates but cannot refuse. It reads the host's
-  operation stream and writes to its own database under the Hermes
-  plugin-data directory, reached through the public plugins.plugin_storage
-  surface; it imports no private Hermes module. No network calls, no
-  telemetry, no stored credentials, no background processes. The subdir
-  points at the directory that holds plugin.yaml; a subdirectory install
-  fetches only that directory, so see known_issues for the packaging
-  limitation at this pin.
+description: "Decision intelligence for AI agents: forecasts the consequence of an action before it happens, preserves the decision and its evidence, and compares the forecast with what actually occurred. An outcome that cannot be verified stays NOT_VERIFIABLE, so the derived verdict is INCONCLUSIVE rather than a clean pass. Five Hermes hooks (pre_tool_call, pre_approval_request, post_approval_response, post_tool_call, transform_tool_result); a dashboard tab and a command-palette entry. The agent proposes and escalates; it never decides and never holds a key. Disclosure — the Security Guard that decides and executes is a library and is NOT installed on any host, so the authorization boundary this plugin exists to provide is not yet active; the plugin records and escalates but cannot refuse. It reads the host's operation stream and writes to its own database under the Hermes plugin-data directory, reached through the public plugins.plugin_storage surface; it imports no private Hermes module. No network calls, no telemetry, no stored credentials, no background processes."
 maintainer: BitSempre
 tier: community
 category: desktop

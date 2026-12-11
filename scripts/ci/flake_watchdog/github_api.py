@@ -260,6 +260,10 @@ def collect_github_observations(
                 parsed = parse_artifact_zip_result(
                     blob, run_id=run_id, timestamp=timestamp, head_sha=head_sha
                 )
+                if parsed.reports_parsed == 0 and parsed.failures == 0:
+                    # A telemetry artifact with no report in it is missing data, not a clean lane.
+                    failures += 1
+                    print(f"::warning::artifact {name} (run {run_id}) holds no test report", file=sys.stderr)
                 observations.extend(parsed.observations)
                 reports_parsed += parsed.reports_parsed
                 failures += parsed.failures

@@ -533,6 +533,36 @@ def test_collect_github_observations_download_failure_prevents_auto_close():
     assert "auto-close paused" in fw.render_markdown(report)
 
 
+def test_collect_github_observations_artifact_without_a_report_prevents_auto_close():
+    """A green JUnit report next to a desktop artifact holding no recognisable report is not a clean run."""
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    run = {"id": 3101, "status": "completed", "conclusion": "success", "event": "push",
+           "head_branch": "main", "head_sha": "sha-3101", "created_at": "2026-12-09T10:00:00Z"}
+    blobs = {
+        "https://dl/junit": _zip_files(
+            {"junit.xml": '<testsuite><testcase classname="tests.ci.test_demo" name="test_ok"/></testsuite>'}
+        ),
+        "https://dl/desktop": _zip_files({"desktop-core-e2e-1.json": "{}"}),
+    }
+
+    def fake_api_get(path: str, token: str, params=None):
+        if path.endswith("/runs"):
+            return {"workflow_runs": [run]}
+        return {"artifacts": [
+            {"name": "flake-report-python-sha-3101", "expired": False, "archive_download_url": "https://dl/junit"},
+            {"name": "flake-report-desktop-core-e2e-sha-3101-shard-1", "expired": False,
+             "archive_download_url": "https://dl/desktop"},
+        ]}
+
+    res = fw.collect_github_observations(
+        repo="o/r", token="tok", workflows=("ci.yaml",), now=now,
+        api_get=fake_api_get, download_zip=lambda url, token: blobs[url],
+    )
+    assert [o.test_id for o in res.observations] == ["tests/ci/test_demo.py::test_ok"]
+    assert res.failures == 1
+    assert res.complete is False
+
+
 # ── Single rolling GitHub issue lifecycle ───────────────────────────────────
 
 

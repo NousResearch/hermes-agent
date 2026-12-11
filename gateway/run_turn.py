@@ -27,6 +27,7 @@ from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
+from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
 from gateway.response_filters import (
     display_kind_for_event, display_metadata_for_event, is_machinery_display_kind, persisted_user_metadata_for_event,
     reply_expected_metadata,
@@ -230,7 +231,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
             if not self._is_session_run_current(_quick_key, run_generation):
                 if source.platform == Platform.LOCAL:
-                    from gateway.reply_delivery import settle_stale_local_reply
                     await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
                 self._hmwa_discard_stale_result(source, _quick_key, run_generation)
                 return None
@@ -1544,7 +1544,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 first_response = _unexpected_silence_reply()
                 _already_streamed = False
         if turn_ctx.source.platform == Platform.LOCAL:
-            from gateway.reply_delivery import settle_queued_local_reply
             _silent, first_response = await settle_queued_local_reply(self, turn_ctx, _delivery_result, first_response, result, _silent)
         await self._record_room_silence_decision(
             session_key, _delivery_result, _silent,
@@ -1571,8 +1570,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             except Exception as e:
                 logger.warning("Failed to send first response before queued message: %s", e)
             else:
-                # An early chain return must not resend a successfully delivered final
-                # (#81052). Refused sends leave ordinary completion as the fallback.
+                # Successful sends prevent duplicate completion (#81052); refusals keep its fallback.
                 if _text_delivered and isinstance(result, dict):
                     result["already_sent"] = True
                     # The queued lane already uploaded this response's MEDIA: attachments; without

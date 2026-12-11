@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 import asyncio
 import dataclasses
 import inspect
@@ -225,7 +225,7 @@ class GatewayTurnPersistenceMixin:
                 receipt['silenced'] = bool(_intentional_silence)
                 if _intentional_silence:
                     receipt.update(final_response='', pre_transform_response=None)
-                elif self._silence_allowed_for_source(
+                elif cast("GatewayRunner", self)._silence_allowed_for_source(
                     _silence_source, _silence_kind, _silence_reply_expected, agent_result,
                 ):
                     # Only eligible receipts drop a closing marker; keep their transform origin.

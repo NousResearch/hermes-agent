@@ -212,10 +212,11 @@ def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_acc
     home and compares the unit: a uid with a passwd entry is compared and regenerated as that uid (never
     the name NSS gives it), one without is left as installed. Either way restart goes on to the MainPID."""
     home_tests._install(False)
-    uid = {True: os.getuid(), False: _uid_without_account(), "aliased": 31415}[resolves]
-    if resolves == "aliased":
+    uid = _uid_without_account() if resolves is False else 31415
+    if resolves:  # a passwd entry under tmp_path: a real one would lead the command to a real home
         from tests.hermes_cli.test_gateway_installed_unit_account import _nss
-        _nss(monkeypatch, tmp_path, forward_uid=27182)  # NSS names uid 31415 "shared-name", which is 27182
+        # "aliased": NSS names uid 31415 "shared-name", which is uid 27182
+        _nss(monkeypatch, tmp_path, forward_uid=27182 if resolves == "aliased" else 31415)
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
     before = unit.read_text()

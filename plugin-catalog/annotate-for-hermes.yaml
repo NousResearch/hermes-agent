@@ -2,11 +2,7 @@ name: annotate-for-hermes
 repo: https://github.com/LarryLemonBot/annotate-for-hermes
 sha: 1ef9bae008c28b6ea465a17fbdf2a5df7f9db0ba
 title: "Annotate for Hermes"
-description: >-
-  Highlight passages in a reply, add a comment to each, and send them all
-  together in your next message. Works on stock Hermes today as one readable
-  quoted block; switches to a native annotation chip automatically once the
-  desktop ships the annotation API.
+description: "Highlight passages in a reply, add a comment to each, and send them all together in your next message. Works on stock Hermes today as one readable quoted block; switches to a native annotation chip automatically once the desktop ships the annotation API. Disclosure — the optional native chip mode needs a separately built Hermes Desktop with the plugin's own integration patch applied by hand (proposed upstream as core PR #146959); on stock Hermes it only edits your composer draft through the public draft API and sends nothing on its own."
 maintainer: LarryLemonBot
 tier: community
 category: desktop

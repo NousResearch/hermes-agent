@@ -400,6 +400,19 @@ Counters increment when:
 
 Bundled and hub-installed skills are explicitly excluded from telemetry writes.
 
+## Dated project state
+
+When an automatic skill review finds a current numeric result, incumbent artifact ID, or work
+status for a managed skill, it can save a snapshot from the latest user turn. For example,
+`Score: 82%`, `Incumbent: build-v4`, and `Work stopped.` are supported. The saved value
+comes from a matching line in the user message or successful tool output for that turn.
+
+`hermes curator status` shows the number of unexpired snapshots and the path to the profile's
+`.curator_revisions/project-state.json` file. Each record has an `as_of` timestamp for when
+the reviewer observed it and an `expires_at` timestamp 30 days later. Expired records disappear
+from the status count immediately and get removed on the next snapshot write or curator run.
+The skills loader and curator's rewrite prompt read the skill library independently of this file.
+
 ## Per-run reports
 
 Every curator run writes a timestamped directory under `~/.hermes/logs/curator/`:

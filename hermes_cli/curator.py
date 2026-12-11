@@ -74,6 +74,9 @@ def _print_unmanaged_summary() -> None:
 
 
 def _print_curator_config(curator) -> None:
+    # health: allow PLC0415 -- load the snapshot reader only for curator status
+    from agent.curator_project_state import active_snapshot_count, snapshot_path
+
     state = curator.load_state()
     status_line = (
         "PAUSED" if state.get("paused", False)
@@ -91,6 +94,8 @@ def _print_curator_config(curator) -> None:
     report = state.get("last_report_path")
     if report:
         print(f"  last report:    {report}{'' if Path(report).exists() else ' (missing)'}")
+    if snapshots := active_snapshot_count():
+        print(f"  project state:  {snapshots} unexpired snapshot(s) in {snapshot_path()}")
     ih = curator.get_interval_hours()
     print(f"  interval:       every {f'{ih // 24}d' if ih % 24 == 0 and ih >= 24 else f'{ih}h'}")
     print(f"  stale after:    {curator.get_stale_after_days()}d unused")

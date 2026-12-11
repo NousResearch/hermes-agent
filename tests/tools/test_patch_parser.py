@@ -1020,3 +1020,114 @@ class TestV4ABomRoundTrip:
             self.BOM.encode("utf-8")
         ), "BOM was injected on a plain file"
         assert b"print('world')" in raw
+
+
+class TestParseEdgeCases:
+    """Cover parsing branches for \\-marker, implicit context, and MOVE after UPDATE."""
+
+    def test_no_newline_marker_skipped(self):
+        """The '\\ No newline at end of file' marker is silently skipped."""
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: f.py\n"
+            " ctx\n"
+            "-old\n"
+            "+new\n"
+            "\\ No newline at end of file\n"
+            "*** End Patch"
+        )
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+        assert len(ops) == 1
+        assert [(line.prefix, line.content) for line in ops[0].hunks[0].lines] == [
+            (" ", "ctx"), ("-", "old"), ("+", "new"),
+        ]
+
+    def test_implicit_context_line(self):
+        """A hunk line without a recognized prefix is treated as context."""
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: f.py\n"
+            "@@ hint @@\n"
+            "unprefixed_line\n"
+            "-old\n"
+            "+new\n"
+            "*** End Patch"
+        )
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+        hunk = ops[0].hunks[0]
+        # The unprefixed line should be a context (' ') line
+        ctx_lines = [l for l in hunk.lines if l.prefix == " "]
+        assert any(l.content == "unprefixed_line" for l in ctx_lines)
+
+    def test_move_after_update_flushes_previous_op(self):
+        """A MOVE following an UPDATE must flush the UPDATE's hunk correctly."""
+        patch = (
+            "*** Begin Patch\n"
+            "*** Update File: a.py\n"
+            " ctx\n"
+            "-old\n"
+            "+new\n"
+            "*** Move File: a.py -> b.py\n"
+            "*** End Patch"
+        )
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+        assert len(ops) == 2
+        assert ops[0].operation == OperationType.UPDATE
+        assert ops[0].file_path == "a.py"
+        assert len(ops[0].hunks) == 1
+        assert [(line.prefix, line.content) for line in ops[0].hunks[0].lines] == [
+            (" ", "ctx"), ("-", "old"), ("+", "new"),
+        ]
+        assert ops[1].operation == OperationType.MOVE
+        assert ops[1].file_path == "a.py"
+        assert ops[1].new_path == "b.py"
+
+
+class TestApplyMove:
+    """A plain MOVE renames the stored file."""
+
+    def test_move_success(self):
+        patch = (
+            "*** Begin Patch\n"
+            "*** Move File: old.py -> new.py\n"
+            "*** End Patch"
+        )
+        ops, err = parse_v4a_patch(patch)
+        assert err is None
+
+        file_ops = _DictFileOps({"old.py": "x"})
+        result = apply_v4a_operations(ops, file_ops)
+        assert result.success is True
+        assert result.files_modified == ["old.py -> new.py"]
+        assert file_ops.files == {"new.py": "x"}
+
+
+class TestApplyWriteErrors:
+    """A write the backend rejects after validation fails the patch, names the file and keeps its reason."""
+
+    class _Rejecting(_DictFileOps):
+        def _reject(self, *_args, **_kwargs):
+            return SimpleNamespace(error="disk full")
+
+        write_file = delete_file = move_file = _reject
+
+    @pytest.mark.parametrize("body,verb,path", [
+        ("*** Add File: new.py\n+content", "add", "new.py"),
+        ("*** Update File: a.py\n-old\n+new", "update", "a.py"),
+        ("*** Delete File: a.py", "delete", "a.py"),
+        ("*** Move File: a.py -> b.py", "move", "a.py"),
+    ])
+    def test_backend_error_fails_the_patch(self, body, verb, path):
+        ops, err = parse_v4a_patch(f"*** Begin Patch\n{body}\n*** End Patch")
+        assert err is None
+
+        file_ops = self._Rejecting({"a.py": "old\n"})
+        result = apply_v4a_operations(ops, file_ops)
+        assert result.success is False
+        assert result.error is not None
+        assert f"Failed to {verb} {path}: disk full" in result.error
+        assert (result.files_created, result.files_modified, result.files_deleted) == ([], [], [])
+        assert file_ops.files == {"a.py": "old\n"}

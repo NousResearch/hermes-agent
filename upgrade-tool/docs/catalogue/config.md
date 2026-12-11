@@ -52,9 +52,11 @@ Evidence: for each of the 33 tags in data order, `git grep -nE '^ +"_config_vers
 
 ### config-first-stamp
 
-Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+Residual (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence. See `config-split-use` in PASSES.md §4.
 
-Blocked input (C01): Isolate the whole unreadable mapping. Run only passes shown independent of it. Do not advance its stamp or seed a replacement; owed: Repair YAML before dependent passes; do not promote a backup implicitly.
+Damaged input (C01): the release handles “Unreadable, malformed or wrong root” as follows: Floor read_raw_config returns {} on parse failure while read_user_config_raw raises (`v2026.8.3:hermes_cli/config.py:2933-3017`). Final load can serve memory/newest good; migration rejects FailedConfigRead, not a missing file. See `v1.0.2:hermes_cli/config.py:1186–1205`; the tool applies the target rule: Keep raw bytes, reproduce only triggered backup; no replacement from defaults or stamp. Reject dependent writes. Successful repair leaves no hold; held back: home only on unresolved input (Home config and consumers).
+
+**Inputs (C01).** Installation data: YAML and newest good copy. Release constants: read guard. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/config.py:1912` · `v1.0.2:hermes_cli/config_backups.py:130` · `v1.0.2:hermes_cli/config.py:1160`. `v1.0.2:hermes_cli/config.py:1186-1205` · `v1.0.2:hermes_cli/config_backups.py:130-153`. If the target cannot resolve the affected input, preserve it and report the scoped C01 error, not a §4 notice.
 
 Left for Hermes (C53): Keep unmanaged missing config absent and retain original dotenv until actual browser moves justify creation. The next eligible bootstrap or real first stamped save can still adopt them.
 
@@ -98,7 +100,13 @@ Fresh branch (FRESH.md §3, Files and directories): On a qualifying nonempty sou
 
 ### config-rung-12
 
-Blocked input (C12): Translate literal known entries; freeze only the unresolved owner, including its legacy key, suppressions and candidates. Stop before a whole-map save that would erase it; owed: Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses.
+**Inputs (C12).** Installation data: raw stamp, provider list and existing provider map. Release constants: normalizer. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/config_migrations.py:192` · `v1.0.2:hermes_cli/config_providers.py:290` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v2026.8.3:hermes_cli/config_migrations.py:76-143` · `v2026.8.16:hermes_cli/config.py:1286-1321` · `v2026.8.19:hermes_cli/config.py:1348-1597` · `v2026.9.11:hermes_cli/config_providers.py:184-295` · `v2026.9.21:hermes_cli/config_providers.py:186-300` · `v1.0.2:hermes_cli/config_providers.py:130-157`.
+
+1. On due raw config.yaml with list candidates use TO field forwarding, not effective credentials. Translate literal unresolved URL expressions when the normalizer accepts them; do not evaluate key_cmd. Separate output from authentication: defer binding and pruning for a managed endpoint with no proven effective owner. Test duplicate names and an invalid first URL with valid second alias; retain first provider, use fallback only where supported.
+
+No notice applies. If nothing translates retain the original list; after a translation follow the tagged whole-list removal even for mixed input. Preserve undecidable pool ownership separately.
+
+Ownership (C12): Raw list conversion does not require a live credential. Preserve unresolved pool bindings, suppressions and candidates; do not prune without proof. No provider-list notice applies.
 
 Before 0.20.0–1.0.2; below floor for stamped input, **still relevant to unstamped**. Nonempty `custom_providers` list → `providers` map. Iterate dictionaries with URL, slugify string name (lower, spaces to hyphens, remove parentheses, collapse repeats, trim hyphens), else hostname dots→hyphens or `endpoint`; on collisions suffix starting at migrated count, never overwrite. Target converter determines copied fields, transport aliases, placeholder API key removal; drop entire old list only if ≥1 translated; mixed invalid entries then disappear. `v2026.8.3:M:76–143`; `Z:M:192–246`. Variants include transport canonicalization at 0.20.2 (`0.20.1__0.20.2.files.md:L50`); retained fields at 0.20.5, 0.21.2, 0.21.4 (non-string name fallback; `catalog_provider`, `session_affinity_header`), use TO's `_custom_provider_entry_to_provider_config` not an allowlist from the last release. `0.20.4__0.20.5.md:L59`; `0.21.1__0.21.2.md:L114`; `0.21.3__0.21.4.files.md:L41`. Not a sweep of already-modern providers.
 
@@ -133,6 +141,12 @@ Before 0.20.0–1.0.2, below floor but selected for unstamped. Pop `compression.
 
 ### config-rung-21
 
+**Inputs (C21).** Installation data: raw config, plugin directories, manifests and exclusions. Release constants: name rules. Machine facts: platform path ordering. `v2026.8.3:hermes_cli/config_migrations.py:311` · `v2026.9.24:hermes_cli/config_migrations.py:759` · `v1.0.2:hermes_cli/config_migrations.py:388` · `v1.0.2:hermes_cli/config_migrations.py:1103` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v2026.8.3:hermes_cli/config_migrations.py:340-366` · `v1.0.2:hermes_cli/config_migrations.py:360-397`.
+
+1. Need due home config without enabled key. Read sorted direct user plugin directories only; prefer plugin.yaml else plugin.yml, skip missing, parse with target YAML reader, parse failure gives empty map; name or directory basename. Omit disabled names, retain order and duplicates. An outer enumeration exception at the floor resets result to []; write even empty list. No bundled discovery or activation. Test disabled name and malformed manifest: only fallback basename survives. Already enabled, even empty, vetoes; no blanket adoption from 0.21.5.
+
+No separate notice applies. Preserve unresolved inputs and report any unsatisfied prerequisite as a scoped error, not a successful write.
+
 Before 0.20.0–1.0.2, **below floor**, unstamped only through 0.21.4; grandfather discovered installed non-bundled non-disabled user plugins into `plugins.enabled`, do not download or execute them. `v2026.8.3:M:311–380`; `Z:M:360–405`.
 
 ### config-rung-23
@@ -160,6 +174,12 @@ Before 0.20.0–1.0.2, **below floor**, unstamped only through 0.21.4; `agent.ve
 Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`); below floor for stamped input; selected for unstamped. Pop `delegation.max_async_children` even if malformed. If int-convertible >3 and greater than int(current cap, default/fallback 3), write that integer to `max_concurrent_children`. `v2026.8.3:M:607–644`; `Z:M:480–505`. No re-run on ordinary stamp 33.
 
 ### config-rung-34
+
+**Inputs (C34).** Installation data: raw stamp, YAML definitions, display name and agent prompt. Release constants: presets and renderer. Machine facts: none beyond the shared writer. `v2026.8.13:hermes_cli/config_migrations.py:647` · `v1.0.2:hermes_cli/config_migrations.py:508` · `v1.0.2:hermes_cli/personality.py:47` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v2026.9.14:hermes_cli/personality.py:15-99` · `v1.0.2:hermes_cli/personality.py:15-99`.
+
+1. Copy the exact builtin definitions, neutral names, precedence and prompt renderer per target; use raw config only. Test a builtin rendered prompt and a one-character edit: clear only the former; a nonneutral display name clears independently. Never infer old prompt identity by semantic similarity.
+
+No separate notice applies. Preserve unresolved inputs and report any unsatisfied prerequisite as a scoped error, not a successful write.
 
 0.20.1–1.0.2. (1) For mapping display, normalize `str(personality or '').strip().lower()` using TO's neutral-name set; only nonneutral names → `''`, including unknown names. (2) Independently, for mapping agent, `prompt_text` normalizes str/list/nonstring; only nonempty exact member of rendered personality text set → `agent.system_prompt:''`. Keep unmatched manual text **including its original type/whitespace**. Fixture: `agent.personalities:{mine:{system_prompt:p,tone:t}}`, matching `['p','Tone: t']` → `''`; `'my own'` stays. 0.20.1–0.21.2 uses builtins + agent personalities; 0.21.3 adds root definitions, lower precedence than agent. `v2026.8.13:M:647–718`; `git show 44ce128a271`; `Z:hermes_cli/personality.py:47–100`. Value-sensitive so not for unstamped from 0.21.5. Absorbs `0.20.0__0.20.1.files.md:L22`.
 
@@ -225,6 +245,13 @@ Completion is transformed content; an unterminated heading at EOF can survive th
 
 ### config-rung-45
 
+**Inputs (C45).** Installation data: explicit and known lists, disabled toolsets, platform keys, projected registrations and eligible `cache/plugin_toolset_keys.json`. Release constants: configurable keys. Unavailable: registry. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/config_migrations.py:637` · `v1.0.2:hermes_cli/config_migrations.py:1113` · `v1.0.2:hermes_cli/config_migrations.py:1146`. `v2026.9.21:hermes_cli/config_migrations.py:561-600` · `v2026.9.21:hermes_cli/tools_config.py:154` · `v2026.9.21:hermes_cli/tools_config.py:496` · `v1.0.2:tools/toolsets.py:766-776` · `v1.0.2:tools/toolsets.py:882` · `v1.0.2:hermes_cli/toolset_scope.py:10` · `v1.0.2:hermes_cli/config_migrations.py:637-673` · `v2026.9.21:hermes_cli/plugins.py:1671-1675` · `v1.0.2:hermes_cli/plugins.py:1046-1104`.
+
+1. Copy CONFIGURABLE_TOOLSETS and platform scope at TO, earlier tools_config then tools/toolsets; include only statically proved projected plugin keys. Do not execute registry callbacks. Explicit builtin plus unknown is enough; unknown alone preserves the list with PASSES.md §4 notice. Test prior decline unchanged versus proven explicit tool gaining connections exactly once. Re-evaluate the known list only with the corresponding saved list.
+2. Read `cache/plugin_toolset_keys.json` using the tagged reader when its discovery-in-progress branch is established. A cold projected view takes precedence where supplied. Cached membership is not unconditional live membership; if the only decisive key could differ, keep the residual. `v2026.9.21:hermes_cli/plugins.py:1671-1675`, `v1.0.2:hermes_cli/plugins.py:1046-1104`.
+
+Preserve undecidable rows and their dependent proof. Report `config-connections` only under PASSES.md §4.
+
 0.21.4–1.0.2. (1) Require mapping `platform_toolsets`, `connections` not among parsed agent.disabled_toolsets. (2) For each list missing connections, require platform allowed and some member's string in TO's configurable or plugin key set (composite alone does not count). If known_builtin_toolsets[platform] list includes connections user declined: skip. (3) Replace list with sorted unique stringified members + `connections`; do likewise for **existing list** of known entries only. CLI explicit `[web]` with no known list → sorted `[connections, web]` when `web` in configurable set; no known list invented. Platform/plugin lookup cannot be guessed: copy target's static keys/allowed platforms; owe indeterminate plugin-only case, never import plugin. `v2026.9.21:M:561–605`; `Z:M:637–679`; `0.21.3__0.21.4.files.md:L25`.
 
 ### config-rung-46
@@ -243,6 +270,12 @@ Completion is transformed content; an unterminated heading at EOF can survive th
 
 ### config-rung-49
 
+**Inputs (C49).** Installation data: YAML and home dotenv. Release constants: retired runtime. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/config_migrations.py:731` · `v1.0.2:hermes_cli/config.py:1186` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v0.21.6:hermes_cli/config_migrations.py:665-683` · `v1.0.2:hermes_cli/config_migrations.py:731-750`.
+
+1. Evaluate the home file before shell fallback; no shell-only value can create a removal target. Compare YAML and dotenv independently. Test node24 in both and unrelated node22: remove the former only. Preserve failed-effect behavior, and handle unreadable inputs by A02, not a fictional successful removal.
+
+No notice applies. Preserve inaccessible settings under A02.
+
 0.21.6–1.0.2. (1) `terminal.vercel_runtime == 'node24'` → delete; do not insert vercel_image. (2) Independently when stripped `get_env_value_prefer_dotenv('TERMINAL_VERCEL_RUNTIME') == 'node24'`, remove assignments to that key in this home's `.env`, not blanking, not just first occurrence. `node22` stays. No environment publishing; absent key is not a reason to create `.env`. Early writer filters defining physical lines under env lock; from **0.23.5** (`git show e49fff4540f; git show f44f7bf41b3`) the special binding editor removes entire recognized quoted-name/multiline binding or refuses lossy decode. From 1.0.1 queue effect after successful rung, before single YAML commit; effect failure warns, does not rewind stamp. `v0.21.6:M:665–683; C:2800–2819`; `Z:M:731–752; C:2466ff`; `0.21.5__0.21.6.files.md:L45`; `1.0.0__1.0.1.files.md:L37`.
 
 ### config-rung-50
@@ -255,13 +288,25 @@ Completion is transformed content; an unterminated heading at EOF can survive th
 
 ### config-rung-52
 
-Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+**Inputs (C55).** Installation data: pre-stamp YAML, legacy gateway JSON, scoped dotenv and local plugin vetoes. Release constants: platform rows. Unavailable: managed or launch-only settings. Machine facts: none beyond the shared writer. `v1.0.2:hermes_cli/left_core_migration/migrate.py:130` · `v1.0.2:hermes_cli/left_core_migration/migrate.py:142` · `v1.0.2:hermes_cli/left_core_migration/migrate.py:294` · `v1.0.2:hermes_cli/config_migrations.py:844` · `v1.0.2:hermes_cli/config_version_stamp.py:92` · `v1.0.2:hermes_cli/config_migrations_browser.py:167` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v0.22.6:hermes_cli/left_core_migration.py:219-238` · `v0.23.6:hermes_cli/config_migrations.py:816` · `v1.0.2:hermes_cli/left_core_migration/feature_use.py:99-118` · `v1.0.2:hermes_cli/left_core_migration/platform_use.py:62-79` · `v1.0.2:hermes_cli/left_core_migration/platform_use.py:152-182` · `v1.0.2:hermes_cli/config_migrations_browser.py:83-89`.
+
+1. One pre-stamp snapshot per home. Copy each target’s feature/platform keys, toolsets, disabled aliases and truth parser. Explicit plugin disable vetoes; disabled platform can still qualify via its tools. For DingTalk check credential pair, tools and webhook; for WeCom check bot_id and callback corp_id or apps per tagged rows. Record each proved plugin once. Do not stamp away the only proof while a referenced value can still change membership: hold the indivisible stamp and downstream receipts. Test CDP versus Camofox, and both WeCom rows yielding one mark. First stamp must not newly opt into Labs.
+
+Preserve undecidable rows and their dependent proof. Report `config-split-use` only under PASSES.md §4.
+
+**Inputs (C52).** Installation data: scoped dotenv, YAML, recorded references, PM store roots and writable layout. Release constants: conversion keys. Machine facts: home and platform. Unavailable: old cwd or launch-only values. `v1.0.2:hermes_cli/config_migrations_browser.py:22` · `v1.0.2:hermes_cli/config_migrations_browser.py:155` · `v1.0.2:hermes_cli/config_version_stamp.py:90` · `v1.0.2:hermes_cli/post_update.py:89` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`. `v0.22.6:hermes_cli/config_migrations_browser.py:12-201` · `v1.0.2:hermes_cli/config_migrations_browser.py:22-122`.
+
+1. Read installed PM roots and actual OS home. Expand ~ on this host. Ignore environment of the upgrader. An absolute path and an undecided browser field suffice. A relative path with unknown historical base cannot be resolved by using staging cwd. Write provable keys; preserve unresolved bindings and warn. Test PM-supplied executable suppressed and args comma/newline split, relative profile withheld. Split proof is C55, not a second browser write. Expand `~` for the path tests, not as a blanket rewrite. Only a relative profile is pinned; leave executable spelling intact unless the PM exclusion decides against it (`v1.0.2:hermes_cli/config_migrations_browser.py:53–66`).
+
+Preserve undecidable rows and their dependent proof. Report `config-browser-paths` only under PASSES.md §4.
+
+Residual (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence. See `config-split-use` in PASSES.md §4.
 
 0.22.6–1.0.2. Datum `config.yaml`, reads home dotenv, former platform settings and environment-specific evidence. `needed`: either retired browser key, admissible env move, or newly provable Camofox use, within gate. `v0.22.6:hermes_cli/config_migrations_browser.py:12–201`; `Z:same:12–208`; `0.22.5__0.22.6.files.md:L38–51`.
 
 1. Work with raw `browser` map else `{}`. Pop `backend`, `extension_control` by membership. `backend:false`/trimmed case-insensitive `off` queues notice to disable `browser` toolset, does **not** auto-disable it. No arbitrary replacement `cloud_provider`.
-2. In order move `AGENT_BROWSER_{EXECUTABLE_PATH,PROFILE,ARGS,HEADED,ENGINE}` into `browser.{executable_path,user_data_dir,chromium_args,headed,engine}` respectively. Read scoped dotenv layers, then only launch home's process fallback; trim. Existing wins except empty/null/[]; `engine:auto` defers; `headed` already decided only for nonnull trimmed true/1/yes. Skip PM store executable. Profile relative to expanded home/cwd → original absolute resolved directory plus notice. Args split comma/newline, strip and omit empties. Headed only `1,true,yes,on` → true; engine only `auto,chrome,lightpanda`, lowercase. No `.env` deletion. E.g. `AGENT_BROWSER_ARGS=a, b` → `[a,b]`; explicit nonempty args win.
-3. Record proven pre-split Camofox use in sorted `_left_core_used` before stamp (not a plugin install). On the pre-step raw home, nonempty `browser.cdp_url`/`BROWSER_CDP_URL` or truthy `browser.use_gateway` veto; otherwise a stored `browser.cloud_provider` decides (trimmed lowercase `camofox` only); absent selection requires effective nonempty `CAMOFOX_URL`. Mere `browser.camofox` block is not evidence. `v0.22.6:hermes_cli/left_core_migration.py:219–238`; `Z:hermes_cli/left_core_migration/feature_use.py:99–122`. Set `browser` when changed. For launch-only fallback, relative cwd, unresolvable PM root or managed secrets use `owe`, never the upgrader's environment. Relative-path first-stamp notice destination changed 1.0.1. `Z:hermes_cli/left_core_migration/rows.py:198; hermes_cli/left_core_migration/migrate.py:127–143`.
+2. In order move `AGENT_BROWSER_{EXECUTABLE_PATH,PROFILE,ARGS,HEADED,ENGINE}` into `browser.{executable_path,user_data_dir,chromium_args,headed,engine}` respectively. Read scoped dotenv layers, then only recorded launch-home bindings, never ambient shell state; trim. Existing wins except empty/null/[]; `engine:auto` defers; `headed` already decided only for nonnull trimmed true/1/yes. Skip PM store executable. Profile relative to expanded home/cwd → original absolute resolved directory plus notice. Args split comma/newline, strip and omit empties. Headed only `1,true,yes,on` → true; engine only `auto,chrome,lightpanda`, lowercase. No `.env` deletion. E.g. `AGENT_BROWSER_ARGS=a, b` → `[a,b]`; explicit nonempty args win.
+3. Record proven pre-split Camofox use in sorted `_left_core_used` before stamp (not a plugin install). On the pre-step raw home, nonempty `browser.cdp_url`/`BROWSER_CDP_URL` or truthy `browser.use_gateway` veto; otherwise a stored `browser.cloud_provider` decides (trimmed lowercase `camofox` only); absent selection requires effective nonempty `CAMOFOX_URL`. Mere `browser.camofox` block is not evidence. `v0.22.6:hermes_cli/left_core_migration.py:219–238`; `Z:hermes_cli/left_core_migration/feature_use.py:99–122`. Set `browser` when changed. Do not consult a past launch or the upgrader’s environment. Apply the C52 and C55 residual predicates only to recorded unresolved evidence. Relative-path first-stamp notice destination changed 1.0.1. `Z:hermes_cli/left_core_migration/rows.py:198; hermes_cli/left_core_migration/migrate.py:127–143`.
 
 Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
 
@@ -279,7 +324,11 @@ Use the tagged `record_core_use` on the same candidate, before stamp. No second 
 
 ### config-rung-55
 
-Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+**Inputs (C55).** Use the installation data, release constants, machine facts and tagged readers specified under `config-rung-52` above. Apply this gate in the same traversal, not a second invocation.
+
+Preserve undecidable rows and their dependent proof. Report `config-split-use` only under PASSES.md §4.
+
+Residual (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence. See `config-split-use` in PASSES.md §4.
 
 0.23.6–1.0.2. For **stamped** eligible home, visit target's three `left_at=55` rows: DingTalk, WeCom bot, WeCom callback. Use target's home-local effective platform mapping/legacy gateway.json and dotenv; disabled core plugin aliases veto. Evaluate the exact platform use predicates, not mere presence of credentials. New qualifying plugin → `_left_core_used=sorted(set(map(str,existing_list)) | {plugin})`; nonlist treated empty on marking, no reset when no match. Both WeCom rows mark `wecom` only once. No installation or network; an undetermined secret or managed overlay is owed, not affirmative use. Fixture disabled platform with stale credentials → no mark absent other qualifying evidence; two qualifying WeCom rows → `['wecom']`. `v0.23.6:M:816–829; hermes_cli/left_core_migration/rows.py:237–267; hermes_cli/left_core_migration/platform_use.py:44–79,152–182`; `0.23.5__0.23.6.files.md:L32–38`.
 
@@ -301,9 +350,9 @@ Before 0.20.0–1.0.2; actual migration pass epilogue, not versioned, **not** pa
 
 ### config-stamp-advance
 
-Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+Residual (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence. See `config-split-use` in PASSES.md §4.
 
-Blocked input (C01): Isolate the whole unreadable mapping. Run only passes shown independent of it. Do not advance its stamp or seed a replacement; owed: Repair YAML before dependent passes; do not promote a backup implicitly.
+Damaged input (C01): the release handles “Unreadable, malformed or wrong root” as follows: Floor read_raw_config returns {} on parse failure while read_user_config_raw raises (`v2026.8.3:hermes_cli/config.py:2933-3017`). Final load can serve memory/newest good; migration rejects FailedConfigRead, not a missing file. See `v1.0.2:hermes_cli/config.py:1186–1205`; the tool applies the target rule: Keep raw bytes, reproduce only triggered backup; no replacement from defaults or stamp. Reject dependent writes. Successful repair leaves no hold; held back: home only on unresolved input (Home config and consumers).
 
 Left for Hermes (C56): On a prefix-stopping failure retain unstamped status or the last successful prefix, not 57. Withhold dependent effects and any false boot receipt so a supported migration or owed boot retry can resume. Earlier continue-and-stamp failures are distinct.
 
@@ -454,8 +503,10 @@ Each cell holds the first release of the variant that the migration to that targ
 |Recovery / **leave**|Snapshot creation, dedup and pruning are not themselves conversions. On triggers reproduce backup preimages as side effects: `B:46–86` skip missing or empty source, ensure the destination directory, move loose copies, then skip equal-newest or occupied same-second destination; copy2, reason-local five limit. From 0.22.3 compare bytes, not filecmp's mtime cache. Since 1.0.1 on `good` spare largest stale backup ≥max(1024, twice largest kept), tie lexically latest; `pre-shrink` when original ≥1024 and drops any of model/plugins/delegation or at least half the top-level keys. `Z:B:96–127`. Regular startup and user-requested backup still understand existing bytes. Do not manufacture old snapshots or delete all archives merely to enforce a limit.|
 |Recovery / **leave**|Full quick-snapshot retention/explicit restore and boot restore after failure, `Z:hermes_cli/backup.py:1133–1150,1422ff,1859ff; hermes_cli/post_update.py:51–59,105–150`. No dependency on recreating an old run's recovery metadata.|
 |Opt-in / **leave**|Explicit xAI replacement/doctor action; not a blanket rename of user-selected primary/fallback/auxiliary ids. Current report and optional `apply_migration` still support their own retired model table; a stale selection can fail inference but no catalogue step needs a guessed model/plan. `Z:hermes_cli/xai_retirement.py:52ff,127–169; hermes_cli/doctor_config.py:814–839`.|
-|Release files / **notice**|Template seeding/edit/setup, `Z:C:495–509`: if explicitly needed report `release-files: seed missing config.yaml from this release's example`; not a reason to create missing config in every home. Runtime defaults work with no file.|
-|External input / **notice**|If an enabled plugin/toolset, managed leaf, external secret, PM store/cwd or launch-only env changes the result of #12/#21/#34/#45/#49/#52/#55/first stamp, report `config-input: cannot establish <home>:<key> from installation; left untouched`. Later code still accepts remaining raw values but some gated steps cannot rerun after stamp; report even when stamp advances. `Z:M:637–679,731–752; hermes_cli/config_migrations_browser.py:22–78; V:86–129`.|
+|Release files / leave|Explicit template provisioning is not implied by absence. Runtime defaults work without this file (`Z:C:495–509`).|
+|Conditional evidence|Only `config-connections`, `config-browser-paths`, `config-split-use` apply. Preserve the affected evidence before a stamp can close a gate. Raw provider conversion, plugin directory enumeration, personality comparison and home Vercel cleanup do not need a live registry. `Z:M:637–679,731–752; hermes_cli/config_migrations_browser.py:22–78; V:86–129`.|
+
+The only user-facing notices for this area are `config-connections`, `config-browser-paths`, `config-split-use` (PASSES.md §4). Apply the listed predicates, not mere file presence.
 
 ## 7. Capabilities and engine gaps
 

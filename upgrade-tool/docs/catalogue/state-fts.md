@@ -35,7 +35,7 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 
 ### fts-retire-cjk
 
-Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+Damaged input (F06): the release handles “Bad cursor or occupied trash destination” as follows: Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail. See `v1.0.2:persistence/sqlite/admin/_maintenance.py:180`; the tool applies the target rule: Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent layout).
 
 - Introduced 0.23.1; last carried 1.0.2. Needed: **any** `sqlite_master.name` in `{C,C_src,C_insert,C_delete,C_update,C_content,C_data,C_docsize,C_idx,C_config}` (C = full table name above). No type condition in initial probe; keys alone, `.so` or trash alone are false. Completion: no such object; after actual retirement no three C keys. Marker: specifically named demoted C shadows are evidence of retirement, absence alone proves nothing.
 
@@ -63,7 +63,7 @@ Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty 
 
 ### fts-align-word-source
 
-Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+Damaged input (F06): the release handles “Bad cursor or occupied trash destination” as follows: Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail. See `v1.0.2:persistence/sqlite/admin/_maintenance.py:180`; the tool applies the target rule: Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent layout).
 
 - Introduced 0.21.4; last carried 1.0.2. Needed: FTS5, non-stale, known nonlegacy W and (raw W or existing stale W view or retired marker), with span-specific restrictions below. W absent → bootstrap; W pointing to correct view with view absent is not *stale view* in this test (normal DDL creates missing view). Completion: correct W primary declaration + `messages_fts_src` SQL, no retired key following successful alignment. A matched W/view proves ≥0.21.4, not the latest alignment variant. Order: before base DDL/trigger-gap measurement.
 
@@ -81,7 +81,9 @@ Blocked input (F06): Keep original names and last genuine progress, stop the sta
 
 ### fts-reconcile-search-schema
 
-Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
+Damaged input (F04): the release handles “Broken index or orphan shadows” as follows: Known stale layout can rebuild or detach for fail-open; structural damage can escape recovery. See `v1.0.2:persistence/sqlite/_schema.py:573–728`; the tool applies the target rule: Stage tagged stale recovery, detach only recognized objects, preserve messages and deferred recovery state. Unknown collision stops destructive DDL and dependent stamp. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent rung).
+
+**Inputs (F04).** Installation data: index definitions and shadows. Release constants: fail-open and rebuild paths. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/_schema.py:573` · `v1.0.2:persistence/sqlite/_schema.py:1692` · `v1.0.2:persistence/sqlite/_schema_ddl.py:1147` · `v1.0.2:persistence/sqlite/_state/repair.py:1160`. `v1.0.2:persistence/sqlite/_schema.py:652-669` · `v1.0.2:persistence/sqlite/_schema.py:728`. If the target cannot resolve the affected input, preserve it and report the scoped F04 error, not a §4 notice.
 
 - Introduced before 0.20.0; last carried 1.0.2. Needed: eligible W or T table/source view missing or sync-trigger name missing on a usable family, or no FTS5 and active W/T sync triggers (remove, not create). Use target's existing-layout branch, not exact-trigger-body drift as a blanket repair. `fts_stale` is handled by recovery, never blindly reattach. Completion: selected declarations exist and the warranted population pass finished; optional family may be absent. Layout-specific DDL is evidence per §2; trigger completeness alone is not release evidence.
 
@@ -134,11 +136,11 @@ Blocked input (F04): Distinguish ordinary tagged fail-open from structural corru
 
 ### fts-stamp-layout
 
-Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+Damaged input (F06): the release handles “Bad cursor or occupied trash destination” as follows: Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail. See `v1.0.2:persistence/sqlite/admin/_maintenance.py:180`; the tool applies the target rule: Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent layout).
 
-Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
+Damaged input (F04): the release handles “Broken index or orphan shadows” as follows: Known stale layout can rebuild or detach for fail-open; structural damage can escape recovery. See `v1.0.2:persistence/sqlite/_schema.py:573–728`; the tool applies the target rule: Stage tagged stale recovery, detach only recognized objects, preserve messages and deferred recovery state. Unknown collision stops destructive DDL and dependent stamp. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent rung).
 
-Blocked input (S07): Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity; owed: Repair UID progress first; no artificial done key or cursor reset.
+Damaged input (S07): the release handles “Bad UID progress with no done key” as follows: Integer conversion can raise; done-key presence bypasses it. Later rowid scan fixes text MAX, not invalid cursor. See `v1.0.2:persistence/sqlite/_schema.py:1316–1364`; the tool applies the target rule: Honor genuine done, resume valid chunks; never zero a bad cursor. Stop dependent layout and version advance. Successful repair leaves no hold; held back: datum only on unresolved input (State store ladder).
 
 Left for Hermes (F02): Retain trash and withhold the layout stamp while it remains. The optimizer drains historical and retired C shadows independently of ordinary search.
 
@@ -160,7 +162,9 @@ Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty 
 
 ### fts-finish-rebuild
 
-Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+Damaged input (F06): the release handles “Bad cursor or occupied trash destination” as follows: Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail. See `v1.0.2:persistence/sqlite/admin/_maintenance.py:180`; the tool applies the target rule: Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent layout).
+
+**Inputs (F06).** Installation data: progress and trash objects. Release constants: maintenance guards. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/admin/_maintenance.py:180` · `v1.0.2:persistence/sqlite/_schema.py:1779` · `v1.0.2:persistence/sqlite/_schema.py:392`. If the target cannot resolve the affected input, preserve it and report the scoped F06 error, not a §4 notice.
 
 Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
 
@@ -181,7 +185,7 @@ Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty 
 
 ### fts-finish-cjk-rebuild
 
-Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+Damaged input (F06): the release handles “Bad cursor or occupied trash destination” as follows: Recognized interrupted teardown can continue; malformed progress or a conflicting rename can stall or fail. See `v1.0.2:persistence/sqlite/admin/_maintenance.py:180`; the tool applies the target rule: Resume tagged recognized progress; stop at nonprogress, preserve old names and working cursor, no overwrite or unconditional optimizer. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent layout).
 
 Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
 
@@ -238,9 +242,11 @@ Cells name the variant's first *in-chain* release. Conditional membership does n
 |Inline→external / v1 T→v2 T; explicit optimize, interrupted bookkeeping recovery|`v1.0.2:persistence/sqlite/admin/_maintenance.py:331-443,547-632` still recognizes both floor shapes. Demotes vtables via writable_schema, renames shadows, seeds markers, installs external DDL. Neither canonical writes nor conversions require deliberate demotion. Old layout may consume more space; search still uses its actual layout.|leave|
 |Trash drain, FTS segment optimize and VACUUM / opt-in|`v1.0.2:persistence/sqlite/admin/_maintenance.py:42-70,247-330,565-632`. Still accepts floor trash prefix and newly retired C shadows. Skipping keeps disk use and can withhold settlement stamp (correct); no surface requires deletion. Do not finish whole optimizer just to force a stamp.|leave|
 |Incremental segment merge and query-time gap/LIKE fallback / derived runtime|`v1.0.2:persistence/sqlite/_schema.py:1832-1847,1875-1889`; `v1.0.2:persistence/sqlite/conversation/_store/search.py:901-942`. Still applicable to usable older tables or pending frontier; no conversion depends on compaction or executing a query.|leave|
-|Corrupt-index detachment, orphan-shadow removal, admitted stale rebuild, doctor/recover / recovery|`v1.0.2:persistence/sqlite/_schema.py:573-785,1469-1480,1692-1753`; `v1.0.2:persistence/sqlite/_schema_ddl.py:1147-1185`; `v1.0.2:persistence/sqlite/_state/repair.py:1160-1201`. Recovery still knows inline/modern layouts; true structural damage blocks upgrade, and orphans block CREATE until repaired. Preserve/diagnose, don't fake healthy coverage; don't treat arbitrary interrupted/corrupt states as version conversions. C retirement precedes this on later targets.|leave Spec: `0.22.0__0.22.2.md:L72`, `0.22.1__0.22.3.stores.md:L55`, `0.22.3__0.22.4.md:L99`, `0.22.4__0.22.5.md:L78`, `0.22.5__0.22.6.stores.md:L26`.|
-|Native C feature load, stale-C reset/rebuild requiring release binary / needs plugin or release files|Through 0.23.0, only capable host can serve it; before retirement report `native-tokenizer: CJK index unavailable; search uses trigram/LIKE. Native rebuild requires a tokenizer-capable Hermes.` Not owed after retirement: no 1.0.2 C feature, all C shapes accepted by retirement at `v1.0.2:persistence/sqlite/_schema.py:1779-1830`. No other index needs C. Never delete library.|notice|
+|Corrupt-index detachment, orphan-shadow removal, admitted stale rebuild, doctor/recover / recovery|`v1.0.2:persistence/sqlite/_schema.py:573-785,1469-1480,1692-1753`; `v1.0.2:persistence/sqlite/_schema_ddl.py:1147-1185`; `v1.0.2:persistence/sqlite/_state/repair.py:1160-1201`. Recovery still knows inline/modern layouts; true structural damage blocks upgrade, and orphans block CREATE until repaired. Preserve/diagnose, don't fake healthy coverage; don't treat arbitrary interrupted/corrupt states as version conversions. C retirement precedes this on later targets.|Apply recognized automatic recovery under F04. Leave explicit doctor work. Spec: `0.22.0__0.22.2.md:L72`, `0.22.1__0.22.3.stores.md:L55`, `0.22.3__0.22.4.md:L99`, `0.22.4__0.22.5.md:L78`, `0.22.5__0.22.6.stores.md:L26`.|
+|Native C feature load, stale-C reset/rebuild requiring release binary / needs plugin or release files|Through 0.23.0, only capable host can serve it; before retirement see `state-fts-retired-tokenizer` Not owed after retirement: no 1.0.2 C feature, all C shapes accepted by retirement at `v1.0.2:persistence/sqlite/_schema.py:1779-1830`. No other index needs C. Never delete library.|`state-fts-retired-tokenizer`|
 |Population of an already claimed unfinished search index / resumable derived conversion|Don't defer the instructed, determinable W/T gap; later alignment can erase the old claim. `v1.0.2:persistence/sqlite/admin/_maintenance.py:180-245`. Native C counterpart disappears entirely at .23.1; report its unavailable branch as above, not fabricated completion.|pull in: `fts-finish-rebuild`, `fts-finish-cjk-rebuild`|
+
+The only user-facing notices for this area are `state-fts-retired-tokenizer` (PASSES.md §4). Apply the listed predicates, not mere file presence.
 
 ## 7. Capabilities and engine gaps
 

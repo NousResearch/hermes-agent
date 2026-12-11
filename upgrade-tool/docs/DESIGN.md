@@ -312,19 +312,28 @@ Rules for steps:
    an older shape reaches a step only when the user forced the run (section 7), so a step copies
    only the part of Hermes's migration ladders that starts at that level and leaves any shape it
    does not recognise untouched.
-3. **Deterministic.** No clock, random ids, hostname or environment in the output unless the real
-   release writes one; such a field is listed in the migration's research spec.
+3. **Deterministic in its inputs.** A step's result depends only on three kinds of input, each
+   named in the routine's catalogue entry: the installation's files; constants and inert tables
+   copied from the target release's own code; and the machine facts that release reads when it
+   converts (the local time zone, the clock or fresh random ids exactly where the release stamps
+   or generates one, the OS user, the hostname, the platform and its path rules). Where the
+   release takes one scan instant for a whole pass, so does the step. Nothing else enters: not
+   the shell environment of the tool, not a reconstructed past launch.
 4. **Scoped.** Touch only paths named in the migration's research spec.
 5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay.
 6. **Stopped means stale.** Preflight established that nothing is running (section 7), so a step
    treats every lock, lease, claim and holder record in the data the way the target release treats
    one whose holder is proven dead. It never waits for an expiry and never asks the OS about a pid.
-7. **Never guess.** When the target release's result for a row depends on something that is not in
-   the installation (which live session asks first, an environment variable, a plugin's answer),
-   the step converts every row whose result is determined, leaves the others untouched and reports
-   them with `ctx.owe`. The same holds for input the target release itself cannot finish (malformed
-   data it retries on every start): the step leaves the progress state the release would leave and
-   reports it. A step raises only when continuing would lose or corrupt data.
+7. **Never guess.** A result is established when the inputs of rule 3 determine it. A step never
+   obtains a missing answer by running plugin code, using the network or a keychain, asking a live
+   client, or assuming a past launch (its environment, working directory or service identity). It
+   converts every row whose result is determined, leaves the others untouched together with the
+   gates and evidence they still need, and reports them with the notice the pass specification
+   gives (`docs/catalogue/PASSES.md` section 4). Damaged input is handled as the target release
+   handles it: where the release repairs or recreates automatically, the step does the same,
+   keeping the original recoverable; where it does not, the step keeps the real progress, reports
+   the error for that datum and stops before committing when the damage cannot be isolated. A step
+   raises only when continuing would lose or corrupt data.
 8. **Match the release's bytes.** A step reads a file with the release's semantics (for YAML:
    version 1.1 scalars and the release's policy on duplicate keys) and writes it the way the
    release's own writer does: the same serializer behaviour, key order, quoting, indentation, line
@@ -425,7 +434,10 @@ of the current migration.
 - File locking: `fcntl.flock` on POSIX, `msvcrt.locking` on Windows; both imported lazily.
 - Renames: `os.replace` only, always within one filesystem. No hard links (Android forbids them).
 - Directory fsync on POSIX; skipped on Windows, where it is not available.
-- Never rely on `/tmp`; all temporary data lives under `.upgrade/`.
+- Never rely on `/tmp`. A transaction keeps all its working data under `.upgrade/`. The read-only
+  commands and checks (`plan`, `status`, detection, preflight) write nothing inside the
+  installation: when they must read a store that has a non-empty `-wal` or `-journal`, they copy
+  it to a private temporary directory outside the installation and remove the copy afterwards.
 - File modes are preserved on POSIX; on Windows the tool does not touch ACLs.
 - Paths are handled as `pathlib.Path`; relative paths in the journal are POSIX strings.
 - Text files are read and written as UTF-8 with the original newline style and BOM preserved.

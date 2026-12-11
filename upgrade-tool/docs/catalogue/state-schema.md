@@ -48,7 +48,11 @@ Left for Hermes (Q04): Keep current persistent mode including inherited WAL when
 
 ### state-declared-schema
 
-Blocked input (Q01): Quarantine logically, not by moving live files. Refuse state-dependent changes, including imports and absence-based decisions in sibling stores. Require operator-validated image and epoch; owed: This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading.
+**Q01 order.** Check the staged family before any journal change or DDL. Keep updater verification distinct from writable-holder startup. Use the actual target’s update guard only if reached: the early home guard checks its own snapshot root (`v2026.8.3:hermes_cli/update_cmd.py:994–1046`); the per-home guard also sweeps eligible siblings from 0.21.1 (`v2026.9.7:hermes_cli/update_cmd_maint.py:499–548`). Through 0.23.5 test the eligible reverse-ordered snapshots, not the newest arbitrary file. From 0.23.6 require this update’s snapshot and table proof. Verify the selected image before and after restore. A failed restore or quarantine cannot turn into a new empty home by omission. Capture original family, sidecars and quarantine destinations before staging, including on rollback. Recheck all dependent gates against the accepted image.
+
+Damaged input (Q01): the release handles “Corrupt main store or candidate replacement” as follows: Final writer quarantines zero-byte/headerless files and opens fresh only on success. One backed-up malformed-schema repair attempt then reopen; otherwise raise (`v1.0.2:persistence/sqlite/_holder.py:524-544`, `v1.0.2:persistence/sqlite/_holder.py:457-469`). At 0.23.5 try reverse-sorted snapshot directories until first valid image, verify before and after safe restore; from 0.23.6 require this update’s snapshot and table checks. See `v1.0.2:persistence/sqlite/_holder.py:457–469,524–544`; the tool applies the target rule: Stage quarantine and fresh initialization, or one guarded schema repair, as applicable. Preserve original and sidecars. Do not equate inaccessible with corrupt; recheck before replacement. Use historical selection only within its window with exact evidence. Check integrity and required tables; no discretionary doctor or arbitrary rollback. If no verified image stop before dependent work. Successful repair leaves no hold; held back: home (run for shared authority) only on unresolved input (Home; whole pair if shared authority).
+
+**Inputs (Q01).** Installation data: database family and snapshots. Release constants: repair gates. Unavailable: unrecorded epoch. Machine facts: none beyond the shared writer. `v0.23.5:hermes_cli/update_cmd_maint.py:420` · `v0.23.6:hermes_cli/update_cmd_maint.py:620` · `v1.0.2:hermes_cli/update_cmd_maint.py:620` · `v1.0.2:persistence/sqlite/_holder.py:450`. `v0.23.5:hermes_cli/update_cmd_maint.py:397-458` · `v0.23.6:hermes_cli/update_cmd_maint.py:482-659` · `v1.0.2:persistence/sqlite/_holder.py:426-477`. If the target cannot resolve the affected input, preserve it and report the scoped Q01 error, not a §4 notice.
 
 Fresh branch (FRESH.md §3, State: one open, then settlement): Create the missing admitted writable destination under the applicable mode and journal policy. Finish deferred objects. From 0.20.1 include `cache/schema_columns.json` on a schema reference miss, even when the schema itself needs no repair (FRESH.md §3, Schema cache; `v2026.8.13:hermes_state_schema.py:467–526`).
 
@@ -130,7 +134,7 @@ Fresh branch (FRESH.md §3, State: one open, then settlement): Use the cumulativ
 
 ### state-rung-33
 
-Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
 
 - Introduced 0.23.1. Needed for supported stamped `25 <= v < 33` when a qualifying row exists; with zero matches the shared final stamp still has work. Completion = qualified JSON changes and conditional final stamp, not a per-rung key. Once v≥33 never reapply on row appearance.
 
@@ -146,7 +150,7 @@ Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected
 
 ### state-rung-34
 
-Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
 
 - Introduced 0.23.6. Needed: `25 <= v < 34` and eligible row as below. Completion/marker shared final stamp ≥34 on success, not a receipt for individual rows.
 
@@ -159,7 +163,7 @@ Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected
 
 ### state-rung-35
 
-Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
 
 - Introduced 1.0.0. Needed: `25 <= v < 35` and proof below. Completion/marker shared final stamp ≥35, no private done key.
 
@@ -172,7 +176,7 @@ Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected
 
 ### state-rung-30
 
-Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
+Damaged input (F04): the release handles “Broken index or orphan shadows” as follows: Known stale layout can rebuild or detach for fail-open; structural damage can escape recovery. See `v1.0.2:persistence/sqlite/_schema.py:573–728`; the tool applies the target rule: Stage tagged stale recovery, detach only recognized objects, preserve messages and deferred recovery state. Unknown collision stops destructive DDL and dependent stamp. Successful repair leaves no hold; held back: datum only on unresolved input (Index and dependent rung).
 
 - Introduced 0.21.1. Single combined 29/30 rung, **after** the newer JSON rungs and independent bounded UID pass. Needed for existing supported 25 ≤ v < 30 with FTS5 and external current projection trigram present; inline/old tool_calls projection or absent trigram = no rebuild, but permit stamp. If present but unreadable/ensure fails do not claim stamp. Completion: body succeeds or recognized skip, then `state-version-advance`; no independent marker. This rung owns the filtered view/trigger DDL and conditional rebuild; the ordinary FTS opener is separate.
 
@@ -196,7 +200,7 @@ In the following FTS checks W = word index, T = trigram index, C = CJK index.
 
 ### state-version-advance
 
-Blocked input (S07): Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity; owed: Repair UID progress first; no artificial done key or cursor reset.
+Damaged input (S07): the release handles “Bad UID progress with no done key” as follows: Integer conversion can raise; done-key presence bypasses it. Later rowid scan fixes text MAX, not invalid cursor. See `v1.0.2:persistence/sqlite/_schema.py:1316–1364`; the tool applies the target rule: Honor genuine done, resume valid chunks; never zero a bad cursor. Stop dependent layout and version advance. Successful repair leaves no hold; held back: datum only on unresolved input (State store ladder).
 
 - Introduced before 0.20.0. This is the **one shared stamp advance of all the numbered rungs above** and the entire body of the stamp-only bumps. No intermediate commits/versions, including 27–29. Needed: established `25 <= first_version < TO constant`, FTS5 available and applicable `<30` rung permits stamping. Verify stamp even when every row body matched zero rows; body predicates are independent of whether the final stamp can advance. Do not confuse `fts_storage_version` settlement with permission to stamp. Marker: persisted integer ≥ N proves at least the first release shipping N (but not DDL completeness).
 
@@ -315,11 +319,11 @@ Cross-area prerequisites (base = target state declarations before their deferred
 
 |routine/class|still exists and accepts oldest output at 1.0.2?|impact if omitted / verdict|
 |---|---|---|
-|Damaged schema quarantine, backup, salvage/reopen — recovery|Yes, writable open still catches malformed-schema errors and attempts guarded repair (`v1.0.2:H:450–469`); trigger is damage, not old DDL.|Healthy upgraded DB needs none. Damaged input fails integrity preflight, never stamp it as repaired. **leave**|
+|Damaged schema quarantine, backup, salvage/reopen — recovery|Yes, writable open still catches malformed-schema errors and attempts guarded repair (`v1.0.2:H:450–469`); trigger is damage, not old DDL.|Healthy upgraded DB needs none. Q01 stages only the automatic target recovery and rechecks it before dependent writes. Leave discretionary salvage to the operator.|
 |Connection-time lock/backoff, read pools, pragma tuning, close/checkpoint — runtime|Yes; works with either journal mode, not a versioned row format (`v1.0.2:H:545–610`; `git grep -n wal_checkpoint v1.0.2 -- persistence/sqlite/_holder.py`).|No required persisted conversion lost. Engine checkpoints staged DB per DESIGN; no live-pool simulation. **leave**|
 |Parsed reference schema JSON cache / read probe — derived|Yes, cache missing/stale/corrupt recomputes from canonical DDL (`v1.0.2:S:220–258,796–842`).|Neither cache nor a probe result proves conversion. **Pull in** the reached cache writer from 0.20.1 under `state-declared-schema`; **leave** runtime probing to Hermes.|
 |Actual admissions/worker execution transitions, generation increments — runtime/in-flight|Yes; tables and constraints present even empty (`v1.0.2:D:311–366,397–405`; `git grep -n 'INSERT INTO runtime_epoch\|INSERT INTO conversation_generations' v1.0.2 -- persistence`).|Missing live work is normal; don't seed an epoch, replay a worker, increment a generation or manufacture a receipt. **leave** Spec: `0.22.1__0.22.3.stores.md:L64`, `0.22.2__0.22.1.stores.md:L40`.|
-|Recovery: updater's post-update snapshot selection and epoch-safe restore (distinct from SQLite holder salvage)|`v1.0.2:hermes_cli/update_cmd_maint.py:592–657` still checks damaged SQLite but **no** longer restores the newest valid *historical* snapshot: requires verified same-run, same-home image, skips unreadable/unproven damage. `git diff v0.23.5 v0.23.6 -- hermes_cli/update_cmd_maint.py`. A damaged image can block later store steps; stop instead of reporting migration success or rolling valid later rows back.|**notice** `state-snapshot-recovery`: “This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading.” Never reintroduce automatic rollback to an arbitrary old snapshot. Spec: `0.22.0__0.22.2.md:L26`, `0.22.1__0.22.3.stores.md:L27`, `0.22.3__0.22.4.md:L40`, `0.22.4__0.22.5.md:L39`.|
+|Recovery: updater's post-update snapshot selection and epoch-safe restore (distinct from SQLite holder salvage)|`v1.0.2:hermes_cli/update_cmd_maint.py:592–657` still checks damaged SQLite but **no** longer restores the newest valid *historical* snapshot: requires verified same-run, same-home image, skips unreadable/unproven damage. `git diff v0.23.5 v0.23.6 -- hermes_cli/update_cmd_maint.py`. A damaged image can block later store steps; stop instead of reporting migration success or rolling valid later rows back.|Follow Q01 and preserve all preimages. Never reintroduce automatic rollback to an arbitrary old snapshot. Spec: `0.22.0__0.22.2.md:L26`, `0.22.1__0.22.3.stores.md:L27`, `0.22.3__0.22.4.md:L40`, `0.22.4__0.22.5.md:L39`.|
 
 No retention, opt-in optimizer or FTS fail-open work is implied by a main-schema stamp; state-fts owns their classification. Gateway owns leases/routing/hygiene/heartbeats/delivery and optional hosted/topic schema. State-backfills owns unconditional NULL-active/reset corrections, display ordering, refusal and background UID filling. No CHECK rewrite on a lazy gateway table belongs in the core declaration routine.
 

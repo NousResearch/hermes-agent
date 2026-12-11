@@ -96,7 +96,13 @@ Left for Hermes (G03): Keep alias and nested flag until real resolution clears b
 
 ### routing-import-mirror
 
-Blocked input (G04): Use the lock-held startup path. If original sessions scope cannot be proved, freeze affected scope, mirror, retirements and downstream owner decisions. Do not compare alternative loaders; owed: Recover original sessions scope before replacing routing data; ambiguous keys were retained.
+**Inputs (G04).** Installation data: directories, routing DB and JSON. Release constants: cold paths. Machine facts: actual paths. Unavailable: process-only scope. `v1.0.2:gateway/session_persistence.py:392` · `v1.0.2:gateway/session_persistence.py:649` · `v1.0.2:gateway/session_persistence.py:752` · `v1.0.2:gateway/session_persistence.py:1038`. `v2026.8.3:gateway/session.py:1284-1393` · `v1.0.2:gateway/session_persistence.py:429` · `v1.0.2:gateway/session_persistence.py:649-655` · `v1.0.2:gateway/session_persistence.py:821-864`.
+
+1. Use the physical sessions directory and the tagged resolve/string fallback. Gateway startup establishes the lock-held path (PASSES.md §6); do not compare the public first-touch path. Compare only genuinely competing scope selections. Publish common determinate results, retaining conflicting rows, retirements and dependent healing. Test overlapping DB and mirror keys, unrelated scope and a retired-only row.
+
+Preserve undecidable rows and their dependent proof. Report `gateway-routing-scope` only under PASSES.md §4.
+
+Scope (G04): Use the lock-held startup loader. Freeze only unresolved scope, mirror, retirements and dependent ownership; report `gateway-routing-scope` under PASSES.md §4.
 
 Left for Hermes (G06): Keep the old `agent:main:` key and receipt. Named main uses `main~` and only a matching local twin can bridge in memory. Do not repair captured owners across ambiguous namespaces. Explicit profile repair owns durable rekeying.
 
@@ -170,7 +176,7 @@ Left for Hermes (G05): Preserve raw DB and mirror entries including held rows. B
 
 ### routing-restore-captured-owner
 
-Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+Damaged input (S11): the release handles “Malformed or nonobject JSON on an eligible edge” as follows: Tagged guarded writes cannot reliably apply flags; numbered ladder does not revisit completed versions. See `v1.0.2:persistence/sqlite/_schema.py:1264–1312`; the tool applies the target rule: Preserve original value, block dependent traversal and uncommitted rung if it would close repair; never reopen stamped 35. Successful repair leaves no hold; held back: datum only on unresolved input (Lineage and dependent rung).
 
 Left for Hermes (G07): Preserve candidate route, parent markers and competing rows. Only validated child capture permits reopen and CAS. Do not let generic peer healing bypass undecided or competing ownership.
 
@@ -210,7 +216,7 @@ Left for Hermes (G07): Preserve candidate route, parent markers and competing ro
 
 ### routing-strip-retired-mirror
 
-Blocked input (G04): Use the lock-held startup path. If original sessions scope cannot be proved, freeze affected scope, mirror, retirements and downstream owner decisions. Do not compare alternative loaders; owed: Recover original sessions scope before replacing routing data; ambiguous keys were retained.
+Scope (G04): Use the lock-held startup loader. Freeze only unresolved scope, mirror, retirements and dependent ownership; report `gateway-routing-scope` under PASSES.md §4.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
@@ -310,7 +316,9 @@ Fresh branch (FRESH.md §3, Room placement and first touch): Count the first sta
 
 ### rooms-import-pre-isolation
 
-Blocked input (G11): Roll back import savepoint and do not write even a zero receipt. Hold fences and affected destination replay until source access and collision decisions are proved; owed: Repair access to the original room store before handoff; no import receipt was inferred.
+Damaged input (G11): the release handles “Source access or copy failure” as follows: Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries. See `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:35–147`; the tool applies the target rule: Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy. Successful repair leaves no hold; held back: datum only on unresolved input (Source and dependent rooms).
+
+**Inputs (G11).** Installation data: source stores and receipt. Release constants: import savepoint. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:41` · `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:119` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:89`. `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:35-147` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:89-121`. If the target cannot resolve the affected input, preserve it and report the scoped G11 error, not a §4 notice.
 
 Fresh branch (FRESH.md §3, Room placement and first touch): The first startup list counts as use. Record even a verified zero import only in the root shared destination from 0.21.4. Unreadable sources are not empty.
 
@@ -328,9 +336,17 @@ Fresh branch (FRESH.md §3, Room placement and first touch): The first startup l
 
 ### rooms-handoff-standalone
 
-Blocked input (G11): Roll back import savepoint and do not write even a zero receipt. Hold fences and affected destination replay until source access and collision decisions are proved; owed: Repair access to the original room store before handoff; no import receipt was inferred.
+**Inputs (G12).** Installation data: identity, source fences and destination. Machine facts: OS subject and clock. Release constants: authority naming. `v1.0.2:gateway/hosted_rooms_gateway_import.py:89` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:127` · `v1.0.2:gateway/session_hosted_service.py:326`. `v0.22.6:gateway/hosted_rooms_gateway_import.py:49-154` · `v0.22.6:gateway/session_worker_reservation.py:54-60` · `v1.0.2:gateway/owner_identity.py:17-20` · `v1.0.2:gateway/session_worker_reservation.py:54-60` · `v1.0.2:gateway/hosted_rooms.py:158-164` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:66-121` · `v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:472-534`.
 
-Left for Hermes (G12): Preserve exact installation identity, both stores and unreceipted source or fence. Startup and ready retry matching local or fenced IDs, copy only absent nonretired rooms and receipt after destination. Do not replay an assumed copy.
+1. Use install:<validated hex>, suffix :gateway-store, Windows sid: plus current process SID or uid: plus decimal POSIX uid. Use target clock after finding fences. No identity → no handoff, no receipt. Test existing and missing targets, local epoch 1 → fence 2 → target 3; retain foreign authority. After interruption retry fenced IDs without duplicate epoch/event on known destinations. Use `install-publish-identity` before the first authority comparison. An unavailable or mismatched former identity follows G13, never a new binding.
+
+Keep unresolved rooms and report G13 for lost identity or G11 for failed import. No separate notice applies.
+
+Damaged input (G13): the release handles “Lost or invalid identity with preexisting local authority or fence” as follows: Mints on missing or malformed, not read failure; selects only exact matches. See `v1.0.2:hermes_cli/install_identity.py:50–84`; the tool applies the target rule: Run identity routine if demanded; keep unmatched rooms and fences, no rebinding by resemblance. Restore matching original identity from trusted backup for those rooms. Successful repair leaves no hold; held back: datum only on unresolved input (Unmatched rooms only).
+
+**Inputs (G13).** Installation data: former authority and identity file. Machine facts: UUID. Unavailable: lost identity. Release constants: the tagged rules below. `v1.0.2:hermes_cli/install_identity.py:55` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:108`. `v1.0.2:hermes_cli/install_identity.py:50-84` · `v1.0.2:gateway/hosted_rooms_gateway_import.py:66-79`. If the target cannot resolve the affected input, preserve it and report the scoped G13 error, not a §4 notice.
+
+Damaged input (G11): the release handles “Source access or copy failure” as follows: Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries. See `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:35–147`; the tool applies the target rule: Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy. Successful repair leaves no hold; held back: datum only on unresolved input (Source and dependent rooms).
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
@@ -340,7 +356,7 @@ Left for Hermes (G12): Preserve exact installation identity, both stores and unr
 - Root `shared-state.db` AND root S / startup before canonical service and repeated once after ready; separate from forward import, which the shared opener can perform first. Introduced 0.22.6; last carried 1.0.2. Needed = actual sibling source, durable local installation identity, and handoff schema absent or eligible live local/fenced-unreceipted room. No named-profile fan-in, no global import-complete flag.
 - 0.22.6 — `v0.22.6:gateway/hosted_rooms_gateway_import.py:49-97,120-183`; source demote then destination copy with `only=`.
 - 0.23.0 — also omit router claims before cloning; both triggers retained. `v0.23.0:gateway/hosted_rooms_legacy_import.py:21-29,69-115`; `v1.0.2:gateway/session_hosted_service.py:326-355`.
-- Algorithm: (1) Resolve local `install:<install_id>`, handoff `<local>:gateway-store`. Page live rooms, CAS local authority to handoff epoch+1, append authority.lost; never delete source. Establish `hosted_room_gateway_handoffs(room_id PK,handed_at)` on this feature's access. (2) Select fenced ids without source receipt; exclude destination rooms **and retired_ids** from copy. Shared copier only=missing; skip unscoped rows and driver leases/router claims. For sorted missing append authority.claimed at next_seq in destination, increment epoch again, bump revision/next_seq/time; INSERT OR IGNORE `gateway.hosted.owner.v1:<room_id>` with host owner. (3) After destination commit record ALL fenced ids, even known or retired, at common time. Repeat after ready; offline no interventions → no change. Error after demotion leaves retryable fence, not successful handoff. Exact `v1.0.2:gateway/hosted_rooms_gateway_import.py:66-149`; `v1.0.2:persistence/sqlite/gateway/hosted_rooms.py` (`git grep -n 'def import_fenced_rooms\|def record_room_handoff' v1.0.2`). Fixture local epoch 1 → source handoff 2, dest local 3 with distinct events; known dest untouched, both marked. No owner ID or installation ID invention. Stale runtime writer checks never authorize superseded generation; strip process bootstrap, compare clock/owner as parameters. Source marker, not mere dest existence. Absorbs `0.22.5__0.22.6.stores.md:L73`, `0.22.7__0.23.0.md:L36`, `1.0.1__1.0.2.md:L251`–`L252`.
+- Algorithm: (1) Resolve local `install:<install_id>`, handoff `<local>:gateway-store`. Page live rooms, CAS local authority to handoff epoch+1, append authority.lost; never delete source. Establish `hosted_room_gateway_handoffs(room_id PK,handed_at)` on this feature's access. (2) Select fenced ids without source receipt; exclude destination rooms **and retired_ids** from copy. Shared copier only=missing; skip unscoped rows and driver leases/router claims. For sorted missing append authority.claimed at next_seq in destination, increment epoch again, bump revision/next_seq/time; INSERT OR IGNORE `gateway.hosted.owner.v1:<room_id>` with host owner. (3) After destination commit record ALL fenced ids, even known or retired, at common time. Repeat after ready; offline no interventions → no change. Error after demotion leaves retryable fence, not successful handoff. Exact `v1.0.2:gateway/hosted_rooms_gateway_import.py:66-149`; `v1.0.2:persistence/sqlite/gateway/hosted_rooms.py` (`git grep -n 'def import_fenced_rooms\|def record_room_handoff' v1.0.2`). Fixture local epoch 1 → source handoff 2, dest local 3 with distinct events; known dest untouched, both marked. Use only the current OS subject and a validated ID. A new ID does not match an old authority by resemblance. Stale runtime writer checks never authorize superseded generation; strip process bootstrap, compare clock/owner as parameters. Source marker, not mere dest existence. Absorbs `0.22.5__0.22.6.stores.md:L73`, `0.22.7__0.23.0.md:L36`, `1.0.1__1.0.2.md:L251`–`L252`.
 
 ### rooms-driver-schema
 
@@ -387,9 +403,11 @@ Fresh branch (FRESH.md §3, Room placement and first touch): Prepare on checkpoi
 
 ### rooms-policy-replay
 
-Blocked input (G15): Retain real committed prefix and upper bound. Do not advance over a hole, emit v5 success or fabricate a log event. Other complete rooms can progress; owed: Repair the room event gap; policy replay remains incomplete.
+Damaged input (G15): the release handles “Ahead-of-log cursor or nonadvancing page” as follows: Raises projection error for cursor at or beyond next_seq or empty/stuck page below tip. See `v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:431–472`; the tool applies the target rule: Retain committed prefix, apply complete pages transactionally, do not synthesize missing events or claim completion. Do not invent a contiguous-sequence check beyond the tagged reader. Successful repair leaves no hold; held back: datum only on unresolved input (Affected room projection).
 
-Blocked input (G11): Roll back import savepoint and do not write even a zero receipt. Hold fences and affected destination replay until source access and collision decisions are proved; owed: Repair access to the original room store before handoff; no import receipt was inferred.
+**Inputs (G15).** Installation data: event log and cursor. Release constants: bounded replay. Machine facts: none beyond the shared writer. `v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:431` · `v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:472`. `v1.0.2:persistence/sqlite/gateway/hosted_room_policy.py:431-472`. If the target cannot resolve the affected input, preserve it and report the scoped G15 error, not a §4 notice.
+
+Damaged input (G11): the release handles “Source access or copy failure” as follows: Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries. See `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_legacy_import.py:35–147`; the tool applies the target rule: Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy. Successful repair leaves no hold; held back: datum only on unresolved input (Source and dependent rooms).
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
@@ -492,7 +510,13 @@ Left for Hermes (G17): Preserve eligible unrouted history without an invented re
 
 ### gateway-release-handed-off-receipts
 
-Blocked input (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption; owed: Load the owning messaging integration and review the retained handoff, route and title together.
+**Inputs (G09).** Installation data: local policy and binding keys, lineage, titles, target session, platform and registration evidence. Release constants: builtin lane tables. Unavailable: plugin registration. Machine facts: none beyond the shared writer. `v1.0.2:gateway/session_authority.py:1887` · `v1.0.2:gateway/session_local_recovery.py:521` · `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:45` · `v1.0.2:gateway/session_bot.py:276`. `v0.22.6:gateway/session_local_recovery.py:427-445` · `v0.23.1:gateway/config.py:217-268` · `v0.23.3:gateway/session_local_recovery.py:441-463` · `v0.23.6:gateway/config.py:223-307` · `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:14-106`.
+
+1. Read target Platform, bundled names, aliases and registration evidence. Do not equate on-disk executable with a registered lane. Test Yuanbao before and after 0.23.1; canonical case versus padded in set variant; late extracted lane without proof holds both keys, title and lineage. Never use missing receipt as proof of displacement.
+
+Preserve undecidable rows and their dependent proof. Report `gateway-lane-identity` only under PASSES.md §4.
+
+Residual (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption. See `gateway-lane-identity` in PASSES.md §4.
 
 - Datum / scope: `state.db` / each-home; start of owning gateway, not an instruction to perform a handoff. Introduced 0.22.6; last carried 1.0.2. The old durable receipt prevents restore **even when no work is in flight** (`v0.22.6:gateway/session_local_recovery.py:427–445`).
 - Needed: existing `gateway.local_policy.v1:*` whose valid JSON `entry.session_id` joins the **current** physical target, target has non-NULL `session_key IS NOT` receipt route, target source positively identifies a messaging platform, and lineage (default `[owner]`) is a list of strings. Earlier moved segment alone is not due. Marker: the policy and legacy-binding keys for that owner no longer exist; no release stamp or positive date marker.
@@ -500,11 +524,11 @@ Blocked input (G09): Use target builtin vocabulary where conclusive, even if lat
 |First|Last|Behaviour|First source|
 |---|---|---|---|
 |0.22.6|0.23.0|For each moved row test `_messaging_platform(source)` locally.|`v0.22.6:gateway/session_local_recovery.py:427–445`; `v0.22.6:hermes_state_local.py:172–267`|
-|0.23.1|0.23.2|`yuanbao` is no longer intrinsically a messaging lane: requires external registration. On a copied home without it, leave receipt and title alone.|`v0.23.1:gateway/config.py:217–268`; `git diff v0.23.0 v0.23.1 -- gateway/config.py plugins/platforms/yuanbao`|
+|0.23.1|0.23.2|`yuanbao` is no longer intrinsically a messaging lane: requires external registration. Without established registration, leave receipt and title alone.|`v0.23.1:gateway/config.py:217–268`; `git diff v0.23.0 v0.23.1 -- gateway/config.py plugins/platforms/yuanbao`|
 |0.23.3|0.23.5|Build the allowed label set from platform values, bundled names/aliases and registry; pass set into the atomic binding operation. Exact membership matters: unlike direct `Platform(label)` normalization, padded/mixed-case stored source is not itself a member.|`v0.23.3:gateway/session_local_recovery.py:441–463`; `v0.23.3:persistence/sqlite/authority/_local.py:102–115`|
 |0.23.6|1.0.2|DingTalk, Feishu, QQBot, WeCom (including callback), Weixin cease to be builtin lanes. Use only provable target registration/aliases. Indexed query at 1.0.0 keeps TEXT affinity on historical numeric IDs; the boot scan does not supply `target_ids`.|`v0.23.6:gateway/config.py:223–307`; `v0.23.6:gateway/session_local_recovery.py:498–524`; `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:14–44`|
 
-1. After routing import and owner/provenance repair, before title displacement or local receipt restore, select the candidate map using `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:14–44`, in the staged authority store. Do not create an epoch or load plugins. Re-read inside the write unit. Unproven plugin source: retain and report `gateway-lane-identity`; do not classify by “not local”.
+1. After owner/provenance repair in owner-boot, before title displacement and the later route-load, select the candidate map using `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:14–44`, in the staged authority store. Do not create an epoch or load plugins. Re-read inside the write unit. Unproven plugin source: retain and report `gateway-lane-identity`; do not classify by “not local”.
 2. For each validated lineage deduplicate `[owner,*lineage]` in order. Copy the target tuple `(session_key,source,user_id,chat_id,chat_type,thread_id,display_name,origin_json,transport_profile)` including NULL values to other existing segment rows. Walk back along contiguous compression-ended predecessors to segment head; if owner differs and has a nonempty title, transfer only over empty/lower-ranked head title (equal wins at head). Clear both titles first, then set head title/source/hidden. Delete **only** both owner keys for successful handoffs, in the same transaction. Exact SQL `v1.0.2:persistence/sqlite/gateway/_local_lineage.py:45–113`.
 3. Stopped-means-stale: strip in-process epoch acquisition/assertion, never mutate live authority state; operate only on proven store. Non-determinism: none for known lanes. Fixtures across variants: receipt O names current T on Telegram while stored route is local; lineage `[O,T]`, O not compression-ended, O has user title, T auto title. Expect O identity copied from T, title moved to T with source/hidden, two owner keys gone, unrelated receipt intact. Same route, missing current target or `lineage:42` → byte-identical. For set variant include an unavailable plugin name → no mutation; for older variant use target's own positive Platform evidence. Absorbs `0.22.5__0.22.6.stores.md:L51`.
 
@@ -513,7 +537,7 @@ Blocked input (G09): Use target builtin vocabulary where conclusive, even if lat
 
 ### gateway-displace-superseded-bot-title
 
-Blocked input (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption; owed: Load the owning messaging integration and review the retained handoff, route and title together.
+Residual (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption. See `gateway-lane-identity` in PASSES.md §4.
 
 Left for Hermes (G10): Keep exact canonical title, root and tip when routing is unproved. Boot can displace an eligible messaging root only for a different current root.
 
@@ -536,7 +560,7 @@ Left for Hermes (G10): Keep exact canonical title, root and tip when routing is 
 
 ### local-adopt-untracked-compression
 
-Blocked input (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption; owed: Load the owning messaging integration and review the retained handoff, route and title together.
+Residual (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption. See `gateway-lane-identity` in PASSES.md §4.
 
 Left for Hermes (G18): Keep policy and blank-scope route at the same tip and revision. Startup scans open, compression-ended, pending and close records. Ended idle rows can retry on restore; only matching children advance.
 
@@ -600,7 +624,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |local-adopt-untracked-compression|state-backfills compression children, state-schema revisions|After base, sessions-owner-profile and sessions-compression-source, and matching local binding; before invalidating stale lineage. `v1.0.2:gateway/session_local_adoption.py:26–80`; `v1.0.2:persistence/sqlite/authority/_local.py:263–352`.|
 |local-adopt-legacy-session|core session rows and owning native profile|After base/owner provenance; only known authorized caller and unrouted session. `git grep -n 'def adopt_legacy_session' v1.0.2 -- persistence gateway`.|
 |routing-heal-ended-peer, routing-restore-origin, routing-adopt-slack-peer|state-schema/backfills: session identity, origin, end reasons|After base, applicable sessions-owner-profile and route import; heal-ended-peer after captured-owner repair. `v1.0.2:gateway/session_recovery.py:195–239,298–357,423–453`; `v0.23.6:gateway/session.py:1012–1039`.|
-|rooms-handoff-standalone|home-layout durable install identity|Read existing install_id before handoff; no routine mints one for a copy. Room schema/import precedes handoff. `v0.22.6:gateway/hosted_rooms_legacy_import.py` (`git grep -n handoff_gateway_id v0.22.6 -- gateway`); `v1.0.2:hermes_cli/install_identity.py:55–85`.|
+|rooms-handoff-standalone|home-layout durable install identity|On real demand use `install-publish-identity` before handoff. A new ID cannot authorize a former room or fence. Room schema/import precedes handoff. `v0.22.6:gateway/hosted_rooms_legacy_import.py` (`git grep -n handoff_gateway_id v0.22.6 -- gateway`); `v1.0.2:hermes_cli/install_identity.py:55–85`.|
 
 ## 5. Membership table
 
@@ -652,8 +676,8 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |Inbox mark-read/continue; operator action|`v1.0.2:gateway/session_inbox.py:1-17,60-75`; older finished run remains readable, first continuation legitimately changes policy. Not needed for partial index. **leave**.|
 |Room attachment event commitment/expiry, replica replication, driver leases, owed grant revoke; in-flight|`v1.0.2:persistence/sqlite/gateway/hosted_room_attachments.py:303-335`, `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:111-126`; accepts old refs after schema prep. No fabricated bodies, dispatch, expiry, grants or admissions. **leave**.|
 |Router claims; lazy runtime|`v0.23.0:tui_gateway/hosted_room_router_call.py:85-125`; `v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:67-72,471-508`. First actual router use creates `hosted_room_router_claims(room_id,discussion_event_id,owner,expires_at,PRIMARY KEY(room_id,discussion_event_id))`. The first-use DDL belongs to rooms-reconcile-authority; no rows are inserted, renewed or released offline. Handoff and legacy copy explicitly exclude this table. **leave**.|
-|`agent:main:` vs named main; compatibility/opt-in|0.21.3 `agent:main~:` separates named `main` from default; old namespace ambiguous, not a wholesale rekey. At 0.23.6 local receipt twin can be accepted in memory for matching suffix/entry/profile. Explicit sessions repair-profiles rekeys durable rows; no blanket boot conversion. `0.21.2__0.21.3.md:L81`; `0.23.5__0.23.6.stores.md:L161`–`L162`; `v1.0.2:persistence/sqlite/admin/profile_repair.py:69`. **notice** `routing-namespace`: “Legacy main route cannot be assigned to a named profile without owner evidence.”|
-|Unavailable platform/opaque scope and native actor, unsigned owner or deployment mode; externally determined|Most recent tagged paths in corresponding routines still support conditional read/resume. Do not substitute current user, guessed workspace, runtime owner, container mode or random install id. None of those is needed for base DDL. **notice** `gateway-context`: “Complete the affected route, room, local adoption or startup intent on an authorized launch.”|
+|`agent:main:` vs named main; compatibility/opt-in|0.21.3 `agent:main~:` separates named `main` from default; old namespace ambiguous, not a wholesale rekey. At 0.23.6 local receipt twin can be accepted in memory for matching suffix/entry/profile. Explicit sessions repair-profiles rekeys durable rows; no blanket boot conversion. `0.21.2__0.21.3.md:L81`; `0.23.5__0.23.6.stores.md:L161`–`L162`; `v1.0.2:persistence/sqlite/admin/profile_repair.py:69`. |
+|Unavailable platform/opaque scope and native actor, unsigned owner or deployment mode; externally determined|Most recent tagged paths in corresponding routines still support conditional read/resume. Do not substitute current user, guessed workspace, runtime owner, container mode or random install id. None of those is needed for base DDL. See `gateway-routing-scope`, `gateway-lane-identity`.|
 |Dropped pending-work migration; would strand old producer-less evidence|1.0.1+ neither repairs nor removes pending. **pull in** `rooms-work-pending-schema` only through final carrier 1.0.0; preserves bytes for later releases. `v1.0.0:persistence/sqlite/gateway/_hosted_work.py:58-184`; `v1.0.2:persistence/sqlite/gateway/_hosted_work.py:59-164`.|
 
 |Class|Final reader, oldest shape and dependencies|Verdict|
@@ -661,11 +685,13 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |platform routing preferences|Preserve alias map, voice modes and remembered thread IDs. Named-profile voice rekey is an explicit repair, not evidence that every unscoped key belongs to a particular profile. No state.db routing import requires rewriting the preferences. `v1.0.2:gateway/channel_directory.py:45`; `v1.0.2:hermes_cli/sessions_repair_profiles.py:14,40`; `v1.0.2:gateway/platforms/helpers.py:418–438`.|leave|
 |recovery / delivery|Dead-target map is written on mark/clear; pending flush contains actual interrupted delivery; boot and notice histories measure live restarts. Accept persisted files through the respective readers; old queued messages may await real delivery. Do not send, discard, fabricate a boot, or clear a negative delivery record offline. `v1.0.2:gateway/dead_targets.py:51–94`; `v1.0.2:gateway/shutdown_flush.py:415,533`; `v1.0.2:gateway/restart_loop_guard.py:50–61,129–145`; `v1.0.2:gateway/lifecycle_ledger.py:42`.|leave|
 
+The only user-facing notices for this area are `gateway-routing-scope`, `gateway-lane-identity` (PASSES.md §4). Apply the listed predicates, not mere file presence.
+
 ## 7. Capabilities and engine gaps
 
 SQLite: transactions/savepoints, PRAGMA table_info/foreign_key_list, FK enforcement enabled **before** transactions for hosted/topic rebuilds, UPSERT, partial and expression indexes, JSON functions (including guarded extraction), SQLite BLOB byte lengths. No FTS5, trigram or writable_schema required by this area itself. `engine/api.py:105-113` hands out staged connections initially FK off. Use read-only peer connections; never ATTACH an original for writing or import arbitrary triggers as trusted code. Rebuilds must preserve genuine feature trigger DDL; fail safely on unsupported/custom destructive conflicts.
 
-`HomeView` lacks a logical original canonical/real path for `_routing_scope`, file identity comparison and source filesystem permission setter for newly created 0600 pairing/mirror files (`engine/api.py:28-113`). A staged path is NOT the old route scope. One Step.datum cannot gate both paths of a handoff, nor both source J and destination S, nor each member of a family. Bind placement-specific units and explicitly compare both evidence levels; do not skip a dormant room projection by an unrelated higher S marker. No actor, container argv, runtime credentials, install-time config overlays or host-owner subject in StepContext. Owe rather than probe current host; retryable failures require notices distinguishable from boolean needed to avoid endless loops. Failure after stage-local demotion must be distinguished from success/atomic tool rollback.
+`HomeView` lacks a logical original canonical/real path for `_routing_scope`, file identity comparison and source filesystem permission setter for newly created 0600 pairing/mirror files (`engine/api.py:28-113`). A staged path is NOT the old route scope. One Step.datum cannot gate both paths of a handoff, nor both source J and destination S, nor each member of a family. Bind placement-specific units and explicitly compare both evidence levels; do not skip a dormant room projection by an unrelated higher S marker. No actor, container argv, runtime credentials, install-time config overlays or host-owner subject in StepContext. For G12 obtain the current OS user subject and clock at conversion, not a past actor; retryable failures require notices distinguishable from boolean needed to avoid endless loops. Failure after stage-local demotion must be distinguished from success/atomic tool rollback.
 
 ## 8. Unknowns
 

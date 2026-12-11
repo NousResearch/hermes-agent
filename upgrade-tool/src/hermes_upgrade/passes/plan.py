@@ -182,9 +182,10 @@ PASSES = {
         'fixed',
         'telemetry/shared_metrics/metrics.sqlite3'
     ),
-    'welcome-guest': Pass('welcome-guest', 'each-home', 'json document',
-        'fixed',
-        'auth.json'
+    'welcome-guest': Pass('welcome-guest', 'root', 'coordinated JSON documents',
+        'family',
+        'the authorized OS-user Hermes marker and the bound current, root and shared guest stores; '
+        'group by physical marker and launch owner.'
     ),
     'resume-import': Pass('resume-import', 'each-home', 'sqlite connection',
         'fixed',
@@ -944,7 +945,7 @@ _POOL_OPEN_0_21_0 = (
 )
 
 _INSTALL_IDENTITY_0_21_0 = (
-    Slot('install-create-id', None, '0.21.0'),
+    Slot('install-publish-identity', None, '0.21.0'),
 )
 
 _STATE_OPEN_0_21_0 = (
@@ -1103,7 +1104,7 @@ _NORMALIZE_CLIENT_METHOD_OPEN_0_21_1 = (
 )
 
 _INSTALL_IDENTITY_0_21_1 = (
-    Slot('install-create-id', None, '0.21.1'),
+    Slot('install-publish-identity', None, '0.21.1'),
 )
 
 _STATE_OPEN_0_21_1 = (
@@ -1434,7 +1435,7 @@ _BIND_REFRESH_ISSUER_OPEN_0_21_3 = (
 )
 
 _INSTALL_IDENTITY_0_21_3 = (
-    Slot('install-create-id', None, '0.21.3'),
+    Slot('install-publish-identity', None, '0.21.3'),
 )
 
 _STATE_OPEN_0_21_3 = (
@@ -1589,6 +1590,10 @@ _POOL_OPEN_0_21_4 = (
     Slot('pool-seed-custom', None, '0.21.1'),
     Slot('pool-prune-borrowed-grants', None, '0.21.1'),
     Slot('pool-normalize-priorities', None, '0.20.0'),
+)
+
+_INSTALL_IDENTITY_0_21_4 = (
+    Slot('install-publish-identity', None, '0.21.4'),
 )
 
 _STATE_OPEN_0_21_4 = (
@@ -1933,6 +1938,10 @@ _BIND_REFRESH_ISSUER_OPEN_0_21_6 = (
     Slot('mcp-bind-refresh-issuer', None, '0.21.6'),
 )
 
+_INSTALL_IDENTITY_0_21_6 = (
+    Slot('install-publish-identity', None, '0.21.6'),
+)
+
 _STATE_OPEN_0_21_6 = (
     Slot('state-file-mode', 'before', '0.21.3'),
     Slot('state-journal-mode', None, '0.21.3'),
@@ -2071,7 +2080,9 @@ _POOL_OPEN_0_22_0 = (
 )
 
 _WELCOME_GUEST_0_22_0 = (
+    Slot('welcome-settle-reservation', None, '0.22.0'),
     Slot('nous-grandfather-welcome-guest', None, '0.22.0'),
+    Slot('welcome-mark-machine', None, '0.22.0'),
 )
 
 _CONFIG_MIGRATION_0_22_1 = (
@@ -2306,6 +2317,10 @@ _DISPLAY_READ_0_22_3 = (
 _LEFT_CORE_0_22_5 = (
     Slot('left-core-preserve-scope', None, '0.22.0'),
     Slot('left-core-record-existing-install', None, '0.22.5'),
+)
+
+_WELCOME_GUEST_0_22_5 = (
+    Slot('welcome-settle-reservation', None, '0.22.0'),
 )
 
 _LEFT_CORE_0_22_6 = (
@@ -4076,7 +4091,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_3,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_4,
         'state-open': _STATE_OPEN_0_21_4,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4144,7 +4159,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_3,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_4,
         'state-open': _STATE_OPEN_0_21_5,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4214,7 +4229,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4286,7 +4301,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4357,7 +4372,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4428,7 +4443,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4499,7 +4514,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_1,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4573,7 +4588,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4647,7 +4662,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4721,7 +4736,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4736,6 +4751,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -4794,7 +4810,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4809,6 +4825,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -4868,7 +4885,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4883,6 +4900,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -4942,7 +4960,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4957,6 +4975,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5016,7 +5035,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_1,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5031,6 +5050,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_23_1,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5093,7 +5113,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_2,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5108,6 +5128,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_23_1,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5171,7 +5192,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5186,6 +5207,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_23_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5249,7 +5271,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5264,6 +5286,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_23_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5327,7 +5350,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5342,6 +5365,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_23_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5406,7 +5430,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_0_23_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5420,6 +5444,7 @@ PLANS = {
         'discord-open': _DISCORD_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_0_23_6,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5484,7 +5509,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5499,6 +5524,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_1_0_0,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5564,7 +5590,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_1_0_1,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5579,6 +5605,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_1_0_1,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5644,7 +5671,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_1_0_1,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
-        'install-identity': _INSTALL_IDENTITY_0_21_3,
+        'install-identity': _INSTALL_IDENTITY_0_21_6,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5659,6 +5686,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_5,
         'resume-import': _RESUME_IMPORT_1_0_1,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,

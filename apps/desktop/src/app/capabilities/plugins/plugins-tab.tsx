@@ -21,7 +21,17 @@ import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settin
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderOpen,
+  Loader2,
+  Monitor,
+  MoreHorizontal,
+  Package,
+  RefreshCw,
+  Trash2
+} from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -73,12 +83,7 @@ import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
-import {
-  removableAgentPlugin,
-  rescanAll,
-  runAgentPluginUninstall,
-  runDesktopPluginUninstall
-} from './plugin-uninstall'
+import { removableAgentPlugin, rescanAll, runAgentPluginUninstall, runDesktopPluginUninstall } from './plugin-uninstall'
 import { runPluginUpdate, updateTargetLabel } from './plugin-update'
 import { checkPluginUpdates, PluginUpdateAllActions, updateAllPlugins } from './plugin-update-all'
 
@@ -608,12 +613,7 @@ function PackageRow({
           )}
         </HalfCell>
 
-        <DesktopHalfMismatchNotice
-          agent={agent}
-          agentLabel={scopeLabel}
-          desktop={desktop}
-          profile={scope}
-        />
+        <DesktopHalfMismatchNotice agent={agent} agentLabel={scopeLabel} desktop={desktop} profile={scope} />
 
         <DesktopHalfRefusalNotice agent={agent} desktop={desktop} />
 
@@ -1254,9 +1254,7 @@ export const PluginsTab = memo(function PluginsTab({
       // The detail's own panel spells out update and uninstall; a row keeps them in its controls,
       // with removal after the switch in its ⋯ menu.
       const controls =
-        surface === 'item'
-          ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)]
-          : [packageSwitch(pkg)]
+        surface === 'item' ? [installedRowUpdate(pkg), packageSwitch(pkg), installedRowMenu(pkg)] : [packageSwitch(pkg)]
 
       return pluginControlGroup(controls)
     },
@@ -1274,8 +1272,8 @@ export const PluginsTab = memo(function PluginsTab({
       const busy = pkg.agent ? busyKey === (pkg.agent.key ?? pkg.agent.name) || busyKey === pkg.agent.name : false
       const needsRestart = Boolean(
         pkg.agent?.status === 'enabled' &&
-          pkg.agent.key &&
-          isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
+        pkg.agent.key &&
+        isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
       )
 
       return (
@@ -1402,7 +1400,18 @@ export const PluginsTab = memo(function PluginsTab({
         {restartAlert}
       </>
     )
-  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
+  }, [
+    agentLayout,
+    error,
+    p.loadFailed,
+    pendingRestartNames,
+    requestGateway,
+    restarting,
+    scope,
+    status,
+    t.catalog.retry,
+    triggerRestart
+  ])
 
   return (
     <CatalogBrowser

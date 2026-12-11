@@ -58,12 +58,7 @@ import {
   PaneVisibleContext,
   usePaneVisible
 } from '../../pane-visibility'
-import {
-  $workspaceMode,
-  $workspaceOwnerKey,
-  rememberActivePane,
-  workspaceScopeKey
-} from '../../workspace-scope'
+import { $workspaceMode, $workspaceOwnerKey, rememberActivePane, workspaceScopeKey } from '../../workspace-scope'
 import type { DropPosition, GroupNode } from '../model'
 import {
   $dropHint,
@@ -383,7 +378,10 @@ function EditVeil({ label, onPointerDown, top, ...menu }: EditVeilProps) {
 
 type CompactTabPickerProps = ComponentProps<typeof CompactTabPicker>
 
-interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 'newTab' | 'portal' | 'tabActions' | 'tabs'> {
+interface CompactZoneTabsProps extends Pick<
+  CompactTabPickerProps,
+  'activeId' | 'newTab' | 'portal' | 'tabActions' | 'tabs'
+> {
   belowControls: boolean
   /** The active tab takes Close (see TreeGroup's `closeableTab`). */
   closeable: boolean
@@ -392,7 +390,16 @@ interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 
 
 /** A narrow touch zone's tab row: the picker in place of the scrolling strip.
  *  Picking a tab is a strip tap, so a minimized zone restores first. */
-function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, portal, tabActions, tabs }: CompactZoneTabsProps) {
+function CompactZoneTabs({
+  activeId,
+  belowControls,
+  closeable,
+  newTab,
+  node,
+  portal,
+  tabActions,
+  tabs
+}: CompactZoneTabsProps) {
   // Portal keeps this picker through medium (narrow until wide); only compact takes the concise count.
   const concise = useStore($widthClass) === 'compact' && portal
 
@@ -503,13 +510,20 @@ function isZoneHeaderVisible(opts: {
   stripShown: boolean
   verticalCollapse: boolean
 }): boolean {
-  return !opts.isEmpty && !opts.verticalCollapse && (opts.stripShown || Boolean(opts.pageHeader) || Boolean(opts.headerLeading))
+  return (
+    !opts.isEmpty &&
+    !opts.verticalCollapse &&
+    (opts.stripShown || Boolean(opts.pageHeader) || Boolean(opts.headerLeading))
+  )
 }
 
 function ZonePageHeader({ belowControls, render }: { belowControls: boolean; render: () => ReactNode }) {
   return (
     <div
-      className={cn('flex min-w-0 flex-1 items-stretch overflow-hidden', belowControls && 'absolute inset-x-0 bottom-0 h-7')}
+      className={cn(
+        'flex min-w-0 flex-1 items-stretch overflow-hidden',
+        belowControls && 'absolute inset-x-0 bottom-0 h-7'
+      )}
       data-panel-page-header=""
     >
       <PaneTab active>{render()}</PaneTab>
@@ -666,8 +680,7 @@ function zoneCollapse(opts: {
 
   return {
     minimizeZone: () => foldOrRail(() => setTreeGroupMinimized(node.id, true)),
-    toggleCollapse: () =>
-      node.minimized ? restoreTreePane(activeId) : foldOrRail(() => collapseTreePane(activeId))
+    toggleCollapse: () => (node.minimized ? restoreTreePane(activeId) : foldOrRail(() => collapseTreePane(activeId)))
   }
 }
 
@@ -744,7 +757,13 @@ export function TreeGroup({
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
   // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
-  const { activeId, shown } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden })
+  const { activeId, shown } = resolveDisplayedGroupPanes(node, {
+    hiddenPanes,
+    memoryKey,
+    narrow,
+    paneFor,
+    revealsHidden
+  })
 
   const tabKeyboardProps = usePaneTabKeyboard(shown, activeId, ref)
 
@@ -835,8 +854,15 @@ export function TreeGroup({
   // Portal replaces chat-only tabs with conversation chrome. Other zones
   // retain the shared strip resolver and their persisted visibility choices.
   const zoneHeader = useZoneHeader(node, { active: activeId, isCollapsePane, paneFor, shown })
-  const { conversationBar, conversationHeader, headerLeading, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
-    zoneHeader
+  const {
+    conversationBar,
+    conversationHeader,
+    headerLeading,
+    hideNewTab,
+    pinFirstPaneId,
+    stripTrailing,
+    stripVisible
+  } = zoneHeader
   const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
@@ -850,7 +876,13 @@ export function TreeGroup({
   // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
-  const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+  const topHeaderHeight = computeTopHeaderHeight({
+    headerVisible,
+    portal,
+    tabStripHeight,
+    tabsBelowControls,
+    titlebarHeight
+  })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
@@ -990,7 +1022,8 @@ export function TreeGroup({
             'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
             portal && '[-webkit-app-region:drag]'
           )}
-          data-panel-header="" {...portalDragRegion(portal)}
+          data-panel-header=""
+          {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
           style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >

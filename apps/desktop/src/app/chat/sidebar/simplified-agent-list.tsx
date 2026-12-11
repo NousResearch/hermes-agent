@@ -236,9 +236,7 @@ function NewAgentFallback({ offers, onPick }: NewAgentFallbackProps) {
   )
 
   if (offers.length === 1) {
-    return (
-      <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
-    )
+    return <Tip label={only.tip}>{button(only.tip, only.owner && (() => onPick(only.owner)), only.waiting)}</Tip>
   }
 
   return (
@@ -283,9 +281,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
     !query &&
     offers.some(
       offer =>
-        !props.agents.agents.some(
-          agent => machineOrderKey(agent.connectionId) === machineOrderKey(offer.connectionId)
-        )
+        !props.agents.agents.some(agent => machineOrderKey(agent.connectionId) === machineOrderKey(offer.connectionId))
     )
   // A status/archive filter keeps each non-hidden agent's machine row (with its empty-filter hint),
   // so only a search needs a match to draw one.

@@ -75,6 +75,8 @@ def _stateful_docker(monkeypatch, fail_start: bool = False, *, long_ids: bool = 
         fmt = cmd[cmd.index("--format") + 1]
         if fmt == "{{json .}}":
             return json.dumps(record), 0
+        if fmt == "{{json .Mounts}}":
+            return json.dumps(rec.get("mounts", [])), 0
         if fmt.startswith('{{index .Config.Labels "'):
             key = fmt.split('"')[1]
             return rec["labels"].get(key, ""), 0
@@ -198,6 +200,35 @@ def test_lockdown_replaces_a_running_container_only_under_an_explicit_shared_key
 
     assert containers[second._container_id]["network"] == "none"
     assert (name in {record["name"] for record in containers.values()}) is (not shared_key)
+
+
+@pytest.mark.parametrize("change", [{"image": "python:3.12", "image_pinned": True}, {"network": False}])
+def test_shared_replacement_leaves_a_container_whose_cwd_bind_is_refused(monkeypatch, change):
+    """The forced replacement under a shared key applies to reusable containers only: one whose cwd
+    bind the mount guard refuses may be another session's own request and keeps running."""
+    containers, calls = _stateful_docker(monkeypatch)
+    options = {"shared_container_key": "trusted-team", "persistent_filesystem": True}
+    refused = _make_dummy_env(**options)._container_id
+    containers[refused]["mounts"] = [
+        {"Type": "bind", "Source": str(Path.home()), "Destination": "/workspace", "RW": True}]
+    calls.clear()
+
+    replacement = _make_dummy_env(**options, **change)
+
+    assert replacement._container_id != refused
+    assert containers[refused]["state"] == "running"
+    assert not [cmd for cmd in calls if cmd[1] == "rm"]
+
+
+def test_compatible_stopped_container_is_found_behind_many_drifted_ones(monkeypatch):
+    """The cap on inspected mounts applies after fingerprint matches were moved to the front."""
+    containers, _calls = _stateful_docker(monkeypatch)
+    wanted = _make_dummy_env(persistent_filesystem=True, memory=1024)._container_id
+    for index in range(docker_env._REUSE_CANDIDATE_LIMIT):
+        _make_dummy_env(persistent_filesystem=True, memory=2048 + index)
+    containers[wanted]["state"] = "exited"
+
+    assert _make_dummy_env(persistent_filesystem=True, memory=1024)._container_id == wanted
 
 
 def test_superseded_running_container_is_reaped_only_after_last_owner_releases(monkeypatch):

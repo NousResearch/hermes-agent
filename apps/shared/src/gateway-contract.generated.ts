@@ -3344,7 +3344,7 @@ export interface WakeStatusParams {
   client_capture?: boolean | null
   profile?: string | null
 }
-/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``). */
+/** ``enabled`` is config truth; ``listening`` is this caller's armed detector; ``audio_silent`` means armed but deaf (see ``hint``); ``engine_error`` is the armed engine's current failure. */
 export interface WakeStatusResult {
   listening: boolean
   owned_by_caller: boolean
@@ -3357,6 +3357,7 @@ export interface WakeStatusResult {
   hint: string
   enabled: boolean
   audio_silent: boolean
+  engine_error?: string
   capture: string
   local_input_available: boolean
   sample_rate: number

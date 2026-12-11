@@ -424,6 +424,22 @@ describe('reconcileUnifiedDesktopHalves', () => {
     await expect(adoptDesktopHalf(home, appRoot, '..', 'xpanel')).rejects.toThrow()
   })
 
+  it('stamps the version a manifest declares as written, from any manifest the inventory reads', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.10 # bare\n')
+    write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'x')
+    write(path.join(home, 'plugins', 'ypanel', 'plugin.yml'), 'name: ypanel\nversion: 0.9\n')
+    write(path.join(home, 'plugins', 'ypanel', 'desktop', 'plugin.js'), 'y')
+    const version = (name: string) =>
+      JSON.parse(fs.readFileSync(path.join(appRoot, name, PACKAGE_MARKER), 'utf8')).version
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    // `declared_version` (the agent row's reader) says the same: never a mismatch with itself.
+    expect(version('xpanel')).toBe('1.10')
+    expect(version('ypanel')).toBe('0.9')
+  })
+
   it('overlapping passes publish a half once, from the first home that has it', async () => {
     // Every window's disk poll and the Plugins page each run a pass through IPC,
     // so passes overlap at boot. Unserialized, both copied, one rename hit the

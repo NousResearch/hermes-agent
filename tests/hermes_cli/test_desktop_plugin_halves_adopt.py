@@ -9,7 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.desktop_plugin_halves import PACKAGE_MARKER, adopt_desktop_half, reconcile_desktop_halves
+from hermes_cli.desktop_plugin_halves import (
+    PACKAGE_MARKER,
+    adopt_desktop_half,
+    reconcile_desktop_halves,
+)
+from hermes_cli.plugins_cmd import _read_manifest_info
+from hermes_cli.plugins_manifest import parse_manifest_file
 
 
 def _package(home: Path, version: str, body: str) -> None:
@@ -37,3 +43,17 @@ def test_a_picked_copy_from_another_agent_survives_later_passes(tmp_path):
 
     with pytest.raises(ValueError):
         adopt_desktop_half(root, app_root, "..", "xpanel")
+
+
+def test_the_marker_and_the_agent_row_read_an_unquoted_version_the_same_way(tmp_path):
+    # YAML reads a bare 1.10 as the float 1.1; a version is the text the manifest declares, on both sides.
+    root = tmp_path / "hermes"
+    _package(root, "1.10", "v1")
+    reconcile_desktop_halves(root, root / "desktop-plugins")
+
+    marker = json.loads((root / "desktop-plugins" / "xpanel" / PACKAGE_MARKER).read_text(encoding="utf-8"))
+    package = root / "plugins" / "xpanel"
+    loaded = parse_manifest_file(package / "plugin.yaml", package, "user", "")
+    # The Desktop's agent row (``plugins.manage`` list) and the loader's manifest.
+    assert marker["version"] == _read_manifest_info(package, "")[1] == loaded.version == "1.10"
+
